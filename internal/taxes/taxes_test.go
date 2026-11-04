@@ -138,3 +138,25 @@ func TestGeTaxRuleNamesTheRuleThatSetTheTax(t *testing.T) {
 		}
 	}
 }
+
+// TestRuleSetIdentifiesEveryRule: the rule set's hash moves with each rule
+// and not with the exemption set's order.
+func TestRuleSetIdentifiesEveryRule(t *testing.T) {
+	base := ruleSet(0.02, 5_000_000, 50, map[int]struct{}{558: {}, 13190: {}})
+	if base.SHA256 != ruleSet(0.02, 5_000_000, 50, map[int]struct{}{13190: {}, 558: {}}).SHA256 {
+		t.Error("the exemption set's order changed the hash")
+	}
+	for name, other := range map[string]RuleSet{
+		"rate":      ruleSet(0.01, 5_000_000, 50, map[int]struct{}{558: {}, 13190: {}}),
+		"cap":       ruleSet(0.02, 4_000_000, 50, map[int]struct{}{558: {}, 13190: {}}),
+		"minimum":   ruleSet(0.02, 5_000_000, 100, map[int]struct{}{558: {}, 13190: {}}),
+		"exemption": ruleSet(0.02, 5_000_000, 50, map[int]struct{}{558: {}}),
+	} {
+		if other.SHA256 == base.SHA256 {
+			t.Errorf("changing the %s left the rule set's hash unchanged", name)
+		}
+	}
+	if got := Rules(); len(got.ExemptItemIDs) != len(EXEMPT_ITEMS) || got.Rate != TaxRate {
+		t.Errorf("Rules() = %+v, want the package's rule set", got)
+	}
+}

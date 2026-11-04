@@ -33,8 +33,14 @@ type clockRow struct {
 // rewrite any row; returning false drops it.
 func seedClockStore(t *testing.T, mutate func(*clockRow) bool) string {
 	t.Helper()
+	return seedClockStoreHours(t, clockHours, mutate)
+}
+
+// seedClockStoreHours is seedClockStore over hours of buckets.
+func seedClockStoreHours(t *testing.T, hours int64, mutate func(*clockRow) bool) string {
+	t.Helper()
 	st, path := newTestStore(t)
-	for b := int64(0); b < clockHours*12; b++ {
+	for b := int64(0); b < hours*12; b++ {
 		ts := clockBase + b*bucketSeconds5m
 		window := map[int64]store.Row{}
 		for id := int64(1); id <= 3; id++ {

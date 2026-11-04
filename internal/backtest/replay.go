@@ -357,6 +357,9 @@ type dbEvidence struct {
 	// boundary; mark, when set, replaces the default boundary valuation.
 	conservation bool
 	mark         HoldingMark
+	// fillRate, when non-zero, replaces estimators.ReplayFillRate as the
+	// share of each bucket's flow the replay's Offers may fill from.
+	fillRate float64
 	// personal, when set, is the initial Personal context the replay starts
 	// from instead of the configured gold and Slots.
 	personal *PersonalContext
@@ -449,6 +452,9 @@ func replayOnGridPortfolio(items []itemSeries, cfg *config.Config, grid decision
 		conserving = db.conservation
 		if db.mark != "" {
 			r.mark = db.mark
+		}
+		if db.fillRate != 0 {
+			r.fillRate = db.fillRate
 		}
 	}
 	var decisions []DecisionRecord
