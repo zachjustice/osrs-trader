@@ -128,14 +128,8 @@ func BenchmarkRecommend(b *testing.B) {
 	if err != nil {
 		b.Fatal(err)
 	}
-	admitted := 0
-	for _, m := range snap.Measurements() {
-		if passesAll(evaluate.AdmissionChecks(m, profile)) {
-			admitted++
-		}
-	}
-	if admitted < 900 || admitted > 1100 {
-		b.Fatalf("the default floor admits %d of %d Evaluations, want about 1,000", admitted, snap.Len())
+	if err := productionAdmissionGuard(snap, profile); err != nil {
+		b.Fatal(err)
 	}
 
 	l := Live{Profile: profile, Personal: evaluate.PersonalContext{
@@ -167,6 +161,59 @@ func BenchmarkRecommend(b *testing.B) {
 			recommend(b, &cold)
 		}
 	})
+}
+
+// productionAdmissionGuard makes the benchmark's population assumption
+// explicit. A passing measurement without an Evaluation cannot reach
+// Recommend, so it must not count toward the production-sized overlay.
+func productionAdmissionGuard(snap *Snapshot, profile evaluate.Profile) error {
+	admitted := 0
+	for _, m := range snap.Measurements() {
+		if _, ok := snap.byID[m.ID]; ok && passesAll(evaluate.AdmissionChecks(m, profile)) {
+			admitted++
+		}
+	}
+	if admitted < 900 || admitted > 1100 {
+		return fmt.Errorf("the default floor admits %d of %d Evaluations, want about 1,000", admitted, snap.Len())
+	}
+	return nil
+}
+
+func TestProductionAdmissionGuardRequiresEvaluations(t *testing.T) {
+	snap := productionSnapshot()
+	profile, err := evaluate.PersonalProfile(preferences.FallbackTemplate())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := productionAdmissionGuard(snap, profile); err != nil {
+		t.Fatalf("complete production fixture failed admission guard: %v", err)
+	}
+
+	live := Live{Profile: profile, Personal: evaluate.PersonalContext{
+		Gold:         52_000_000,
+		Slots:        8,
+		ActiveOffers: map[int64]struct{}{493: {}},
+		Holdings:     map[int64]int64{697: 100},
+		Skip:         map[int64]struct{}{},
+		RecentBuys:   map[int64]int64{849: 100},
+	}}
+	// Keep enough viable Evaluations to fill all Slots, but no longer pretend
+	// their missing peers exercise a production-sized personal overlay.
+	picks := snap.Recommend(live)
+	if len(picks) != 8 {
+		t.Fatalf("production fixture recommends %d viable Evaluations, want 8", len(picks))
+	}
+	viable := make([]evaluate.Evaluation, len(picks))
+	for i, pick := range picks {
+		viable[i] = pick.Eval
+	}
+	sparse := New(snap.Tier(), snap.GeneratedAtMs(), snap.Measurements(), viable)
+	if got := len(sparse.Recommend(live)); got != 8 {
+		t.Fatalf("sparse fixture admits %d viable Evaluations, want 8", got)
+	}
+	if err := productionAdmissionGuard(sparse, profile); err == nil {
+		t.Fatal("sparse fixture passed the production admission guard")
+	}
 }
 
 func passesAll(checks []evaluate.Check) bool {
