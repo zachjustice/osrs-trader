@@ -55,6 +55,11 @@ func TestRemoteMemoryReadsBothUnits(t *testing.T) {
 	got, err := r.memory()
 	want := rssSample{KiB: 500_000, SwapKiB: 3000,
 		Web: processMemory{KiB: 200_000, SwapKiB: 1000}, Scorer: processMemory{KiB: 300_000, SwapKiB: 2000}}
+	// The harness's own CPU is always attached; the host counters are absent.
+	if got.CPU == nil || got.CPU.Web.Valid || got.CPU.Host.Valid || !got.CPU.Harness.Valid {
+		t.Errorf("memory CPU = %+v, want only the harness counter", got.CPU)
+	}
+	got.CPU = nil
 	if err != nil || got != want {
 		t.Errorf("memory = %+v, %v, want %+v", got, err, want)
 	}
