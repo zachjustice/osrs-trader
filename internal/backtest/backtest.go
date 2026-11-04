@@ -138,6 +138,12 @@
 // fill is only a lower bound (EvidenceBounded). Options.ExportDecisions
 // exports every decision -- admissions, rejections with their reason, top-N
 // truncation, evaluation and allocation, and empty epochs too.
+// Options.ShadowAudit goes further for a prefilter universe (shadow.go): it
+// evaluates every candidate with admission history whether or not it was
+// admitted, from the market and the strategy alone, and attributes each
+// one's fate to one cause, with exact Tax beside the Prefilter's
+// approximation and each profit floor's basis. It is built apart from the
+// replay, so no selection, Portfolio or journal can reach it.
 //
 // No lookahead within a cycle: Evaluate fits levels only on data before the
 // cycle start (now=t0), and SimulateFlip only walks buckets strictly after
@@ -616,6 +622,9 @@ type Result struct {
 	// Decisions is every decision's export, present only when
 	// Options.ExportDecisions asked for it.
 	Decisions []DecisionRecord `json:"decisions,omitempty"`
+	// ShadowAudit is the causal shadow admission audit, present only when
+	// Options.ShadowAudit asked for it.
+	ShadowAudit *ShadowAudit `json:"shadow_audit,omitempty"`
 	// Note is a fixed, source-specific caveat string (see apiNote/dbNote):
 	// this is a calibration check, not a P&L forecast.
 	Note string
@@ -703,6 +712,14 @@ type Options struct {
 	// exports a row for every mapping item with admission history, at every
 	// decision.
 	ExportDecisions bool
+	// ShadowAudit additionally builds the causal shadow admission audit
+	// (Result.ShadowAudit): at every decision, every mapping item with
+	// admission history is evaluated whether or not it was admitted, and its
+	// fate attributed to one cause, with exact Tax beside the Prefilter's
+	// approximation and each profit floor's basis. It requires SourceDB with
+	// UniversePrefilter, changes nothing the replay decides, and loads the
+	// series of the whole population, not only the admitted union.
+	ShadowAudit bool
 	// ExportConservation additionally collects a ConservationPoint after
 	// every decision and at the boundary (Result.Conservation). It is
 	// DB-only, like ExportDecisions.
@@ -754,6 +771,9 @@ func Run(ctx context.Context, cfg *config.Config, opts Options) (*Result, error)
 	if len(opts.AdmissionAuditIDs) > 0 && opts.Source != SourceDB {
 		return nil, fmt.Errorf("backtest: admission audit requires source db and prefilter universe")
 	}
+	if opts.ShadowAudit && (opts.Source != SourceDB || opts.Universe != UniversePrefilter) {
+		return nil, fmt.Errorf("backtest: a shadow admission audit requires source db and prefilter universe")
+	}
 	if opts.ExportDecisions && opts.Source != SourceDB && len(opts.ItemIDs) == 0 {
 		return nil, fmt.Errorf("backtest: a decision export requires source db")
 	}
@@ -791,6 +811,11 @@ func Run(ctx context.Context, cfg *config.Config, opts Options) (*Result, error)
 			return nil, err
 		}
 	}
+
+	// An experiment that pins the windows prices every decision at them,
+	// and the replay's Offers keep the same deadlines (and the legacy grid
+	// the same step), so what is priced is what is walked.
+	cfg = opts.Experiment.PinWindows(cfg)
 
 	// An explicit universe is a DB request whatever Source says -- see
 	// Options.ItemIDs. topN is len(ItemIDs) there: the universe is the list.

@@ -111,3 +111,30 @@ func TestConstants(t *testing.T) {
 		t.Errorf("TaxMinPrice = %v, want 50", TaxMinPrice)
 	}
 }
+
+// TestGeTaxRuleNamesTheRuleThatSetTheTax: each literal case names the
+// exact-Tax rule that decided the per-unit Tax, beside the Tax itself.
+func TestGeTaxRuleNamesTheRuleThatSetTheTax(t *testing.T) {
+	cases := []struct {
+		price, itemID int
+		tax           int
+		rule          string
+	}{
+		{149, 554, 2, RuleRounded},                 // 2.98 floors to 2
+		{100, 554, 2, RuleRounded},                 // exactly 2: the floor changes nothing
+		{49, 554, 0, RuleBelowMinPrice},            // 0.98 would floor to 0 anyway, but the floor rule says so first
+		{50, 554, 1, RuleRounded},                  // the threshold itself is taxed
+		{1000, 558, 0, RuleExempt},                 // Mind rune
+		{8_000_000, 13190, 0, RuleExempt},          // Old school bond, exempt above the cap too
+		{250_000_000, 554, 5_000_000, RuleRounded}, // exactly at the cap: 2% is 5M
+		{300_000_000, 554, 5_000_000, RuleCapped},  // 6M capped to 5M
+	}
+	for _, c := range cases {
+		if got := GeTaxDefault(c.price, c.itemID); got != c.tax {
+			t.Errorf("GeTaxDefault(%d, %d) = %d, want %d", c.price, c.itemID, got, c.tax)
+		}
+		if got := GeTaxRule(c.price, c.itemID); got != c.rule {
+			t.Errorf("GeTaxRule(%d, %d) = %q, want %q", c.price, c.itemID, got, c.rule)
+		}
+	}
+}

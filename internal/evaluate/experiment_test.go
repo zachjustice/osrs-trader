@@ -168,3 +168,65 @@ func TestParseExperimentRejectsListingValidExperiments(t *testing.T) {
 		t.Error("parameters without a name were accepted")
 	}
 }
+
+// TestPinnedWindowsPriceAtThePinnedWindows: pinning the tier's own windows
+// is the control, and pinning others is Evaluate under a configuration
+// whose buy and sell windows are those -- every window reader, including
+// the half_life check and drift's per-horizon scale, reads the pin. The
+// caller's configuration is not changed.
+func TestPinnedWindowsPriceAtThePinnedWindows(t *testing.T) {
+	var cases []evaluateFixtureCase
+	loadFixture(t, "evaluate_cases.json", &cases)
+	moved := false
+	for _, c := range cases {
+		item := ItemMeta{ID: c.Input.Item.ID, Name: c.Input.Item.Name, Limit: c.Input.Item.Limit, Members: c.Input.Item.Members}
+		s5m, s1h, lat, cfg := c.Input.S5m.toSeries(), c.Input.S1h.toSeries(), c.toLatest(), c.toConfig()
+		buyH, sellH := cfg.HorizonHours, cfg.SellWindowHours
+
+		same, err := NewExperiment("pinned-windows", map[string]float64{"buy_window_h": buyH, "sell_window_h": sellH})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, want := EvaluateExperiment(same, item, s5m, s1h, lat, cfg, c.Input.Now), Evaluate(item, s5m, s1h, lat, cfg, c.Input.Now); !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: pinning the tier's own windows differs from Evaluate", c.Name)
+		}
+
+		apart, err := NewExperiment("pinned-windows", map[string]float64{"buy_window_h": buyH / 2, "sell_window_h": sellH * 3})
+		if err != nil {
+			t.Fatal(err)
+		}
+		pinned := apart.PinWindows(cfg)
+		if pinned == cfg || cfg.HorizonHours != buyH || cfg.SellWindowHours != sellH {
+			t.Fatalf("%s: PinWindows changed or returned the caller's configuration", c.Name)
+		}
+		if pinned.HorizonHours != buyH/2 || pinned.SellWindowHours != sellH*3 {
+			t.Fatalf("%s: PinWindows = %v/%v, want %v/%v", c.Name, pinned.HorizonHours, pinned.SellWindowHours, buyH/2, sellH*3)
+		}
+		got := EvaluateExperiment(apart, item, s5m, s1h, lat, cfg, c.Input.Now)
+		if want := Evaluate(item, s5m, s1h, lat, pinned, c.Input.Now); !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: pinned windows differ from Evaluate at those windows", c.Name)
+		}
+		if got.Best != nil && (got.Best.HorizonH != buyH/2 || got.Best.SellWindowH != sellH*3) {
+			t.Errorf("%s: Quote priced at %v/%v, want the pinned %v/%v", c.Name, got.Best.HorizonH, got.Best.SellWindowH, buyH/2, sellH*3)
+		}
+		moved = moved || !reflect.DeepEqual(got, Evaluate(item, s5m, s1h, lat, cfg, c.Input.Now))
+	}
+	if !moved {
+		t.Error("pinned windows match the control on every case; the fixture does not distinguish them")
+	}
+	if cfg := (&evaluateFixtureCase{}).toConfig(); (Experiment{}).PinWindows(cfg) != cfg {
+		t.Error("the control must leave the configuration as it is")
+	}
+}
+
+func TestPinnedWindowsRejectNonPositiveWindows(t *testing.T) {
+	for _, spec := range []string{
+		"pinned-windows:buy_window_h=0,sell_window_h=1",
+		"pinned-windows:buy_window_h=1,sell_window_h=-2",
+	} {
+		_, err := ParseExperiment(spec)
+		if err == nil || !strings.Contains(err.Error(), "must be positive") {
+			t.Errorf("ParseExperiment(%q) = %v, want a refusal of the non-positive window", spec, err)
+		}
+	}
+}

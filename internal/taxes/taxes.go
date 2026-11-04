@@ -128,3 +128,32 @@ func GeTax(sellPrice, itemID int, taxRate float64, taxCap, taxMinPrice int, exem
 func GeTaxDefault(sellPrice, itemID int) int {
 	return GeTax(sellPrice, itemID, TaxRate, TaxCapPerItem, TaxMinPrice, DefaultExemptIDs)
 }
+
+// The rules GeTaxRule names: which part of the Tax rule set decided one
+// unit's Tax.
+const (
+	// RuleExempt: the item is exempt, so no Tax at any price.
+	RuleExempt = "exempt"
+	// RuleBelowMinPrice: the price is under TaxMinPrice, so no Tax.
+	RuleBelowMinPrice = "below-min-price"
+	// RuleCapped: the rate's Tax exceeded TaxCapPerItem and was capped.
+	RuleCapped = "capped"
+	// RuleRounded: the rate's Tax, rounded down to a whole coin.
+	RuleRounded = "rounded"
+)
+
+// GeTaxRule names the rule that decides GeTaxDefault(sellPrice, itemID),
+// checked in GeTax's own order, so an audit can say why exact Tax differs
+// from price times TaxRate.
+func GeTaxRule(sellPrice, itemID int) string {
+	if _, exempt := DefaultExemptIDs[itemID]; exempt {
+		return RuleExempt
+	}
+	if sellPrice < TaxMinPrice {
+		return RuleBelowMinPrice
+	}
+	if int(float64(sellPrice)*TaxRate) > TaxCapPerItem {
+		return RuleCapped
+	}
+	return RuleRounded
+}
