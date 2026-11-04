@@ -369,3 +369,49 @@ func TestCapQuoteToBudgetRederivesScore(t *testing.T) {
 	}
 	_ = fast
 }
+
+// Ranking scores each capped Quote once and sorts on that stored score; a
+// stable sort is the only tie-break, so equal scores keep their input order
+// through both Allocate and AllocateLive's walk over its ranking.
+func TestAllocateKeepsInputOrderForTiedScores(t *testing.T) {
+	cfg := &config.Config{AvailableGold: 1_000_000, MinProfitPerSlot: 0}
+	quote := func(net float64) Quote {
+		return Quote{
+			Buy: 10, Sell: 10 + int(net), NetUnit: net, Qty: 100, FullFlow: 1000,
+			Fill: abundantFill(), SellFill: abundantFill(), PBuy: nearCertain, RT: estimators.RoundTripResult{Est: nearCertain}, HorizonH: 0.5, SellWindowH: 0.5,
+		}
+	}
+	// Enough ties that an unstable sort would reorder them: small inputs
+	// fall back to insertion sort, which happens to be stable.
+	var evals []Evaluation
+	want := []int64{1000}
+	for i := range int64(40) {
+		id := (i*17)%40 + 1
+		evals = append(evals, passingEval(id, 1000, quote(10)))
+		want = append(want, id)
+		if i == 20 {
+			evals = append(evals, passingEval(1000, 1000, quote(20)))
+		}
+	}
+
+	ids := func(picks []Pick) []int64 {
+		out := make([]int64, len(picks))
+		for i, p := range picks {
+			out[i] = p.Eval.Item.ID
+		}
+		return out
+	}
+	check := func(name string, got []int64) {
+		t.Helper()
+		if len(got) != len(want) {
+			t.Fatalf("%s: got %v, want %v", name, got, want)
+		}
+		for i := range want {
+			if got[i] != want[i] {
+				t.Fatalf("%s: got %v, want %v (tied scores must keep input order)", name, got, want)
+			}
+		}
+	}
+	check("Allocate", ids(Allocate(evals, cfg, ConfigProfile(cfg), nil)))
+	check("AllocateLive", ids(AllocateLive(evals, cfg, ConfigProfile(cfg), cfg.AvailableGold, len(evals), nil)))
+}

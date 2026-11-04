@@ -126,11 +126,12 @@ func CapQuoteToBudget(ev Evaluation, quote Quote, budget int64, profile Profile,
 //
 // The returned Picks are ordered by Quote.Score() descending, using a
 // STABLE sort: nothing in this package's callers relies on tie order beyond
-// "whatever the input order was", so sort.SliceStable alone (no extra
+// "whatever the input order was", so sort.Stable alone (no extra
 // tie-break) is correct.
 func Allocate(evals []Evaluation, cfg *config.Config, profile Profile, recentBuys map[int64]int64) []Pick {
 	budget := cfg.AvailableGold
 	var picked []Pick
+	var scores []float64
 
 	// Apply the per-item gold cap FIRST, then rank — so the leaderboard is
 	// ordered by the gp/slot-hour actually realizable with the available
@@ -153,10 +154,28 @@ func Allocate(evals []Evaluation, cfg *config.Config, profile Profile, recentBuy
 			continue
 		}
 		picked = append(picked, Pick{Eval: ev, Quote: *out})
+		scores = append(scores, out.Score())
 	}
 
-	sort.SliceStable(picked, func(i, j int) bool { return picked[i].Quote.Score() > picked[j].Quote.Score() })
+	sort.Stable(picksByScore{picks: picked, scores: scores})
 	return picked
+}
+
+// picksByScore ranks Picks by scores, each capped Quote's Score() worked
+// out once, so the sort reads stored values instead of re-deriving both
+// sides' scores from their fill ladders on every comparison. It exists only
+// for Allocate's sort, so no score outlives a later Qty change (AllocateLive
+// re-caps a row to its running balance and scores the result afresh).
+type picksByScore struct {
+	picks  []Pick
+	scores []float64
+}
+
+func (s picksByScore) Len() int           { return len(s.picks) }
+func (s picksByScore) Less(i, j int) bool { return s.scores[i] > s.scores[j] }
+func (s picksByScore) Swap(i, j int) {
+	s.picks[i], s.picks[j] = s.picks[j], s.picks[i]
+	s.scores[i], s.scores[j] = s.scores[j], s.scores[i]
 }
 
 // AllocateLive is session mode: a real shopping list sized to fit TOGETHER
