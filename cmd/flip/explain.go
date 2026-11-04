@@ -162,9 +162,64 @@ type jsonExplainOut struct {
 	Best            *jsonBest                    `json:"best"`
 	DriftPerHorizon *float64                     `json:"drift_per_horizon"`
 	Rejected        *string                      `json:"rejected"`
-	// LiveAllocation is the live-rerank experiment's allocation of this item
-	// alone, absent on every other arm and for an item the checks rejected.
+	// LiveAllocation is the live-rerank or feasible-alternatives
+	// experiment's allocation of this item alone, absent on every other arm
+	// and for an item the checks rejected.
 	LiveAllocation *jsonLiveAllocation `json:"live_allocation,omitempty"`
+	// Alternatives is the feasible-alternatives experiment's set of plans,
+	// absent on every other arm. retained[0] is best and retained[1] the
+	// runner-up.
+	Alternatives *jsonAlternatives `json:"alternatives,omitempty"`
+}
+
+// jsonAlternatives is evaluate.AlternativeSet: how many plans the price
+// grid priced, and every candidate (those plans at their searched size and
+// at the Buy limit) in exactly one of three lists. Retained is ranked best
+// Score first; the other two keep candidate order.
+type jsonAlternatives struct {
+	PricedPlans int               `json:"priced_plans"`
+	Retained    []jsonAlternative `json:"retained"`
+	Dominated   []jsonAlternative `json:"dominated"`
+	Infeasible  []jsonAlternative `json:"infeasible"`
+}
+
+// jsonAlternative is one plan: its Quote's components, the two economic
+// coordinates dominance reads beside e_profit and slot_hours, and its own
+// Quote checks.
+type jsonAlternative struct {
+	Rank            int         `json:"rank,omitempty"`
+	Capital         int64       `json:"capital"`
+	ResidualHolding float64     `json:"residual_holding"`
+	Quote           *jsonBest   `json:"quote"`
+	Checks          []jsonCheck `json:"checks"`
+}
+
+func alternativesToJSON(set *evaluate.AlternativeSet) *jsonAlternatives {
+	if set == nil {
+		return nil
+	}
+	list := func(as []evaluate.Alternative, ranked bool) []jsonAlternative {
+		out := make([]jsonAlternative, 0, len(as))
+		for i, a := range as {
+			j := jsonAlternative{Capital: a.Capital(), ResidualHolding: a.ResidualHolding(),
+				Quote: quoteToJSON(&a.Quote), Checks: checksToJSON(a.Checks)}
+			if ranked {
+				j.Rank = i + 1
+			}
+			out = append(out, j)
+		}
+		return out
+	}
+	return &jsonAlternatives{PricedPlans: len(set.Priced), Retained: list(set.Retained, true),
+		Dominated: list(set.Dominated, false), Infeasible: list(set.Infeasible, false)}
+}
+
+func checksToJSON(cs []evaluate.Check) []jsonCheck {
+	out := make([]jsonCheck, 0, len(cs))
+	for _, c := range cs {
+		out = append(out, jsonCheck{Name: c.Name, Passed: c.Passed, Detail: c.Detail})
+	}
+	return out
 }
 
 // jsonLiveAllocation is a live allocation of the explained item against
@@ -179,6 +234,9 @@ type jsonLiveAllocation struct {
 	FullQty         int       `json:"full_qty"`
 	CapacityReasons []string  `json:"capacity_reasons"`
 	Placed          *jsonBest `json:"placed"`
+	// Alternative is, under feasible-alternatives, the rank in
+	// alternatives.retained of the plan placed.
+	Alternative int `json:"alternative,omitempty"`
 }
 
 // liveAllocation allocates ev alone under exp against cfg's gold and Slots,
@@ -194,6 +252,7 @@ func liveAllocation(exp evaluate.Experiment, ev evaluate.Evaluation, cfg *config
 		CapacityReasons: append([]string{}, alloc.Capacity[ev.Item.ID]...)}
 	if len(alloc.Picks) == 1 {
 		out.Placed = quoteToJSON(&alloc.Picks[0].Quote)
+		out.Alternative = alloc.Alternative[ev.Item.ID]
 	}
 	return out
 }
@@ -248,15 +307,11 @@ func quoteToJSON(b *evaluate.Quote) *jsonBest {
 }
 
 func evaluationToJSON(ev evaluate.Evaluation) jsonExplainOut {
-	best := quoteToJSON(ev.Best)
-	checks := make([]jsonCheck, 0, len(ev.Checks))
-	for _, c := range ev.Checks {
-		checks = append(checks, jsonCheck{Name: c.Name, Passed: c.Passed, Detail: c.Detail})
-	}
 	return jsonExplainOut{
 		Item:        jsonItemMeta{ID: ev.Item.ID, Name: ev.Item.Name, Limit: ev.Item.Limit, Members: ev.Item.Members},
 		CoverageBid: ev.CoverageBid, CoverageAsk: ev.CoverageAsk, OUSource: ev.OUSource,
-		Checks: checks, Best: best, DriftPerHorizon: ev.DriftPerHorizon, Rejected: ev.Rejected(),
+		Checks: checksToJSON(ev.Checks), Best: quoteToJSON(ev.Best), DriftPerHorizon: ev.DriftPerHorizon,
+		Rejected: ev.Rejected(), Alternatives: alternativesToJSON(ev.Alternatives),
 	}
 }
 
@@ -411,6 +466,9 @@ func newExplainCmd() *cobra.Command {
 		} else {
 			fmt.Println("PASSES all filters.")
 		}
+		if alts := alternativesToJSON(ev.Alternatives); alts != nil {
+			printAlternatives(alts)
+		}
 		if live != nil {
 			printLiveAllocation(live)
 		}
@@ -498,7 +556,41 @@ func printLiveAllocation(l *jsonLiveAllocation) {
 	if p.FillH != nil {
 		fillStr = fmt.Sprintf("%.2fh", *p.FillH)
 	}
-	fmt.Printf("  placed:      qty %d of %d  (Capacity reasons: %s)\n", p.Qty, l.FullQty, reasons)
+	if l.Alternative > 0 {
+		fmt.Printf("  placed:      alternative #%d, buy %d → sell %d, qty %d of %d  (Capacity reasons: %s)\n",
+			l.Alternative, p.Buy, p.Sell, p.Qty, l.FullQty, reasons)
+	} else {
+		fmt.Printf("  placed:      qty %d of %d  (Capacity reasons: %s)\n", p.Qty, l.FullQty, reasons)
+	}
 	fmt.Printf("  at qty %d:   expect %.1f bought, %.1f sold, full fill %s  E[profit] (LCB) %s  slot-hours %.2fh  gp/slot-hr %s\n",
 		p.Qty, p.EBought, p.ESold, fillStr, fmtGP(p.EProfit), p.SlotHours, fmtGP(p.Score))
+}
+
+// printAlternatives is explain's report of the feasible-alternatives set:
+// its size, the chosen plan and the runner-up with the coordinates
+// dominance compares, and each infeasible plan with the checks it failed.
+func printAlternatives(a *jsonAlternatives) {
+	fmt.Printf("Alternatives: %d retained, %d dominated, %d failing a Quote check, of %d priced plans and their Buy-limit boundaries\n",
+		len(a.Retained), len(a.Dominated), len(a.Infeasible), a.PricedPlans)
+	for i, alt := range a.Retained {
+		if i > 1 {
+			break
+		}
+		label := "chosen   "
+		if i == 1 {
+			label = "runner-up"
+		}
+		q := alt.Quote
+		fmt.Printf("  %s #%d: buy %d → sell %d, qty %d  E[profit] (LCB) %s  capital %s  slot-hours %.2fh  residual Holding %s  gp/slot-hr %s\n",
+			label, alt.Rank, q.Buy, q.Sell, q.Qty, fmtGP(q.EProfit), commaInt(alt.Capital), q.SlotHours, fmtGP(alt.ResidualHolding), fmtGP(q.Score))
+	}
+	for _, alt := range a.Infeasible {
+		var failed []string
+		for _, c := range alt.Checks {
+			if !c.Passed {
+				failed = append(failed, c.Name)
+			}
+		}
+		fmt.Printf("  infeasible:   buy %d → sell %d, qty %d fails %s\n", alt.Quote.Buy, alt.Quote.Sell, alt.Quote.Qty, strings.Join(failed, ", "))
+	}
 }

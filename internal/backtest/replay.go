@@ -420,8 +420,9 @@ func replayOnGridPortfolio(items []itemSeries, cfg *config.Config, grid decision
 	type chosenPlan struct {
 		quote evaluate.Quote
 		it    *itemSeries
-		// full is the item's proposal, before the Personal context sized it.
-		full int
+		// full is the item's proposal, before the Personal context sized it,
+		// and alt the rank of the alternative placed (feasible-alternatives).
+		full, alt int
 	}
 
 	personal := configuredContext(cfg)
@@ -554,7 +555,8 @@ func replayOnGridPortfolio(items []itemSeries, cfg *config.Config, grid decision
 			alloc := evaluate.AllocatePersonalExperiment(exp, evals, evaluate.ConfigProfile(cfg), personalCtx)
 			for _, p := range alloc.Picks {
 				if it := byID[p.Eval.Item.ID]; it != nil {
-					chosen = append(chosen, chosenPlan{quote: p.Quote, it: it, full: p.Eval.Best.Qty})
+					chosen = append(chosen, chosenPlan{quote: p.Quote, it: it, full: p.Eval.Best.Qty,
+						alt: alloc.Alternative[p.Eval.Item.ID]})
 				}
 			}
 			capacity = alloc.Capacity
@@ -593,7 +595,7 @@ func replayOnGridPortfolio(items []itemSeries, cfg *config.Config, grid decision
 				row.Allocation = "allocated"
 				row.trade = r.trades[opened]
 				if capacity != nil {
-					row.Plan = &DecisionPlan{Pick: i + 1, FullQty: c.full, Qty: c.quote.Qty,
+					row.Plan = &DecisionPlan{Pick: i + 1, Alternative: c.alt, FullQty: c.full, Qty: c.quote.Qty,
 						EProfit: c.quote.EProfit(), SlotHours: c.quote.SlotHours(), Score: c.quote.Score()}
 				}
 			}

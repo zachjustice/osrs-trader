@@ -65,6 +65,13 @@ remaining candidate to the gold and remaining Buy limit left, re-reads its fill
 time and profit at that size and reranks before the next pick; replay rows and
 explain's `live_allocation` name each Capacity reason (`slots`, `gold`,
 `buy_limit`) that shrank or excluded a plan, apart from market rejections.
+`feasible-alternatives` runs the Quote checks on every priced plan, at its
+searched size and at the Buy limit, before choosing; it keeps the feasible
+plans no other dominates on profit, capital, Slot time and residual Holding,
+and live allocation places at most one of them per item through
+`live-rerank`'s walk. Explain's `alternatives` and replay rows' `plan.alternative`
+name the chosen and placed plans; the `evaluate` package doc records how it
+extends ADR-0003, preserves ADR-0008 and ADR-0009, and where it approximates.
 
 ## Configuration dependencies
 

@@ -203,9 +203,17 @@ func admissionChecksWithAudit(m PrefilterMeasurement, p Profile) ([]Check, prefi
 // Admission checks are not repeated here: an item is only evaluated for an
 // Account after AdmitPrefilter has admitted it under the same profile.
 // ev is not modified.
+//
+// Under the feasible-alternatives experiment the Evaluation keeps every
+// priced plan, and p's floor filters them: selection reruns over those
+// plans (reselect), so Best can move to another retained alternative, and
+// nothing is fitted again.
 func ApplyProfile(ev Evaluation, p Profile) Evaluation {
 	if ev.Best == nil {
 		return ev
+	}
+	if ev.Alternatives != nil {
+		return reselect(ev, p)
 	}
 	checks := make([]Check, len(ev.Checks))
 	copy(checks, ev.Checks)

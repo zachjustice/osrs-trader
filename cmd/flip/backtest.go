@@ -634,8 +634,12 @@ func newBacktestCmd() *cobra.Command {
 					line += " capacity_reasons=" + strings.Join(row.CapacityReasons, ",")
 				}
 				if p := row.Plan; p != nil {
-					line += fmt.Sprintf(" pick=%d qty=%d/%d e_profit=%.1f slot_hours=%.3f score=%.1f",
-						p.Pick, p.Qty, p.FullQty, p.EProfit, p.SlotHours, p.Score)
+					line += fmt.Sprintf(" pick=%d", p.Pick)
+					if p.Alternative > 0 {
+						line += fmt.Sprintf(" alternative=%d", p.Alternative)
+					}
+					line += fmt.Sprintf(" qty=%d/%d e_profit=%.1f slot_hours=%.3f score=%.1f",
+						p.Qty, p.FullQty, p.EProfit, p.SlotHours, p.Score)
 				}
 				if o := row.Outcome; o != nil {
 					line += fmt.Sprintf(" status=%s evidence=%s bought=%d/%d buy_window_collected=%d/%d",

@@ -38,7 +38,40 @@ func (e Evaluation) Clone() Evaluation {
 	}
 	e.LatestHigh = cloneInt(e.LatestHigh)
 	e.LatestLow = cloneInt(e.LatestLow)
+	if e.Alternatives != nil {
+		set := e.Alternatives.Clone()
+		e.Alternatives = &set
+	}
 	return e
+}
+
+// Clone returns a copy of s that shares no memory with it.
+func (s AlternativeSet) Clone() AlternativeSet {
+	if s.Priced != nil {
+		priced := make([]Quote, len(s.Priced))
+		for i, q := range s.Priced {
+			priced[i] = q.Clone()
+		}
+		s.Priced = priced
+	}
+	s.Retained = cloneAlternatives(s.Retained)
+	s.Dominated = cloneAlternatives(s.Dominated)
+	s.Infeasible = cloneAlternatives(s.Infeasible)
+	return s
+}
+
+func cloneAlternatives(as []Alternative) []Alternative {
+	if as == nil {
+		return nil
+	}
+	out := make([]Alternative, len(as))
+	for i, a := range as {
+		out[i] = Alternative{Quote: a.Quote.Clone()}
+		if a.Checks != nil {
+			out[i].Checks = append([]Check(nil), a.Checks...)
+		}
+	}
+	return out
 }
 
 // Clone returns a copy of m that shares no memory with it, including its
