@@ -29,31 +29,43 @@ STUB
 # Only the release link is stubbed; anything else is the real readlink.
 cat > "$WORK/bin/readlink" <<'STUB'
 #!/usr/bin/env bash
+[[ ${FAIL_PREFLIGHT_COMMAND:-} != readlink ]] || exit 88
 [[ $* == "-f /opt/flip" ]] && { echo /opt/flip-releases/abc1234; exit; }
 exec /usr/bin/readlink "$@"
 STUB
 cat > "$WORK/bin/systemctl" <<'STUB'
 #!/usr/bin/env bash
+[[ ${FAIL_PREFLIGHT_COMMAND:-} != systemctl ]] || exit 88
 case $* in
-"show -p Environment --value flip-web.service") echo "FLIP_ADDR=127.0.0.1:8080 GOMEMLIMIT=430MiB" ;;
-"show -p Environment --value flip-scorer.service") echo "GOMEMLIMIT=320MiB GOMAXPROCS=1" ;;
+"show -p MainPID --value flip-web.service") echo 1001 ;;
+"show -p MainPID --value flip-scorer.service") echo 1002 ;;
 *) exit 99 ;;
 esac
 STUB
 cat > "$WORK/bin/free" <<'STUB'
 #!/usr/bin/env bash
+[[ ${FAIL_PREFLIGHT_COMMAND:-} != free ]] || exit 88
 [[ $* == -m ]] || exit 99
 echo "Mem:            957         601         111"
 echo "Swap:          2047         312        1735"
 STUB
 cat > "$WORK/bin/journalctl" <<'STUB'
 #!/usr/bin/env bash
+[[ ${FAIL_PREFLIGHT_COMMAND:-} != journalctl ]] || exit 88
 [[ $* == "-k -b -q --no-pager" ]] || exit 99
 echo "Nov 01 00:10:00 host kernel: eth0: link up"
+[[ ${NO_OOM_KILLS:-} == 1 ]] && exit
 echo "Nov 01 00:12:00 host kernel: Out of memory: Killed process 4242 (flip) total-vm:1234kB"
 STUB
 chmod +x "$WORK/bin/"*
 export PATH="$WORK/bin:$PATH"
+
+# The web service's /etc/flip/web.env override takes precedence over the
+# unit's Environment=GOMEMLIMIT=430MiB. The pre-flight must report this
+# process environment, not the unit declaration.
+mkdir -p "$WORK/proc/1001" "$WORK/proc/1002"
+printf 'FLIP_ADDR=127.0.0.1:8080\0GOMEMLIMIT=400MiB\0' > "$WORK/proc/1001/environ"
+printf 'GOMEMLIMIT=320MiB\0GOMAXPROCS=1\0' > "$WORK/proc/1002/environ"
 
 printf 'binary' > "$WORK/load"
 printf 'FLIP_LOAD_ADMIN_EMAIL=a@example.com\n' > "$WORK/admin.env"
@@ -67,7 +79,8 @@ stage() {
   rm -rf "$WORK/host" && mkdir "$WORK/host"
   : > "$WORK/hosts"
   env SSH_HOSTS="$WORK/hosts" FLIP_LOAD_ADMIN_ENV="$WORK/admin.env" \
-    FLIP_LOAD_REMOTE_DIR="$WORK/host/flip-load" "$@" bash "$STAGE" "$WORK/load" >"$WORK/out" 2>&1
+    FLIP_LOAD_REMOTE_DIR="$WORK/host/flip-load" FLIP_LOAD_PROC_ROOT="$WORK/proc" \
+    "$@" bash "$STAGE" "$WORK/load" >"$WORK/out" 2>&1
 }
 
 # Every file lands with the content it was given; the directory and the
@@ -90,7 +103,7 @@ done
 
 # Staging prints what the pre-flight compares: the release, each service's
 # memory limit, the host's memory and the OOM kills since boot.
-for want in "release: /opt/flip-releases/abc1234" "flip-web: GOMEMLIMIT=430MiB" "flip-scorer: GOMEMLIMIT=320MiB" \
+for want in "release: /opt/flip-releases/abc1234" "flip-web: GOMEMLIMIT=400MiB" "flip-scorer: GOMEMLIMIT=320MiB" \
   "Swap:          2047         312        1735" "OOM kills since boot: 1" "Killed process 4242 (flip)"; do
   grep -qF "$want" "$WORK/out" || fail "pre-flight output lacks '$want': $(cat "$WORK/out")"
 done
@@ -103,7 +116,7 @@ stage FLIP_LOAD_SSH_HOST=otherhost
 # writing credentials into it.
 rm -rf "$WORK/host" && mkdir -p "$WORK/host/flip-load"
 : > "$WORK/hosts"
-SSH_HOSTS="$WORK/hosts" FLIP_LOAD_ADMIN_ENV="$WORK/admin.env" FLIP_LOAD_REMOTE_DIR="$WORK/host/flip-load" \
+SSH_HOSTS="$WORK/hosts" FLIP_LOAD_ADMIN_ENV="$WORK/admin.env" FLIP_LOAD_REMOTE_DIR="$WORK/host/flip-load" FLIP_LOAD_PROC_ROOT="$WORK/proc" \
   bash "$STAGE" "$WORK/load" >"$WORK/out" 2>&1
 [[ $? -ne 0 ]] || fail "staging over an existing directory succeeded"
 [[ ! -e "$WORK/host/flip-load/admin.env" ]] || fail "admin.env written into an existing directory"
@@ -120,12 +133,22 @@ done
 
 # A service without a memory limit says so, and a host without OOM kills
 # reports none.
-printf '#!/usr/bin/env bash\necho FLIP_ADDR=127.0.0.1:8080\n' > "$WORK/bin/systemctl"
-printf '#!/usr/bin/env bash\necho "kernel: eth0: link up"\n' > "$WORK/bin/journalctl"
-stage
+printf 'FLIP_ADDR=127.0.0.1:8080\0' > "$WORK/proc/1001/environ"
+printf 'GOMAXPROCS=1\0' > "$WORK/proc/1002/environ"
+stage NO_OOM_KILLS=1
 [[ $? -eq 0 ]] || fail "staging without limits or kills exited non-zero: $(cat "$WORK/out")"
 for want in "flip-web: GOMEMLIMIT unset" "flip-scorer: GOMEMLIMIT unset" "OOM kills since boot: 0"; do
   grep -qF "$want" "$WORK/out" || fail "pre-flight output lacks '$want': $(cat "$WORK/out")"
+done
+
+# A failed host inspection fails the remote pre-flight before it creates the
+# staging directory. A successful journal query without kills above remains
+# valid; this loop covers actual command failures instead.
+for command in readlink systemctl free journalctl; do
+  stage FAIL_PREFLIGHT_COMMAND="$command"
+  [[ $? -ne 0 ]] || fail "staging succeeded when $command failed"
+  [[ ! -e "$WORK/host/flip-load" ]] || fail "staging directory created when $command failed"
+  grep -q "pre-flight" "$WORK/out" || fail "no pre-flight error when $command failed: $(cat "$WORK/out")"
 done
 
 # Missing credentials fail before the host is contacted.
