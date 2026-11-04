@@ -7,7 +7,8 @@ import (
 // Live is one Account's request-time context for a Recommendation: the
 // Profile its Personal preferences describe and the Personal context it
 // sent. None of it is ever stored in a Snapshot; Recommend reads it against
-// a request-owned copy.
+// the Snapshot's immutable Evaluations in place and copies only returned
+// picks.
 //
 // Personal.Gold is the caller's validated spendable gold, already net of
 // commitments, and Personal.Slots its validated net-free claim, capped by
@@ -20,11 +21,12 @@ type Live struct {
 }
 
 // Recommend is the personal overlay: the Suggestions one Account's Live
-// context draws from this Snapshot, best first, as request-owned copies.
+// context draws from this Snapshot, best first. It reads Evaluations in
+// place and copies only the returned picks.
 //
-// ForProfile applies the Account's named checks (members, blacklist and
+// forProfile applies the Account's named checks (members, blacklist and
 // min_net_margin over the retained measurements, min_profit on each
-// Evaluation), and evaluate.AllocatePersonal drops the ineligible items and
+// Evaluation) without copying; evaluate.AllocatePersonal drops the ineligible items and
 // walks the gp/slot-hr ranking jointly: each pick is capped to the gold
 // still unspent and the Account's remaining buy limit, and the profit floor
 // is re-checked after the cap, the
@@ -36,10 +38,19 @@ type Live struct {
 //
 // There is no fallback: an empty result is a valid answer. Nothing is
 // fetched, refitted or rescored, and the Snapshot is not modified.
+//
+// Admission, the re-check and the walk read the Snapshot's Evaluations in
+// place, and only the picks, at most one per Slot, are copied on the way
+// out, rather than all thousand or so admitted Evaluations. Nothing on that
+// path writes through an Evaluation: ApplyProfile and CapQuoteToBudget
+// return new values.
 func (s *Snapshot) Recommend(l Live) []evaluate.Pick {
-	picks := evaluate.AllocatePersonal(s.ForProfile(l.Profile), l.Profile, l.Personal)
+	picks := evaluate.AllocatePersonal(s.forProfile(l.Profile), l.Profile, l.Personal)
 	if picks == nil {
-		picks = []evaluate.Pick{}
+		return []evaluate.Pick{}
+	}
+	for i, pick := range picks {
+		picks[i] = evaluate.Pick{Eval: pick.Eval.Clone(), Quote: pick.Quote.Clone()}
 	}
 	return picks
 }
