@@ -112,17 +112,19 @@ func TestRemoteMemoryFailsWithoutBothUnits(t *testing.T) {
 }
 
 // Exercise the actual host shell when /proc disappears between MainPID and
-// cat. Only a changed PID or a systemd transition explains that failure.
+// cat. Only a replacement PID or a systemd transition confirms a restart.
 func TestRemoteMemoryProcessExitRace(t *testing.T) {
 	for _, tc := range []struct {
-		name, nextPID, state, jobs string
-		restarting                 bool
+		name, nextPID, state, jobs           string
+		restarting, candidate, statusPresent bool
 	}{
-		{"PID gone during activation", "0", "activating", "0", true},
-		{"PID replaced", "303", "active", "0", true},
-		{"same PID but deactivating", "202", "deactivating", "0", true},
-		{"job queued", "202", "active", "1", true},
-		{"genuine status read error", "202", "active", "0", false},
+		{"PID gone during activation", "0", "activating", "0", true, false, false},
+		{"PID replaced", "303", "active", "0", true, false, false},
+		{"same PID but deactivating", "same", "deactivating", "0", true, false, false},
+		{"job queued", "same", "active", "1", true, false, false},
+		{"MainPID zero after failure", "0", "failed", "0", false, true, false},
+		{"MainPID zero after stop", "0", "inactive", "0", false, true, false},
+		{"genuine status read error", "same", "active", "0", false, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -136,7 +138,9 @@ func TestRemoteMemoryProcessExitRace(t *testing.T) {
 case "$*" in
   *MainPID*flip-web*) echo 101 ;;
   *MainPID*flip-scorer*)
-    if [ -e "$FIXTURE_DIR/pid_checked" ]; then echo "$NEXT_PID"; else touch "$FIXTURE_DIR/pid_checked"; echo 202; fi ;;
+    if [ -e "$FIXTURE_DIR/pid_checked" ]; then
+      if [ "$NEXT_PID" = same ]; then echo 202; else echo "$NEXT_PID"; fi
+    else touch "$FIXTURE_DIR/pid_checked"; echo 202; fi ;;
   *ActiveState*flip-scorer*) echo "$STATE" ;;
   *list-jobs*) if [ "$JOBS" = 1 ]; then echo '1 queued'; fi ;;
 esac
@@ -144,13 +148,20 @@ esac
 			write("cat", `#!/bin/sh
 case "$1" in
   /proc/101/status) printf 'VmRSS: 100 kB\nVmSwap: 0 kB\n' ;;
-  /proc/202/status) echo 'cat: process exited' >&2; exit 1 ;;
+  *) echo 'cat: process exited' >&2; exit 1 ;;
 esac
 `)
+			write("stat", `#!/bin/sh
+if [ "$STATUS_PRESENT" = 1 ]; then exit 0; else exit 1; fi
+`)
+			statusPresent := "0"
+			if tc.statusPresent {
+				statusPresent = "1"
+			}
 			r := &remote{run: func(script string) (string, error) {
 				cmd := exec.Command("sh", "-c", script)
 				cmd.Env = append(os.Environ(), "PATH="+dir+":"+os.Getenv("PATH"), "FIXTURE_DIR="+dir,
-					"NEXT_PID="+tc.nextPID, "STATE="+tc.state, "JOBS="+tc.jobs)
+					"NEXT_PID="+tc.nextPID, "STATE="+tc.state, "JOBS="+tc.jobs, "STATUS_PRESENT="+statusPresent)
 				var stdout, stderr bytes.Buffer
 				cmd.Stdout, cmd.Stderr = &stdout, &stderr
 				if err := cmd.Run(); err != nil {
@@ -159,12 +170,74 @@ esac
 				return stdout.String(), nil
 			}}
 			_, err := r.memory()
-			if err == nil || errors.Is(err, errUnitRestarting) != tc.restarting {
-				t.Errorf("memory error = %v, want restarting %t", err, tc.restarting)
+			if err == nil || errors.Is(err, errUnitRestarting) != tc.restarting || errors.Is(err, errUnitExited) != tc.candidate {
+				t.Errorf("memory error = %v, want restarting %t and process-exit candidate %t", err, tc.restarting, tc.candidate)
 			}
-			if !tc.restarting && !strings.Contains(err.Error(), "cat: process exited") {
+			if !tc.restarting && !tc.candidate && !strings.Contains(err.Error(), "cat: process exited") {
 				t.Errorf("genuine read error = %v, want cat failure retained", err)
 			}
+			if tc.nextPID == "0" && !tc.restarting {
+				if err := os.Remove(filepath.Join(dir, "pid_checked")); err != nil {
+					t.Fatal(err)
+				}
+				m := newMemoryLog(r.memory)
+				m.sampleOnce()
+				_, available, msg := m.result()
+				if available || len(m.missedSamples()) != 0 || !strings.Contains(msg, "has no main process") {
+					t.Errorf("MainPID=0 after %s: available=%t, missed=%+v, error=%q; want unavailable", tc.state, available, m.missedSamples(), msg)
+				}
+			}
 		})
+	}
+}
+
+// The first read can see a vanished process while systemd still reports its
+// old PID. A second read that sees the replacement confirms the missed sample.
+func TestRemoteMemoryStaleSystemdThenRestart(t *testing.T) {
+	dir := t.TempDir()
+	for name, body := range map[string]string{
+		"systemctl": `#!/bin/sh
+case "$*" in
+  *MainPID*flip-web*) echo 101 ;;
+  *MainPID*flip-scorer*)
+    count=0
+    if [ -f "$FIXTURE_DIR/pid_reads" ]; then read count < "$FIXTURE_DIR/pid_reads"; fi
+    count=$((count + 1))
+    echo "$count" > "$FIXTURE_DIR/pid_reads"
+    if [ "$count" -eq 4 ]; then echo 303; else echo 202; fi ;;
+  *ActiveState*flip-scorer*) echo active ;;
+esac
+`,
+		"cat": `#!/bin/sh
+case "$1" in
+  /proc/101/status) printf 'VmRSS: 100 kB\nVmSwap: 0 kB\n' ;;
+  /proc/202/status) echo 'cat: process exited' >&2; exit 1 ;;
+esac
+`,
+		"stat": "#!/bin/sh\nexit 1\n",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r := &remote{run: func(script string) (string, error) {
+		cmd := exec.Command("sh", "-c", script)
+		cmd.Env = append(os.Environ(), "PATH="+dir+":"+os.Getenv("PATH"), "FIXTURE_DIR="+dir)
+		var stdout, stderr bytes.Buffer
+		cmd.Stdout, cmd.Stderr = &stdout, &stderr
+		if err := cmd.Run(); err != nil {
+			return stdout.String(), fmt.Errorf("%w: %s", err, strings.TrimSpace(stderr.String()))
+		}
+		return stdout.String(), nil
+	}}
+	m := newMemoryLog(r.memory)
+	m.available = true
+	m.beginLoad()
+	m.sampleOnce()
+	samples, available, msg := m.result()
+	missed := m.missedSamples()
+	if len(samples) != 0 || !available || msg != "" || len(missed) != 1 ||
+		!strings.Contains(missed[0].Reason, "process exited") || !strings.Contains(missed[0].Reason, "restarting") {
+		t.Errorf("stale systemd then restart: samples=%+v, available=%t, error=%q, missed=%+v; want one missed sample", samples, available, msg, missed)
 	}
 }

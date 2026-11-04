@@ -363,6 +363,30 @@ func TestMixedMemoryReadErrorsLeaveGatesUnavailable(t *testing.T) {
 	}
 }
 
+func TestProcessExitCandidateNeedsAConfirmedRestart(t *testing.T) {
+	restarting := fmt.Errorf("flip-scorer: %w", errUnitRestarting)
+	exited := fmt.Errorf("flip-scorer: %w", errUnitExited)
+	ordinary := errors.New("flip-scorer: permission denied")
+	for _, tc := range []struct {
+		name   string
+		errs   [2]error
+		missed bool
+	}{
+		{"exit then restart", [2]error{exited, restarting}, true},
+		{"restart then exit", [2]error{restarting, exited}, true},
+		{"exit twice", [2]error{exited, exited}, false},
+		{"exit then read error", [2]error{exited, ordinary}, false},
+		{"read error then exit", [2]error{ordinary, exited}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			failure := &memoryReadFailure{first: tc.errs[0], second: tc.errs[1]}
+			if got := failure.restartExplainsBoth(); got != tc.missed {
+				t.Errorf("restartExplainsBoth(%v, %v) = %t, want %t", tc.errs[0], tc.errs[1], got, tc.missed)
+			}
+		})
+	}
+}
+
 func TestMixedStartupMemoryErrorsStopSampling(t *testing.T) {
 	restarting := fmt.Errorf("flip-web has no main process: %w", errUnitRestarting)
 	ordinary := errors.New("flip-scorer: permission denied")

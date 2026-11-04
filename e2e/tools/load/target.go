@@ -199,6 +199,11 @@ func (r *remote) administrator(accounts []*account) (*account, func() error, err
 // that sample missed rather than leaving memory unavailable for the run.
 var errUnitRestarting = errors.New("restarting")
 
+// errUnitExited means the status file vanished but systemd has not yet
+// confirmed a restart. A second read must confirm one before the sample can
+// be marked missed.
+var errUnitExited = errors.New("process exited")
+
 // memory reads both units' main processes in one round trip, so the two
 // readings are one moment's. A unit with no main process (MainPID 0) fails
 // the read, as an unreadable status file does; its state and queued jobs say
@@ -212,11 +217,16 @@ func (r *remote) memory() (rssSample, error) {
   fi
   echo "== $unit"
   if ! cat "/proc/$pid/status"; then
+    if stat "/proc/$pid/status" >/dev/null 2>&1; then exited=0; else exited=1; fi
     latest=$(systemctl show -p MainPID --value "$unit") || exit 1
     state=$(systemctl show -p ActiveState --value "$unit") || exit 1
     jobs=$(systemctl list-jobs --no-legend "$unit.service" | wc -l)
-    if [ "$latest" != "$pid" ] || [ "$state" = activating ] || [ "$state" = deactivating ] || [ "$jobs" -ne 0 ]; then
+    if { [ "$latest" != 0 ] && [ "$latest" != "$pid" ]; } || [ "$state" = activating ] || [ "$state" = deactivating ] || [ "$jobs" -ne 0 ]; then
       echo "== $unit down $state $jobs restart"
+      continue
+    fi
+    if [ "$exited" -eq 1 ]; then
+      echo "== $unit down $state $jobs exited"
       continue
     fi
     echo "$unit has no readable main process" >&2
@@ -233,8 +243,9 @@ done`, remoteWebUnit, remoteScorerUnit))
 // followed by that unit's /proc/<pid>/status, and requires both units. A
 // "== <unit> down <ActiveState> <jobs>" header is a unit with no main
 // process. A trailing "restart" means its status file disappeared and a
-// second systemd check confirmed a transition. Any other failure outranks
-// a restart, which costs one sample.
+// second systemd check confirmed a transition. A trailing "exited" means the
+// status file vanished without that confirmation; a retry may supply it.
+// Any other failure outranks a restart, which costs one sample.
 func parseUnitStatuses(out string) (rssSample, error) {
 	sections, down := map[string]string{}, map[string][]string{}
 	unit := ""
@@ -246,7 +257,7 @@ func parseUnitStatuses(out string) (rssSample, error) {
 				continue
 			}
 			unit = f[0]
-			if (len(f) == 4 || len(f) == 5 && f[4] == "restart") && f[1] == "down" {
+			if (len(f) == 4 || len(f) == 5 && (f[4] == "restart" || f[4] == "exited")) && f[1] == "down" {
 				down[unit], unit = f[2:], ""
 				continue
 			}
@@ -259,9 +270,14 @@ func parseUnitStatuses(out string) (rssSample, error) {
 	}
 	var both [2]processMemory
 	var restarting error
+	var exited error
 	for i, name := range []string{remoteWebUnit, remoteScorerUnit} {
 		if d, ok := down[name]; ok {
 			state, jobs := d[0], d[1]
+			if len(d) == 3 && d[2] == "exited" {
+				exited = cmp.Or(exited, fmt.Errorf("%s status disappeared before systemd saw a restart: %w (%s, %s job(s) queued)", name, errUnitExited, state, jobs))
+				continue
+			}
 			if state != "activating" && state != "deactivating" && jobs == "0" && len(d) != 3 {
 				return rssSample{}, fmt.Errorf("%s has no main process (%s)", name, state)
 			}
@@ -281,6 +297,9 @@ func parseUnitStatuses(out string) (rssSample, error) {
 			return rssSample{}, fmt.Errorf("%s: %w", name, err)
 		}
 		both[i] = m
+	}
+	if exited != nil {
+		return rssSample{}, exited
 	}
 	if restarting != nil {
 		return rssSample{}, restarting

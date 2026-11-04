@@ -564,7 +564,7 @@ func (m *memoryLog) sampleOnce() {
 // would otherwise void every memory gate. Any other failure makes memory
 // unavailable, because the omitted sample could have held the peak.
 func (m *memoryLog) readFailed(taken takenRSS, err *memoryReadFailure) {
-	if !err.bothRestarting() {
+	if !err.restartExplainsBoth() {
 		m.recordReadFailure(err)
 		return
 	}
@@ -590,7 +590,7 @@ func (m *memoryLog) recordReadFailure(err error) {
 // for any reason but a restart leaves the record unavailable without
 // sampling, as the target cannot read memory at all.
 func (m *memoryLog) sample(period time.Duration, stop <-chan struct{}) {
-	if _, err := retryMemory(m.read); err != nil && !err.bothRestarting() {
+	if _, err := retryMemory(m.read); err != nil && !err.restartExplainsBoth() {
 		m.recordReadFailure(err)
 		return
 	}
@@ -739,16 +739,20 @@ func twice[T any](read func() (T, error)) (T, error) {
 	return v, err
 }
 
-// memoryReadFailure retains both attempts so one unrelated failure cannot be
-// mistaken for a unit restarting throughout the sample.
+// memoryReadFailure retains both attempts so a vanished status file counts
+// as a missed sample only when a restart is confirmed on either read.
 type memoryReadFailure struct{ first, second error }
 
 func (e *memoryReadFailure) Error() string {
 	return fmt.Sprintf("first read: %v; retry: %v", e.first, e.second)
 }
 
-func (e *memoryReadFailure) bothRestarting() bool {
-	return errors.Is(e.first, errUnitRestarting) && errors.Is(e.second, errUnitRestarting)
+func (e *memoryReadFailure) restartExplainsBoth() bool {
+	firstRestart := errors.Is(e.first, errUnitRestarting)
+	secondRestart := errors.Is(e.second, errUnitRestarting)
+	return (firstRestart || secondRestart) &&
+		(firstRestart || errors.Is(e.first, errUnitExited)) &&
+		(secondRestart || errors.Is(e.second, errUnitExited))
 }
 
 func retryMemory[T any](read func() (T, error)) (T, *memoryReadFailure) {
