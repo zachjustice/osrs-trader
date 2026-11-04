@@ -13,6 +13,10 @@
 # FLIP_LOAD_ADMIN_ENV the administrator credentials file
 # (default ~/.config/flip/flip-load-admin.env); FLIP_LOAD_REMOTE_DIR the host
 # directory (default /root/flip-load).
+#
+# It stages only on a host whose /health answers 200, and prints what the
+# pre-flight compares (#463): the release /opt/flip resolves to, each
+# service's GOMEMLIMIT, free -m and the OOM kills since boot.
 set -euo pipefail
 
 bin=${1:?usage: stage.sh <linux-amd64 load binary>}
@@ -25,6 +29,25 @@ meta=$here/../../../testdata/wiki/meta.json
 for f in "$bin" "$admin" "$meta"; do
   [[ -f $f ]] || { echo "stage.sh: $f not found" >&2; exit 1; }
 done
+
+# Asked on the host, through Caddy, as run.sh's harness will ask.
+code=$(ssh "$host" "curl -s -o /dev/null -w '%{http_code}' --max-time 10 https://flip.zachjustice.dev/health" || true)
+if [[ $code != 200 ]]; then
+  echo "stage.sh: /health on $host answered ${code:-nothing}, not 200; not staging" >&2
+  exit 1
+fi
+ssh "$host" "$(cat <<'PREFLIGHT'
+echo "release: $(readlink -f /opt/flip)"
+for unit in flip-web flip-scorer; do
+  limit=$(systemctl show -p Environment --value "$unit.service" | tr ' ' '\n' | grep '^GOMEMLIMIT=')
+  echo "$unit: ${limit:-GOMEMLIMIT unset}"
+done
+free -m
+kills=$(journalctl -k -b -q --no-pager | grep 'Killed process')
+echo "OOM kills since boot: $(printf '%s' "$kills" | grep -c .)"
+[ -z "$kills" ] || printf '%s\n' "$kills"
+PREFLIGHT
+)"
 
 # A directory left from an earlier run may still hold admin.env or a running
 # harness; the operator cleans it up, not this script.
