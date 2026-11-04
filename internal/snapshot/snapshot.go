@@ -6,7 +6,8 @@
 // Account data -- no owner, Personal preferences, gold, Slots, blacklist,
 // holdings, recent buys or Offer state. An Account's Recommendations are
 // derived from it by applying that Account's Profile to the retained
-// measurements and evaluations (ForProfile) and then allocating against
+// measurements and evaluations through the internal forProfile read path,
+// then allocating against
 // the Account's own Portfolio, without refetching history or refitting a
 // model. Because the global profile is the least restrictive one a Personal
 // preferences record can express, no Account can remove a candidate from
@@ -15,9 +16,9 @@
 // Snapshots are shared across goroutines, so they are immutable: every
 // slice, map, Evaluation, Quote and Fill ladder is deep-copied on the way
 // in, never written afterwards, and deep-copied again on the way out. A
-// caller always holds a request-owned copy it may filter, cap and mutate.
-// Inside the package, Recommend reads the Evaluations in place and copies
-// only the picks it returns. The one thing a Snapshot writes later is its cache of rankings derived
+// callers of exported accessors hold deep copies they may filter, cap and
+// mutate. Recommend instead reads Evaluations in place and copies only the
+// picks it returns. The one thing a Snapshot writes later is its cache of rankings derived
 // from those measurements (admissions), behind its own lock.
 //
 // Store installs one scheduler cycle's Generation -- every tier's Snapshot

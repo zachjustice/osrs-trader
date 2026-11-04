@@ -7,7 +7,8 @@ import (
 // Live is one Account's request-time context for a Recommendation: the
 // Profile its Personal preferences describe and the Personal context it
 // sent. None of it is ever stored in a Snapshot; Recommend reads it against
-// a request-owned copy.
+// the Snapshot's immutable Evaluations in place and copies only returned
+// picks.
 //
 // Personal.Gold is the caller's validated spendable gold, already net of
 // commitments, and Personal.Slots its validated net-free claim, capped by
@@ -20,11 +21,12 @@ type Live struct {
 }
 
 // Recommend is the personal overlay: the Suggestions one Account's Live
-// context draws from this Snapshot, best first, as request-owned copies.
+// context draws from this Snapshot, best first. It reads Evaluations in
+// place and copies only the returned picks.
 //
-// ForProfile applies the Account's named checks (members, blacklist and
+// forProfile applies the Account's named checks (members, blacklist and
 // min_net_margin over the retained measurements, min_profit on each
-// Evaluation), and evaluate.AllocatePersonal drops the ineligible items and
+// Evaluation) without copying; evaluate.AllocatePersonal drops the ineligible items and
 // walks the gp/slot-hr ranking jointly: each pick is capped to the gold
 // still unspent and the Account's remaining buy limit, and the profit floor
 // is re-checked after the cap, the
