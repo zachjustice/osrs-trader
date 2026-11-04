@@ -391,8 +391,9 @@ type DecisionItem struct {
 	// EvaluationReason. Absent when the item was placed whole, and always
 	// on the control.
 	CapacityReasons []string `json:"capacity_reasons,omitempty"`
-	// Plan is, under the same experiments, the allocated Quote at the size
-	// placed. Absent on the control.
+	// Plan is, under the same experiments (live-rerank,
+	// feasible-alternatives), the allocated Quote at the size placed.
+	// Absent on the control.
 	Plan    *DecisionPlan    `json:"plan,omitempty"`
 	Outcome *DecisionOutcome `json:"outcome,omitempty"`
 
@@ -403,12 +404,16 @@ type DecisionItem struct {
 // in the pick order, its proposal's size and the size placed, and the
 // profit, Slot time and Score Evaluate's model gives that placed size.
 type DecisionPlan struct {
-	Pick      int     `json:"pick"`
-	FullQty   int     `json:"full_qty"`
-	Qty       int     `json:"qty"`
-	EProfit   float64 `json:"e_profit"`
-	SlotHours float64 `json:"slot_hours"`
-	Score     float64 `json:"score"`
+	Pick int `json:"pick"`
+	// Alternative is, under feasible-alternatives, the rank among the
+	// item's retained alternatives of the plan placed; FullQty is still the
+	// item's Best, the first of them.
+	Alternative int     `json:"alternative,omitempty"`
+	FullQty     int     `json:"full_qty"`
+	Qty         int     `json:"qty"`
+	EProfit     float64 `json:"e_profit"`
+	SlotHours   float64 `json:"slot_hours"`
+	Score       float64 `json:"score"`
 }
 
 // DecisionOutcome is how an allocated item's Offer resolved, with the

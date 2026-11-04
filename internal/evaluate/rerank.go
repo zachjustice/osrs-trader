@@ -1,5 +1,7 @@
 package evaluate
 
+import "slices"
+
 // Capacity reasons a research live allocation records: the Personal
 // constraints that made a candidate's plan smaller than its proposal, or
 // left it out. They say why this Character cannot take the whole Quote,
@@ -20,20 +22,30 @@ type Allocation struct {
 	Picks []Pick
 	// Capacity names, by item, every Capacity reason that changed an
 	// eligible candidate's plan, in the order slots, gold, buy_limit: for a
-	// Pick, why it is smaller than its proposal; for a candidate never
-	// picked, every constraint that left it out when the walk ended. An
-	// item absent here was picked whole. Nil on the control, which keeps no
+	// Pick, why it is smaller than its proposal, or under
+	// feasible-alternatives why its Best or the alternative placed did not
+	// fit whole; for a candidate never picked, every constraint that left
+	// its Best out when the walk ended. An item absent here was picked
+	// whole. Nil on the control, which keeps no
 	// such account.
 	Capacity map[int64][]string
+	// Alternative is, by item, the 1-based rank in its Evaluation's
+	// Alternatives.Retained of the alternative each Pick placed. Nil unless
+	// the Evaluations keep alternatives (feasible-alternatives).
+	Alternative map[int64]int
 }
 
 // AllocatePersonalExperiment is AllocatePersonal under exp. Every arm but
-// live-rerank allocates exactly as the control does.
+// live-rerank and feasible-alternatives allocates exactly as the control
+// does.
 func AllocatePersonalExperiment(exp Experiment, evals []Evaluation, profile Profile, c PersonalContext) Allocation {
-	if d, ok := lookupExperiment(exp.name); !ok || !d.rerankLive {
+	d, ok := lookupExperiment(exp.name)
+	if !ok || !d.rerankLive {
 		return Allocation{Picks: AllocatePersonal(evals, profile, c)}
 	}
-	return allocateReranked(eligible(evals, c), profile, c.Gold, c.Slots, c.RecentBuys)
+	var o evalOpts
+	d.apply(&o, exp.params)
+	return allocateReranked(eligible(evals, c), profile, c.Gold, c.Slots, c.RecentBuys, o.alternatives)
 }
 
 // allocateReranked is the live-rerank experiment's walk. AllocateLive ranks
@@ -46,7 +58,16 @@ func AllocatePersonalExperiment(exp Experiment, evals []Evaluation, profile Prof
 // proposal are Evaluate's and never move; only the quantity does.
 //
 // Ties keep input order, as AllocateLive's stable sort does.
-func allocateReranked(evals []Evaluation, profile Profile, gold int64, slots int, recentBuys map[int64]int64) Allocation {
+//
+// With alternatives (feasible-alternatives) a candidate is every Retained
+// alternative of an item rather than its Best alone, each capped the same
+// way, and each item offers the one it prefers (see the loop): a pick
+// places at most one alternative of one item and removes the item, so no
+// item gets two Offers, and the gold, Slots and Buy limit it consumes are
+// gone for every later pick. This is a greedy walk over a bounded set, not
+// a search: it is not globally optimal, since a pick that scores best now
+// can spend the gold two later picks would have used better together.
+func allocateReranked(evals []Evaluation, profile Profile, gold int64, slots int, recentBuys map[int64]int64, alternatives bool) Allocation {
 	out := Allocation{Capacity: map[int64][]string{}}
 	limitOf := func(ev Evaluation) int64 {
 		if recentBuys == nil {
@@ -54,22 +75,49 @@ func allocateReranked(evals []Evaluation, profile Profile, gold int64, slots int
 		}
 		return RemainingBuyLimit(ev.Item.Limit, recentBuys[ev.Item.ID])
 	}
+	proposals := func(ev Evaluation) []Quote {
+		if alternatives {
+			return retainedQuotes(ev)
+		}
+		return []Quote{*ev.Best}
+	}
 	remaining := append([]Evaluation(nil), evals...)
 	for slots > 0 && len(remaining) > 0 {
-		best, bestAt := (*Quote)(nil), -1
+		best, bestAt, bestAlt := (*Quote)(nil), -1, 0
 		for i, ev := range remaining {
 			lim := limitOf(ev)
-			q := CapQuoteToBudget(ev, *ev.Best, gold, profile, &lim)
-			if q != nil && (best == nil || q.Score() > best.Score()) {
-				best, bestAt = q, i
+			// The item's own choice first: a lower-ranked alternative
+			// displaces a higher-ranked one only by more than the size
+			// search's band, as a larger size displaces a smaller one there,
+			// so a cap cannot trade the search's choice for noise.
+			var own *Quote
+			ownAlt := 0
+			for k, prop := range proposals(ev) {
+				q := CapQuoteToBudget(ev, prop, gold, profile, &lim)
+				if q != nil && (own == nil || q.Score() > requiredGain(own.Score())) {
+					own, ownAlt = q, k
+				}
+			}
+			if own != nil && (best == nil || own.Score() > best.Score()) {
+				best, bestAt, bestAlt = own, i, ownAlt
 			}
 		}
 		if best == nil {
 			break
 		}
 		ev := remaining[bestAt]
-		if reasons := capacityReasons(*ev.Best, gold, limitOf(ev), false); len(reasons) > 0 {
+		// The item's Best is what a placed plan is smaller than or traded
+		// away from, and the alternative placed may have been capped too.
+		reasons := mergeReasons(capacityReasons(*ev.Best, gold, limitOf(ev), false),
+			capacityReasons(proposals(ev)[bestAlt], gold, limitOf(ev), false))
+		if len(reasons) > 0 {
 			out.Capacity[ev.Item.ID] = reasons
+		}
+		if alternatives {
+			if out.Alternative == nil {
+				out.Alternative = map[int64]int{}
+			}
+			out.Alternative[ev.Item.ID] = bestAlt + 1
 		}
 		out.Picks = append(out.Picks, Pick{Eval: ev, Quote: *best})
 		gold -= int64(best.Buy) * int64(best.Qty)
@@ -78,6 +126,32 @@ func allocateReranked(evals []Evaluation, profile Profile, gold int64, slots int
 	}
 	for _, ev := range remaining {
 		out.Capacity[ev.Item.ID] = capacityReasons(*ev.Best, gold, limitOf(ev), slots <= 0)
+	}
+	return out
+}
+
+// retainedQuotes are the plans live allocation may place for ev under
+// feasible-alternatives: its Retained alternatives, best first, or its
+// Best alone when it keeps none.
+func retainedQuotes(ev Evaluation) []Quote {
+	if set := ev.Alternatives; set != nil && len(set.Retained) > 0 {
+		out := make([]Quote, len(set.Retained))
+		for i, a := range set.Retained {
+			out[i] = a.Quote
+		}
+		return out
+	}
+	return []Quote{*ev.Best}
+}
+
+// mergeReasons is the union of two Capacity accounts, in the order slots,
+// gold, buy_limit.
+func mergeReasons(a, b []string) []string {
+	var out []string
+	for _, r := range []string{CapacitySlots, CapacityGold, CapacityBuyLimit} {
+		if slices.Contains(a, r) || slices.Contains(b, r) {
+			out = append(out, r)
+		}
 	}
 	return out
 }

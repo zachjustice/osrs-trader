@@ -95,6 +95,15 @@ var experiments = []experimentDef{
 		apply:      func(o *evalOpts, _ map[string]float64) { o.liveCurves = true },
 		rerankLive: true,
 	},
+	{
+		name: "feasible-alternatives",
+		summary: "run the Quote checks on every priced plan, at its searched size and at the Buy limit, before " +
+			"choosing; keep the feasible plans no other dominates on profit, capital, Slot time and residual " +
+			"Holding, choose the best Score among them, and let live-rerank's walk place at most one of them " +
+			"per item at the size the gold and remaining Buy limit left allow",
+		apply:      func(o *evalOpts, _ map[string]float64) { o.liveCurves, o.alternatives = true, true },
+		rerankLive: true,
+	},
 }
 
 func lookupExperiment(name string) (experimentDef, bool) {

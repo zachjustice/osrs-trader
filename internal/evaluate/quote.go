@@ -374,6 +374,7 @@ type evalOpts struct {
 	wideGrid        bool
 	jointPaths      bool
 	liveCurves      bool
+	alternatives    bool
 	buyWin, sellWin estimators.Window
 	// profile is the Personal-preference profile the check table judges
 	// against. Only the min_profit check reads it.
@@ -456,10 +457,14 @@ func evaluate(item ItemMeta, s5m, s1h series.MarketSeries, latest *Latest, cfg *
 	// net_unit > 0). candidatePlans returns exactly QGrid's plans, in
 	// QGrid's order, when wideGrid is false.
 	var best *Quote
+	var priced []Quote
 	for _, p := range candidatePlans(s5mClean, now, item.ID, o.wideGrid) {
 		quote := quoteAt(item, s5mWin, s5mClean, s1hClean, p, now, o)
 		if quote == nil {
 			continue
+		}
+		if o.alternatives {
+			priced = append(priced, *quote)
 		}
 		if best == nil || quote.Score() > best.Score() {
 			best = quote
@@ -506,57 +511,23 @@ func evaluate(item ItemMeta, s5m, s1h series.MarketSeries, latest *Latest, cfg *
 	hasBid := countNonNaN(s5mClean.Bid()) > 0
 	hasAsk := countNonNaN(s5mClean.Ask()) > 0
 
+	var alts *AlternativeSet
 	if !(hasBid && hasAsk) {
 		add("has_data", false, "one side has no cleaned buckets")
 	} else if best == nil {
 		add("positive_net", false, "no q in grid yields net_unit > 0 after tax")
 	} else {
-		add("positive_net", true,
-			fmt.Sprintf("q=%.2f buy=%d sell=%d net=%.0f", best.Q, best.Buy, best.Sell, best.NetUnit))
-
-		// Explicit, named liquidity gate on the raw fillable flow (a market
-		// measurement), NOT on the capped qty — so a future sizing change
-		// can't silently drop this protection.
-		add("liquidity", best.FullFlow >= MinFillableFlow,
-			fmt.Sprintf("fillable %.1f/horizon (min %s)", best.FullFlow, floatDetail(MinFillableFlow)))
-		add("min_qty", minQtyPasses(best.Qty), fmt.Sprintf("qty=%d", best.Qty))
-
-		// Expected fill: the sized order must expect to acquire at least
-		// one WHOLE unit, given the buy price is touched at all. min_qty
-		// above says the sizing produced a real order; this says the
-		// market is expected to supply it.
-		//
-		// The floor is 1 because a game item is indivisible, not because
-		// 1 is a tuned threshold — an order that expects 0.2 units is an
-		// order that essentially never completes, whatever its margin.
-		//
-		// It is a check of its own rather than a tighter min_profit for
-		// two reasons. It is a different failure with a different fix (the
-		// market is too thin at this price, not the trade is unprofitable),
-		// so `flip explain` should name it as one. And min_profit compares
-		// against an operator floor that is currently zero: an item whose
-		// expected fill is zero has a cycle profit of exactly zero, which
-		// CLEARS a >= 0 floor. Without this check, "nothing is known to
-		// fill here" would read as "no worse than break-even".
-		add("expected_fill", best.Units() >= 1,
-			fmt.Sprintf("expect %.2f of %d units (capacity %.1f)",
-				best.Units(), best.Qty, best.Fill.Capacity()))
-
-		// Buy-limit-aware cycle gate: floors on the profit for one full
-		// buy-limit cycle, not one queue-share-capped shard. The floor is a
-		// Personal preference; see MinProfitCheck and ApplyProfile.
-		checks = append(checks, MinProfitCheck(*best, item.Limit, o.profile))
-
-		// -- adverse drift guard --
-		if drift == nil {
-			add("drift_guard", true,
-				fmt.Sprintf("insufficient 1h history in %sh window; skipped", floatDetailG(DriftWindowHours)))
-		} else {
-			threshold := -DriftGuardFrac * best.NetUnit
-			add("drift_guard", *drift >= threshold,
-				fmt.Sprintf("drift %+.1f gp/horizon vs %.1f threshold", *drift, threshold))
+		// The feasible-alternatives experiment judges every priced plan's Quote checks
+		// BEFORE choosing among them, and chooses only among those that pass;
+		// the control judges only the highest-Score plan, after choosing it.
+		if o.alternatives {
+			alts = feasibleAlternatives(item, priced, drift, o.profile)
+			if len(alts.Retained) > 0 {
+				chosen := alts.Retained[0].Quote
+				best = &chosen
+			}
 		}
-
+		checks = append(checks, quoteChecks(*best, item, drift, o.profile)...)
 	}
 
 	var latestHigh, latestLow *int64
@@ -568,6 +539,64 @@ func evaluate(item ItemMeta, s5m, s1h series.MarketSeries, latest *Latest, cfg *
 	return Evaluation{
 		Item: item, HalfLifeH: hl, OUSource: ouSrc, DriftPerHorizon: drift,
 		CoverageBid: covBid, CoverageAsk: covAsk, Best: best, Checks: checks,
-		LatestHigh: latestHigh, LatestLow: latestLow,
+		LatestHigh: latestHigh, LatestLow: latestLow, Alternatives: alts,
 	}
+}
+
+// quoteChecks are the check table's Quote-dependent rows for q, in table
+// order: everything that reads q's prices, size or fill rather than the
+// item's market data alone. The control runs them on its one selected plan;
+// the feasible-alternatives experiment runs them on every plan it could
+// choose.
+func quoteChecks(q Quote, item ItemMeta, drift *float64, profile Profile) []Check {
+	var checks []Check
+	add := func(name string, passed bool, detail string) {
+		checks = append(checks, Check{name, passed, detail})
+	}
+	add("positive_net", true,
+		fmt.Sprintf("q=%.2f buy=%d sell=%d net=%.0f", q.Q, q.Buy, q.Sell, q.NetUnit))
+
+	// Explicit, named liquidity gate on the raw fillable flow (a market
+	// measurement), NOT on the capped qty — so a future sizing change
+	// can't silently drop this protection.
+	add("liquidity", q.FullFlow >= MinFillableFlow,
+		fmt.Sprintf("fillable %.1f/horizon (min %s)", q.FullFlow, floatDetail(MinFillableFlow)))
+	add("min_qty", minQtyPasses(q.Qty), fmt.Sprintf("qty=%d", q.Qty))
+
+	// Expected fill: the sized order must expect to acquire at least
+	// one WHOLE unit, given the buy price is touched at all. min_qty
+	// above says the sizing produced a real order; this says the
+	// market is expected to supply it.
+	//
+	// The floor is 1 because a game item is indivisible, not because
+	// 1 is a tuned threshold — an order that expects 0.2 units is an
+	// order that essentially never completes, whatever its margin.
+	//
+	// It is a check of its own rather than a tighter min_profit for
+	// two reasons. It is a different failure with a different fix (the
+	// market is too thin at this price, not the trade is unprofitable),
+	// so `flip explain` should name it as one. And min_profit compares
+	// against an operator floor that is currently zero: an item whose
+	// expected fill is zero has a cycle profit of exactly zero, which
+	// CLEARS a >= 0 floor. Without this check, "nothing is known to
+	// fill here" would read as "no worse than break-even".
+	add("expected_fill", q.Units() >= 1,
+		fmt.Sprintf("expect %.2f of %d units (capacity %.1f)",
+			q.Units(), q.Qty, q.Fill.Capacity()))
+
+	// Buy-limit-aware cycle gate: floors on the profit for one full
+	// buy-limit cycle, not one queue-share-capped shard. The floor is a
+	// Personal preference; see MinProfitCheck and ApplyProfile.
+	checks = append(checks, MinProfitCheck(q, item.Limit, profile))
+
+	// -- adverse drift guard --
+	if drift == nil {
+		add("drift_guard", true,
+			fmt.Sprintf("insufficient 1h history in %sh window; skipped", floatDetailG(DriftWindowHours)))
+	} else {
+		threshold := -DriftGuardFrac * q.NetUnit
+		add("drift_guard", *drift >= threshold,
+			fmt.Sprintf("drift %+.1f gp/horizon vs %.1f threshold", *drift, threshold))
+	}
+	return checks
 }

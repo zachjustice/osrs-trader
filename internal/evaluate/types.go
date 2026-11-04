@@ -633,6 +633,10 @@ type Evaluation struct {
 	// or LatestMissing() (see the Latest doc comment).
 	LatestHigh *int64
 	LatestLow  *int64
+	// Alternatives is the feasible-alternatives experiment's set of price/
+	// size plans, Best among them; nil on every other arm. A Market
+	// Snapshot never carries it.
+	Alternatives *AlternativeSet `snapshot:"-"`
 }
 
 // Rejected returns the name of the FIRST failing check in check-table

@@ -31,6 +31,7 @@ func TestExperimentIdentityMatchesFormerEntryPoint(t *testing.T) {
 		}},
 		{"joint-paths", true, func(o *evalOpts) { o.jointPaths = true }},
 		{"live-rerank", true, func(o *evalOpts) { o.liveCurves = true }},
+		{"feasible-alternatives", true, func(o *evalOpts) { o.liveCurves, o.alternatives = true, true }},
 	}
 	for _, arm := range arms {
 		exp, err := ParseExperiment(arm.spec)
@@ -62,8 +63,23 @@ func TestExperimentIdentityMatchesFormerEntryPoint(t *testing.T) {
 func withoutCurves(t *testing.T, ev Evaluation) Evaluation {
 	t.Helper()
 	ev = ev.Clone()
-	if ev.Best != nil && ev.Best.curves != nil {
-		ev.Best.curves = &fillCurves{}
+	mark := func(q *Quote) {
+		if q.curves != nil {
+			q.curves = &fillCurves{}
+		}
+	}
+	if ev.Best != nil {
+		mark(ev.Best)
+	}
+	if set := ev.Alternatives; set != nil {
+		for i := range set.Priced {
+			mark(&set.Priced[i])
+		}
+		for _, as := range [][]Alternative{set.Retained, set.Dominated, set.Infeasible} {
+			for i := range as {
+				mark(&as[i].Quote)
+			}
+		}
 	}
 	return ev
 }

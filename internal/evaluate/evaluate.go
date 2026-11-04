@@ -36,8 +36,9 @@
 // # Research variants have identities
 //
 // A research variant (the wide grid, relative touch, recency half-lives,
-// joint paths, live rerank) runs only through EvaluateExperiment, and live
-// rerank also through AllocatePersonalExperiment, under an Experiment: a
+// joint paths, live rerank, feasible alternatives) runs only through
+// EvaluateExperiment, and the last two also through
+// AllocatePersonalExperiment, under an Experiment: a
 // registered name plus every parameter it declares, which `flip explain`
 // and `flip backtest` record in their reports. The zero Experiment is the
 // control and runs Evaluate and AllocatePersonal themselves. Production
@@ -59,6 +60,51 @@
 // control's, so this ablates only the allocation walk. It keeps a Capacity
 // account (Allocation.Capacity) naming the Slots, gold or Buy limit that
 // shrank a pick or left a candidate out, apart from any check's rejection.
+//
+// # The feasible-alternatives experiment extends ADR-0003
+//
+// The control keeps one plan per item, the highest Score over the price
+// grid, and runs the Quote-dependent checks (quoteChecks) on it only after
+// choosing it, so one infeasible best plan rejects an item that had a
+// viable one, and a Personal context can only shrink that one plan. Under
+// feasible-alternatives Evaluate keeps a compact, deterministic
+// AlternativeSet instead: each priced plan at its searched size and at the
+// item's Buy limit, every one judged by the Quote checks BEFORE anything
+// is chosen, the infeasible ones set aside, and of the feasible ones those
+// no other dominates on profit, capital, Slot time and residual Holding
+// (with cycle profit and Score as guards that only keep more). Best is the
+// highest-Score retained alternative. Live allocation runs live-rerank's
+// walk over every retained alternative of every item, each capped to the
+// gold and remaining Buy limit left, and places at most one per item;
+// within an item a lower-ranked alternative displaces a higher-ranked one
+// only by more than the size search's band.
+//
+// It extends ADR-0003 rather than replacing it: each plan's size is still
+// the grid search's choice under the one Score, and a Buy-limit boundary
+// that beats it by no more than the search's own SizeSearchMinGain band is
+// not generated, so it cannot displace that choice. It preserves ADR-0008:
+// the liquidity check still reads each plan's FullFlow, a measurement no
+// size moves. It preserves ADR-0009: Allocate still sizes each item alone
+// against the whole gold, and only the live walk spends one item's gold,
+// Slot and Buy limit against another's. Shared evaluation reads no
+// Personal context; ApplyProfile re-selects among the stored plans under a
+// Portfolio's floor (reselect) without fitting anything, on a copy, and
+// the cycle-profit guard makes that equal to evaluating under the floor.
+//
+// Approximation limits, by design:
+//
+//   - Sizes between a plan's searched size and its Buy limit are not
+//     alternatives, and sizes below it exist only as the Personal gold and
+//     remaining-Buy-limit boundaries allocation caps to; that assumes the
+//     Score falls away below the searched size, which the stepped fill
+//     times and the search's band make only approximately true.
+//   - Dominance is judged at each plan's own size and at the item's whole
+//     Buy limit. Allocation caps after pruning and re-checks min_profit at
+//     the remaining Buy limit, so a pruned plan could have outscored its
+//     dominator once both were capped.
+//   - The walk is greedy by Score over a bounded set: at most two plans per
+//     price on QGrid. It is not globally optimal; a pick that scores best
+//     now can spend gold two later picks would have used better together.
 //
 // # The joint-paths experiment reopens ADR-0001 and refines ADR-0007
 //
