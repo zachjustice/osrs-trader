@@ -131,6 +131,9 @@
 // any pair that differs in one of them or in anything but its declared
 // treatment, and reports paired differences of the arms' Economics, with
 // every input the result depends on pinned in the manifest it returns.
+// Declared temporal blocks (temporal.go) add per-block replays under an
+// embargo, pooled per validation role with a paired block bootstrap and an
+// item concentration sensitivity.
 //
 // # A causal population
 //
@@ -163,6 +166,7 @@ package backtest
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/zachjustice/osrs-trader/internal/config"
 	"github.com/zachjustice/osrs-trader/internal/evaluate"
@@ -752,6 +756,15 @@ type Options struct {
 	// of the queue shares Evaluate predicts with, so a model cannot validate
 	// itself by construction. It is DB-only and must be in (0, 1].
 	ReplayFillRate float64
+	// ExcludeItemIDs removes items from the market before either DB
+	// universe is built, as though they never traded: the top-volume
+	// ranking skips them, and the Prefilter's admission rejects them as
+	// blacklisted. It exists for sensitivity replays that ask what a
+	// result owes to one item, so the remaining items' resource-dependent
+	// paths are replayed rather than one item's trades subtracted. It is
+	// DB-only and cannot be combined with ItemIDs, which states the
+	// universe outright.
+	ExcludeItemIDs []int64
 	// RankByScore sorts each cycle's candidates by the strategy's
 	// gp/slot-hr score before slots and gold are spent. Every reachable
 	// caller passes true (the legacy source-order allocation survives only
@@ -819,6 +832,16 @@ func Run(ctx context.Context, cfg *config.Config, opts Options) (*Result, error)
 			return nil, fmt.Errorf("backtest: replay fill rate must be in (0, 1], got %v", opts.ReplayFillRate)
 		}
 	}
+	if len(opts.ExcludeItemIDs) > 0 {
+		if opts.Source != SourceDB || len(opts.ItemIDs) > 0 {
+			return nil, fmt.Errorf("backtest: excluding items requires source db and a selected universe, not explicit item IDs")
+		}
+		if opts.Universe == UniversePrefilter {
+			excluded := *cfg
+			excluded.BlacklistIDs = append(slices.Clone(cfg.BlacklistIDs), opts.ExcludeItemIDs...)
+			cfg = &excluded
+		}
+	}
 	if len(opts.ItemIDs) == 0 && opts.TopN <= 0 {
 		return nil, fmt.Errorf("backtest: top N must be greater than zero")
 	}
@@ -866,9 +889,11 @@ type replayExports struct {
 	mark         HoldingMark
 	fillRate     float64
 	personal     *PersonalContext
+	// exclude is Options.ExcludeItemIDs, which the top-volume ranking skips.
+	exclude []int64
 }
 
 func (o Options) exports() replayExports {
 	return replayExports{decisions: o.ExportDecisions, conservation: o.ExportConservation, mark: o.HoldingMark,
-		fillRate: o.ReplayFillRate, personal: o.Personal}
+		fillRate: o.ReplayFillRate, personal: o.Personal, exclude: o.ExcludeItemIDs}
 }

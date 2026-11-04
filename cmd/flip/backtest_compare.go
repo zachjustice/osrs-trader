@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -24,7 +25,9 @@ func newBacktestCompareCmd() *cobra.Command {
 		Long: "Replay a manifest's control and variant on the same decisions, cutoff, resources and execution " +
 			"assumptions, and report their paired differences from aggregate totals. The manifest is a JSON " +
 			"file; the report's \"manifest\" is it pinned, and feeding that back reruns the comparison only on " +
-			"the same code, data, mapping and Tax rules.",
+			"the same code, data, mapping and Tax rules. A \"temporal\" declaration adds train, development and " +
+			"held-out blocks, each replayed as its own pair under an embargo, with a paired block-bootstrap " +
+			"interval per role, or insufficient evidence when there are too few blocks.",
 		Args: cobra.NoArgs,
 	}
 	cmd.Flags().StringVarP(&configPath, "config", "c", "", "YAML config file (default: config.yaml if present)")
@@ -145,5 +148,87 @@ func printComparison(c *backtest.Comparison) {
 	}
 	if c.StressNote != "" {
 		fmt.Printf("Stress scenarios: %s\n", c.StressNote)
+	}
+	if c.Temporal != nil {
+		printTemporal(c.Temporal, signed, gp)
+	}
+}
+
+// printTemporal prints the temporal analysis: the protocol and embargo,
+// then per replay each block's pair and each validation role's pooled
+// difference with its sampling interval, concentration sensitivity and
+// censoring, each on its own line.
+func printTemporal(t *backtest.TemporalComparison, signed, gp func(float64) string) {
+	dur := func(s int64) string { return (time.Duration(s) * time.Second).String() }
+	rate := func(v *float64) string {
+		if v == nil {
+			return "unavailable"
+		}
+		return signed(*v)
+	}
+	fmt.Printf("Temporal blocks: state protocol %s (%s)\n", t.StateProtocol, t.ProtocolNote)
+	spans := make([]string, len(t.LabelSpans))
+	for i, s := range t.LabelSpans {
+		spans[i] = fmt.Sprintf("%s %s = buy %s + sell %s + revisit lags %s", s.Arm, dur(s.Seconds),
+			dur(s.BuyWindowSeconds), dur(s.SellWindowSeconds), dur(s.RevisitLagsSeconds))
+	}
+	fmt.Printf("Embargo: %s at the end of every block (label spans: %s)\n", dur(t.EmbargoSeconds), strings.Join(spans, "; "))
+	fmt.Printf("Sampling: %s; an interval needs at least %d blocks\n", t.Method, t.MinBlocks)
+	fmt.Printf("Separation: %s\n", t.Separation)
+	for _, tr := range t.Replays {
+		fmt.Printf("Temporal replay %s (%s)\n", tr.Replay, tr.Role)
+		for _, b := range tr.Blocks {
+			head := fmt.Sprintf("  Block %s (%s) %d..%d: %d decisions, %d embargoed", b.Name, b.Role, b.StartTS, b.EndTS,
+				len(b.Decisions), len(b.Embargoed))
+			if b.Difference == nil {
+				fmt.Printf("%s   no counted decision, not replayed\n", head)
+				continue
+			}
+			d := b.Difference
+			fmt.Printf("%s   difference: sold profit %s   occupied Slot-hours %+.2f   realized gp/slot-hr %s\n",
+				head, signed(d.SoldProfitGP), d.OccupiedSlotHours, rate(d.RealizedGPPerSlotHour))
+		}
+		for _, s := range tr.Summaries {
+			fmt.Printf("  Role %s: %d blocks (%s)\n", s.Role, len(s.Blocks), strings.Join(s.Blocks, ", "))
+			for _, a := range []struct {
+				name string
+				t    backtest.PooledTotals
+			}{{"control", s.Control}, {"variant", s.Variant}} {
+				r := "unavailable"
+				if a.t.RealizedGPPerSlotHour != nil {
+					r = gp(*a.t.RealizedGPPerSlotHour)
+				}
+				fmt.Printf("    %s: sold profit %s   occupied Slot-hours %.2f   realized gp/slot-hr %s\n",
+					a.name, gp(a.t.SoldProfitGP), a.t.OccupiedSlotHours, r)
+			}
+			d := s.Difference
+			fmt.Printf("    pooled difference: sold profit %s   occupied Slot-hours %+.2f   capital-time %s gp-hours   realized gp/slot-hr %s\n",
+				signed(d.SoldProfitGP), d.OccupiedSlotHours, signed(d.CapitalGPHours), rate(d.RealizedGPPerSlotHour))
+			sm := s.Sampling
+			if sm.Insufficient != "" {
+				fmt.Printf("    sampling: insufficient evidence, no interval: %s\n", sm.Insufficient)
+			} else {
+				interval := func(iv *backtest.Interval, why string) string {
+					if iv == nil {
+						return "unavailable (" + why + ")"
+					}
+					return fmt.Sprintf("[%s, %s]", signed(iv.Lower), signed(iv.Upper))
+				}
+				fmt.Printf("    sampling: confidence %g over %d blocks, %d resamples, seed %d: sold profit %s   realized gp/slot-hr %s\n",
+					sm.Confidence, sm.Blocks, sm.Iterations, sm.Seed, interval(sm.SoldProfitGP, ""),
+					interval(sm.RealizedGPPerSlotHour, sm.RateUnavailable))
+			}
+			if k := s.Concentration; k.Without == nil {
+				fmt.Printf("    concentration: unavailable: %s\n", k.Unavailable)
+			} else {
+				fmt.Printf("    concentration: top item %s (%d) moved sold profit %s, share %.2f; without it: sold profit %s   realized gp/slot-hr %s\n",
+					k.TopItemName, k.TopItemID, signed(k.ContributionGP), k.Share, signed(k.Without.SoldProfitGP), rate(k.Without.RealizedGPPerSlotHour))
+			}
+			cen := func(c backtest.ArmCensoring) string {
+				return fmt.Sprintf("%d bounded blocks, %d bounded and %d unknown outcomes, %d undeparted Offers, %d unvalued units",
+					c.BoundedBlocks, c.BoundedOutcomes, c.UnknownOutcomes, c.UndepartedOffers, c.UnvaluedUnits)
+			}
+			fmt.Printf("    censoring: control %s; variant %s\n", cen(s.Censoring.Control), cen(s.Censoring.Variant))
+		}
 	}
 }
