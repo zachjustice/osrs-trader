@@ -238,6 +238,12 @@ case "$joined" in
   *"issue view 366-production"*) echo 'invalid issue format: "366-production"' >&2; exit 1 ;;
   *"issue view 94"*"--json labels"*)
     if [[ -f "$STATE/requeue-dry" ]]; then printf '["ready-for-human"]'; else printf 'ready-for-agent'; fi ;;
+  *"issue view "*"--json labels --jq .labels"*)
+    if [[ -f "$STATE/research" ]]; then
+      printf '[{"name":"ready-for-agent"},{"name":"research"}]'
+    else
+      printf '[{"name":"ready-for-agent"}]'
+    fi ;;
   *"issue view "*"--json labels"*)
     if [[ -f "$STATE/human" ]]; then
       printf 'ready-for-human'
@@ -361,6 +367,12 @@ printf '%s\\n' "$engine invocation \$count" >> "\$STATE/order"
 if [[ "\${AGENT_REPLY_MODE:-}" == "stop" && "$engine" == "claude" ]]; then
   git commit --quiet --allow-empty -m "stub implement" && touch "\$STATE/committed"
   printf 'Committed cleanly.\\n\\nImplemented the ticket.\\n\\n<promise>STOP</promise>\\n'
+  exit 0
+fi
+if [[ "\${AGENT_REPLY_MODE:-}" == "research" && "$engine" == "claude" ]]; then
+  comment_file="\$(printf '%s' "\$*" | grep -o '\`[^\`]*research-comment.md\`' | tr -d '\`')"
+  printf 'Findings for the stub ticket.\\n' > "\$comment_file"
+  printf 'Wrote the findings.\\n\\nOUTCOME: complete\\n'
   exit 0
 fi
 if [[ "\${AGENT_REPLY_MODE:-}" == "blocked" && "$engine" == "claude" ]]; then
@@ -915,6 +927,32 @@ check "dry requeue creates no log directory or state file" test ! -e "$REPO_DIR/
 check "dry requeue does not fetch" test ! -e "$STATE/git-fetches"
 check "dry requeue gathers open PR state" in_rec "pr view 1"
 
+printf '\n--- scenario 18: a research ticket ends in a comment and a close ---\n'
+git -C "$REPO_DIR" worktree list --porcelain | sed -n 's/^worktree //p' | grep -vxF "$REPO_DIR" \
+  | while read -r wt; do git -C "$REPO_DIR" worktree remove --force "$wt" >/dev/null 2>&1 || true; done
+git -C "$REPO_DIR" branch -D ticket/87 >/dev/null 2>&1 || true
+git -C "$REPO_DIR" push --quiet origin --delete ticket/87 >/dev/null 2>&1 || true
+rm -rf "$STATE"; mkdir -p "$STATE"
+touch "$STATE/research"
+: > "$RECORD"
+WT_PATH="$WORK/wt18/osrs-ticket-87"
+export WT_PATH
+AGENT_REPLY_MODE=research PHASE_CAP=8 \
+  "$REPO_DIR/ticket-afk.sh" 6 --base-branch main --max-tickets 1 \
+  --worktree-dir "$WORK/wt18" > "$WORK/research-out.txt" 2>&1
+RESEARCH_STATUS=$?
+
+OUT="$WORK/research-out.txt"
+check "the research ticket finishes cleanly" test "$RESEARCH_STATUS" -eq 0
+check "the findings are posted on the issue" in_rec "issue comment 87"
+check "the issue is closed" in_rec "issue close 87"
+check "no PR is opened for research" not_in_rec "pr create"
+check "nothing is pushed for research" not_in_rec "push refs/heads/ticket/87"
+check "the research worktree is removed" test ! -e "$WT_PATH"
+check "the research ticket is not handed back" not_in_rec "--add-label ready-for-human"
+check "the research ticket is reported closed, not merged" in_out "#87 closed."
+check "...and never as merged" not_in_out "#87 merged."
+
 if [[ $FAILURES -ne 0 ]]; then
   printf '\n--- scenario 1 driver output ---\n'
   cat "$WORK/driver-out.txt"
@@ -942,6 +980,8 @@ if [[ $FAILURES -ne 0 ]]; then
   cat "$WORK/aborted-out.txt" 2>/dev/null
   printf '\n--- scenario 17 driver output ---\n'
   cat "$WORK/requeue-dry-out.txt" 2>/dev/null
+  printf '\n--- scenario 18 driver output ---\n'
+  cat "$WORK/research-out.txt" 2>/dev/null
   printf '\n--- gh calls (last scenario) ---\n'
   cat "$RECORD"
   printf '\nticket-afk.sh: %s check(s) failed\n' "$FAILURES"

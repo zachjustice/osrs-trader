@@ -17,13 +17,19 @@ Infer the repo from `git remote -v`; `gh` does this automatically when run insid
 
 ## Acceptance criteria an agent can check
 
-A `ready-for-agent` ticket's acceptance criteria must all be checkable from a
-fresh worktree: code, tests, the e2e suite and the checked-in fixtures. A
-criterion that needs the production host, a production-sized corpus or
-`market.db`, a VM shaped like the host, live Stripe or real Accounts goes in
-its own `ready-for-human` ticket, blocked by the agent ticket. Otherwise the
-PR review raises a needs-human finding that only says the evidence is missing,
-and `ticket-afk.sh` hands the ticket back after the code is done.
+Every ticket is one of three kinds:
+
+- **Code** (`ready-for-agent`): every criterion is checkable from a fresh
+  worktree: code, tests, the e2e suite and checked-in fixtures. Split anything
+  else into a ticket blocked by this one; otherwise review flags the missing
+  evidence and `ticket-afk.sh` hands the ticket back.
+- **Research** (`ready-for-agent` + `research`): delivers findings, not code,
+  from the operator's local data. `ticket-afk.sh` posts the findings on the
+  issue and closes it; there is no PR. The body gives absolute data paths
+  (worktrees have no `data/`) and says to work on a copy, since opening a
+  journal upgrades it (ADR 0011).
+- **Human** (`ready-for-human`): anything needing the production host, live
+  Stripe, real Accounts, or data not on the operator's machine.
 
 ## Pull requests as a triage surface
 
