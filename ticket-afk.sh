@@ -1484,6 +1484,83 @@ requeue_ticket() {
 #
 # Returns 0 merged, 1 handed back, 2 stopped without a hand-back (--no-merge).
 # ---------------------------------------------------------------------------
+# A ticket labelled `research` produces findings, not code: there is nothing to
+# review or merge, so it skips the PR phases entirely. The agent writes its
+# findings, the driver posts them on the issue and closes it, which is what
+# unblocks the next ticket. A blocked or failed run is handed back as usual.
+research_prompt() {
+  local num="$1" title="$2" ticket="$3" comment_file="$4"
+  cat <<EOF
+Carry out research GitHub issue #$num in $REPO: "$title"
+
+The ticket follows; you do not need to fetch it.
+
+--- TICKET #$num ---
+$ticket
+--- END TICKET ---
+
+Do ONLY this ticket. Its acceptance criteria are the definition of done. Build
+the CLI with \`go build -o bin/flip ./cmd/flip\` and run whatever commands the
+ticket needs. The ticket's notes say where its data lives.
+
+This is a single, non-interactive run: run every command in the foreground and
+wait for it inline, however long it takes. There is no later turn.
+
+Do NOT commit, push, open a pull request, comment on or close the issue; the
+driver does that. Write your findings, as the markdown comment to post on #$num,
+to \`$comment_file\`. Address every acceptance criterion in it.
+
+End your reply with \`OUTCOME: complete\` on its own line when the findings are
+written. If you cannot finish, end with \`OUTCOME: blocked\` and then
+\`BLOCKER: <specific reason>\` on the final line.
+EOF
+}
+
+run_research() {
+  local num="$1" title="$2" model="$3" effort="$4" wt="$5" status ticket report
+  local prompt_file="$RUNNER_TEMP/research-prompt.md"
+  local out_file="$RUNNER_TEMP/research-out.txt"
+  local comment_file="$wt/.scratch/research-comment.md"
+
+  ensure_worktree "$num" "$wt"
+  if ! ticket="$(ticket_text "$num")" || [[ -z "$ticket" ]]; then
+    hand_back "$num" "could not fetch ticket #$num from GitHub" "$LOG"
+    return 1
+  fi
+  research_prompt "$num" "$title" "$ticket" "$comment_file" > "$prompt_file"
+  rm -f "$out_file" "$comment_file"
+  mkdir -p "$(dirname "$comment_file")"
+
+  while :; do
+    banner "$num" "research" "$TOOL $model / $effort"
+    run_phase_agent "$wt" implement "$model" "$effort" "$prompt_file" "$out_file" "$TOOL"
+    status=$?
+    [[ $status -eq $EXIT_USAGE_LIMIT ]] || break
+    wait_for_limit "$num" research
+  done
+
+  report="$(tail -20 "$out_file" 2>/dev/null || true)"
+  if grep -q '^BLOCKER: ' <<< "$report"; then
+    hand_back "$num" "$(grep '^BLOCKER: ' <<< "$report" | tail -1 | cut -c10-)" "$LOG"
+    return 1
+  fi
+  if [[ $status -ne 0 ]] || ! grep -qx 'OUTCOME: complete' <<< "$report" || [[ ! -s "$comment_file" ]]; then
+    hand_back "$num" "research agent did not report complete findings (status $status)" "$LOG"
+    return 1
+  fi
+  if ! gh_retry issue comment "$num" --repo "$REPO" --body-file "$comment_file" >/dev/null; then
+    hand_back "$num" "could not post the research findings on #$num" "$LOG"
+    return 1
+  fi
+  if ! gh_retry issue close "$num" --repo "$REPO" >/dev/null; then
+    hand_back "$num" "posted the research findings but could not close #$num" "$LOG"
+    return 1
+  fi
+  drop_worktree "$num" "$wt"
+  log_say "  #$num research findings posted; issue closed."
+  return 0
+}
+
 PHASE_FAILURE=""
 # Only the fallback for a ticket with no PR yet: once there is one, the
 # authoritative count is the PR's own ci-fix markers (derive_phase reads it out
@@ -1636,6 +1713,7 @@ while [[ -z "$MAX_TICKETS" || $i -lt $MAX_TICKETS ]]; do
 
   BODY="$(ticket_field "$NUM" body)"
   TITLE="$(ticket_field "$NUM" title)"
+  LABELS="$(ticket_field "$NUM" labels)"
   TICKET_MODEL="${MODEL:-$(ticket_model "$BODY")}"
   TICKET_EFFORT="${EFFORT:-$(ticket_effort "$BODY")}"
   TICKET_MODEL="${TICKET_MODEL:-$DEFAULT_MODEL}"
@@ -1671,7 +1749,11 @@ while [[ -z "$MAX_TICKETS" || $i -lt $MAX_TICKETS ]]; do
   touch "$LOG"
 
   set +e
-  work_ticket "$NUM" "$TITLE" "$TICKET_MODEL" "$TICKET_EFFORT" "$WT"
+  if jq -e 'any(.[]; .name == "research")' <<< "$LABELS" >/dev/null; then
+    run_research "$NUM" "$TITLE" "$TICKET_MODEL" "$TICKET_EFFORT" "$WT"
+  else
+    work_ticket "$NUM" "$TITLE" "$TICKET_MODEL" "$TICKET_EFFORT" "$WT"
+  fi
   ticket_status=$?
   set -e
 
