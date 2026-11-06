@@ -172,7 +172,7 @@ public class CharacterDetectionLoginTest
 		set("sessionExecutor", sessionExecutor);
 		set("evidenceExecutor", evidenceExecutor);
 		set("apiClient", quietApi());
-		set("quoteCache", new QuoteCache(config));
+		set("quoteCache", new QuoteCache());
 		set("lastBuyPriceCache", new LastBuyPriceCache());
 		set("geSearchSuggestion", new GeSearchSuggestion(client, immediate));
 		set("browserLauncher", h.browser);

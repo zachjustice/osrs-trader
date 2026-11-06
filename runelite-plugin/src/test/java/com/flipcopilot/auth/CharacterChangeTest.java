@@ -106,6 +106,11 @@ public class CharacterChangeTest
 	private final List<String> asked = Collections.synchronizedList(new ArrayList<>());
 	private final List<FlipApiClient.RecommendationSetCallback> pollReplies = new ArrayList<>();
 	private final List<FlipApiClient.FlipStatsCallback> flipReplies = new ArrayList<>();
+	/** The tier each Recommendation poll named, across connections. */
+	private final List<Integer> polledHorizons = Collections.synchronizedList(new ArrayList<>());
+	/** What GET /api/preferences answers as the saved default; 0 fails the connection instead. */
+	private volatile int savedDefaultMinutes = TradeHorizonTier.M30.minutes();
+	private int defaultAsks;
 	private int slotReads;
 	private volatile boolean holdClientChecks;
 	private final List<Runnable> clientChecks = Collections.synchronizedList(new ArrayList<>());
@@ -184,7 +189,7 @@ public class CharacterChangeTest
 		set("evidenceExecutor", evidenceExecutor);
 		api = countingApi();
 		set("apiClient", api);
-		set("quoteCache", new QuoteCache(config));
+		set("quoteCache", new QuoteCache());
 		set("lastBuyPriceCache", new LastBuyPriceCache());
 		set("geSearchSuggestion", new GeSearchSuggestion(client, immediate));
 		call("startPersonalRecommendations");
@@ -216,6 +221,8 @@ public class CharacterChangeTest
 		assertEquals(List.of(), asked);
 		holdClientChecks = false;
 		runClientChecks();
+		flushEdt();
+		// The first poll follows the saved default tier's reply, one EDT hop later.
 		flushEdt();
 		assertTrue(tracker.characterVerified());
 		assertTrue(count("recommendations") > 0);
@@ -595,6 +602,79 @@ public class CharacterChangeTest
 		assertTrue("the Stats read is asked for again", count("flips") >= 1);
 	}
 
+	// --- the Account's saved default tier --------------------------------------
+
+	@Test
+	public void anUnpickedPickerStartsOnTheAccountsSavedDefault() throws Exception
+	{
+		savedDefaultMinutes = TradeHorizonTier.M480.minutes();
+		connectAccount(1, "Op Alpha", SessionHarness.DEVICE_A);
+		askForAdvice();
+		askForAdvice();
+
+		assertEquals(TradeHorizonTier.M480, get("tradeHorizonTier"));
+		assertFalse("no poll goes out under the fallback tier", polledHorizons.contains(TradeHorizonTier.M30.minutes()));
+		assertEquals(Integer.valueOf(480), polledHorizons.get(polledHorizons.size() - 1));
+		assertEquals("the default is asked for once per Account", 1, defaultAsks);
+	}
+
+	@Test
+	public void aPickedTierIsKeptOverTheSavedDefault() throws Exception
+	{
+		set("tierPicked", true);
+		savedDefaultMinutes = TradeHorizonTier.M480.minutes();
+		connectAccount(1, "Op Alpha", SessionHarness.DEVICE_A);
+		askForAdvice();
+
+		assertEquals(TradeHorizonTier.M30, get("tradeHorizonTier"));
+		assertEquals(Integer.valueOf(30), polledHorizons.get(polledHorizons.size() - 1));
+		assertEquals(0, defaultAsks);
+	}
+
+	@Test
+	public void anotherAccountStartsOnItsOwnSavedDefault() throws Exception
+	{
+		savedDefaultMinutes = TradeHorizonTier.M480.minutes();
+		connectAccount(1, "Op Alpha", SessionHarness.DEVICE_A);
+		savedDefaultMinutes = TradeHorizonTier.M60.minutes();
+		switchAccount(2, "Op Beta", DEVICE_B);
+		flushEdt();
+		askForAdvice();
+
+		assertEquals(TradeHorizonTier.M60, get("tradeHorizonTier"));
+		assertEquals(Integer.valueOf(60), polledHorizons.get(polledHorizons.size() - 1));
+		assertEquals(2, defaultAsks);
+	}
+
+	@Test
+	public void aSavedDefaultTheSidebarDoesNotListKeepsTheCurrentTier() throws Exception
+	{
+		savedDefaultMinutes = 15;
+		connectAccount(1, "Op Alpha", SessionHarness.DEVICE_A);
+		askForAdvice();
+
+		assertEquals(TradeHorizonTier.M30, get("tradeHorizonTier"));
+		assertEquals(Integer.valueOf(30), polledHorizons.get(polledHorizons.size() - 1));
+		assertEquals(1, defaultAsks);
+	}
+
+	@Test
+	public void anUnreachableDefaultPollsUnderTheCurrentTierAndIsAskedForAgain() throws Exception
+	{
+		savedDefaultMinutes = 0;
+		connectAccount(1, "Op Alpha", SessionHarness.DEVICE_A);
+		assertTrue("the held poll still goes out", polledHorizons.contains(TradeHorizonTier.M30.minutes()));
+		int asksAfterConnect = defaultAsks;
+
+		savedDefaultMinutes = TradeHorizonTier.M240.minutes();
+		askForAdvice();
+		flushEdt();
+
+		assertEquals(asksAfterConnect + 1, defaultAsks);
+		assertEquals(TradeHorizonTier.M240, get("tradeHorizonTier"));
+		assertEquals(Integer.valueOf(240), polledHorizons.get(polledHorizons.size() - 1));
+	}
+
 	// --- replies from before the change ----------------------------------------
 
 	@Test
@@ -660,6 +740,7 @@ public class CharacterChangeTest
 				RecommendationSetCallback callback)
 			{
 				asked.add("recommendations");
+				polledHorizons.add(poll.request().horizonMinutes());
 				pollReplies.add(callback);
 			}
 
@@ -668,6 +749,19 @@ public class CharacterChangeTest
 				Collection<ActiveOffer> activeOffers, PersonalQuoteCallback callback)
 			{
 				asked.add("quote");
+			}
+
+			@Override
+			public void fetchDefaultHorizon(PluginCredential credential, DefaultHorizonCallback callback)
+			{
+				asked.add("preferences");
+				defaultAsks++;
+				if (savedDefaultMinutes == 0)
+				{
+					callback.onFailure(new IOException("connection reset"));
+					return;
+				}
+				callback.onSuccess(savedDefaultMinutes);
 			}
 
 			@Override

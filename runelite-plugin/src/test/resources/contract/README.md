@@ -4,13 +4,15 @@ Golden request and response bodies for the authenticated Plugin routes
 (the Portfolio routes `POST .../offers`, `POST .../offer-observations`,
 `GET .../slots`, `POST .../recommendations`, `GET .../quote/{item_id}`,
 `POST .../decisions`, `GET .../last-buy/{item_id}` and `GET .../flips` under
-`/api/characters/{character_id}`, and `POST /api/character-detections`) and
-the shared `{detail, code}` error body. Every Portfolio response names the
+`/api/characters/{character_id}`, `POST /api/character-detections` and
+`GET /api/preferences`) and the shared `{detail, code}` error body. Every Portfolio response names the
 `character_id` it was served for, the detected Character of
 `character-detection-response.json`.
 Every side checks them, so none can drift alone. `last-buy-response*.json`
 and `flips-response.json` have no Java DTO yet; the Go server
-and the live e2e comparison hold them:
+and the live e2e comparison hold them. `preferences-response.json` has none
+either: the plugin reads only `default_horizon_minutes`, and the Go server
+holds the rest:
 
 - `FlipApiClientTest` (Java) asserts the plugin sends exactly each
   `*-request.json` and accepts each `*-response.json`.

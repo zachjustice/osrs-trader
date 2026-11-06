@@ -323,6 +323,19 @@ public class FlipApiClient
 	}
 
 	/**
+	 * GET /api/preferences (no query, no body): the Account's saved default
+	 * trade horizon, in minutes. Needs recommendations:read. The route answers
+	 * the whole preferences record; the plugin reads only
+	 * {@code default_horizon_minutes}, and a missing or non-positive one is
+	 * MALFORMED_RESPONSE.
+	 */
+	public void fetchDefaultHorizon(PluginCredential credential, DefaultHorizonCallback callback)
+	{
+		callAuthenticated(credential, "/api/preferences", null, Collections.emptyMap(),
+			FlipApiClient::parseDefaultHorizon, callback::onSuccess, callback::onFailure);
+	}
+
+	/**
 	 * POST .../billing-contexts under {@code characterId}, the Character this
 	 * window shows: the website path that opens billing for it, through an
 	 * opaque context the server stored. The bearer never leaves this client;
@@ -756,6 +769,18 @@ public class FlipApiClient
 			throw malformed("Invalid last buy response");
 		}
 		return parsed;
+	}
+
+	private static int parseDefaultHorizon(String body) throws TransportException
+	{
+		JsonObject response = responseObject(body, "Invalid preferences response");
+		requireInt(response, "default_horizon_minutes");
+		int minutes = response.get("default_horizon_minutes").getAsInt();
+		if (minutes < 1)
+		{
+			throw malformed("Invalid default_horizon_minutes");
+		}
+		return minutes;
 	}
 
 	private FlipStats parseFlips(String body) throws TransportException
@@ -1232,6 +1257,13 @@ public class FlipApiClient
 	}
 
 	/** Receives the website path that opens billing for the Character. */
+	public interface DefaultHorizonCallback
+	{
+		void onSuccess(int defaultHorizonMinutes);
+
+		void onFailure(IOException e);
+	}
+
 	public interface BillingContextCallback
 	{
 		void onSuccess(String websitePath);

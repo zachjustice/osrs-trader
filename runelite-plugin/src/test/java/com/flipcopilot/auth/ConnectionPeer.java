@@ -192,7 +192,7 @@ public final class ConnectionPeer
 		set(plugin, "offerTracker", new OfferTracker(client, null));
 		set(plugin, "panel", new FlipCopilotPanel(() -> { }, window -> { }, tier -> { }));
 		set(plugin, "lastBuyPriceCache", new LastBuyPriceCache());
-		set(plugin, "quoteCache", new QuoteCache(null));
+		set(plugin, "quoteCache", new QuoteCache());
 		set(plugin, "geSearchSuggestion", new GeSearchSuggestion(client, clientThread));
 		GameStateChanged logout = new GameStateChanged();
 		logout.setGameState(GameState.LOGIN_SCREEN);

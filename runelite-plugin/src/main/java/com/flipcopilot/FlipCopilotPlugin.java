@@ -123,6 +123,7 @@ public class FlipCopilotPlugin extends Plugin
 	// MarketSnapshotIntervalSeconds in internal/tradelog/web/scheduler.go)
 	// is noticed even while the operator does nothing at all.
 	private static final int RECOMMENDATIONS_IDLE_POLL_SECONDS = 600;
+	private static final String TRADE_HORIZON_TIER_KEY = "tradeHorizonTier";
 	// Ticks a login waits for the local player's name before it reports the
 	// Character without one.
 	public static final int CHARACTER_NAME_WAIT_TICKS = 5;
@@ -396,12 +397,21 @@ public class FlipCopilotPlugin extends Plugin
 	private volatile StatsWindow statsWindow = StatsWindow.SESSION;
 
 	// The round trip every request is priced under, in minutes. Written on
-	// the EDT (the picker, and startUp's restore of the saved pick) and read
-	// by fetchRecommendations and the two quote fetches; volatile for the
-	// same one-writer-many-readers reason as statsWindow above. QuoteCache
-	// reads the same value through `config` instead, which is why the picker
-	// writes config BEFORE anything re-fetches.
+	// the EDT (the picker, startUp's restore of the saved pick, and the
+	// Account's saved default) and read by fetchRecommendations, QuoteCache
+	// and the two quote fetches; volatile for the same
+	// one-writer-many-readers reason as statsWindow above.
 	private volatile TradeHorizonTier tradeHorizonTier = TradeHorizonTier.M30;
+	// Whether the operator has ever picked a tier in this installation's
+	// Sidebar. Until then the picker follows each Account's saved default
+	// (default_horizon_minutes), so the plugin's own fallback tier never
+	// overrides it. EDT-only after startUp.
+	private boolean tierPicked;
+	// The binding whose saved default has been applied, or was answered with
+	// one the picker cannot show; and the binding whose ask is in flight.
+	// EDT-only.
+	private String defaultTierBinding;
+	private String defaultTierAsking;
 	private volatile long sessionStartMs;
 
 	// Previous GameState distinguishes a new login from a resumed game context
@@ -713,6 +723,9 @@ public class FlipCopilotPlugin extends Plugin
 		// breaking startup.
 		TradeHorizonTier savedTier = config.tradeHorizonTier();
 		tradeHorizonTier = savedTier != null ? savedTier : TradeHorizonTier.M30;
+		// The config default answers when nothing is stored, so only the raw
+		// value tells a pick apart from the fallback.
+		tierPicked = configManager.getConfiguration(FlipCopilotConfig.GROUP, TRADE_HORIZON_TIER_KEY) != null;
 		panel = new FlipCopilotPanel(this::skip, this::refresh, this::selectStatsWindow,
 			this::selectTradeHorizonTier, this::onPanelOpened, itemManager, taxConfigCache, offerTracker::heldBuyPrice);
 		panel.setHotkeys(hotkeyLabel(config.skipHotkey()), hotkeyLabel(config.fillHotkey()));
@@ -1189,9 +1202,9 @@ public class FlipCopilotPlugin extends Plugin
 		{
 			@Override
 			@Nullable
-			public ItemQuote quote(int itemId, int horizonMinutes)
+			public ItemQuote quote(int itemId)
 			{
-				return personalQuote(itemId, horizonMinutes);
+				return personalQuote(itemId, tradeHorizonTier.minutes());
 			}
 
 			@Override
@@ -1560,17 +1573,23 @@ public class FlipCopilotPlugin extends Plugin
 	 * what makes a recommendations response already in flight under the
 	 * previous tier get dropped instead of overwriting the new tier's state.
 	 *
-	 * The config write comes first, because QuoteCache reads the tier from
-	 * config rather than from here.
+	 * A pick is saved, and from then on the Account's saved default no longer
+	 * moves the picker.
 	 *
 	 * EDT-only, like every other write of session's state -- Swing delivers
 	 * the picker's event there already.
 	 */
 	private void selectTradeHorizonTier(TradeHorizonTier tier)
 	{
-		tradeHorizonTier = tier;
-		configManager.setConfiguration(FlipCopilotConfig.GROUP, "tradeHorizonTier", tier);
+		tierPicked = true;
+		configManager.setConfiguration(FlipCopilotConfig.GROUP, TRADE_HORIZON_TIER_KEY, tier);
+		applyTradeHorizonTier(tier);
+	}
 
+	/** Prices everything again under {@code tier}; see {@link #selectTradeHorizonTier}. EDT-only. */
+	private void applyTradeHorizonTier(TradeHorizonTier tier)
+	{
+		tradeHorizonTier = tier;
 		resetShownRecommendations();
 
 		renderCurrentCandidate();
@@ -2122,11 +2141,107 @@ public class FlipCopilotPlugin extends Plugin
 	private void fetchRecommendations()
 	{
 		LiveContext live = currentLiveContext();
-		if (personal == null || live == null)
+		if (personal == null || live == null || awaitingDefaultTier())
 		{
 			return;
 		}
 		personal.poll(live, session.skipIds());
+	}
+
+	/**
+	 * True while the binding's first Recommendation waits for the Account's
+	 * saved default tier, which this asks for when no ask is in flight. Once
+	 * the operator has picked a tier, or this binding's default is settled,
+	 * nothing waits. Waiting keeps a Recommendation priced under the plugin's
+	 * fallback tier from being saved for the Account first. EDT-only.
+	 */
+	private boolean awaitingDefaultTier()
+	{
+		String binding = shownBinding;
+		if (tierPicked || binding == null || binding.equals(defaultTierBinding))
+		{
+			return false;
+		}
+		if (binding.equals(defaultTierAsking))
+		{
+			return true;
+		}
+		PluginSession plugin = pluginSession;
+		SessionAuthorization auth = plugin == null ? null : plugin.authorization();
+		if (auth == null)
+		{
+			return false;
+		}
+		defaultTierAsking = binding;
+		apiClient.fetchDefaultHorizon(auth.credential(), new FlipApiClient.DefaultHorizonCallback()
+		{
+			@Override
+			public void onSuccess(int defaultHorizonMinutes)
+			{
+				SwingUtilities.invokeLater(() -> onDefaultTier(plugin, auth, binding, defaultHorizonMinutes, true));
+			}
+
+			@Override
+			public void onFailure(IOException e)
+			{
+				boolean unauthorized = e instanceof TransportException
+					&& ((TransportException) e).kind() == TransportException.Kind.AUTHENTICATION;
+				if (unauthorized)
+				{
+					plugin.reportUnauthorized(auth);
+				}
+				log.warn("could not read the saved default tier: {}", e.getClass().getSimpleName());
+				// A server that refused settles this binding on the current
+				// tier. A failed connection or an expired bearer leaves it
+				// open, so a later fetch (or the renewed session) asks again.
+				boolean settled = e instanceof TransportException && !unauthorized;
+				SwingUtilities.invokeLater(() -> onDefaultTier(plugin, auth, binding, 0, settled));
+			}
+		});
+		return true;
+	}
+
+	/**
+	 * The saved default arrived, or could not be read ({@code minutes} 0).
+	 * Until the operator picks, the picker moves to the default without saving
+	 * it, then the held Recommendation goes out. A reply for an earlier binding
+	 * or session changes nothing. EDT-only.
+	 */
+	private void onDefaultTier(PluginSession plugin, SessionAuthorization auth, String binding, int minutes,
+		boolean settled)
+	{
+		if (!binding.equals(defaultTierAsking))
+		{
+			return;
+		}
+		defaultTierAsking = null;
+		if (!plugin.isCurrent(auth) || !binding.equals(shownBinding))
+		{
+			return;
+		}
+		if (settled)
+		{
+			defaultTierBinding = binding;
+		}
+		TradeHorizonTier tier = minutes > 0 ? TradeHorizonTier.ofMinutes(minutes) : null;
+		if (minutes > 0 && tier == null)
+		{
+			log.warn("the saved default tier ({} min) is not one the Sidebar lists", minutes);
+		}
+		if (tierPicked || tier == null || tier == tradeHorizonTier)
+		{
+			// The held poll goes out under the current tier, directly: for a
+			// binding left open by a failed connection, fetchRecommendations
+			// would only ask again.
+			LiveContext live = currentLiveContext();
+			if (personal != null && live != null)
+			{
+				personal.poll(live, session.skipIds());
+			}
+			return;
+		}
+		panel.setTier(tier);
+		applyTradeHorizonTier(tier);
 	}
 
 	/**

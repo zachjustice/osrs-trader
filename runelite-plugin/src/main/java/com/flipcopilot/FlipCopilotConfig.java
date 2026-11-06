@@ -174,7 +174,10 @@ public interface FlipCopilotConfig extends Config
 
 	/**
 	 * The Sidebar's last picked trade-horizon tier, so it survives a client
-	 * restart. Hidden for the same reason as {@link #statsWindow()}: the
+	 * restart. Nothing is stored until the first pick; until then the picker
+	 * follows each Account's saved default, and this default is only the
+	 * fallback for one the server cannot give. Hidden for the same reason as
+	 * {@link #statsWindow()}: the
 	 * picker in the Sidebar is where this is chosen, and a second control for
 	 * it in the settings panel would be one more place to disagree with the
 	 * card the operator is looking at.
