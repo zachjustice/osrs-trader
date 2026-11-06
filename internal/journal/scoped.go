@@ -75,6 +75,17 @@ func (j *Journal) ForUser(userID auth.UserID) (*UserJournal, error) {
 // The caller owns the returned Journal and must Close it; on any error
 // nothing is left open.
 func OpenForUser(journalPath, flagName, raw string, opts ...Option) (*Journal, *UserJournal, error) {
+	return openForUser(journalPath, flagName, raw, func() (*Journal, error) { return Open(journalPath, opts...) })
+}
+
+// OpenForUserReadOnly is OpenForUser over OpenExistingReadOnly: the same
+// three refusals, for a research command that must not create, upgrade or
+// otherwise change the journal it describes.
+func OpenForUserReadOnly(journalPath, flagName, raw string) (*Journal, *UserJournal, error) {
+	return openForUser(journalPath, flagName, raw, func() (*Journal, error) { return OpenExistingReadOnly(journalPath) })
+}
+
+func openForUser(journalPath, flagName, raw string, open func() (*Journal, error)) (*Journal, *UserJournal, error) {
 	userID, err := auth.ParseUserID(raw)
 	if err != nil {
 		var invalid *auth.InvalidUserIDError
@@ -87,7 +98,7 @@ func OpenForUser(journalPath, flagName, raw string, opts ...Option) (*Journal, *
 			"%s %q is not an account id. Account ids are UUIDs; list them with `flip accounts list`.", flagName, raw)
 	}
 
-	j, err := Open(journalPath, opts...)
+	j, err := open()
 	if err != nil {
 		return nil, nil, err
 	}

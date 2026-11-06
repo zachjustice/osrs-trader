@@ -53,6 +53,10 @@ bin/flip grade --user "$USER_ID"
 # Audit fill-model capture rates using recorded offers and market coverage.
 bin/flip calibrate-fill --user "$USER_ID"
 
+# Before comparing strategies, summarize the market coverage and journal
+# records a comparison would use, with a checksum of each input. Read-only.
+bin/flip data-summary --user "$USER_ID"
+
 # Investigate one collected item, or find strong items the shortlist missed.
 # Both read one account's shortlist history, so both need that account.
 go run ./cmd/profile -user "$USER_ID" "Nature rune"

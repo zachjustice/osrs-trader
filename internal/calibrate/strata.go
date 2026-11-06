@@ -153,9 +153,10 @@ func (m ObservedMoney) add(o ObservedMoney) ObservedMoney {
 	}
 }
 
-// observedMoneyByOffer runs production matching over the counted Offers and
-// credits each lot to both its buy and its sell Offer.
-func observedMoneyByOffer(all []journal.Offer, overrides map[string]string) map[string]ObservedMoney {
+// MatchedLots runs production matching (tradelog/matching) over Offers under
+// the Portfolio's overrides. Fill calibration credits each lot's money to its
+// Offers; the data summary counts the lots.
+func MatchedLots(all []journal.Offer, overrides map[string]string) []matching.MatchedLot {
 	rows := make([]matching.OfferRow, 0, len(all))
 	for _, o := range all {
 		rows = append(rows, matching.OfferRow{
@@ -164,8 +165,14 @@ func observedMoneyByOffer(all []journal.Offer, overrides map[string]string) map[
 			CompletedAtMs: o.CompletedAtMs, PostedAtMs: o.PostedAtMs, Spent: o.Spent,
 		})
 	}
+	return matching.MatchWithOverrides(rows, overrides, matching.DefaultTaxRules).Lots
+}
+
+// observedMoneyByOffer runs production matching over the counted Offers and
+// credits each lot to both its buy and its sell Offer.
+func observedMoneyByOffer(all []journal.Offer, overrides map[string]string) map[string]ObservedMoney {
 	out := map[string]ObservedMoney{}
-	for _, lot := range matching.MatchWithOverrides(rows, overrides, matching.DefaultTaxRules).Lots {
+	for _, lot := range MatchedLots(all, overrides) {
 		m := ObservedMoney{MatchedQty: lot.Qty, BuyCost: lot.BuyCost(), SellRevenueNet: lot.SellRevenueNet(), Tax: lot.Tax(), Profit: lot.Profit()}
 		out[lot.BuyUUID] = out[lot.BuyUUID].add(m)
 		out[lot.SellUUID] = out[lot.SellUUID].add(m)
@@ -179,17 +186,28 @@ type suggestionLink struct {
 	buy, sell, qty int64
 	context        RecommendationContext
 	decision       int64
-	exposure       exposureID
+	exposure       ExposureKey
 	// exposureAtMs is when the Exposure's market was observed: its Market
 	// Snapshot's score time, else its Recommendation's creation.
 	exposureAtMs int64
 }
 
-// exposureID is grade's Exposure for a served Recommendation with a known
-// snapshot; any other Recommendation's item is its own exposure.
-type exposureID struct {
+// ExposureKey identifies one Exposure: grade's Exposure for a served
+// Recommendation with a known snapshot, so repeated polls of that snapshot
+// share a key; any other Recommendation's item is its own Exposure.
+type ExposureKey struct {
 	served                   grade.Exposure
 	recommendationID, itemID int64
+}
+
+// ExposureOf is the Exposure of itemID in r priced under tierMinutes, and
+// when that Exposure's market was observed: its Market Snapshot's score time,
+// else r's creation.
+func ExposureOf(r journal.Recommendation, itemID int64, tierMinutes int) (ExposureKey, int64) {
+	if e, ok := grade.ServedExposure(r.Semantics, itemID, tierMinutes, r.ScoreGeneratedAtMs); ok {
+		return ExposureKey{served: e}, *r.ScoreGeneratedAtMs
+	}
+	return ExposureKey{recommendationID: r.RecommendationID, itemID: itemID}, r.CreatedAtMs
 }
 
 // linkSuggestions maps Offer UUIDs to their earliest linked accepted
@@ -224,13 +242,22 @@ func linkSuggestions(decisions []journal.Decision, recommendations []journal.Rec
 		link := suggestionLink{
 			buy: d.Buy, sell: d.Sell, qty: d.Qty,
 			context:  RecommendationContext{Linked: true, Semantics: r.Semantics, TierMinutes: tier},
-			decision: d.RowID, exposure: exposureID{recommendationID: r.RecommendationID, itemID: d.ItemID},
-			exposureAtMs: r.CreatedAtMs,
+			decision: d.RowID,
 		}
-		if e, ok := grade.ServedExposure(r.Semantics, d.ItemID, tier, r.ScoreGeneratedAtMs); ok {
-			link.exposure, link.exposureAtMs = exposureID{served: e}, *r.ScoreGeneratedAtMs
-		}
+		link.exposure, link.exposureAtMs = ExposureOf(r, d.ItemID, tier)
 		out[*d.OfferUUID] = link
+	}
+	return out
+}
+
+// OfferContexts is the semantics and tier of each Offer's earliest linked
+// accepted Decision, keyed by Offer UUID, exactly as the strata label it. An
+// Offer with no such Decision is absent: it is unlinked.
+func OfferContexts(decisions []journal.Decision, recommendations []journal.Recommendation, suggestions []journal.Suggestion) map[string]RecommendationContext {
+	links := linkSuggestions(decisions, recommendations, suggestions)
+	out := make(map[string]RecommendationContext, len(links))
+	for uuid, link := range links {
+		out[uuid] = link.context
 	}
 	return out
 }

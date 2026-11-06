@@ -17,7 +17,8 @@ cmd/flip ── composes everything; owns the wiki fetch pipeline (fetchStage, m
    │
    ├─ market side                       personal side
    │  wiki → series → estimators        journal  (every journal.db query)
-   │  → evaluate → snapshot             grade, backtest, tradelog/matching
+   │  → evaluate → snapshot             grade, backtest, tradelog/matching,
+   │                                    datasummary
    │  store (every market.db query)
    │
    └─ primitives, no database handle:
