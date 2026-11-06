@@ -13,8 +13,8 @@ import javax.annotation.Nullable;
  * {@code available_horizons} ({@code GET /api/preferences}). A tier the
  * server does not have configured comes back as a 422: that drift is meant to
  * be loud, not silently rounded to the nearest tier the server does know.
- * For the same reason a saved default this list lacks starts nothing: the
- * picker stays where it was (see {@link #ofMinutes}).
+ * For the same reason a saved default this list lacks is not rounded: the
+ * picker falls back to the plugin's own tier (see {@link #ofMinutes}).
  *
  * Swing-free on purpose, like {@link StatsWindow} -- the picker renders enum
  * values directly, so {@link #toString()} returns the label and no cell

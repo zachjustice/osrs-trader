@@ -286,6 +286,14 @@ func TestWebPluginResponsesMatchThePluginDTOs(t *testing.T) {
 		t.Errorf("identical retry = %d %s, want 200 recorded:false", status, raw)
 	}
 
+	// -- GET /api/preferences: the Account read the Sidebar's tier starts from --
+	resp, raw := getPreferencesWithBearer(t, independentWebClient(t), proc.BaseURL, token)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/preferences with the Plugin's bearer = %d: %s", resp.StatusCode, raw)
+	}
+	requireShapeOfFixtures(t, "preferences response", decodeContractObject(t, "preferences response", []byte(raw)),
+		decodeContractObject(t, "preferences-response.json", pluginContractBody(t, "preferences-response.json")))
+
 	// -- the shared error body --------------------------------------------------
 	// One idempotency key answering different inputs is the 409 the Plugin
 	// must tell apart from a transport failure.

@@ -1256,7 +1256,7 @@ public class FlipApiClient
 		void onFailure(IOException e);
 	}
 
-	/** Receives the website path that opens billing for the Character. */
+	/** Receives the Account's saved default tier, in minutes; always 1 or more. */
 	public interface DefaultHorizonCallback
 	{
 		void onSuccess(int defaultHorizonMinutes);
@@ -1264,6 +1264,7 @@ public class FlipApiClient
 		void onFailure(IOException e);
 	}
 
+	/** Receives the website path that opens billing for the Character. */
 	public interface BillingContextCallback
 	{
 		void onSuccess(String websitePath);

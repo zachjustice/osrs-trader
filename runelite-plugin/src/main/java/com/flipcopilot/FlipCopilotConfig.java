@@ -14,6 +14,9 @@ public interface FlipCopilotConfig extends Config
 	/** Also the key ConfigManager writes under -- see FlipCopilotPlugin.selectStatsWindow. */
 	String GROUP = "flipcopilot";
 
+	/** Read raw by FlipCopilotPlugin.startUp: only a stored value tells a pick apart from the default. */
+	String TRADE_HORIZON_TIER_KEY = "tradeHorizonTier";
+
 	/** Watched by FlipCopilotPlugin.onConfigChanged, which hands each new value to the Plugin session. */
 	String SERVER_ORIGIN_KEY = "serverOrigin";
 
@@ -177,13 +180,12 @@ public interface FlipCopilotConfig extends Config
 	 * restart. Nothing is stored until the first pick; until then the picker
 	 * follows each Account's saved default, and this default is only the
 	 * fallback for one the server cannot give. Hidden for the same reason as
-	 * {@link #statsWindow()}: the
-	 * picker in the Sidebar is where this is chosen, and a second control for
-	 * it in the settings panel would be one more place to disagree with the
-	 * card the operator is looking at.
+	 * {@link #statsWindow()}: the picker in the Sidebar is where this is
+	 * chosen, and a second control for it in the settings panel would be one
+	 * more place to disagree with the card the operator is looking at.
 	 */
 	@ConfigItem(
-		keyName = "tradeHorizonTier",
+		keyName = TRADE_HORIZON_TIER_KEY,
 		name = "Trade horizon",
 		description = "How long the whole trade may take, buy and then sell",
 		hidden = true,

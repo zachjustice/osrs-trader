@@ -111,6 +111,9 @@ public class CharacterChangeTest
 	/** What GET /api/preferences answers as the saved default; 0 fails the connection instead. */
 	private volatile int savedDefaultMinutes = TradeHorizonTier.M30.minutes();
 	private int defaultAsks;
+	/** While set, GET /api/preferences waits in {@link #heldDefaults} for the test to answer it. */
+	private volatile boolean holdDefaults;
+	private final List<FlipApiClient.DefaultHorizonCallback> heldDefaults = new ArrayList<>();
 	private int slotReads;
 	private volatile boolean holdClientChecks;
 	private final List<Runnable> clientChecks = Collections.synchronizedList(new ArrayList<>());
@@ -621,14 +624,54 @@ public class CharacterChangeTest
 	@Test
 	public void aPickedTierIsKeptOverTheSavedDefault() throws Exception
 	{
-		set("tierPicked", true);
+		pick(TradeHorizonTier.M60);
 		savedDefaultMinutes = TradeHorizonTier.M480.minutes();
 		connectAccount(1, "Op Alpha", SessionHarness.DEVICE_A);
 		askForAdvice();
 
-		assertEquals(TradeHorizonTier.M30, get("tradeHorizonTier"));
-		assertEquals(Integer.valueOf(30), polledHorizons.get(polledHorizons.size() - 1));
+		assertEquals(TradeHorizonTier.M60, get("tradeHorizonTier"));
+		assertEquals(Integer.valueOf(60), polledHorizons.get(polledHorizons.size() - 1));
 		assertEquals(0, defaultAsks);
+	}
+
+	@Test
+	public void aTierPickedWhileTheDefaultIsAskedForPollsOnceUnderThePick() throws Exception
+	{
+		holdDefaults = true;
+		connectAccount(1, "Op Alpha", SessionHarness.DEVICE_A);
+		assertEquals("the default is being asked for", 1, heldDefaults.size());
+		polledHorizons.clear();
+
+		pick(TradeHorizonTier.M240);
+		heldDefaults.remove(0).onSuccess(TradeHorizonTier.M480.minutes());
+		flushEdt();
+
+		assertEquals(TradeHorizonTier.M240, get("tradeHorizonTier"));
+		assertEquals(Collections.singletonList(240), polledHorizons);
+	}
+
+	@Test
+	public void aDefaultThatLandsAfterARenewalStillLetsTheHeldPollOut() throws Exception
+	{
+		holdDefaults = true;
+		connectAccount(1, "Op Alpha", SessionHarness.DEVICE_A);
+		assertEquals(1, heldDefaults.size());
+		polledHorizons.clear();
+		h.session.reportUnauthorized(h.session.authorization());
+		h.until(view -> view.phase() == Phase.CONNECTED && h.refreshes.get() == 1);
+		feedViews();
+		assertTrue("the renewed session's poll waits on the ask in flight", polledHorizons.isEmpty());
+
+		holdDefaults = false;
+		savedDefaultMinutes = TradeHorizonTier.M480.minutes();
+		heldDefaults.remove(0).onSuccess(TradeHorizonTier.M480.minutes());
+		flushEdt();
+		// The ask again answers at once; its reply lands on the next hop.
+		flushEdt();
+
+		assertEquals("the renewed session asks again", 2, defaultAsks);
+		assertEquals(TradeHorizonTier.M480, get("tradeHorizonTier"));
+		assertEquals(Collections.singletonList(480), polledHorizons);
 	}
 
 	@Test
@@ -647,19 +690,37 @@ public class CharacterChangeTest
 	}
 
 	@Test
-	public void aSavedDefaultTheSidebarDoesNotListKeepsTheCurrentTier() throws Exception
+	public void aSavedDefaultTheSidebarDoesNotListFallsBackToThePluginsTier() throws Exception
 	{
-		savedDefaultMinutes = 15;
+		savedDefaultMinutes = TradeHorizonTier.M480.minutes();
 		connectAccount(1, "Op Alpha", SessionHarness.DEVICE_A);
+		savedDefaultMinutes = 15;
+		switchAccount(2, "Op Beta", DEVICE_B);
+		flushEdt();
 		askForAdvice();
 
-		assertEquals(TradeHorizonTier.M30, get("tradeHorizonTier"));
+		assertEquals("not the previous Account's default", TradeHorizonTier.M30, get("tradeHorizonTier"));
 		assertEquals(Integer.valueOf(30), polledHorizons.get(polledHorizons.size() - 1));
-		assertEquals(1, defaultAsks);
+		assertEquals(2, defaultAsks);
 	}
 
 	@Test
-	public void anUnreachableDefaultPollsUnderTheCurrentTierAndIsAskedForAgain() throws Exception
+	public void reconnectingTheSameAccountReadsItsDefaultAgain() throws Exception
+	{
+		savedDefaultMinutes = TradeHorizonTier.M480.minutes();
+		connectAccount(1, "Op Alpha", SessionHarness.DEVICE_A);
+		savedDefaultMinutes = TradeHorizonTier.M240.minutes();
+		switchAccount(1, "Op Alpha", SessionHarness.DEVICE_A);
+		flushEdt();
+		askForAdvice();
+
+		assertEquals("the default changed on the website meanwhile", TradeHorizonTier.M240, get("tradeHorizonTier"));
+		assertEquals(Integer.valueOf(240), polledHorizons.get(polledHorizons.size() - 1));
+		assertEquals(2, defaultAsks);
+	}
+
+	@Test
+	public void anUnreachableDefaultPollsUnderThePluginsTierAndIsAskedForAgain() throws Exception
 	{
 		savedDefaultMinutes = 0;
 		connectAccount(1, "Op Alpha", SessionHarness.DEVICE_A);
@@ -756,6 +817,11 @@ public class CharacterChangeTest
 			{
 				asked.add("preferences");
 				defaultAsks++;
+				if (holdDefaults)
+				{
+					heldDefaults.add(callback);
+					return;
+				}
 				if (savedDefaultMinutes == 0)
 				{
 					callback.onFailure(new IOException("connection reset"));
@@ -922,6 +988,30 @@ public class CharacterChangeTest
 		event.setOffer(offer);
 		plugin.onGrandExchangeOfferChanged(event);
 		tracker.onGrandExchangeOfferChanged(event);
+		flushEdt();
+	}
+
+	/**
+	 * The Sidebar picker's choice, as selectTradeHorizonTier makes it, less the
+	 * saved config value: RuneLite's ConfigManager cannot be built outside the
+	 * client.
+	 */
+	private void pick(TradeHorizonTier tier) throws Exception
+	{
+		SwingUtilities.invokeAndWait(() -> {
+			try
+			{
+				set("tierPicked", true);
+				Method show = FlipCopilotPlugin.class.getDeclaredMethod("showTier", TradeHorizonTier.class);
+				show.setAccessible(true);
+				show.invoke(plugin, tier);
+				call("fetchRecommendations");
+			}
+			catch (Exception e)
+			{
+				throw new AssertionError(e);
+			}
+		});
 		flushEdt();
 	}
 
