@@ -950,6 +950,8 @@ check "no PR is opened for research" not_in_rec "pr create"
 check "nothing is pushed for research" not_in_rec "push refs/heads/ticket/87"
 check "the research worktree is removed" test ! -e "$WT_PATH"
 check "the research ticket is not handed back" not_in_rec "--add-label ready-for-human"
+check "the research ticket is reported closed, not merged" in_out "#87 closed."
+check "...and never as merged" not_in_out "#87 merged."
 
 if [[ $FAILURES -ne 0 ]]; then
   printf '\n--- scenario 1 driver output ---\n'

@@ -1750,15 +1750,17 @@ while [[ -z "$MAX_TICKETS" || $i -lt $MAX_TICKETS ]]; do
 
   set +e
   if jq -e 'any(.[]; .name == "research")' <<< "$LABELS" >/dev/null; then
+    finished="closed"
     run_research "$NUM" "$TITLE" "$TICKET_MODEL" "$TICKET_EFFORT" "$WT"
   else
+    finished="merged"
     work_ticket "$NUM" "$TITLE" "$TICKET_MODEL" "$TICKET_EFFORT" "$WT"
   fi
   ticket_status=$?
   set -e
 
   case $ticket_status in
-    0) say "  #$NUM merged." ;;
+    0) say "  #$NUM $finished." ;;
     2) say "  #$NUM stopped short of merging."; exit 0 ;;
     *)
       if [[ $KEEP_GOING -eq 1 ]]; then

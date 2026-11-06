@@ -25,6 +25,16 @@ its own `ready-for-human` ticket, blocked by the agent ticket. Otherwise the
 PR review raises a needs-human finding that only says the evidence is missing,
 and `ticket-afk.sh` hands the ticket back after the code is done.
 
+The exception is a research ticket, labelled both `research` and
+`ready-for-agent`, whose deliverable is findings rather than code: running
+backtests or calibration on the operator's private `market.db` and journal,
+say. It opens no PR, so no review asks for evidence a worktree lacks.
+`ticket-afk.sh` has the agent write its findings, posts them on the issue and
+closes it. Its body must say where its data lives, because a fresh worktree
+does not have `data/`, and that the agent works on a copy, since opening a
+journal upgrades it in place (ADR 0011). A research ticket that needs data the
+operator's machine does not have stops as blocked and names the data.
+
 ## Pull requests as a triage surface
 
 **PRs as a request surface: no.** _(Set to `yes` if this repo treats external PRs as feature requests; `/triage` reads this flag.)_
