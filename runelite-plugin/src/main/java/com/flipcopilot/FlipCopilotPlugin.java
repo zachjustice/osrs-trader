@@ -1344,8 +1344,8 @@ public class FlipCopilotPlugin extends Plugin
 	 * False until detection has named the Character in the game and recording
 	 * has opened its partition for this connection and login: no personal
 	 * request goes out for the Account, whatever asks.
-	 * Every Recommendation, Quote, Decision, last buy price and Flips read
-	 * passes through here. Safe from any thread.
+	 * Every Recommendation, Quote, Decision, last buy price, Flips and saved
+	 * default tier read passes through here. Safe from any thread.
 	 */
 	private boolean personalAllowed()
 	{
@@ -2182,8 +2182,9 @@ public class FlipCopilotPlugin extends Plugin
 		}
 		PluginSession plugin = pluginSession;
 		SessionAuthorization auth = plugin == null ? null : plugin.authorization();
-		if (auth == null)
+		if (auth == null || !personalAllowed())
 		{
+			// Nothing waits: no poll goes out either until personal requests are allowed.
 			return false;
 		}
 		defaultAskedFor = binding;

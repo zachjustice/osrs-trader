@@ -800,6 +800,25 @@ public class CharacterChangeTest
 		assertEquals(60, lastPolledHorizon());
 	}
 
+	@Test
+	public void theDefaultIsNotAskedForUntilPersonalRequestsAreAllowed() throws Exception
+	{
+		connectAccount(1, "Op Alpha", SessionHarness.DEVICE_A);
+		gameLogout();
+		savedDefaultMinutes = TradeHorizonTier.M240.minutes();
+		switchAccount(2, "Op Beta", DEVICE_B);
+		flushEdt();
+		askForAdvice();
+		assertEquals("nothing is asked from the login screen", 1, defaultAsks);
+
+		logIn(CHARACTER_A_HASH);
+		askForAdvice();
+
+		assertEquals(2, defaultAsks);
+		assertEquals(TradeHorizonTier.M240, get("tradeHorizonTier"));
+		assertEquals(240, lastPolledHorizon());
+	}
+
 	// --- replies from before the change ----------------------------------------
 
 	@Test
@@ -1099,9 +1118,19 @@ public class CharacterChangeTest
 		return polledHorizons.get(polledHorizons.size() - 1);
 	}
 
+	/** On the EDT, as every call site in the plugin makes it. */
 	private void askForAdvice() throws Exception
 	{
-		call("fetchRecommendations");
+		SwingUtilities.invokeAndWait(() -> {
+			try
+			{
+				call("fetchRecommendations");
+			}
+			catch (Exception e)
+			{
+				throw new AssertionError(e);
+			}
+		});
 		flushEdt();
 	}
 
