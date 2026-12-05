@@ -16,6 +16,7 @@ import com.flipcopilot.api.ActiveOffer;
 import com.flipcopilot.api.PluginCredential;
 import com.flipcopilot.api.RecommendationPoll;
 import com.flipcopilot.api.RecommendationSet;
+import com.flipcopilot.api.TransportException;
 import com.flipcopilot.auth.SessionHarness.Reply;
 import com.flipcopilot.auth.SessionView.Phase;
 import com.flipcopilot.fill.GeSearchSuggestion;
@@ -734,6 +735,84 @@ public class CharacterChangeTest
 		assertEquals(asksAfterConnect + 1, defaultAsks);
 		assertEquals(TradeHorizonTier.M240, get("tradeHorizonTier"));
 		assertEquals(Integer.valueOf(240), polledHorizons.get(polledHorizons.size() - 1));
+	}
+
+	@Test
+	public void aRateLimitedDefaultIsAskedForAgain() throws Exception
+	{
+		holdDefaults = true;
+		connectAccount(1, "Op Alpha", SessionHarness.DEVICE_A);
+		heldDefaults.remove(0).onFailure(
+			new TransportException(TransportException.Kind.RATE_LIMITED, 429, 5, "Unexpected response: 429"));
+		flushEdt();
+		assertTrue("the held poll still goes out", polledHorizons.contains(TradeHorizonTier.M30.minutes()));
+
+		holdDefaults = false;
+		savedDefaultMinutes = TradeHorizonTier.M240.minutes();
+		askForAdvice();
+		flushEdt();
+
+		assertEquals(2, defaultAsks);
+		assertEquals(TradeHorizonTier.M240, get("tradeHorizonTier"));
+		assertEquals(Integer.valueOf(240), polledHorizons.get(polledHorizons.size() - 1));
+	}
+
+	@Test
+	public void aRefusedDefaultSettlesOnThePluginsTier() throws Exception
+	{
+		holdDefaults = true;
+		connectAccount(1, "Op Alpha", SessionHarness.DEVICE_A);
+		heldDefaults.remove(0).onFailure(
+			new TransportException(TransportException.Kind.SCOPE, 403, -1, "insufficient_scope", "Unexpected response: 403"));
+		flushEdt();
+		askForAdvice();
+
+		assertEquals("a refusal is not asked again", 1, defaultAsks);
+		assertEquals(TradeHorizonTier.M30, get("tradeHorizonTier"));
+		assertEquals(Integer.valueOf(30), polledHorizons.get(polledHorizons.size() - 1));
+	}
+
+	@Test
+	public void aDefaultCancelledByAGameLogoutPollsNothingUnderTheFallbackTier() throws Exception
+	{
+		holdDefaults = true;
+		connectAccount(1, "Op Alpha", SessionHarness.DEVICE_A);
+		FlipApiClient.DefaultHorizonCallback cancelled = heldDefaults.remove(0);
+		gameLogout();
+		logIn(CHARACTER_A_HASH);
+		polledHorizons.clear();
+
+		// The cancellation lands only after the next login.
+		holdDefaults = false;
+		savedDefaultMinutes = TradeHorizonTier.M480.minutes();
+		cancelled.onFailure(new IOException("Canceled"));
+		flushEdt();
+		flushEdt();
+
+		assertEquals("the new game context asks again", 2, defaultAsks);
+		assertEquals(TradeHorizonTier.M480, get("tradeHorizonTier"));
+		assertFalse("no poll goes out under the fallback tier", polledHorizons.contains(TradeHorizonTier.M30.minutes()));
+		assertEquals(Integer.valueOf(480), polledHorizons.get(polledHorizons.size() - 1));
+	}
+
+	@Test
+	public void aDefaultThatLandsAfterAnAccountSwitchIsIgnored() throws Exception
+	{
+		holdDefaults = true;
+		connectAccount(1, "Op Alpha", SessionHarness.DEVICE_A);
+		FlipApiClient.DefaultHorizonCallback alphas = heldDefaults.remove(0);
+		switchAccount(2, "Op Beta", DEVICE_B);
+		flushEdt();
+		assertEquals("Beta's default is asked for", 1, heldDefaults.size());
+
+		alphas.onSuccess(TradeHorizonTier.M480.minutes());
+		flushEdt();
+		heldDefaults.remove(0).onSuccess(TradeHorizonTier.M60.minutes());
+		flushEdt();
+
+		assertEquals(TradeHorizonTier.M60, get("tradeHorizonTier"));
+		assertFalse("nothing polls under Alpha's default", polledHorizons.contains(480));
+		assertEquals(Integer.valueOf(60), polledHorizons.get(polledHorizons.size() - 1));
 	}
 
 	// --- replies from before the change ----------------------------------------

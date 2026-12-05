@@ -2187,6 +2187,7 @@ public class FlipCopilotPlugin extends Plugin
 			return false;
 		}
 		defaultAskedFor = binding;
+		long context = gameContextGeneration.get();
 		apiClient.fetchDefaultHorizon(auth.credential(), new FlipApiClient.DefaultHorizonCallback()
 		{
 			@Override
@@ -2197,23 +2198,19 @@ public class FlipCopilotPlugin extends Plugin
 				{
 					log.warn("the saved default tier ({} min) is not one the Sidebar lists", defaultHorizonMinutes);
 				}
-				SwingUtilities.invokeLater(() -> onDefaultTier(plugin, auth, binding, tier, true));
+				SwingUtilities.invokeLater(() -> onDefaultTier(plugin, auth, context, binding, tier, true));
 			}
 
 			@Override
 			public void onFailure(IOException e)
 			{
-				boolean unauthorized = isAuthFailure(e);
-				if (unauthorized)
+				if (isAuthFailure(e))
 				{
 					plugin.reportUnauthorized(auth);
 				}
 				log.warn("could not read the saved default tier: {}", e.getClass().getSimpleName());
-				// A server that refused settles this binding on the fallback
-				// tier. A failed connection or an expired bearer leaves it
-				// open, so a later fetch (or the renewed session) asks again.
-				boolean settled = e instanceof TransportException && !unauthorized;
-				SwingUtilities.invokeLater(() -> onDefaultTier(plugin, auth, binding, null, settled));
+				boolean settled = isPermanentRefusal(e);
+				SwingUtilities.invokeLater(() -> onDefaultTier(plugin, auth, context, binding, null, settled));
 			}
 		});
 		return true;
@@ -2224,9 +2221,10 @@ public class FlipCopilotPlugin extends Plugin
 	 * Until the operator picks, the picker moves to the default without saving
 	 * it, or to the plugin's fallback tier when there is none to show, then the
 	 * held Recommendation goes out. A reply for an earlier binding changes
-	 * nothing; one for an earlier session of this binding asks again. EDT-only.
+	 * nothing; one for an earlier session or game context of this binding asks
+	 * again. EDT-only.
 	 */
-	private void onDefaultTier(PluginSession plugin, SessionAuthorization auth, String binding,
+	private void onDefaultTier(PluginSession plugin, SessionAuthorization auth, long context, String binding,
 		@Nullable TradeHorizonTier tier, boolean settled)
 	{
 		if (!binding.equals(defaultAskedFor))
@@ -2243,9 +2241,11 @@ public class FlipCopilotPlugin extends Plugin
 		{
 			return;
 		}
-		if (!plugin.isCurrent(auth))
+		if (!plugin.isCurrent(auth) || context != gameContextGeneration.get())
 		{
-			// A renewal while this was in flight held its poll behind it.
+			// A renewal or a new login while this was in flight held its poll
+			// behind it. A retired game context also cancels the ask, which
+			// is no failed connection to fall back on.
 			fetchRecommendations();
 			return;
 		}
@@ -2265,6 +2265,29 @@ public class FlipCopilotPlugin extends Plugin
 		// Directly: for a binding left open by a failed connection,
 		// fetchRecommendations would only ask again.
 		pollNow();
+	}
+
+	/**
+	 * A refusal asking again would only repeat, which settles the binding on
+	 * the fallback tier. A failed connection, a 429, a 5xx or an expired bearer
+	 * leaves it open, so a later fetch (or the renewed session) asks again.
+	 */
+	private static boolean isPermanentRefusal(IOException e)
+	{
+		if (!(e instanceof TransportException))
+		{
+			return false;
+		}
+		switch (((TransportException) e).kind())
+		{
+			case AUTHENTICATION:
+			case RATE_LIMITED:
+			case UNAVAILABLE:
+			case SERVER:
+				return false;
+			default:
+				return true;
+		}
 	}
 
 	private static boolean isAuthFailure(IOException e)
