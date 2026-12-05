@@ -2146,7 +2146,7 @@ public class FlipCopilotPlugin extends Plugin
 	 */
 	private void fetchRecommendations()
 	{
-		if (!holdForDefaultTier())
+		if (!askForDefaultTierFirst())
 		{
 			pollNow();
 		}
@@ -2169,7 +2169,7 @@ public class FlipCopilotPlugin extends Plugin
 	 * binding, nothing waits. Waiting keeps a Recommendation priced under the
 	 * plugin's fallback tier from being saved for the Account first. EDT-only.
 	 */
-	private boolean holdForDefaultTier()
+	private boolean askForDefaultTierFirst()
 	{
 		String binding = shownBinding;
 		if (tierPicked || binding == null || binding.equals(defaultSettledFor))

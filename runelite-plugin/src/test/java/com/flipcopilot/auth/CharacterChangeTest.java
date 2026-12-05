@@ -618,7 +618,7 @@ public class CharacterChangeTest
 
 		assertEquals(TradeHorizonTier.M480, get("tradeHorizonTier"));
 		assertFalse("no poll goes out under the fallback tier", polledHorizons.contains(TradeHorizonTier.M30.minutes()));
-		assertEquals(Integer.valueOf(480), polledHorizons.get(polledHorizons.size() - 1));
+		assertEquals(480, lastPolledHorizon());
 		assertEquals("the default is asked for once per Account", 1, defaultAsks);
 	}
 
@@ -631,7 +631,7 @@ public class CharacterChangeTest
 		askForAdvice();
 
 		assertEquals(TradeHorizonTier.M60, get("tradeHorizonTier"));
-		assertEquals(Integer.valueOf(60), polledHorizons.get(polledHorizons.size() - 1));
+		assertEquals(60, lastPolledHorizon());
 		assertEquals(0, defaultAsks);
 	}
 
@@ -678,45 +678,30 @@ public class CharacterChangeTest
 	@Test
 	public void anotherAccountStartsOnItsOwnSavedDefault() throws Exception
 	{
-		savedDefaultMinutes = TradeHorizonTier.M480.minutes();
-		connectAccount(1, "Op Alpha", SessionHarness.DEVICE_A);
-		savedDefaultMinutes = TradeHorizonTier.M60.minutes();
-		switchAccount(2, "Op Beta", DEVICE_B);
-		flushEdt();
-		askForAdvice();
+		reconnectWithSavedDefault(2, "Op Beta", DEVICE_B, TradeHorizonTier.M60.minutes());
 
 		assertEquals(TradeHorizonTier.M60, get("tradeHorizonTier"));
-		assertEquals(Integer.valueOf(60), polledHorizons.get(polledHorizons.size() - 1));
+		assertEquals(60, lastPolledHorizon());
 		assertEquals(2, defaultAsks);
 	}
 
 	@Test
 	public void aSavedDefaultTheSidebarDoesNotListFallsBackToThePluginsTier() throws Exception
 	{
-		savedDefaultMinutes = TradeHorizonTier.M480.minutes();
-		connectAccount(1, "Op Alpha", SessionHarness.DEVICE_A);
-		savedDefaultMinutes = 15;
-		switchAccount(2, "Op Beta", DEVICE_B);
-		flushEdt();
-		askForAdvice();
+		reconnectWithSavedDefault(2, "Op Beta", DEVICE_B, 15);
 
 		assertEquals("not the previous Account's default", TradeHorizonTier.M30, get("tradeHorizonTier"));
-		assertEquals(Integer.valueOf(30), polledHorizons.get(polledHorizons.size() - 1));
+		assertEquals(30, lastPolledHorizon());
 		assertEquals(2, defaultAsks);
 	}
 
 	@Test
 	public void reconnectingTheSameAccountReadsItsDefaultAgain() throws Exception
 	{
-		savedDefaultMinutes = TradeHorizonTier.M480.minutes();
-		connectAccount(1, "Op Alpha", SessionHarness.DEVICE_A);
-		savedDefaultMinutes = TradeHorizonTier.M240.minutes();
-		switchAccount(1, "Op Alpha", SessionHarness.DEVICE_A);
-		flushEdt();
-		askForAdvice();
+		reconnectWithSavedDefault(1, "Op Alpha", SessionHarness.DEVICE_A, TradeHorizonTier.M240.minutes());
 
 		assertEquals("the default changed on the website meanwhile", TradeHorizonTier.M240, get("tradeHorizonTier"));
-		assertEquals(Integer.valueOf(240), polledHorizons.get(polledHorizons.size() - 1));
+		assertEquals(240, lastPolledHorizon());
 		assertEquals(2, defaultAsks);
 	}
 
@@ -734,7 +719,7 @@ public class CharacterChangeTest
 
 		assertEquals(asksAfterConnect + 1, defaultAsks);
 		assertEquals(TradeHorizonTier.M240, get("tradeHorizonTier"));
-		assertEquals(Integer.valueOf(240), polledHorizons.get(polledHorizons.size() - 1));
+		assertEquals(240, lastPolledHorizon());
 	}
 
 	@Test
@@ -754,7 +739,7 @@ public class CharacterChangeTest
 
 		assertEquals(2, defaultAsks);
 		assertEquals(TradeHorizonTier.M240, get("tradeHorizonTier"));
-		assertEquals(Integer.valueOf(240), polledHorizons.get(polledHorizons.size() - 1));
+		assertEquals(240, lastPolledHorizon());
 	}
 
 	@Test
@@ -769,7 +754,7 @@ public class CharacterChangeTest
 
 		assertEquals("a refusal is not asked again", 1, defaultAsks);
 		assertEquals(TradeHorizonTier.M30, get("tradeHorizonTier"));
-		assertEquals(Integer.valueOf(30), polledHorizons.get(polledHorizons.size() - 1));
+		assertEquals(30, lastPolledHorizon());
 	}
 
 	@Test
@@ -792,7 +777,7 @@ public class CharacterChangeTest
 		assertEquals("the new game context asks again", 2, defaultAsks);
 		assertEquals(TradeHorizonTier.M480, get("tradeHorizonTier"));
 		assertFalse("no poll goes out under the fallback tier", polledHorizons.contains(TradeHorizonTier.M30.minutes()));
-		assertEquals(Integer.valueOf(480), polledHorizons.get(polledHorizons.size() - 1));
+		assertEquals(480, lastPolledHorizon());
 	}
 
 	@Test
@@ -812,7 +797,7 @@ public class CharacterChangeTest
 
 		assertEquals(TradeHorizonTier.M60, get("tradeHorizonTier"));
 		assertFalse("nothing polls under Alpha's default", polledHorizons.contains(480));
-		assertEquals(Integer.valueOf(60), polledHorizons.get(polledHorizons.size() - 1));
+		assertEquals(60, lastPolledHorizon());
 	}
 
 	// --- replies from before the change ----------------------------------------
@@ -1092,6 +1077,26 @@ public class CharacterChangeTest
 			}
 		});
 		flushEdt();
+	}
+
+	/**
+	 * Connects Alpha, whose saved default is 480, then logs out and Connects
+	 * {@code user}, whose saved default is {@code minutes}, and asks for advice.
+	 */
+	private void reconnectWithSavedDefault(int user, String name, String device, int minutes) throws Exception
+	{
+		savedDefaultMinutes = TradeHorizonTier.M480.minutes();
+		connectAccount(1, "Op Alpha", SessionHarness.DEVICE_A);
+		savedDefaultMinutes = minutes;
+		switchAccount(user, name, device);
+		flushEdt();
+		askForAdvice();
+	}
+
+	/** The tier the latest Recommendation poll named. */
+	private int lastPolledHorizon()
+	{
+		return polledHorizons.get(polledHorizons.size() - 1);
 	}
 
 	private void askForAdvice() throws Exception
