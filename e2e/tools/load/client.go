@@ -1,7 +1,7 @@
 package main
 
 // client.go is each simulated Account: its Browser, its two Linked devices
-// and the Plugin requests the load profiles send. Each is a Test Account
+// and the Plugin requests the load profile sends. Each is a Test Account
 // (`flip accounts create-test`); setup goes only through production routes
 // -- sign-in, preferences, loopback PKCE Connect, detection -- with no
 // seeded state.

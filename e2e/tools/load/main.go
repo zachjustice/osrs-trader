@@ -1,13 +1,13 @@
 // Command load measures what active Accounts do to the service, so public
-// readiness rests on recorded numbers. It drives Test Accounts through two
-// load profiles with a deterministic traffic shape, and prints a Markdown
-// report the runbook records verbatim. By default the target is a disposable
+// readiness rests on recorded numbers. It drives Test Accounts through the
+// representative load profile, a deterministic shape of the traffic real
+// Plugins send, and prints a Markdown report the runbook records verbatim. By default the target is a disposable
 // production-path deployment -- the `tools/qa` compiled HTTPS `flip web` and
 // a fake Wiki -- that touches no real Account or market API; -url targets a
 // running host instead (target.go).
 //
 //	cd e2e
-//	go run ./tools/load                    # the full rehearsal (about an hour)
+//	go run ./tools/load                    # the full rehearsal (about 45 minutes)
 //	go run ./tools/load -smoke             # a few minutes, proving the harness works
 //	go run ./tools/load -out report.md     # also write the report to a file
 //	go run ./tools/load -url https://flip.zachjustice.dev -ssh root@HOST
@@ -36,12 +36,9 @@ func main() {
 	var smoke bool
 	var outPath string
 	flag.BoolVar(&smoke, "smoke", false, "a reduced-duration run with 3 Accounts and a 20 s scheduler interval, to prove the harness works end to end")
-	flag.StringVar(&opts.Profile, "profile", "all", "all, representative or resilience")
 	flag.IntVar(&opts.Accounts, "accounts", opts.Accounts, "active Accounts")
 	flag.DurationVar(&opts.Warmup, "warmup", opts.Warmup, "representative warm-up before the soak")
 	flag.DurationVar(&opts.Soak, "soak", opts.Soak, "representative soak after warm-up")
-	flag.DurationVar(&opts.Resilience, "resilience", opts.Resilience, "rate-limit-resilience phase")
-	flag.DurationVar(&opts.Recovery, "recovery", opts.Recovery, "representative recovery after resilience")
 	flag.IntVar(&opts.TickSeconds, "tick-seconds", opts.TickSeconds, "scheduler interval (FLIP_MARKET_TICK_SECONDS); with -url, must match the host's")
 	flag.StringVar(&opts.RemoteURL, "url", "", "load this running host instead of a local deployment, e.g. https://flip.zachjustice.dev")
 	flag.StringVar(&opts.SSH, "ssh", "", "with -url: root SSH destination for host-side measures and Test Account provisioning")
@@ -79,13 +76,9 @@ func defaultOptions() runOptions {
 	return runOptions{
 		Accounts:       25,
 		TickSeconds:    300,
-		Profile:        "all",
 		Warmup:         10 * time.Minute,
 		Soak:           30 * time.Minute,
-		Resilience:     5 * time.Minute,
-		Recovery:       5 * time.Minute,
 		Representative: representativeShape(),
-		Abusive:        resilienceShape(),
 		HealthEvery:    2 * time.Second,
 		MemoryEvery:    10 * time.Second,
 		Log:            os.Stderr,
@@ -105,8 +98,6 @@ func applySmoke(o *runOptions, set map[string]bool) {
 		"accounts":     func() { o.Accounts = 3 },
 		"warmup":       func() { o.Warmup = 30 * time.Second },
 		"soak":         func() { o.Soak = time.Minute },
-		"resilience":   func() { o.Resilience = 30 * time.Second },
-		"recovery":     func() { o.Recovery = 20 * time.Second },
 		"tick-seconds": func() { o.TickSeconds = 20 },
 	}
 	for name, apply := range defaults {
@@ -114,12 +105,11 @@ func applySmoke(o *runOptions, set map[string]bool) {
 			apply()
 		}
 	}
-	for _, s := range []*shape{&o.Representative, &o.Abusive} {
-		s.BurstEvery = 20 * time.Second
-		s.EvidenceEvery = 30 * time.Second
-		s.IdleRecommendEvery = time.Minute
-	}
-	o.Representative.BurstSize = 2 * o.Accounts
+	s := &o.Representative
+	s.BurstEvery = 20 * time.Second
+	s.EvidenceEvery = 30 * time.Second
+	s.IdleRecommendEvery = time.Minute
+	s.BurstSize = 2 * o.Accounts
 	o.HealthEvery, o.MemoryEvery = time.Second, 2*time.Second
 }
 
@@ -130,11 +120,6 @@ func flagSet() map[string]bool {
 }
 
 func (o *runOptions) validate() error {
-	switch o.Profile {
-	case "all", "representative", "resilience":
-	default:
-		return fmt.Errorf("-profile must be all, representative or resilience, not %q", o.Profile)
-	}
 	if o.Accounts < 1 || o.TickSeconds < 1 {
 		return fmt.Errorf("-accounts and -tick-seconds must be positive")
 	}
@@ -144,7 +129,7 @@ func (o *runOptions) validate() error {
 	if o.RemoteURL != "" && (o.WikiCorpus != "" || o.MarketDB != "") {
 		return fmt.Errorf("-wiki and -market-db serve only a local run")
 	}
-	o.Representative.Accounts, o.Abusive.Accounts = o.Accounts, o.Accounts
+	o.Representative.Accounts = o.Accounts
 	if o.Root == "" {
 		root, err := findRepoRoot()
 		if err != nil {

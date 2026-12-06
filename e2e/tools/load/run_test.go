@@ -137,7 +137,7 @@ func TestDelayedRequestUsesItsStartPhaseForGateAndRequestCount(t *testing.T) {
 	if x.At != 100*s || x.Phase != phaseSoak {
 		t.Errorf("delayed request = %+v, want a soak request at the boundary", x)
 	}
-	if g := endpointGate(t, rep, phaseSoak, taxConfigEndpoint); g.Verdict != verdictFail || g.Observed != "900.0 ms over 21 requests" {
+	if g := endpointGate(t, rep, taxConfigEndpoint); g.Verdict != verdictFail || g.Observed != "900.0 ms over 21 requests" {
 		t.Errorf("soak tax-config gate = %s (%s), want FAIL at 900ms over 21 requests", g.Verdict, g.Observed)
 	}
 	if got := rep.ByKind[phaseSoak][kindTaxConfig].N; got != 21 {
@@ -145,10 +145,8 @@ func TestDelayedRequestUsesItsStartPhaseForGateAndRequestCount(t *testing.T) {
 	}
 }
 
-func TestRepresentativeRequestDelayedPastSoakEndStaysInSoakGateAndCounts(t *testing.T) {
+func TestRequestDelayedPastSoakEndStaysInSoakGateAndCounts(t *testing.T) {
 	r := baseline()
-	delete(r.Phases, phaseResilience)
-	delete(r.Phases, phaseRecovery)
 	r.Samples = nil
 	for i := 0; i < 18; i++ {
 		r.Samples = append(r.Samples, sample{At: 680*s + time.Duration(i)*s, Phase: phaseSoak, Kind: kindTaxConfig, Source: sourceTaxConfig, Status: 200, Latency: ms(10)})
@@ -164,7 +162,7 @@ func TestRepresentativeRequestDelayedPastSoakEndStaysInSoakGateAndCounts(t *test
 	if x.At != 701*s || x.Phase != phaseSoak {
 		t.Errorf("delayed request = %+v, want a soak request after its scheduled end", x)
 	}
-	if g := endpointGate(t, rep, phaseSoak, taxConfigEndpoint); g.Verdict != verdictFail || g.Observed != "900.0 ms over 20 requests" {
+	if g := endpointGate(t, rep, taxConfigEndpoint); g.Verdict != verdictFail || g.Observed != "900.0 ms over 20 requests" {
 		t.Errorf("soak tax-config gate = %s (%s), want FAIL at 900ms over 20 requests", g.Verdict, g.Observed)
 	}
 	if got := rep.ByKind[phaseSoak][kindTaxConfig].N; got != 20 {
