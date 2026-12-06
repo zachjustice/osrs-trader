@@ -9,7 +9,6 @@ import { createSession } from '../infrastructure/session'
 import {
   accountSessionsFixtures,
   getFixture,
-  preferencesFixtures,
   response,
   sessionFixtures,
 } from '../../tests/fixtures'
@@ -257,22 +256,12 @@ it.each([
   ['/account/email', 'email'],
   ['/account/sessions', 'sessions'],
   ['/account/devices', 'devices'],
-  ['/settings', 'trading-controls'],
 ] as const)(
   'moves old Account bookmark %s to its matching section',
   async (path, hash) => {
     const session = createSession({
-      fetcher: (input) =>
-        Promise.resolve(
-          response(
-            getFixture(
-              input === '/api/preferences'
-                ? preferencesFixtures
-                : sessionFixtures,
-              input === '/api/preferences' ? 'preferences' : 'me',
-            ),
-          ),
-        ),
+      fetcher: () =>
+        Promise.resolve(response(getFixture(sessionFixtures, 'me'))),
     })
     const router = createAppRouter(session, {
       history: createMemoryHistory({ initialEntries: [path] }),
@@ -297,17 +286,8 @@ it.each([
   'opens the old %s disclosure after client navigation from a mounted Account',
   async (path, hash) => {
     const session = createSession({
-      fetcher: (input) =>
-        Promise.resolve(
-          response(
-            getFixture(
-              input === '/api/preferences'
-                ? preferencesFixtures
-                : sessionFixtures,
-              input === '/api/preferences' ? 'preferences' : 'me',
-            ),
-          ),
-        ),
+      fetcher: () =>
+        Promise.resolve(response(getFixture(sessionFixtures, 'me'))),
     })
     const router = createAppRouter(session, {
       history: createMemoryHistory({ initialEntries: ['/account'] }),
@@ -338,13 +318,11 @@ it('opens only the anchored access disclosure when moving between old bookmarks 
   const session = createSession({
     fetcher: (input) => {
       const fixture =
-        input === '/api/preferences'
-          ? getFixture(preferencesFixtures, 'preferences')
-          : input === '/api/sessions'
-            ? getFixture(accountSessionsFixtures, 'sessions')
-            : input === '/api/devices'
-              ? getFixture(accountSessionsFixtures, 'devices')
-              : getFixture(sessionFixtures, 'me')
+        input === '/api/sessions'
+          ? getFixture(accountSessionsFixtures, 'sessions')
+          : input === '/api/devices'
+            ? getFixture(accountSessionsFixtures, 'devices')
+            : getFixture(sessionFixtures, 'me')
       return Promise.resolve(response(fixture))
     },
   })

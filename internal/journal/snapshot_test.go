@@ -30,7 +30,7 @@ func snapshotLeftovers(t *testing.T, journalPath string) []string {
 
 // TestSnapshotDuringConcurrentWritesIsAConsistentPrefix takes snapshots of a
 // journal while several writers commit Account registrations, each of which
-// spans users, password_credentials, user_preferences, account_actions and
+// spans users, password_credentials, account_actions and
 // security_events in one transaction. No writer may see an error, and every
 // snapshot must open, pass integrity and foreign-key checks, and hold a
 // prefix of the ordered writer's commits with every Account whole.
@@ -228,22 +228,21 @@ func requireConsistentPrefix(t *testing.T, path string, atLeast int) {
 	}
 
 	// Foreign keys tie every row below to a users row and the primary keys
-	// allow at most one credential and one preferences row each, so equal
+	// allow at most one credential per Account, so equal
 	// counts mean every Account committed whole.
-	var users, credentials, prefs, actions, actionOwners, events int
+	var users, credentials, actions, actionOwners, events int
 	if err := db.QueryRow(`SELECT
 		(SELECT count(*) FROM users),
 		(SELECT count(*) FROM password_credentials),
-		(SELECT count(*) FROM user_preferences),
 		(SELECT count(*) FROM account_actions),
 		(SELECT count(DISTINCT user_id) FROM account_actions),
 		(SELECT count(DISTINCT subject_user_id) FROM security_events)`).Scan(
-		&users, &credentials, &prefs, &actions, &actionOwners, &events); err != nil {
+		&users, &credentials, &actions, &actionOwners, &events); err != nil {
 		t.Fatal(err)
 	}
-	if credentials != users || prefs != users || actions != users || actionOwners != users || events != users {
-		t.Errorf("torn registrations: %d users, %d credentials, %d preferences, %d actions for %d Accounts, events for %d Accounts",
-			users, credentials, prefs, actions, actionOwners, events)
+	if credentials != users || actions != users || actionOwners != users || events != users {
+		t.Errorf("torn registrations: %d users, %d credentials, %d actions for %d Accounts, events for %d Accounts",
+			users, credentials, actions, actionOwners, events)
 	}
 }
 

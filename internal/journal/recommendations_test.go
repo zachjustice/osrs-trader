@@ -161,7 +161,6 @@ func TestRecordRecommendationRoundTripsEveryRunField(t *testing.T) {
 	u := newTestAccount(t, j, "u1")
 
 	scoreAt := int64(1_699_999_999_000)
-	prefs := int64(3)
 	rec := RecommendationRecord{
 		CreatedAtMs:        1_700_000_000_000,
 		ScoreGeneratedAtMs: &scoreAt,
@@ -172,7 +171,6 @@ func TestRecordRecommendationRoundTripsEveryRunField(t *testing.T) {
 		RequestKey:         sp("req-1"),
 		RequestHash:        sp("hash-1"),
 		ResponseJSON:       sp(`{"items":[]}`),
-		PreferencesVersion: &prefs,
 	}
 	runID := mustRecordRecommendation(t, u, rec)
 
@@ -194,9 +192,8 @@ func TestRecordRecommendationRoundTripsEveryRunField(t *testing.T) {
 	}
 	if run.RequestKey == nil || *run.RequestKey != "req-1" ||
 		run.RequestHash == nil || *run.RequestHash != "hash-1" ||
-		run.ResponseJSON == nil || *run.ResponseJSON != `{"items":[]}` ||
-		run.PreferencesVersion == nil || *run.PreferencesVersion != 3 {
-		t.Errorf("reserved request/preferences fields did not round-trip: %+v", run)
+		run.ResponseJSON == nil || *run.ResponseJSON != `{"items":[]}` {
+		t.Errorf("reserved request fields did not round-trip: %+v", run)
 	}
 }
 
@@ -470,11 +467,10 @@ func mkServed(createdAtMs int64) RecommendationRecord {
 
 func mkServedKeyed(createdAtMs int64, key, hash string) RecommendationRecord {
 	scoreMs := createdAtMs - 1
-	version := int64(3)
 	return RecommendationRecord{
 		CreatedAtMs: createdAtMs, ScoreGeneratedAtMs: &scoreMs, Source: SourceRecommendation,
 		GitSHA: "sha", Semantics: 14, Config: map[string]any{"horizon_hours": 4.0},
-		PreferencesVersion: &version, RequestKey: &key, RequestHash: &hash,
+		RequestKey: &key, RequestHash: &hash,
 	}
 }
 
@@ -506,7 +502,7 @@ func TestRecordServedRecommendationCommitsTheResponseNamingItsOwnIdentity(t *tes
 		t.Errorf("stored response_json = %v, want exactly the returned bytes %s", got.ResponseJSON, body)
 	}
 	if got.Source != SourceRecommendation || got.CreatedAtMs != 5_000 || got.ScoreGeneratedAtMs == nil ||
-		*got.ScoreGeneratedAtMs != 4_999 || got.PreferencesVersion == nil || *got.PreferencesVersion != 3 {
+		*got.ScoreGeneratedAtMs != 4_999 {
 		t.Errorf("stored recommendation = %+v", got)
 	}
 	rows, err := portfolioOf(t, u).LoadSuggestions(nil, nil)

@@ -38,7 +38,7 @@ func writeReport(w io.Writer, out *runOutput) {
 		addrs = "every Account from 127.0.0.1"
 	}
 	p("- %d active Test Accounts with Paid access, two Linked devices each, one active; %s; set up through production routes in %s\n", o.Accounts, addrs, out.SetupTook.Round(time.Second))
-	p("- Personal preferences, set on every Account before the load: %s\n", loadPreferencesSummary)
+	p("- Trade horizon used by load requests: %d minutes\n", adviceHorizon)
 	pool := "outside the Market Snapshot"
 	if !out.OnDemandPool {
 		pool = "in the Market Snapshot (no on-demand item was found)"

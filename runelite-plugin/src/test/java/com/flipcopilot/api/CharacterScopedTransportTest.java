@@ -219,48 +219,6 @@ public class CharacterScopedTransportTest
 		assertEquals(List.of("/api/character-detections"), requested);
 	}
 
-	@Test
-	public void theSavedDefaultTierIsReadFromTheAccountsPreferences() throws Exception
-	{
-		responseBody.set(fixture("preferences-response.json"));
-		assertEquals(Integer.valueOf(480), defaultHorizon().success);
-		assertEquals("an Account read, under no Character", List.of("/api/preferences"), requested);
-
-		for (String value : new String[] {"0", "null", "\"480\"", "240.5"})
-		{
-			JsonObject body = new JsonParser().parse(fixture("preferences-response.json")).getAsJsonObject();
-			body.add("default_horizon_minutes", new JsonParser().parse(value));
-			responseBody.set(body.toString());
-			Result result = defaultHorizon();
-			assertNull(value, result.success);
-			assertEquals(value, TransportException.Kind.MALFORMED_RESPONSE, ((TransportException) result.failure).kind());
-		}
-	}
-
-	private Result defaultHorizon() throws InterruptedException
-	{
-		CountDownLatch done = new CountDownLatch(1);
-		Result result = new Result();
-		api.fetchDefaultHorizon(credential, new FlipApiClient.DefaultHorizonCallback()
-		{
-			@Override
-			public void onSuccess(int minutes)
-			{
-				result.success = minutes;
-				done.countDown();
-			}
-
-			@Override
-			public void onFailure(IOException e)
-			{
-				result.failure = e;
-				done.countDown();
-			}
-		});
-		assertTrue(done.await(5, TimeUnit.SECONDS));
-		return result;
-	}
-
 	private static final class Result
 	{
 		Object success;

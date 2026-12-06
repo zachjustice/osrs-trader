@@ -16,7 +16,6 @@ import com.flipcopilot.api.ActiveOffer;
 import com.flipcopilot.api.PluginCredential;
 import com.flipcopilot.api.RecommendationPoll;
 import com.flipcopilot.api.RecommendationSet;
-import com.flipcopilot.api.TransportException;
 import com.flipcopilot.auth.SessionHarness.Reply;
 import com.flipcopilot.auth.SessionView.Phase;
 import com.flipcopilot.fill.GeSearchSuggestion;
@@ -30,6 +29,8 @@ import com.flipcopilot.ui.FlipCopilotPanel;
 import com.flipcopilot.ui.TradeHorizonTier;
 import com.google.gson.Gson;
 import java.io.BufferedReader;
+import java.io.File;
+import java.lang.reflect.Constructor;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.lang.reflect.Field;
@@ -54,6 +55,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
+import javax.swing.JComboBox;
 import javax.swing.SwingUtilities;
 import net.runelite.api.Client;
 import net.runelite.api.GameState;
@@ -62,6 +64,11 @@ import net.runelite.api.GrandExchangeOfferState;
 import net.runelite.api.events.GameStateChanged;
 import net.runelite.api.events.GrandExchangeOfferChanged;
 import net.runelite.client.callback.ClientThread;
+import net.runelite.client.account.SessionManager;
+import net.runelite.client.config.ConfigClient;
+import net.runelite.client.config.ConfigManager;
+import net.runelite.client.config.ProfileManager;
+import net.runelite.client.eventbus.EventBus;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Rule;
@@ -99,6 +106,7 @@ public class CharacterChangeTest
 	private ScheduledExecutorService sessionExecutor;
 	private ScheduledExecutorService evidenceExecutor;
 	private int fed;
+	private Integer requestedHorizon;
 
 	private final AtomicLong accountHash = new AtomicLong(CHARACTER_A_HASH);
 	private final AtomicReference<GameState> gameState = new AtomicReference<>(GameState.LOGGED_IN);
@@ -107,14 +115,6 @@ public class CharacterChangeTest
 	private final List<String> asked = Collections.synchronizedList(new ArrayList<>());
 	private final List<FlipApiClient.RecommendationSetCallback> pollReplies = new ArrayList<>();
 	private final List<FlipApiClient.FlipStatsCallback> flipReplies = new ArrayList<>();
-	/** The tier each Recommendation poll named, across connections. */
-	private final List<Integer> polledHorizons = Collections.synchronizedList(new ArrayList<>());
-	/** What GET /api/preferences answers as the saved default; 0 fails the connection instead. */
-	private volatile int savedDefaultMinutes = TradeHorizonTier.M30.minutes();
-	private int defaultAsks;
-	/** While set, GET /api/preferences waits in {@link #heldDefaults} for the test to answer it. */
-	private volatile boolean holdDefaults;
-	private final List<FlipApiClient.DefaultHorizonCallback> heldDefaults = new ArrayList<>();
 	private int slotReads;
 	private volatile boolean holdClientChecks;
 	private final List<Runnable> clientChecks = Collections.synchronizedList(new ArrayList<>());
@@ -193,7 +193,7 @@ public class CharacterChangeTest
 		set("evidenceExecutor", evidenceExecutor);
 		api = countingApi();
 		set("apiClient", api);
-		set("quoteCache", new QuoteCache());
+		set("quoteCache", new QuoteCache(config));
 		set("lastBuyPriceCache", new LastBuyPriceCache());
 		set("geSearchSuggestion", new GeSearchSuggestion(client, immediate));
 		call("startPersonalRecommendations");
@@ -211,6 +211,83 @@ public class CharacterChangeTest
 		h.close();
 	}
 
+	@Test
+	public void sidebarStartsAtThirtyMinutesAndRestoresTheLocalChoice() throws Exception
+	{
+		File settings = temp.getRoot().toPath().resolve("settings.properties").toFile();
+		ConfigManager fresh = configFrom(settings);
+		initializeSidebar(fresh);
+		assertEquals(TradeHorizonTier.M30, picker().getSelectedItem());
+		connectAccount(1, "Op Alpha", SessionHarness.DEVICE_A);
+		assertEquals(Integer.valueOf(30), requestedHorizon);
+
+		JComboBox<?> picker = picker();
+		SwingUtilities.invokeAndWait(() -> picker.setSelectedItem(TradeHorizonTier.M240));
+		assertEquals(Integer.valueOf(240), requestedHorizon);
+		flushConfigFile(fresh);
+
+		plugin = new FlipCopilotPlugin();
+		set("offerTracker", tracker);
+		initializeSidebar(configFrom(settings));
+		assertEquals(TradeHorizonTier.M240, picker().getSelectedItem());
+	}
+
+	private void initializeSidebar(ConfigManager manager) throws Exception
+	{
+		set("configManager", manager);
+		set("config", manager.getConfig(FlipCopilotConfig.class));
+		Method initialize = FlipCopilotPlugin.class.getDeclaredMethod("initializeSidebar");
+		initialize.setAccessible(true);
+		SwingUtilities.invokeAndWait(() -> {
+			try
+			{
+				initialize.invoke(plugin);
+			}
+			catch (ReflectiveOperationException e)
+			{
+				throw new AssertionError(e);
+			}
+		});
+		panel = (FlipCopilotPanel) get("panel");
+	}
+
+	private JComboBox<?> picker() throws Exception
+	{
+		Field field = FlipCopilotPanel.class.getDeclaredField("tierPicker");
+		field.setAccessible(true);
+		return (JComboBox<?>) field.get(panel);
+	}
+
+	// Use RuneLite's real config proxy and file format with a disposable
+	// profile, without starting the client or touching its active profile.
+	private ConfigManager configFrom(File file) throws Exception
+	{
+		Constructor<ConfigManager> manager = ConfigManager.class.getDeclaredConstructor(String.class,
+			ScheduledExecutorService.class, EventBus.class, Client.class, Gson.class, ConfigClient.class,
+			ProfileManager.class, SessionManager.class);
+		manager.setAccessible(true);
+		ConfigManager config = manager.newInstance(null, sessionExecutor, new EventBus(), null,
+			new Gson(), null, null, null);
+		Field profile = ConfigManager.class.getDeclaredField("configProfile");
+		profile.setAccessible(true);
+		Constructor<?> data = profile.getType().getDeclaredConstructor(File.class);
+		data.setAccessible(true);
+		profile.set(config, data.newInstance(file));
+		return config;
+	}
+
+	private static void flushConfigFile(ConfigManager config) throws Exception
+	{
+		Field profile = ConfigManager.class.getDeclaredField("configProfile");
+		profile.setAccessible(true);
+		Object data = profile.get(config);
+		Method pending = data.getClass().getDeclaredMethod("swapChanges");
+		pending.setAccessible(true);
+		Method patch = data.getClass().getDeclaredMethod("patch", Map.class);
+		patch.setAccessible(true);
+		patch.invoke(data, pending.invoke(data));
+	}
+
 	// --- the first check, a genuine login, a world hop, a game logout ----------
 
 	@Test
@@ -225,8 +302,6 @@ public class CharacterChangeTest
 		assertEquals(List.of(), asked);
 		holdClientChecks = false;
 		runClientChecks();
-		flushEdt();
-		// The first poll follows the saved default tier's reply, one EDT hop later.
 		flushEdt();
 		assertTrue(tracker.characterVerified());
 		assertTrue(count("recommendations") > 0);
@@ -606,219 +681,6 @@ public class CharacterChangeTest
 		assertTrue("the Stats read is asked for again", count("flips") >= 1);
 	}
 
-	// --- the Account's saved default tier --------------------------------------
-
-	@Test
-	public void anUnpickedPickerStartsOnTheAccountsSavedDefault() throws Exception
-	{
-		savedDefaultMinutes = TradeHorizonTier.M480.minutes();
-		connectAccount(1, "Op Alpha", SessionHarness.DEVICE_A);
-		askForAdvice();
-		askForAdvice();
-
-		assertEquals(TradeHorizonTier.M480, get("tradeHorizonTier"));
-		assertFalse("no poll goes out under the fallback tier", polledHorizons.contains(TradeHorizonTier.M30.minutes()));
-		assertEquals(480, lastPolledHorizon());
-		assertEquals("the default is asked for once per Account", 1, defaultAsks);
-	}
-
-	@Test
-	public void aPickedTierIsKeptOverTheSavedDefault() throws Exception
-	{
-		pick(TradeHorizonTier.M60);
-		savedDefaultMinutes = TradeHorizonTier.M480.minutes();
-		connectAccount(1, "Op Alpha", SessionHarness.DEVICE_A);
-		askForAdvice();
-
-		assertEquals(TradeHorizonTier.M60, get("tradeHorizonTier"));
-		assertEquals(60, lastPolledHorizon());
-		assertEquals(0, defaultAsks);
-	}
-
-	@Test
-	public void aTierPickedWhileTheDefaultIsAskedForPollsOnceUnderThePick() throws Exception
-	{
-		holdDefaults = true;
-		connectAccount(1, "Op Alpha", SessionHarness.DEVICE_A);
-		assertEquals("the default is being asked for", 1, heldDefaults.size());
-		polledHorizons.clear();
-
-		pick(TradeHorizonTier.M240);
-		heldDefaults.remove(0).onSuccess(TradeHorizonTier.M480.minutes());
-		flushEdt();
-
-		assertEquals(TradeHorizonTier.M240, get("tradeHorizonTier"));
-		assertEquals(Collections.singletonList(240), polledHorizons);
-	}
-
-	@Test
-	public void aDefaultThatLandsAfterARenewalStillLetsTheHeldPollOut() throws Exception
-	{
-		holdDefaults = true;
-		connectAccount(1, "Op Alpha", SessionHarness.DEVICE_A);
-		assertEquals(1, heldDefaults.size());
-		polledHorizons.clear();
-		h.session.reportUnauthorized(h.session.authorization());
-		h.until(view -> view.phase() == Phase.CONNECTED && h.refreshes.get() == 1);
-		feedViews();
-		assertTrue("the renewed session's poll waits on the ask in flight", polledHorizons.isEmpty());
-
-		holdDefaults = false;
-		savedDefaultMinutes = TradeHorizonTier.M480.minutes();
-		heldDefaults.remove(0).onSuccess(TradeHorizonTier.M480.minutes());
-		flushEdt();
-		// The ask again answers at once; its reply lands on the next hop.
-		flushEdt();
-
-		assertEquals("the renewed session asks again", 2, defaultAsks);
-		assertEquals(TradeHorizonTier.M480, get("tradeHorizonTier"));
-		assertEquals(Collections.singletonList(480), polledHorizons);
-	}
-
-	@Test
-	public void anotherAccountStartsOnItsOwnSavedDefault() throws Exception
-	{
-		reconnectWithSavedDefault(2, "Op Beta", DEVICE_B, TradeHorizonTier.M60.minutes());
-
-		assertEquals(TradeHorizonTier.M60, get("tradeHorizonTier"));
-		assertEquals(60, lastPolledHorizon());
-		assertEquals(2, defaultAsks);
-	}
-
-	@Test
-	public void aSavedDefaultTheSidebarDoesNotListFallsBackToThePluginsTier() throws Exception
-	{
-		reconnectWithSavedDefault(2, "Op Beta", DEVICE_B, 15);
-
-		assertEquals("not the previous Account's default", TradeHorizonTier.M30, get("tradeHorizonTier"));
-		assertEquals(30, lastPolledHorizon());
-		assertEquals(2, defaultAsks);
-	}
-
-	@Test
-	public void reconnectingTheSameAccountReadsItsDefaultAgain() throws Exception
-	{
-		reconnectWithSavedDefault(1, "Op Alpha", SessionHarness.DEVICE_A, TradeHorizonTier.M240.minutes());
-
-		assertEquals("the default changed on the website meanwhile", TradeHorizonTier.M240, get("tradeHorizonTier"));
-		assertEquals(240, lastPolledHorizon());
-		assertEquals(2, defaultAsks);
-	}
-
-	@Test
-	public void anUnreachableDefaultPollsUnderThePluginsTierAndIsAskedForAgain() throws Exception
-	{
-		savedDefaultMinutes = 0;
-		connectAccount(1, "Op Alpha", SessionHarness.DEVICE_A);
-		assertTrue("the held poll still goes out", polledHorizons.contains(TradeHorizonTier.M30.minutes()));
-		int asksAfterConnect = defaultAsks;
-
-		savedDefaultMinutes = TradeHorizonTier.M240.minutes();
-		askForAdvice();
-		flushEdt();
-
-		assertEquals(asksAfterConnect + 1, defaultAsks);
-		assertEquals(TradeHorizonTier.M240, get("tradeHorizonTier"));
-		assertEquals(240, lastPolledHorizon());
-	}
-
-	@Test
-	public void aRateLimitedDefaultIsAskedForAgain() throws Exception
-	{
-		holdDefaults = true;
-		connectAccount(1, "Op Alpha", SessionHarness.DEVICE_A);
-		heldDefaults.remove(0).onFailure(
-			new TransportException(TransportException.Kind.RATE_LIMITED, 429, 5, "Unexpected response: 429"));
-		flushEdt();
-		assertTrue("the held poll still goes out", polledHorizons.contains(TradeHorizonTier.M30.minutes()));
-
-		holdDefaults = false;
-		savedDefaultMinutes = TradeHorizonTier.M240.minutes();
-		askForAdvice();
-		flushEdt();
-
-		assertEquals(2, defaultAsks);
-		assertEquals(TradeHorizonTier.M240, get("tradeHorizonTier"));
-		assertEquals(240, lastPolledHorizon());
-	}
-
-	@Test
-	public void aRefusedDefaultSettlesOnThePluginsTier() throws Exception
-	{
-		holdDefaults = true;
-		connectAccount(1, "Op Alpha", SessionHarness.DEVICE_A);
-		heldDefaults.remove(0).onFailure(
-			new TransportException(TransportException.Kind.SCOPE, 403, -1, "insufficient_scope", "Unexpected response: 403"));
-		flushEdt();
-		askForAdvice();
-
-		assertEquals("a refusal is not asked again", 1, defaultAsks);
-		assertEquals(TradeHorizonTier.M30, get("tradeHorizonTier"));
-		assertEquals(30, lastPolledHorizon());
-	}
-
-	@Test
-	public void aDefaultCancelledByAGameLogoutPollsNothingUnderTheFallbackTier() throws Exception
-	{
-		holdDefaults = true;
-		connectAccount(1, "Op Alpha", SessionHarness.DEVICE_A);
-		FlipApiClient.DefaultHorizonCallback cancelled = heldDefaults.remove(0);
-		gameLogout();
-		logIn(CHARACTER_A_HASH);
-		polledHorizons.clear();
-
-		// The cancellation lands only after the next login.
-		holdDefaults = false;
-		savedDefaultMinutes = TradeHorizonTier.M480.minutes();
-		cancelled.onFailure(new IOException("Canceled"));
-		flushEdt();
-		flushEdt();
-
-		assertEquals("the new game context asks again", 2, defaultAsks);
-		assertEquals(TradeHorizonTier.M480, get("tradeHorizonTier"));
-		assertFalse("no poll goes out under the fallback tier", polledHorizons.contains(TradeHorizonTier.M30.minutes()));
-		assertEquals(480, lastPolledHorizon());
-	}
-
-	@Test
-	public void aDefaultThatLandsAfterAnAccountSwitchIsIgnored() throws Exception
-	{
-		holdDefaults = true;
-		connectAccount(1, "Op Alpha", SessionHarness.DEVICE_A);
-		FlipApiClient.DefaultHorizonCallback alphas = heldDefaults.remove(0);
-		switchAccount(2, "Op Beta", DEVICE_B);
-		flushEdt();
-		assertEquals("Beta's default is asked for", 1, heldDefaults.size());
-
-		alphas.onSuccess(TradeHorizonTier.M480.minutes());
-		flushEdt();
-		heldDefaults.remove(0).onSuccess(TradeHorizonTier.M60.minutes());
-		flushEdt();
-
-		assertEquals(TradeHorizonTier.M60, get("tradeHorizonTier"));
-		assertFalse("nothing polls under Alpha's default", polledHorizons.contains(480));
-		assertEquals(60, lastPolledHorizon());
-	}
-
-	@Test
-	public void theDefaultIsNotAskedForUntilPersonalRequestsAreAllowed() throws Exception
-	{
-		connectAccount(1, "Op Alpha", SessionHarness.DEVICE_A);
-		gameLogout();
-		savedDefaultMinutes = TradeHorizonTier.M240.minutes();
-		switchAccount(2, "Op Beta", DEVICE_B);
-		flushEdt();
-		askForAdvice();
-		assertEquals("nothing is asked from the login screen", 1, defaultAsks);
-
-		logIn(CHARACTER_A_HASH);
-		askForAdvice();
-
-		assertEquals(2, defaultAsks);
-		assertEquals(TradeHorizonTier.M240, get("tradeHorizonTier"));
-		assertEquals(240, lastPolledHorizon());
-	}
-
 	// --- replies from before the change ----------------------------------------
 
 	@Test
@@ -884,7 +746,7 @@ public class CharacterChangeTest
 				RecommendationSetCallback callback)
 			{
 				asked.add("recommendations");
-				polledHorizons.add(poll.request().horizonMinutes());
+				requestedHorizon = poll.request().horizonMinutes();
 				pollReplies.add(callback);
 			}
 
@@ -893,24 +755,6 @@ public class CharacterChangeTest
 				Collection<ActiveOffer> activeOffers, PersonalQuoteCallback callback)
 			{
 				asked.add("quote");
-			}
-
-			@Override
-			public void fetchDefaultHorizon(PluginCredential credential, DefaultHorizonCallback callback)
-			{
-				asked.add("preferences");
-				defaultAsks++;
-				if (holdDefaults)
-				{
-					heldDefaults.add(callback);
-					return;
-				}
-				if (savedDefaultMinutes == 0)
-				{
-					callback.onFailure(new IOException("connection reset"));
-					return;
-				}
-				callback.onSuccess(savedDefaultMinutes);
 			}
 
 			@Override
@@ -1074,63 +918,9 @@ public class CharacterChangeTest
 		flushEdt();
 	}
 
-	/**
-	 * The Sidebar picker's choice, as selectTradeHorizonTier makes it, less the
-	 * saved config value: RuneLite's ConfigManager cannot be built outside the
-	 * client.
-	 */
-	private void pick(TradeHorizonTier tier) throws Exception
-	{
-		SwingUtilities.invokeAndWait(() -> {
-			try
-			{
-				set("tierPicked", true);
-				Method show = FlipCopilotPlugin.class.getDeclaredMethod("showTier", TradeHorizonTier.class);
-				show.setAccessible(true);
-				show.invoke(plugin, tier);
-				call("fetchRecommendations");
-			}
-			catch (Exception e)
-			{
-				throw new AssertionError(e);
-			}
-		});
-		flushEdt();
-	}
-
-	/**
-	 * Connects Alpha, whose saved default is 480, then logs out and Connects
-	 * {@code user}, whose saved default is {@code minutes}, and asks for advice.
-	 */
-	private void reconnectWithSavedDefault(int user, String name, String device, int minutes) throws Exception
-	{
-		savedDefaultMinutes = TradeHorizonTier.M480.minutes();
-		connectAccount(1, "Op Alpha", SessionHarness.DEVICE_A);
-		savedDefaultMinutes = minutes;
-		switchAccount(user, name, device);
-		flushEdt();
-		askForAdvice();
-	}
-
-	/** The tier the latest Recommendation poll named. */
-	private int lastPolledHorizon()
-	{
-		return polledHorizons.get(polledHorizons.size() - 1);
-	}
-
-	/** On the EDT, as every call site in the plugin makes it. */
 	private void askForAdvice() throws Exception
 	{
-		SwingUtilities.invokeAndWait(() -> {
-			try
-			{
-				call("fetchRecommendations");
-			}
-			catch (Exception e)
-			{
-				throw new AssertionError(e);
-			}
-		});
+		call("fetchRecommendations");
 		flushEdt();
 	}
 
@@ -1231,7 +1021,7 @@ public class CharacterChangeTest
 	private static String recommendationsJson()
 	{
 		return "{\"user_id\":\"u-1\",\"recommendation_id\":42,\"score_generated_at_ms\":1787273002000,"
-			+ "\"requested_at_ms\":1787273010123,\"horizon_minutes\":30,\"preferences_version\":3,\"items\":["
+			+ "\"requested_at_ms\":1787273010123,\"horizon_minutes\":30,\"items\":["
 			+ "{\"item_id\":555,\"name\":\"Water rune\",\"buy\":4,\"sell\":7,\"qty\":12000,\"net_unit\":2.5,"
 			+ "\"e_profit\":29500.5,\"score\":1250.75,\"insta_buy\":6,\"insta_sell\":4,\"last_buy_price\":4,"
 			+ "\"last_sell_price\":7,\"full_qty\":20000,\"remaining_buy_limit\":12000}],"

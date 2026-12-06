@@ -141,12 +141,11 @@ func rehearseOn(ctx context.Context, tg target, opts runOptions) (*runOutput, er
 	}
 	defer signOut(accounts, log)
 	memory.setStep(setupSignIn)
-	fmt.Fprintf(log, "signing in %d Test Accounts, each with two Linked devices and the load's preferences\n", len(accounts))
+	fmt.Fprintf(log, "signing in %d Test Accounts, each with two Linked devices\n", len(accounts))
 	// The per-address sign-in and authorize budgets pace setup, not this.
 	if err := parallel(accounts, 4, func(a *account) error {
 		for _, step := range []func() error{
 			func() error { return a.login(creds[a.idx]) },
-			a.setPreferences,
 			func() error { return a.connect(0) },
 			func() error { return a.connect(1) },
 			a.detect,

@@ -164,10 +164,8 @@ stays out of the automated suite because its numbers depend on the host. Each
 simulated Account is a Test Account
 ([docs/account-administration.md §6](../docs/account-administration.md#6-test-accounts)).
 A failed gate exits nonzero, and `NOT MEASURED` needs operator review. Record
-the report verbatim in the release rehearsal. The harness overwrites each
-Account's Personal preferences with the same load preferences (the report
-names them), so both targets load the same operating point whatever an
-earlier run left.
+the report verbatim in the release rehearsal. The harness sends the same
+trade horizon with every advice request and uses each target’s operator filters.
 
 Latency is gated per endpoint, in the soak and in recovery, over every request
 in the phase: someone waiting cannot tell whether a scheduler cycle, a backup

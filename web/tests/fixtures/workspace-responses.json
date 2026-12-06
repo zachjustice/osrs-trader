@@ -72,52 +72,6 @@
       }
     }
   },
-  "preferences": {
-    "status": 200,
-    "body": {
-      "available_horizons": [
-        240,
-        480
-      ],
-      "blacklist_ids": [],
-      "default_horizon_minutes": 240,
-      "display": {
-        "theme": "system",
-        "timezone": "UTC"
-      },
-      "min_net_margin": 0,
-      "min_profit_per_slot": 0,
-      "notifications": {
-        "fills": true,
-        "sound": false
-      },
-      "updated_at_ms": 1700000000000,
-      "version": 4
-    }
-  },
-  "preferences_unadvertised_default": {
-    "status": 200,
-    "body": {
-      "available_horizons": [
-        240,
-        480
-      ],
-      "blacklist_ids": [],
-      "default_horizon_minutes": 60,
-      "display": {
-        "theme": "system",
-        "timezone": "UTC"
-      },
-      "min_net_margin": 0,
-      "min_profit_per_slot": 0,
-      "notifications": {
-        "fills": true,
-        "sound": false
-      },
-      "updated_at_ms": 1700000000000,
-      "version": 2
-    }
-  },
   "quote_admitted": {
     "status": 200,
     "body": {
@@ -436,7 +390,6 @@
         }
       ],
       "open_offers": 0,
-      "preferences_version": 4,
       "recommendation_id": 2,
       "remaining_gold": 10000000,
       "remaining_slots": 8,
@@ -464,7 +417,6 @@
       "horizon_minutes": 240,
       "items": [],
       "open_offers": 0,
-      "preferences_version": 4,
       "recommendation_id": 3,
       "remaining_gold": 0,
       "remaining_slots": 8,

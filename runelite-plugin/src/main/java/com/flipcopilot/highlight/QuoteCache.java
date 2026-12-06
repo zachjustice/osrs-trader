@@ -1,5 +1,6 @@
 package com.flipcopilot.highlight;
 
+import com.flipcopilot.FlipCopilotConfig;
 import com.flipcopilot.api.ItemQuote;
 import javax.annotation.Nullable;
 import javax.inject.Inject;
@@ -9,7 +10,7 @@ import javax.inject.Singleton;
  * Where every GE slot reads "what would the model suggest for this item right
  * now", so up to 8 open offers share one answer instead of each asking per
  * game tick. A quote is only meaningful under the trade horizon it was priced
- * for, so the source prices every read under the Sidebar's tier and {@link #clear()}
+ * for, so the tier is read from config on every read and {@link #clear()}
  * drops what the source holds when the operator picks a different one -- a
  * 30-minute quote left on screen under the 8-hour tier would be a wrong
  * number, not a stale one.
@@ -26,19 +27,21 @@ public class QuoteCache
 	/** The Account's quotes over the Plugin session. */
 	public interface PersonalSource
 	{
-		/** The Quote to show for the item at the Sidebar's trade horizon, or null when none is known yet. Never blocks. */
+		/** The Quote to show for the item at the trade horizon, or null when none is known yet. Never blocks. */
 		@Nullable
-		ItemQuote quote(int itemId);
+		ItemQuote quote(int itemId, int horizonMinutes);
 
 		/** Drops what it holds (the trade horizon changed). */
 		void clear();
 	}
 
+	private final FlipCopilotConfig config;
 	private volatile PersonalSource personal;
 
 	@Inject
-	public QuoteCache()
+	public QuoteCache(FlipCopilotConfig config)
 	{
+		this.config = config;
 	}
 
 	/** Routes quotes through the Plugin session; null leaves no quote known. */
@@ -71,6 +74,6 @@ public class QuoteCache
 	public ItemQuote get(int itemId)
 	{
 		PersonalSource source = personal;
-		return source == null ? null : source.quote(itemId);
+		return source == null ? null : source.quote(itemId, config.tradeHorizonTier().minutes());
 	}
 }

@@ -149,7 +149,7 @@ func TestLoadTicksSkipsServedRecommendations(t *testing.T) {
 
 // pathsConfig is a resolved default configuration pointing at the test's own
 // journal and market cache. Opening the journal takes the whole operator
-// configuration (it is the Personal preferences template), so a test cannot
+// configuration, so a test cannot
 // hand over a bare struct with only its paths set.
 func pathsConfig(journalPath, dbPath string) *config.Config {
 	cfg := config.Default()

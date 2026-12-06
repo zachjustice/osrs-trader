@@ -482,7 +482,7 @@ func savedExplainContext(cfg *config.Config, user, character string, id int64) (
 	if id < 1 {
 		return nil, fmt.Errorf("--recommendation-id must be positive")
 	}
-	j, portfolio, err := journal.OpenPortfolio(cfg.JournalPath, "--user", user, "--character", character, journal.WithOperatorConfig(cfg))
+	j, portfolio, err := journal.OpenPortfolio(cfg.JournalPath, "--user", user, "--character", character)
 	if err != nil {
 		return nil, err
 	}

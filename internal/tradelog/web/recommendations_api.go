@@ -1,15 +1,14 @@
 package web
 
-// recommendations_api.go is POST /api/recommendations: one
-// Account's Recommendations, derived from the shared Market Snapshot for a
-// tier and filtered and sized by that Account's own Personal preferences
-// and live inputs, saved before they are sent.
+// POST /api/characters/{character_id}/recommendations filters a shared
+// Market Snapshot by the operator's filters and the Character's live inputs,
+// then sizes and saves the Recommendations before returning them.
 //
 // The Account comes only from the Principal the policy layer resolved (a
 // verified Browser plus CSRF, or a Plugin bearer holding
 // recommendations:read). The request path is cheap by construction: it
-// reads one preferences row and the caller's Portfolio through its scoped
-// repository, takes a request-owned copy of a published snapshot, applies
+// reads the caller's Portfolio through its scoped
+// repository, applies
 // the named personal checks and joint live allocation
 // (snapshot.Snapshot.Recommend), and writes one transaction. No
 // market fetch, Prefilter rerun, Fill-ladder rebuild or model fit happens
@@ -17,13 +16,13 @@ package web
 //
 // Success is sent only after the Recommendation, exactly the returned
 // Suggestions and the serialized response have committed together
-// (journal.UserJournal.ServeRecommendation), and what is sent is the
+// (journal.Portfolio.ServeRecommendation), and what is sent is the
 // stored bytes themselves. Any failure is a generic 500 that leaves no row.
 //
 // The route is safe to retry and fair to share. Every request
 // carries an Idempotency-Key UUID, scoped by Account and Character, and is
-// identified by a hash of its normalized inputs plus the Personal preferences
-// version applied (recommendationRequestHash). A key already committed with
+// identified by a hash of its normalized inputs, including the resolved horizon.
+// A key already committed with
 // the same hash is answered from the stored bytes -- no snapshot, no limiter,
 // no allocation -- and with another hash is a 409. Stored bytes are still
 // advice, so the Character's current assignment is read before every request,
@@ -62,7 +61,6 @@ import (
 	"github.com/zachjustice/osrs-trader/internal/config"
 	"github.com/zachjustice/osrs-trader/internal/evaluate"
 	"github.com/zachjustice/osrs-trader/internal/journal"
-	"github.com/zachjustice/osrs-trader/internal/preferences"
 	"github.com/zachjustice/osrs-trader/internal/snapshot"
 )
 
@@ -96,7 +94,7 @@ type recommendationRequest struct {
 	activeOffers  []activeOffer
 	// exclude is skip and holding merged.
 	exclude map[int64]struct{}
-	// horizon is the requested tier, or nil for the saved default.
+	// horizon is the requested tier, or nil for the server default.
 	horizon *int
 }
 
@@ -112,7 +110,6 @@ type recommendationResponse struct {
 	ScoreGeneratedAtMs int64                 `json:"score_generated_at_ms" binding:"required"`
 	RequestedAtMs      int64                 `json:"requested_at_ms" binding:"required"`
 	HorizonMinutes     int                   `json:"horizon_minutes" binding:"required"`
-	PreferencesVersion int64                 `json:"preferences_version" binding:"required"`
 	Items              []recommendationItem  `json:"items" binding:"required"`
 	SellGuidance       []sellGuidance        `json:"sell_guidance" binding:"required"`
 	RemainingGold      int64                 `json:"remaining_gold" binding:"required"`
@@ -142,7 +139,7 @@ type recommendationItem struct {
 }
 
 // @Summary      Create personal Recommendations
-// @Description  Verified Browser with X-CSRF-Token, or Plugin bearer with recommendations:read. The Character comes from the path and is resolved inside the caller's Account before the query, any other path record or the body is read: an unknown Character and another Account's get the same 404 not_found. The response names it as character_id. The current Character access decision is checked before new or replayed advice; a linked inactive Character receives 403 character_inactive, whose character member is that Character as detection shows it now. The response carries access_decision, billing_notice and allowance. Owner comes only from the Principal. A missing scope is 403 insufficient_scope; a request presenting both a cookie and a bearer token is 400. No query. JSON body: required gold (spendable, nonnegative safe integer), slots (free, 0-8), membership (current game signal: member or f2p), f2p_world (current world restriction), active_offers (complete current BUYING and SELLING snapshot, explicit [] for none); optional skip and holding (manual additional exclusion sets, at most 1000 distinct positive safe item ids), horizon_minutes (configured tier, defaults to saved preference). Each active Offer is exactly slot (0-7, distinct), item_id (positive safe integer), is_buy (boolean); terminal or cancelled Offers awaiting collection are inactive but consume the client's free Slots. slots plus the number of active Offers must not exceed the usable Slots (8 for a member Character, otherwise 3). Missing, null, repeated, unknown or malformed fields return 422. The Plugin waits for its first complete game-state read; it sends no historical holding set. Gold and free Slots are used directly. Active count and excluded item ids come from that snapshot alone; stale journal Offers never add exclusions. Shared counted cumulative Offer evidence derives unsold holdings, including prior devices and partial fills; sales consume earlier purchases. Departures, collection and logout never erase held units. The Character's trailing-four-hour buys cap the estimated remaining buy limit; its recorded history supplies last prices. Personal preferences and joint allocation apply to a usable Market Snapshot (503 otherwise); zero gold or Slots yields []. Saved config includes effective personal context and preferences. One Idempotency-Key UUID per logical request, scoped by Account and Character. Normalized gold, slots, membership, f2p_world, active_offers sorted by Slot, skip/holding sets, resolved Horizon and preferences version define its hash. History changes do not change the request hash. Same key and hash replays the committed response bytes, including original id and times, without snapshot work, but only while the current access decision's state matches the one in the stored bytes; a missing recorded state or different inputs return 409. Recommendation, Suggestions and response commit atomically before 200. For the Character on the free slot, the same transaction opens the Account's Usage window when none is current (ending exactly 24 hours later; later requests never extend it) and records each Suggestion as an idea for this Character and item in that window, one idea however often it is served there; allowance is the Account's usage after that write. A replay meters nothing. The access decision a new response is served under is read in that same transaction: once the Account's current window holds ten or more uses (ideas served earlier may still be acted on, so the count can exceed ten), the state is free_exhausted and the response has empty items, saves no Suggestions and records no idea. Its sell_guidance lists this Character's allocated Holdings needing action, by item: units of allocated buys that FIFO matching of recorded sales has not sold, less the unsold remainder of active sell Offers in active_offers (an active sell the server has not yet recorded covers every unit of its item), and active_buy_offers, the allocated buy Offers still active in active_offers; sell is the Snapshot's proposed sell price or null. It never carries a buy price, buy quantity or buy plan and continues across later windows until the units are sold. sell_guidance is [] for every other response. New requests are limited to 60/minute, burst 24 per Account, with Retry-After on 429. Every response is Cache-Control: no-store.
+// @Description  Verified Browser with X-CSRF-Token, or Plugin bearer with recommendations:read. The Character comes from the path and is resolved inside the caller's Account before the query, any other path record or the body is read: an unknown Character and another Account's get the same 404 not_found. The response names it as character_id. The current Character access decision is checked before new or replayed advice; a linked inactive Character receives 403 character_inactive, whose character member is that Character as detection shows it now. The response carries access_decision, billing_notice and allowance. Owner comes only from the Principal. A missing scope is 403 insufficient_scope; a request presenting both a cookie and a bearer token is 400. No query. JSON body: required gold (spendable, nonnegative safe integer), slots (free, 0-8), membership (current game signal: member or f2p), f2p_world (current world restriction), active_offers (complete current BUYING and SELLING snapshot, explicit [] for none); optional skip and holding (manual additional exclusion sets, at most 1000 distinct positive safe item ids), horizon_minutes (configured tier, defaults to the operator-configured horizon). Each active Offer is exactly slot (0-7, distinct), item_id (positive safe integer), is_buy (boolean); terminal or cancelled Offers awaiting collection are inactive but consume the client's free Slots. slots plus the number of active Offers must not exceed the usable Slots (8 for a member Character, otherwise 3). Missing, null, repeated, unknown or malformed fields return 422. The Plugin waits for its first complete game-state read; it sends no historical holding set. Gold and free Slots are used directly. Active count and excluded item ids come from that snapshot alone; stale journal Offers never add exclusions. Shared counted cumulative Offer evidence derives unsold holdings, including prior devices and partial fills; sales consume earlier purchases. Departures, collection and logout never erase held units. The Character's trailing-four-hour buys cap the estimated remaining buy limit; its recorded history supplies last prices. Operator filters and joint allocation apply to a usable Market Snapshot (503 otherwise); zero gold or Slots yields []. Saved config includes effective configuration and personal context. One Idempotency-Key UUID per logical request, scoped by Account and Character. Normalized gold, slots, membership, f2p_world, active_offers sorted by Slot, skip/holding sets, and the resolved Horizon define its hash. History changes do not change the request hash. Same key and hash replays the committed response bytes, including original id and times, without snapshot work, but only while the current access decision's state matches the one in the stored bytes; a missing recorded state or different inputs return 409. Recommendation, Suggestions and response commit atomically before 200. For the Character on the free slot, the same transaction opens the Account's Usage window when none is current (ending exactly 24 hours later; later requests never extend it) and records each Suggestion as an idea for this Character and item in that window, one idea however often it is served there; allowance is the Account's usage after that write. A replay meters nothing. The access decision a new response is served under is read in that same transaction: once the Account's current window holds ten or more uses (ideas served earlier may still be acted on, so the count can exceed ten), the state is free_exhausted and the response has empty items, saves no Suggestions and records no idea. Its sell_guidance lists this Character's allocated Holdings needing action, by item: units of allocated buys that FIFO matching of recorded sales has not sold, less the unsold remainder of active sell Offers in active_offers (an active sell the server has not yet recorded covers every unit of its item), and active_buy_offers, the allocated buy Offers still active in active_offers; sell is the Snapshot's proposed sell price or null. It never carries a buy price, buy quantity or buy plan and continues across later windows until the units are sold. sell_guidance is [] for every other response. New requests are limited to 60/minute, burst 24 per Account, with Retry-After on 429. Every response is Cache-Control: no-store.
 // @Tags         recommendations
 // @Accept       json
 // @Produce      json
@@ -206,25 +203,8 @@ func (s *Server) handleRecommendations(w http.ResponseWriter, r *http.Request) {
 	unlock := s.recommendationKeys.lock(string(j.UserID()) + "/" + pf.CharacterID() + "/" + key)
 	defer unlock()
 
-	stored, err := j.Preferences().Get(r.Context())
-	if err != nil {
-		var corrupt *journal.CorruptPreferencesError
-		switch {
-		case errors.Is(err, journal.ErrPreferencesMissing):
-			s.logger.Printf("flip web: integrity error: Account has no preferences row")
-		case errors.As(err, &corrupt):
-			s.logger.Printf("flip web: integrity error: %v", corrupt)
-		default:
-			s.logger.Printf("flip web: read preferences for recommendations: %v", err)
-		}
-		writeError(w, http.StatusInternalServerError, "could not create recommendations")
-		return
-	}
-	tier := stored.DefaultHorizonMinutes
-	if req.horizon != nil {
-		tier = *req.horizon
-	}
-	hash := recommendationRequestHash(pf.CharacterID(), req, tier, stored.Version)
+	tier := s.resolveHorizon(req.horizon)
+	hash := recommendationRequestHash(pf.CharacterID(), req, tier)
 
 	// The callback runs outside the journal write lock, only after the key
 	// read absent, so a request beyond the allowance is refused without
@@ -285,7 +265,7 @@ func (s *Server) handleRecommendations(w http.ResponseWriter, r *http.Request) {
 			}
 			charged = true
 		}
-		tierCfg, err := snapshot.MarketConfig(s.cfg, tier)
+		tierCfg, err := s.cfg.TierConfig(tier)
 		if err != nil {
 			s.logger.Printf("flip web: tier %d configuration: %v", tier, err)
 			return journal.ServedRecommendationDraft{}, err
@@ -295,21 +275,19 @@ func (s *Server) handleRecommendations(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return journal.ServedRecommendationDraft{}, fmt.Errorf("read Portfolio Offers: %w", err)
 		}
-		portfolio, err := readPersonalContext(stored, offers, all, req.activeOffers, req.game, requestedAtMs)
+		portfolio, err := readPersonalContext(offers, all, req.activeOffers, req.game, requestedAtMs)
 		if err != nil {
 			return journal.ServedRecommendationDraft{}, fmt.Errorf("read personal context: %w", err)
 		}
-		profile, err := portfolio.profile()
-		if err != nil {
-			return journal.ServedRecommendationDraft{}, err
-		}
-		personalPrefs := portfolio.preferences.Preferences
-		personalPrefs.Members = req.game.effectiveMembers()
+		tierCfg.Members = req.game.effectiveMembers()
+		tierCfg.AvailableGold = req.gold
+		tierCfg.NSlots = req.slots
+		tierCfg.Holdings = nil
 		slots := req.slots
 		var picks []evaluate.Pick
 		guidance := []sellGuidance{}
 		if decision.OffersNewBuys() {
-			picks = snap.Recommend(snapshot.Live{Profile: profile, Personal: evaluate.PersonalContext{
+			picks = snap.Recommend(snapshot.Live{Profile: evaluate.ConfigProfile(tierCfg), Personal: evaluate.PersonalContext{
 				Gold: req.gold, Slots: slots, ActiveOffers: portfolio.openItems, Holdings: portfolio.holding,
 				Skip: req.exclude, RecentBuys: portfolio.recentBuys,
 			}})
@@ -332,17 +310,14 @@ func (s *Server) handleRecommendations(w http.ResponseWriter, r *http.Request) {
 			ScoreGeneratedAtMs: snap.GeneratedAtMs(),
 			RequestedAtMs:      requestedAtMs,
 			HorizonMinutes:     tier,
-			PreferencesVersion: stored.Version,
 			Items:              items,
 			SellGuidance:       guidance,
 			RemainingGold:      req.gold,
 			RemainingSlots:     slots,
 			OpenOffers:         portfolio.openOffers,
 		}
-		appliedReq := req
-		appliedReq.slots = slots
-		scoreMs, version := snap.GeneratedAtMs(), stored.Version
-		appliedConfig := appliedPersonalConfig(tierCfg, personalPrefs, appliedReq, portfolio)
+		scoreMs := snap.GeneratedAtMs()
+		appliedConfig := appliedPersonalConfig(tierCfg, req, portfolio)
 		appliedConfig["access_decision"] = decision.AccessDecision
 		ideas := make([]int64, 0, len(picks))
 		for _, p := range picks {
@@ -353,7 +328,7 @@ func (s *Server) handleRecommendations(w http.ResponseWriter, r *http.Request) {
 				CreatedAtMs: requestedAtMs, ScoreGeneratedAtMs: &scoreMs,
 				// Served rows are their own stratum.
 				Source: journal.SourceRecommendation, GitSHA: s.gitSHA, Semantics: journal.SemanticsServedRecommendation,
-				Config: appliedConfig, PreferencesVersion: &version,
+				Config: appliedConfig,
 			},
 			Suggestions: suggestionRows(picks),
 			Meter:       &journal.AdviceMeter{ServedAtMs: gate.ServedAtMs, Ideas: ideas},
@@ -413,35 +388,34 @@ func idempotencyKey(r *http.Request) (string, bool) {
 
 // recommendationRequestHash is the stable identity of one logical request:
 // a SHA-256 over a canonical encoding of the validated inputs and the
-// Personal preferences version they were applied with. The decoded values,
+// resolved horizon. The decoded values,
 // not the bytes, are hashed, so member order, whitespace and number
 // spelling cannot change it; skip and holding are hashed as ascending sets,
 // an omitted optional set as an empty one, active Offers by ascending Slot,
 // and the Horizon as the tier actually
-// resolved, so an omitted horizon_minutes and the saved default spelled out
-// are one request under one preferences version. Any change to gold, Slots,
-// active Offers, either exclusion set, the Horizon or the version is a different request.
+// resolved, so an omitted horizon_minutes and the default spelled out
+// are one request. Any change to gold, Slots,
+// active Offers, either exclusion set or the Horizon is a different request.
 // The Character the path named is part of the request too, so a key first
 // answered for one route never replays bytes that name another Character; it
 // is omitted for an unscoped route, whose hashes are unchanged.
 // The format tag lets a later encoding change never collide with this one.
-func recommendationRequestHash(characterID string, req recommendationRequest, tier int, preferencesVersion int64) string {
+func recommendationRequestHash(characterID string, req recommendationRequest, tier int) string {
 	canonical, err := json.Marshal(struct {
-		Format             string        `json:"format"`
-		CharacterID        string        `json:"character_id,omitempty"`
-		Gold               int64         `json:"gold"`
-		Slots              int           `json:"slots"`
-		Skip               []int64       `json:"skip"`
-		ActiveOffers       []activeOffer `json:"active_offers"`
-		Game               gameContext   `json:"game"`
-		Holding            []int64       `json:"holding"`
-		HorizonMinutes     int           `json:"horizon_minutes"`
-		PreferencesVersion int64         `json:"preferences_version"`
+		Format         string        `json:"format"`
+		CharacterID    string        `json:"character_id,omitempty"`
+		Gold           int64         `json:"gold"`
+		Slots          int           `json:"slots"`
+		Skip           []int64       `json:"skip"`
+		ActiveOffers   []activeOffer `json:"active_offers"`
+		Game           gameContext   `json:"game"`
+		Holding        []int64       `json:"holding"`
+		HorizonMinutes int           `json:"horizon_minutes"`
 	}{
-		Format: "recommendation-request/v3", CharacterID: characterID, Game: req.game,
+		Format: "recommendation-request/v4", CharacterID: characterID, Game: req.game,
 		Gold: req.gold, Slots: req.slots,
 		Skip: sortedIDs(req.skip), ActiveOffers: req.activeOffers, Holding: sortedIDs(req.holding),
-		HorizonMinutes: tier, PreferencesVersion: preferencesVersion,
+		HorizonMinutes: tier,
 	})
 	if err != nil {
 		// Unreachable: every member is a plain integer or integer slice.
@@ -718,20 +692,4 @@ func suggestionRows(picks []evaluate.Pick) []journal.Suggestion {
 		})
 	}
 	return rows
-}
-
-// appliedConfig is the configuration a saved Recommendation records: the
-// tier's Account-free market configuration with the values this request
-// actually applied -- the Account's Personal preferences and its live gold
-// and Slots -- written over the cleared ones, so the row says what produced
-// it.
-func appliedConfig(tierCfg *config.Config, p preferences.Preferences, req recommendationRequest) map[string]any {
-	applied := *tierCfg
-	applied.AvailableGold = req.gold
-	applied.NSlots = req.slots
-	applied.Members = p.Members
-	applied.BlacklistIDs = slices.Clone(p.BlacklistIDs)
-	applied.MinNetMargin = p.MinNetMargin
-	applied.MinProfitPerSlot = p.MinProfitPerSlot
-	return config.ToJSONMap(&applied)
 }

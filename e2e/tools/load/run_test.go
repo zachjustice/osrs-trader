@@ -15,7 +15,7 @@ import (
 	"time"
 )
 
-// fakeSetupHost answers just enough of the sign-in, preferences, linking,
+// fakeSetupHost answers just enough of the sign-in, linking,
 // detection and seeding routes for setup to finish, and counts sign-outs
 // everywhere.
 func fakeSetupHost(t *testing.T) (srv *httptest.Server, signOuts *atomic.Int64) {
@@ -28,8 +28,6 @@ func fakeSetupHost(t *testing.T) (srv *httptest.Server, signOuts *atomic.Int64) 
 		case "/api/auth/login":
 		case "/api/me":
 			fmt.Fprint(w, `{"user":{"user_id":"u"}}`)
-		case "/api/preferences":
-			fmt.Fprint(w, `{"display":{"theme":"system","timezone":"UTC"},"notifications":{"fills":false,"sound":false},"version":1}`)
 		case "/api/auth/authorize":
 			// The state doubles as the request id, so approval can echo it.
 			fmt.Fprintf(w, `{"request_id":%q}`, r.URL.Query().Get("state"))

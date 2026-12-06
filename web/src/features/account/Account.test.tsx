@@ -13,7 +13,6 @@ import {
   characterAssignmentFixtures,
   charactersFixtures,
   getFixture,
-  preferencesFixtures,
   response,
   sessionFixtures,
 } from '../../../tests/fixtures'
@@ -103,16 +102,12 @@ it('lets a pending Account confirm sign-out everywhere, keeps access on failure,
   expect(session.getSnapshot().status).toBe('anonymous')
 })
 
-it('changes identity inline and saves only the display timezone from the full preference document', async () => {
+it('changes identity inline and links to billing', async () => {
   const fetcher = vi.fn<typeof fetch>((path) => {
     if (path === '/api/me')
       return Promise.resolve(response(getFixture(sessionFixtures, 'me')))
     if (path === '/api/auth/csrf')
       return Promise.resolve(response(getFixture(sessionFixtures, 'csrf')))
-    if (path === '/api/preferences')
-      return Promise.resolve(
-        response(getFixture(preferencesFixtures, 'preferences')),
-      )
     if (path === '/api/me/profile')
       return Promise.resolve(response(getFixture(sessionFixtures, 'login')))
     if (path === '/api/me/password') return Promise.resolve(new Response())
@@ -129,7 +124,6 @@ it('changes identity inline and saves only the display timezone from the full pr
     </SessionProvider>,
   )
 
-  await screen.findByLabelText('Display timezone')
   await user.click(screen.getByText('Display name', { selector: 'summary' }))
   const name = screen.getByLabelText('Display name')
   await user.clear(name)
@@ -143,26 +137,6 @@ it('changes identity inline and saves only the display timezone from the full pr
     }),
   )
 
-  await user.click(
-    screen.getByText('Display timezone', { selector: 'summary' }),
-  )
-  await user.clear(screen.getByLabelText('Display timezone'))
-  await user.type(screen.getByLabelText('Display timezone'), 'Europe/London')
-  await user.click(screen.getByRole('button', { name: 'Save timezone' }))
-  const saved = fetcher.mock.calls.find(
-    ([path, init]) => path === '/api/preferences' && init?.method === 'PUT',
-  )?.[1]
-  expect(saved).toMatchObject({
-    body: JSON.stringify({
-      default_horizon_minutes: 240,
-      blacklist_ids: [4151],
-      min_profit_per_slot: 1000,
-      min_net_margin: 0.01,
-      display: { theme: 'system', timezone: 'Europe/London' },
-      notifications: { fills: true, sound: false },
-      version: 3,
-    }),
-  })
   expect(
     screen.getByRole('link', { name: 'Manage billing' }).getAttribute('href'),
   ).toBe('/billing')
@@ -176,10 +150,6 @@ it('lists named Browser, Plugin, and Linked-device access and confirms only its 
       return Promise.resolve(response(getFixture(sessionFixtures, 'me')))
     if (path === '/api/auth/csrf')
       return Promise.resolve(response(getFixture(sessionFixtures, 'csrf')))
-    if (path === '/api/preferences')
-      return Promise.resolve(
-        response(getFixture(preferencesFixtures, 'preferences')),
-      )
     if (path === '/api/sessions') return Promise.resolve(response(sessions))
     if (path === '/api/devices') return Promise.resolve(response(devices))
     if (
@@ -285,10 +255,6 @@ it.each([
         return Promise.resolve(response(getFixture(sessionFixtures, 'me')))
       if (path === '/api/auth/csrf')
         return Promise.resolve(response(getFixture(sessionFixtures, 'csrf')))
-      if (path === '/api/preferences')
-        return Promise.resolve(
-          response(getFixture(preferencesFixtures, 'preferences')),
-        )
       if (path === '/api/sessions')
         return Promise.resolve(
           response(getFixture(accountSessionsFixtures, 'sessions')),
@@ -335,7 +301,7 @@ it.each([
   },
 )
 
-it('distinguishes duplicate access rows, restores keyboard focus after cancellation, and uses the Account timezone', async () => {
+it('distinguishes duplicate access rows, restores keyboard focus after cancellation', async () => {
   const sessions = {
     status: 200,
     body: {
@@ -404,27 +370,11 @@ it('distinguishes duplicate access rows, restores keyboard focus after cancellat
       ],
     },
   }
-  const preferences = {
-    status: 200,
-    body: {
-      default_horizon_minutes: 240,
-      blacklist_ids: [],
-      min_profit_per_slot: 1_000,
-      min_net_margin: 0.01,
-      display: { theme: 'dark', timezone: 'Asia/Tokyo' },
-      notifications: { fills: true, sound: false },
-      version: 1,
-      updated_at_ms: 1_800_000_000_000,
-      available_horizons: [240],
-    },
-  }
   const fetcher = vi.fn<typeof fetch>((path) => {
     if (path === '/api/me')
       return Promise.resolve(response(getFixture(sessionFixtures, 'me')))
     if (path === '/api/auth/csrf')
       return Promise.resolve(response(getFixture(sessionFixtures, 'csrf')))
-    if (path === '/api/preferences')
-      return Promise.resolve(response(preferences))
     if (path === '/api/sessions') return Promise.resolve(response(sessions))
     if (path === '/api/devices') return Promise.resolve(response(devices))
     throw new Error('Unexpected request')
@@ -444,14 +394,16 @@ it('distinguishes duplicate access rows, restores keyboard focus after cancellat
     </SessionProvider>,
   )
 
-  await screen.findByText('Times shown in Asia/Tokyo.')
   const browserRows = within(
-    screen.getByRole('list', { name: 'Browser and Plugin sessions' }),
+    await screen.findByRole('list', { name: 'Browser and Plugin sessions' }),
   ).getAllByRole('listitem')
   const firstBrowser = browserRows[0]
   if (!firstBrowser) throw new Error('Missing first Browser session.')
   expect(within(firstBrowser).getByRole('time').textContent).toBe(
-    'Jan 15, 2027, 5:10 PM',
+    new Date('2027-01-15T08:10:00Z').toLocaleString(undefined, {
+      dateStyle: 'medium',
+      timeStyle: 'short',
+    }),
   )
   const otherBrowsers = screen.getAllByRole('button', {
     name: /Revoke Other browser, created/,
@@ -494,7 +446,10 @@ it('distinguishes duplicate access rows, restores keyboard focus after cancellat
   expect(revokedDevice.textContent).toContain('Last used')
   expect(revokedDevice.textContent).toContain('Disconnected')
   expect(within(revokedDevice).getAllByRole('time')[0]?.textContent).toBe(
-    'Jan 15, 2027, 6:10 PM',
+    new Date('2027-01-15T09:10:00Z').toLocaleString(undefined, {
+      dateStyle: 'medium',
+      timeStyle: 'short',
+    }),
   )
 })
 
@@ -531,11 +486,9 @@ it('labels browser-zone timestamps for a pending Account', async () => {
       </QueryClientProvider>
     </SessionProvider>,
   )
-  await screen.findByText(
-    'Times shown in your browser timezone until your email is verified.',
-  )
+  await screen.findByText('Times shown in your browser timezone.')
   const browserRows = within(
-    screen.getByRole('list', { name: 'Browser and Plugin sessions' }),
+    await screen.findByRole('list', { name: 'Browser and Plugin sessions' }),
   ).getAllByRole('listitem')
   const firstBrowser = browserRows[0]
   if (!firstBrowser) throw new Error('Missing first Browser session.')
@@ -550,107 +503,7 @@ it('labels browser-zone timestamps for a pending Account', async () => {
     'Device created Jan 15, 2027, 4:00 AM, ID ending laptop',
   )
   expect(pendingDevice.textContent).toContain('Last used Not yet used')
-  expect(fetcher).not.toHaveBeenCalledWith(
-    '/api/preferences',
-    expect.anything(),
-  )
-})
-
-it('recovers from timezone read failures and saves the refreshed preferences', async () => {
-  let preferences: 'failure' | 'original' | 'newer' = 'failure'
-  const fetcher = vi.fn<typeof fetch>((path, init) => {
-    if (path === '/api/me')
-      return Promise.resolve(response(getFixture(sessionFixtures, 'me')))
-    if (path === '/api/auth/csrf')
-      return Promise.resolve(response(getFixture(sessionFixtures, 'csrf')))
-    if (path === '/api/preferences') {
-      if (init?.method === 'PUT')
-        return Promise.resolve(
-          response(getFixture(preferencesFixtures, 'preferences_resaved')),
-        )
-      if (preferences !== 'failure')
-        return Promise.resolve(
-          response(
-            getFixture(
-              preferencesFixtures,
-              preferences === 'original'
-                ? 'preferences'
-                : 'preferences_current',
-            ),
-          ),
-        )
-      return Promise.reject(new TypeError('Network request failed'))
-    }
-    if (path === '/api/characters')
-      return Promise.resolve(response(getFixture(charactersFixtures, 'empty')))
-    if (path === '/api/billing')
-      return Promise.resolve(response(getFixture(billingFixtures, 'unopened')))
-    throw new Error('Unexpected request')
-  })
-  const session = createSession({ fetcher })
-  await session.resolveIdentity()
-  const user = userEvent.setup()
-  render(
-    <SessionProvider value={session}>
-      <QueryClientProvider client={session.queryClient}>
-        <Account session={session} identity={session.getSnapshot()} />
-      </QueryClientProvider>
-    </SessionProvider>,
-  )
-
-  await screen.findByRole('button', { name: 'Retry' }, { timeout: 4000 })
-  expect(screen.queryByLabelText('Display timezone')).toBeNull()
-
-  preferences = 'original'
-  await user.click(screen.getByRole('button', { name: 'Retry' }))
-  await screen.findByLabelText('Display timezone')
-  await user.click(
-    screen.getByText('Display timezone', { selector: 'summary' }),
-  )
-
-  preferences = 'failure'
-  await session.queryClient
-    .fetchQuery(session.preferencesOptions())
-    .catch(() => {})
-  const stale = await screen.findByRole('alert')
-  expect(stale.textContent).toContain(
-    'Display timezone could not be refreshed.',
-  )
-  expect(stale.textContent).toContain('Last received')
-  expect(inputValue(screen.getByLabelText('Display timezone'))).toBe('UTC')
-  await user.clear(screen.getByLabelText('Display timezone'))
-  await user.type(screen.getByLabelText('Display timezone'), 'Asia/Tokyo')
-
-  preferences = 'newer'
-  await user.click(screen.getByRole('button', { name: 'Retry' }))
-  await vi.waitFor(() => expect(screen.queryByRole('alert')).toBeNull())
-  expect(inputValue(screen.getByLabelText('Display timezone'))).toBe(
-    'America/New_York',
-  )
-
-  const timezone = screen.getByLabelText('Display timezone')
-  await user.clear(timezone)
-  await user.type(timezone, 'Europe/London')
-  await user.click(screen.getByRole('button', { name: 'Save timezone' }))
-  await screen.findByText('Display timezone saved.')
-  const saved = fetcher.mock.calls.find(
-    ([path, init]) => path === '/api/preferences' && init?.method === 'PUT',
-  )?.[1]
-  expect(saved).toMatchObject({
-    body: JSON.stringify({
-      default_horizon_minutes: 480,
-      blacklist_ids: [4151, 561],
-      min_profit_per_slot: 25000,
-      min_net_margin: 0.05,
-      display: { theme: 'dark', timezone: 'Europe/London' },
-      notifications: { fills: true, sound: false },
-      version: 4,
-    }),
-  })
-  expect(inputValue(screen.getByLabelText('Display timezone'))).toBe(
-    'Europe/London',
-  )
-  expect(screen.getByText('Display timezone saved.')).toBeTruthy()
+  expect(fetcher).not.toHaveBeenCalledWith(expect.anything())
 })
 
 it('clears submitted passwords and superseded success notices without discarding other form values', async () => {
@@ -660,10 +513,6 @@ it('clears submitted passwords and superseded success notices without discarding
       return Promise.resolve(response(getFixture(sessionFixtures, 'me')))
     if (path === '/api/auth/csrf')
       return Promise.resolve(response(getFixture(sessionFixtures, 'csrf')))
-    if (path === '/api/preferences')
-      return Promise.resolve(
-        response(getFixture(preferencesFixtures, 'preferences')),
-      )
     if (path === '/api/me/profile')
       return Promise.resolve(
         response(getFixture(accountFixtures, 'profile_updated')),
@@ -694,7 +543,6 @@ it('clears submitted passwords and superseded success notices without discarding
     </SessionProvider>,
   )
 
-  await screen.findByLabelText('Display timezone')
   await user.click(screen.getByText('Display name', { selector: 'summary' }))
   const name = screen.getByLabelText('Display name')
   await user.clear(name)
@@ -748,22 +596,6 @@ it('clears submitted passwords and superseded success notices without discarding
   ).findByRole('alert')
   expect(inputValue(currentPassword)).toBe('')
   expect(inputValue(newPassword)).toBe('')
-
-  await user.click(
-    screen.getByText('Display timezone', { selector: 'summary' }),
-  )
-  const timezone = screen.getByLabelText('Display timezone')
-  await user.clear(timezone)
-  await user.type(timezone, 'Europe/London')
-  await user.click(screen.getByRole('button', { name: 'Save timezone' }))
-  await screen.findByText('Display timezone saved.')
-  await user.clear(timezone)
-  expect(screen.queryByText('Display timezone saved.')).toBeNull()
-  await user.click(screen.getByRole('button', { name: 'Save timezone' }))
-  await within(
-    screen.getByLabelText('Account timezone update form'),
-  ).findByRole('alert')
-  expect(screen.queryByText('Display timezone saved.')).toBeNull()
 })
 
 function renderCharacters(
@@ -775,10 +607,6 @@ function renderCharacters(
   const fetcher = vi.fn<typeof fetch>((path) => {
     if (path === '/api/me')
       return Promise.resolve(response(getFixture(sessionFixtures, me)))
-    if (path === '/api/preferences')
-      return Promise.resolve(
-        response(getFixture(preferencesFixtures, 'preferences')),
-      )
     if (path === '/api/characters') return Promise.resolve(characters())
     if (path === '/api/billing')
       return Promise.resolve(response(getFixture(billingFixtures, billing)))
@@ -1014,10 +842,6 @@ function renderCharacterActions(
       return Promise.resolve(response(getFixture(sessionFixtures, 'me')))
     if (path === '/api/auth/csrf')
       return Promise.resolve(response(getFixture(sessionFixtures, 'csrf')))
-    if (path === '/api/preferences')
-      return Promise.resolve(
-        response(getFixture(preferencesFixtures, 'preferences')),
-      )
     if (path === '/api/billing')
       return Promise.resolve(response(getFixture(billingFixtures, 'one_use')))
     const list =

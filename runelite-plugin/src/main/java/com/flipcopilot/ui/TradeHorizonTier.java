@@ -1,7 +1,5 @@
 package com.flipcopilot.ui;
 
-import javax.annotation.Nullable;
-
 /**
  * The round-trip deadlines the server prices a flip under, in the order the
  * picker lists them. A tier is stated as ONE number of minutes covering BOTH
@@ -9,12 +7,8 @@ import javax.annotation.Nullable;
  * is a two-hour buy window followed by a two-hour sell window, four hours in
  * all.
  *
- * The list is a constant here, not read from the server's
- * {@code available_horizons} ({@code GET /api/preferences}). A tier the
- * server does not have configured comes back as a 422: that drift is meant to
- * be loud, not silently rounded to the nearest tier the server does know.
- * For the same reason a saved default this list lacks is not rounded: the
- * picker falls back to the plugin's own tier (see {@link #ofMinutes}).
+ * The Sidebar offers these fixed tiers. A tier the server does not
+ * have configured is rejected with 422.
  *
  * Swing-free on purpose, like {@link StatsWindow} -- the picker renders enum
  * values directly, so {@link #toString()} returns the label and no cell
@@ -50,20 +44,6 @@ public enum TradeHorizonTier
 	public int minutes()
 	{
 		return minutes;
-	}
-
-	/** The tier priced over exactly {@code minutes}, or null when the picker lists none. */
-	@Nullable
-	public static TradeHorizonTier ofMinutes(int minutes)
-	{
-		for (TradeHorizonTier tier : values())
-		{
-			if (tier.minutes == minutes)
-			{
-				return tier;
-			}
-		}
-		return null;
 	}
 
 	public String help()

@@ -7,7 +7,6 @@ import (
 	"fmt"
 
 	"github.com/zachjustice/osrs-trader/internal/auth"
-	"github.com/zachjustice/osrs-trader/internal/preferences"
 )
 
 // User is the non-sensitive projection of one `users` row that
@@ -52,14 +51,11 @@ type User struct {
 // material has no accessor to be printed through.
 type Accounts struct {
 	db *sql.DB
-	// prefTemplate is the Personal preferences every Account this repository
-	// creates starts from; it is the owning Journal's, copied.
-	prefTemplate preferences.Preferences
 }
 
 // Accounts returns a fresh repository over the identity tables.
 func (j *Journal) Accounts() *Accounts {
-	return &Accounts{db: j.db, prefTemplate: j.prefTemplate.Clone()}
+	return &Accounts{db: j.db}
 }
 
 // AllUsers loads every `users` row's non-sensitive User projection, ordered
@@ -270,7 +266,6 @@ type StorageOp string
 const (
 	StorageOpCreateAccount     StorageOp = "create account"
 	StorageOpStoreCredential   StorageOp = "store credential"
-	StorageOpCreatePreferences StorageOp = "create preferences"
 	StorageOpUpdateDisplayName StorageOp = "update display name"
 )
 

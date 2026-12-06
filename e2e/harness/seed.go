@@ -258,13 +258,12 @@ type Recommendation struct {
 	GitSHA     string
 	Semantics  int
 	ConfigJSON map[string]any // marshaled with sort_keys equivalent (Go maps marshal keys sorted)
-	// RequestKey, RequestHash, ResponseJSON and PreferencesVersion are the
+	// RequestKey, RequestHash and ResponseJSON are the
 	// columns only a Recommendation served by POST /api/recommendations
 	// fills; nil leaves them NULL, as every other source does.
-	RequestKey         *string
-	RequestHash        *string
-	ResponseJSON       *string
-	PreferencesVersion *int64
+	RequestKey   *string
+	RequestHash  *string
+	ResponseJSON *string
 }
 
 // Suggestion is one journal.db `suggestions` row. Pointer fields are the
@@ -547,8 +546,8 @@ func SeedRecommendationsRows(t *testing.T, db *sql.DB, recommendations []Recomme
 	ensureDefaultOwner(t, db)
 	stmt, err := db.Prepare(`INSERT INTO recommendations
 		(recommendation_id, user_id, character_id, created_at_ms, score_generated_at_ms, source, git_sha, semantics, config_json,
-		 request_key, request_hash, response_json, preferences_version)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(recommendation_id) DO NOTHING`)
+		 request_key, request_hash, response_json)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(recommendation_id) DO NOTHING`)
 	if err != nil {
 		t.Fatalf("prepare recommendations insert: %v", err)
 	}
@@ -570,7 +569,7 @@ func SeedRecommendationsRows(t *testing.T, db *sql.DB, recommendations []Recomme
 		SeedCharacterRows(t, db, owner)
 		if _, err := stmt.Exec(
 			r.RecommendationID, owner, CharacterOf(owner), r.CreatedAtMs, r.ScoreGeneratedAtMs, source, r.GitSHA, r.Semantics, string(cfgJSON),
-			r.RequestKey, r.RequestHash, r.ResponseJSON, r.PreferencesVersion,
+			r.RequestKey, r.RequestHash, r.ResponseJSON,
 		); err != nil {
 			t.Fatalf("insert Recommendation %+v: %v", r, err)
 		}
@@ -831,47 +830,6 @@ type User struct {
 	Role        string // user|admin
 	CreatedAtMs int64
 	UpdatedAtMs int64
-}
-
-// Preferences is one `user_preferences` row. The JSON members
-// are written verbatim, so a test can also seed what the binary would refuse
-// to read.
-type Preferences struct {
-	UserID                string
-	Version               int64
-	DefaultHorizonMinutes int
-	Members               bool
-	BlacklistIDsJSON      string
-	MinProfitPerSlot      int64
-	MinNetMargin          float64
-	DisplayJSON           string
-	NotificationsJSON     string
-	UpdatedAtMs           int64
-}
-
-// SeedPreferences inserts `user_preferences` rows directly. Every Account the
-// binary creates gets one in the same transaction; an Account seeded through
-// SeedUsers does not, so a test that reads preferences seeds the row it
-// implies here.
-func (w *Workdir) SeedPreferences(t *testing.T, rows []Preferences) {
-	t.Helper()
-	db := OpenJournalDB(t, w.JournalPath())
-	defer db.Close()
-	for _, p := range rows {
-		members := 0
-		if p.Members {
-			members = 1
-		}
-		if _, err := db.Exec(`INSERT INTO user_preferences
-			(user_id, version, default_horizon_minutes, members, blacklist_ids_json,
-			 min_profit_per_slot, min_net_margin, display_json, notifications_json, updated_at_ms)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			p.UserID, p.Version, p.DefaultHorizonMinutes, members, p.BlacklistIDsJSON,
-			p.MinProfitPerSlot, p.MinNetMargin, p.DisplayJSON, p.NotificationsJSON, p.UpdatedAtMs,
-		); err != nil {
-			t.Fatalf("insert user_preferences for %s: %v", p.UserID, err)
-		}
-	}
 }
 
 // SeedUsers opens (or creates) journal.db at the workdir's default path and

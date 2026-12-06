@@ -3,14 +3,14 @@
 // scheduler tick and readable by every Account at once.
 //
 // A Snapshot is scored under evaluate.GlobalAdmissionProfile and holds no
-// Account data -- no owner, Personal preferences, gold, Slots, blacklist,
+// Account data -- no owner, gold, Slots, blacklist,
 // holdings, recent buys or Offer state. An Account's Recommendations are
 // derived from it by applying that Account's Profile to the retained
 // measurements and evaluations through the internal forProfile read path,
 // then allocating against
 // the Account's own Portfolio, without refetching history or refitting a
 // model. Because the global profile is the least restrictive one a Personal
-// preferences record can express, no Account can remove a candidate from
+// request can use, no Account can remove a candidate from
 // another's view.
 //
 // Snapshots are shared across goroutines, so they are immutable: every

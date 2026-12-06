@@ -5,8 +5,7 @@ package e2e
 // shared Market Snapshot per tier from the frozen testdata/wiki market; a
 // Quote reads an item from it when it holds the item, evaluates it on demand
 // with the same fetch and model pass when it does not (Nature rune is outside
-// the global Prefilter), and then applies the caller's own Personal
-// preferences and Portfolio. It never creates a Recommendation and never
+// the global Prefilter), and then applies operator filters and the caller’s Portfolio. It never creates a Recommendation and never
 // changes what a later Recommendation can draw from.
 //
 // The mutable FLIP_NOW file lets the compiled-server test advance past the
@@ -227,35 +226,10 @@ func TestWebQuotePinsShapeAndNullSemantics(t *testing.T) {
 		t.Errorf("fixed-check item = %+v, want rejected mean_reversion and still priced", fixed)
 	}
 
-	// Rejected by a personal check. Each Account's own preferences decide: B
-	// excludes members items and blacklists Earth rune, holds a 0.05 margin
-	// floor and a 30,000 profit floor; A holds none of them.
-	const q240 = "active_offers=[]&horizon=240&gold=1000000&slots=8"
-	check := func(name string, client *http.Client, item int64, want string) {
-		t.Helper()
-		q := mustQuote(t, client, proc.BaseURL, item, q240)
-		if q.rejection() != want {
-			t.Errorf("%s: item %d rejected = %s, want %s", name, item, q.rejection(), want)
-		}
-		if want != "<none>" && (q.Buy == nil || q.Qty == nil) {
-			t.Errorf("%s: a rejected item must still be priced: %+v", name, q)
-		}
+	const freeWorld = quoteOpen + "&membership=f2p&f2p_world=true"
+	if q := mustQuote(t, b, proc.BaseURL, recScales, strings.Replace(freeWorld, "slots=8", "slots=3", 1)); q.rejection() != "members" {
+		t.Errorf("members item on a free world = %+v, want members rejection", q)
 	}
-	check("members", b, recScales, "members")
-	check("blacklist", b, recEarth, "blacklist")
-	check("A's members item", a, recScales, "<none>")
-	check("A's blacklist-free item", a, recEarth, "<none>")
-	// A preferences write changes B's blacklist and floors, while B's game
-	// signal still excludes members items.
-	put := `{"default_horizon_minutes":240,"blacklist_ids":[],"min_profit_per_slot":30000,"min_net_margin":0.05,` +
-		`"display":{"theme":"system","timezone":"UTC"},"notifications":{"fills":true,"sound":false},"version":7}`
-	if resp, raw := putPreferences(t, b, proc.BaseURL, put, "", "application/json"); resp.StatusCode != http.StatusOK {
-		t.Fatalf("PUT /api/preferences = %d: %s", resp.StatusCode, raw)
-	}
-	check("profit floor", b, recEarth, "min_profit")
-	check("membership survives PUT", b, recArrow, "members")
-	check("B's passing item", b, recWater, "<none>")
-	check("A's margin-floor item", a, recArrow, "<none>")
 
 	// Outside the Prefilter: evaluated on demand, priced, and capped by gold
 	// (1,000,000 / 144) rather than by the buy limit. The Prefilter's fixed
@@ -393,12 +367,6 @@ func TestWebQuoteZeroLimitPrecedesMembersAndHourlyGate(t *testing.T) {
 func TestWebQuoteServesOnlyTheCallersPortfolio(t *testing.T) {
 	t.Parallel()
 	w := seedRecommendationsWorkdir(t)
-	db := harness.OpenJournalDB(t, w.JournalPath())
-	if _, err := db.Exec(`UPDATE user_preferences SET members=1, blacklist_ids_json='[]', min_profit_per_slot=0,
-		min_net_margin=0 WHERE user_id=?`, recUserB); err != nil {
-		t.Fatal(err)
-	}
-	db.Close()
 	fw := harness.NewFakeWiki(t, "testdata/wiki")
 	proc := startRecommendationsWeb(t, w, fw.BaseURL())
 	a := loginFollowing(t, proc, recEmailA)
@@ -425,7 +393,7 @@ func TestWebQuoteServesOnlyTheCallersPortfolio(t *testing.T) {
 	})
 
 	// Departed Offers keep their fills and prices but occupy no Slot.
-	db = harness.OpenJournalDB(t, w.JournalPath())
+	db := harness.OpenJournalDB(t, w.JournalPath())
 	if _, err := db.Exec(`UPDATE ge_offers SET departed=1 WHERE uuid IN
 		('a-water-buy','a-water-sell','b-water-buy','b-water-sell')`); err != nil {
 		t.Fatal(err)

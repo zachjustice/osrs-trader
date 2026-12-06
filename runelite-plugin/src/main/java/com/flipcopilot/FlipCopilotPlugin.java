@@ -396,23 +396,12 @@ public class FlipCopilotPlugin extends Plugin
 	private volatile StatsWindow statsWindow = StatsWindow.SESSION;
 
 	// The round trip every request is priced under, in minutes. Written on
-	// the EDT (the picker, startUp's restore of the saved pick, and the
-	// Account's saved default) and read by fetchRecommendations, QuoteCache
-	// and the two quote fetches; volatile for the same
-	// one-writer-many-readers reason as statsWindow above.
+	// the EDT (the picker, and startUp's restore of the saved pick) and read
+	// by fetchRecommendations and the two quote fetches; volatile for the
+	// same one-writer-many-readers reason as statsWindow above. QuoteCache
+	// reads the same value through `config` instead, which is why the picker
+	// writes config BEFORE anything re-fetches.
 	private volatile TradeHorizonTier tradeHorizonTier = TradeHorizonTier.M30;
-	// Whether the operator has ever picked a tier in this installation's
-	// Sidebar. Until then the picker follows each Account's saved default
-	// (default_horizon_minutes), so the plugin's own fallback tier never
-	// overrides it. One pick holds for every Account, like the saved pick
-	// itself: RuneLite config belongs to the installation. EDT-only after
-	// startUp.
-	private boolean tierPicked;
-	// The binding whose saved default the server has answered, listed or not;
-	// and the binding whose ask is in flight. Cleared when the shown binding
-	// changes, so a reconnect reads a default changed on the website. EDT-only.
-	private String defaultSettledFor;
-	private String defaultAskedFor;
 	private volatile long sessionStartMs;
 
 	// Previous GameState distinguishes a new login from a resumed game context
@@ -709,10 +698,8 @@ public class FlipCopilotPlugin extends Plugin
 		return configManager.getConfig(FlipCopilotConfig.class);
 	}
 
-	@Override
-	protected void startUp()
+	private void initializeSidebar()
 	{
-		sessionStartMs = System.currentTimeMillis();
 		// RuneLite stores an enum by name and falls back to the interface's
 		// default when the stored name no longer resolves, so a range dropped
 		// in a later build cannot break startup. The null check is only for
@@ -724,15 +711,18 @@ public class FlipCopilotPlugin extends Plugin
 		// breaking startup.
 		TradeHorizonTier savedTier = config.tradeHorizonTier();
 		tradeHorizonTier = savedTier != null ? savedTier : TradeHorizonTier.M30;
-		// The config default answers when nothing is stored, so only the raw
-		// value tells a pick apart from the fallback.
-		tierPicked = configManager.getConfiguration(FlipCopilotConfig.GROUP,
-			FlipCopilotConfig.TRADE_HORIZON_TIER_KEY) != null;
 		panel = new FlipCopilotPanel(this::skip, this::refresh, this::selectStatsWindow,
 			this::selectTradeHorizonTier, this::onPanelOpened, itemManager, taxConfigCache, offerTracker::heldBuyPrice);
 		panel.setHotkeys(hotkeyLabel(config.skipHotkey()), hotkeyLabel(config.fillHotkey()));
 		panel.setStatsRange(statsWindow);
 		panel.setTier(tradeHorizonTier);
+	}
+
+	@Override
+	protected void startUp()
+	{
+		sessionStartMs = System.currentTimeMillis();
+		initializeSidebar();
 		offerTracker.configureAuthenticated(authenticatedEvidenceRoot());
 		startPluginSession();
 		clientThread.invokeLater(this::readCurrentInventory);
@@ -922,7 +912,8 @@ public class FlipCopilotPlugin extends Plugin
 			@Override
 			public void onFailure(IOException e)
 			{
-				if (isAuthFailure(e))
+				if (e instanceof TransportException
+					&& ((TransportException) e).kind() == TransportException.Kind.AUTHENTICATION)
 				{
 					session.reportUnauthorized(auth);
 				}
@@ -1203,9 +1194,9 @@ public class FlipCopilotPlugin extends Plugin
 		{
 			@Override
 			@Nullable
-			public ItemQuote quote(int itemId)
+			public ItemQuote quote(int itemId, int horizonMinutes)
 			{
-				return personalQuote(itemId, tradeHorizonTier.minutes());
+				return personalQuote(itemId, horizonMinutes);
 			}
 
 			@Override
@@ -1344,8 +1335,8 @@ public class FlipCopilotPlugin extends Plugin
 	 * False until detection has named the Character in the game and recording
 	 * has opened its partition for this connection and login: no personal
 	 * request goes out for the Account, whatever asks.
-	 * Every Recommendation, Quote, Decision, last buy price, Flips and saved
-	 * default tier read passes through here. Safe from any thread.
+	 * Every Recommendation, Quote, Decision, last buy price and Flips read
+	 * passes through here. Safe from any thread.
 	 */
 	private boolean personalAllowed()
 	{
@@ -1483,7 +1474,6 @@ public class FlipCopilotPlugin extends Plugin
 		if (changed)
 		{
 			shownCharacter = null;
-			defaultSettledFor = null;
 			resetShownRecommendations();
 			resetPortfolio();
 		}
@@ -1575,34 +1565,24 @@ public class FlipCopilotPlugin extends Plugin
 	 * what makes a recommendations response already in flight under the
 	 * previous tier get dropped instead of overwriting the new tier's state.
 	 *
-	 * A pick is saved, and from then on the Account's saved default no longer
-	 * moves the picker.
+	 * The config write comes first, because QuoteCache reads the tier from
+	 * config rather than from here.
 	 *
 	 * EDT-only, like every other write of session's state -- Swing delivers
 	 * the picker's event there already.
 	 */
 	private void selectTradeHorizonTier(TradeHorizonTier tier)
 	{
-		tierPicked = true;
-		configManager.setConfiguration(FlipCopilotConfig.GROUP, FlipCopilotConfig.TRADE_HORIZON_TIER_KEY, tier);
-		showTier(tier);
-		fetchRecommendations();
-	}
-
-	/**
-	 * Drops everything priced under the previous tier and renders under
-	 * {@code tier}; the caller asks for a Recommendation. See
-	 * {@link #selectTradeHorizonTier}. EDT-only.
-	 */
-	private void showTier(TradeHorizonTier tier)
-	{
 		tradeHorizonTier = tier;
+		configManager.setConfiguration(FlipCopilotConfig.GROUP, "tradeHorizonTier", tier);
+
 		resetShownRecommendations();
 
 		renderCurrentCandidate();
 		showSuggestedSearchItem();
 		panel.setShortlistAge(lastGeneratedAt);
 		renderStaleness();
+		fetchRecommendations();
 	}
 
 	/**
@@ -2146,155 +2126,12 @@ public class FlipCopilotPlugin extends Plugin
 	 */
 	private void fetchRecommendations()
 	{
-		if (!askForDefaultTierFirst())
-		{
-			pollNow();
-		}
-	}
-
-	/** Asks for a Recommendation under the current tier, whatever the default's state. EDT-only. */
-	private void pollNow()
-	{
 		LiveContext live = currentLiveContext();
-		if (personal != null && live != null)
-		{
-			personal.poll(live, session.skipIds());
-		}
-	}
-
-	/**
-	 * True while the binding's first Recommendation waits for the Account's
-	 * saved default tier, which this asks for when no ask is in flight. Once
-	 * the operator has picked a tier, or the server has answered for this
-	 * binding, nothing waits. Waiting keeps a Recommendation priced under the
-	 * plugin's fallback tier from being saved for the Account first. EDT-only.
-	 */
-	private boolean askForDefaultTierFirst()
-	{
-		String binding = shownBinding;
-		if (tierPicked || binding == null || binding.equals(defaultSettledFor))
-		{
-			return false;
-		}
-		if (binding.equals(defaultAskedFor))
-		{
-			return true;
-		}
-		PluginSession plugin = pluginSession;
-		SessionAuthorization auth = plugin == null ? null : plugin.authorization();
-		if (auth == null || !personalAllowed())
-		{
-			// Nothing waits: no poll goes out either until personal requests are allowed.
-			return false;
-		}
-		defaultAskedFor = binding;
-		long context = gameContextGeneration.get();
-		apiClient.fetchDefaultHorizon(auth.credential(), new FlipApiClient.DefaultHorizonCallback()
-		{
-			@Override
-			public void onSuccess(int defaultHorizonMinutes)
-			{
-				TradeHorizonTier tier = TradeHorizonTier.ofMinutes(defaultHorizonMinutes);
-				if (tier == null)
-				{
-					log.warn("the saved default tier ({} min) is not one the Sidebar lists", defaultHorizonMinutes);
-				}
-				SwingUtilities.invokeLater(() -> onDefaultTier(plugin, auth, context, binding, tier, true));
-			}
-
-			@Override
-			public void onFailure(IOException e)
-			{
-				if (isAuthFailure(e))
-				{
-					plugin.reportUnauthorized(auth);
-				}
-				log.warn("could not read the saved default tier: {}", e.getClass().getSimpleName());
-				boolean settled = isPermanentRefusal(e);
-				SwingUtilities.invokeLater(() -> onDefaultTier(plugin, auth, context, binding, null, settled));
-			}
-		});
-		return true;
-	}
-
-	/**
-	 * The saved default arrived, or could not be shown ({@code tier} null).
-	 * Until the operator picks, the picker moves to the default without saving
-	 * it, or to the plugin's fallback tier when there is none to show, then the
-	 * held Recommendation goes out. A reply for an earlier binding changes
-	 * nothing; one for an earlier session or game context of this binding asks
-	 * again. EDT-only.
-	 */
-	private void onDefaultTier(PluginSession plugin, SessionAuthorization auth, long context, String binding,
-		@Nullable TradeHorizonTier tier, boolean settled)
-	{
-		if (!binding.equals(defaultAskedFor))
+		if (personal == null || live == null)
 		{
 			return;
 		}
-		defaultAskedFor = null;
-		if (tierPicked)
-		{
-			// The pick polled already, and so did any session renewed since.
-			return;
-		}
-		if (!binding.equals(shownBinding))
-		{
-			return;
-		}
-		if (!plugin.isCurrent(auth) || context != gameContextGeneration.get())
-		{
-			// A renewal or a new login while this was in flight held its poll
-			// behind it. A retired game context also cancels the ask, which
-			// is no failed connection to fall back on.
-			fetchRecommendations();
-			return;
-		}
-		if (settled)
-		{
-			defaultSettledFor = binding;
-		}
-		// Nothing is stored before a pick, so the config answers with its own
-		// default: the one fallback constant. Not the current tier, which may
-		// be the previous Account's default.
-		TradeHorizonTier shown = tier != null ? tier : config.tradeHorizonTier();
-		if (shown != tradeHorizonTier)
-		{
-			panel.setTier(shown);
-			showTier(shown);
-		}
-		// Directly: for a binding left open by a failed connection,
-		// fetchRecommendations would only ask again.
-		pollNow();
-	}
-
-	/**
-	 * A refusal asking again would only repeat, which settles the binding on
-	 * the fallback tier. A failed connection, a 429, a 5xx or an expired bearer
-	 * leaves it open, so a later fetch (or the renewed session) asks again.
-	 */
-	private static boolean isPermanentRefusal(IOException e)
-	{
-		if (!(e instanceof TransportException))
-		{
-			return false;
-		}
-		switch (((TransportException) e).kind())
-		{
-			case AUTHENTICATION:
-			case RATE_LIMITED:
-			case UNAVAILABLE:
-			case SERVER:
-				return false;
-			default:
-				return true;
-		}
-	}
-
-	private static boolean isAuthFailure(IOException e)
-	{
-		return e instanceof TransportException
-			&& ((TransportException) e).kind() == TransportException.Kind.AUTHENTICATION;
+		personal.poll(live, session.skipIds());
 	}
 
 	/**

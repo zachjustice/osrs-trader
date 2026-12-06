@@ -5,8 +5,8 @@ import (
 )
 
 // Live is one Account's request-time context for a Recommendation: the
-// Profile its Personal preferences describe and the Personal context it
-// sent. None of it is ever stored in a Snapshot; Recommend reads it against
+// Profile built from operator filters and live membership, plus its live
+// Portfolio context. None of it is ever stored in a Snapshot; Recommend reads it against
 // the Snapshot's immutable Evaluations in place and copies only returned
 // picks.
 //
