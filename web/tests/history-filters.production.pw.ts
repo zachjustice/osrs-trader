@@ -97,7 +97,7 @@ test('History filters dates in the browser calendar and searches only owned item
     summary: { profit: 44, flip_count: 3 },
   })
 
-  await nav(page).getByRole('link', { name: 'Analytics' }).click()
+  await page.goto('/history')
   await expect(range(page, '7 days')).toHaveAttribute('aria-pressed', 'true')
   await expectProfit(page, '+44')
   const browserZone = await page.evaluate(
@@ -213,7 +213,7 @@ test('History filters dates in the browser calendar and searches only owned item
   const custom = history.parse(
     await (
       await page.request.get(
-        `${historyPath}?range=custom&start_date=${olderDate}&end_date=${olderDate}`,
+        `${historyPath}?tz=${encodeURIComponent(zone)}&range=custom&start_date=${olderDate}&end_date=${olderDate}`,
       )
     ).json(),
   )
@@ -231,7 +231,7 @@ test('History filters dates in the browser calendar and searches only owned item
   await through.fill(olderDate)
   await expectProfit(page, '+18')
   await expect(applied).toContainText('12:00 AM up to')
-  await expect(applied).toContainText(zone)
+  await expect(applied).toContainText(browserZone)
   await from.fill(kolkataDate(now - 19 * day))
   await expect(
     page.getByText('The start date must be on or before the end date.'),
