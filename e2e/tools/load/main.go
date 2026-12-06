@@ -38,7 +38,7 @@ func main() {
 	flag.BoolVar(&smoke, "smoke", false, "a reduced-duration run with 3 Accounts and a 20 s scheduler interval, to prove the harness works end to end")
 	flag.IntVar(&opts.Accounts, "accounts", opts.Accounts, "active Accounts")
 	flag.DurationVar(&opts.Warmup, "warmup", opts.Warmup, "representative warm-up before the soak")
-	flag.DurationVar(&opts.Soak, "soak", opts.Soak, "representative soak after warm-up")
+	flag.DurationVar(&opts.Soak, "soak", opts.Soak, "representative soak after warm-up (must be positive)")
 	flag.IntVar(&opts.TickSeconds, "tick-seconds", opts.TickSeconds, "scheduler interval (FLIP_MARKET_TICK_SECONDS); with -url, must match the host's")
 	flag.StringVar(&opts.RemoteURL, "url", "", "load this running host instead of a local deployment, e.g. https://flip.zachjustice.dev")
 	flag.StringVar(&opts.SSH, "ssh", "", "with -url: root SSH destination for host-side measures and Test Account provisioning")
@@ -122,6 +122,9 @@ func flagSet() map[string]bool {
 func (o *runOptions) validate() error {
 	if o.Accounts < 1 || o.TickSeconds < 1 {
 		return fmt.Errorf("-accounts and -tick-seconds must be positive")
+	}
+	if o.Soak <= 0 {
+		return fmt.Errorf("-soak must be positive")
 	}
 	if o.RemoteURL == "" && (o.SSH != "" || o.AccountsFile != "") {
 		return fmt.Errorf("-ssh and -accounts-file need -url")
