@@ -1,38 +1,28 @@
-# Domain Docs
-
-How to use this repo's domain documentation when exploring the codebase.
+# Domain
 
 ## OSRS and RuneLite constraints
 
-An OSRS account can be signed in on only one device at a time. Players must log
-out before switching between mobile and desktop; the login screens usually make
-the switch take at least 30 seconds. Only the RuneLite desktop client supports
-plugins.
+An OSRS account plays on one device at a time; switching between mobile and
+desktop means logging out, usually 30+ seconds. Only the RuneLite desktop
+client runs plugins.
 
-The game sets Grand Exchange Slots: free-to-play Characters have 3, and member
-Characters have 8 even on free-to-play worlds. World type restricts eligible
-items, not a member Character's Slots. `flip` reads game state to plan advice;
-it cannot change GE Slots.
+The game fixes Grand Exchange Slots: 3 for free-to-play Characters, 8 for
+members even on free-to-play worlds (world type restricts items, not Slots).
+`flip` reads game state; it cannot change Slots.
 
-## Before exploring, read these
+## Vocabulary
 
-- **`CONTEXT-MAP.md`**: it identifies the context that owns the work. Read
-  that context's `CONTEXT.md`; read another context only when the change
-  crosses the relationship named in the map.
-- **`docs/adr/`**: read the ADRs that affect the work.
-
-## Use the glossary's vocabulary
-
-When your output names a domain concept (in an issue title, a refactor
-proposal, a hypothesis, or a test name), use the term the owning context's
-`CONTEXT.md` defines, not a synonym it lists under _Avoid_.
-
-A concept missing from the owning glossary is a signal: either you're
-inventing language the project doesn't use (reconsider) or there's a real gap
+[`CONTEXT-MAP.md`](../../CONTEXT-MAP.md) names the contexts; each has a
+`CONTEXT.md` glossary. Read the owning context's glossary when naming a domain
+concept (issue title, proposal, test name) and use its term, never one under
+_Avoid_. Open another context's glossary only when the change crosses a
+relationship in the map. A missing term means invented language or a real gap
 (note it for `/domain-modeling`).
 
-## Flag ADR conflicts
+## ADRs
 
-When your output contradicts an existing ADR, say so explicitly:
+Read an ADR when the work touches its decision; `docs/model.md` and
+`docs/architecture.md` link each where it applies. When your output
+contradicts one, say so:
 
 > _Contradicts ADR-0009 (separate browse and live allocation), but worth reopening because…_

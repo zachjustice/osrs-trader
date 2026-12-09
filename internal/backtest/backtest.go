@@ -1,166 +1,108 @@
 // Package backtest is the calibration check: it replays evaluate.Evaluate
 // and estimators.SimulateFlip over historical data and reports how well
-// the predicted fill probabilities matched what actually happened.
+// predicted fills matched what happened.
 //
-// # One fill walker, shared with grade and the live pipeline
+// # One fill walker
 //
-// Each replay cycle picks candidates through Evaluate — the exact same
-// scoring/filtering pipeline the web server uses — and then scores every chosen
-// candidate with exactly one estimators.SimulateFlip call. The quantity
-// fill lives inside SimulateFlip, not in a backtest-local bucket walker:
-// there is exactly one fill walker in this codebase (see the estimators
-// package doc comment), and grade and backtest both call it rather than
-// re-deriving fill logic of their own. Turning fills into gp is this
-// package's only arithmetic: taxed proceeds on the units actually sold,
-// through internal/taxes, never a bespoke tax calc.
+// Each cycle picks candidates through Evaluate, the same pipeline the web
+// server uses, and scores each with one estimators.SimulateFlip call: there
+// is exactly one fill walker (see the estimators package doc), shared with
+// grade. This package's only arithmetic is taxed proceeds on units sold,
+// through internal/taxes.
 //
 // # Two data sources, one replay loop
 //
-//   - Source API: the OSRS Wiki's ~2 weeks of 1h buckets, plus its shallow
-//     (~30h) 5m history, fetched on demand. The item universe comes from
-//     Prefilter — the same coarse cut the live pipeline applies — read against
-//     whatever local market.db happens to exist, which for a fresh install
-//     is thin or empty, so this path usually falls back to the
-//     single-snapshot gate rather than the persistence gate.
-//   - Source DB: the 5m buckets internal/store has actually collected,
-//     replayed offline. Both universe modes are causal. UniverseTopVolume
-//     ranks items by summed traded volume over each cycle's own trailing
-//     LookbackHours window, ending the window at t0-1 so a row stamped at
-//     the decision instant is never counted as prior evidence
-//     — an --item-ids override is the
-//     one exception, since a caller-stated experiment panel is not a claim
-//     about historical liquidity. UniversePrefilter instead builds a causal
-//     hourly admission schedule from completed historical hours, applying
-//     the full prefilter (not just a volume rank). market.db has no native
-//     1h table, so the 1h series Evaluate wants is synthesized by rolling
-//     the collected 5m data up into hourly VWAP buckets (aggregate1h) —
-//     re-fetching "1h as of that historical cycle" from the live API is not
-//     possible; the API only ever serves the current window.
+//   - Source API: the Wiki's ~2 weeks of 1h and ~30h of 5m history. Its
+//     universe is today's Prefilter against whatever local market.db exists,
+//     so it usually takes the single-snapshot gate. Diagnostic only.
+//   - Source DB: collected 5m buckets, replayed offline. UniverseTopVolume
+//     ranks by volume over each cycle's trailing LookbackHours, ending at
+//     t0-1 so a row stamped at the decision is not prior evidence
+//     (--item-ids overrides it). UniversePrefilter runs the full prefilter
+//     on a causal hourly schedule. market.db has no 1h table, so 1h series
+//     are rolled up from 5m into hourly VWAP (aggregate1h); the API cannot
+//     serve a historical 1h window.
 //
-// Both sources funnel into the same replay loop: a cycle starts every
-// horizon_hours (the buy/revisit cadence), needs a full LookbackHours of
-// history behind it and a full buy window plus sell window ahead of it, and
-// the grid walks forward until the data runs out. Selection inside one
-// cycle is a realistic joint deployment against a shared gold budget:
-// iterate candidates in the item order the source produced them, skip any
-// whose full cost exceeds the REMAINING budget, cap at n_slots. This is
-// deliberately NOT evaluate.Allocate, which prices every row against the
-// FULL gold independently with no cross-item deduction — the right model
-// for a browse leaderboard, and the wrong one for a joint P&L
-// replay. Because the selection loop's outcome depends on iteration order,
-// that order is a load-bearing part of each source's contract, not an
-// implementation detail — see runAPI and runDB for what each source's
-// order actually is and why.
+// A cycle starts every horizon_hours and needs a full LookbackHours behind
+// it and a buy plus sell window ahead. Selection within a cycle spends a
+// shared budget: candidates in source order, skipping any whose cost exceeds
+// what remains, capped at n_slots. This is deliberately NOT
+// evaluate.Allocate, which prices each row against the full gold (right for
+// browse, wrong for joint P&L). The outcome depends on iteration order, so
+// each source's order is part of its contract (see runAPI, runDB).
 //
 // # Two decision clocks
 //
-// That grid is the legacy clock (ClockLegacyGrid): its decisions and its
-// accounting boundary, `last decision + buy window + sell window`, both
-// move with the Horizon, so two arms with different windows act at
-// different times and get different time to resolve their Offers. A DB
-// replay given a Schedule runs on the controlled clock (ClockSchedule)
-// instead: the caller states every decision and a terminal accounting
-// cutoff, both reported in Result.Clock, and neither is moved to fit the
-// data -- an unmet requirement is refused (controlledGrid). Nothing past
-// the cutoff is loaded. Portfolio events stamped at the decision instant
-// still settle before it, as on the legacy grid.
+// The legacy clock (ClockLegacyGrid) moves decisions and the accounting
+// boundary (last decision + buy + sell window) with the Horizon, so arms
+// with different windows are measured differently. A DB replay given a
+// Schedule runs the controlled clock (ClockSchedule): the caller states
+// every decision and a cutoff (Result.Clock); an unmet requirement is
+// refused (controlledGrid), and nothing past the cutoff is loaded. Events
+// stamped at a decision instant settle before it.
 //
 // # Manual revisits and Departure
 //
-// An Offer's end and its Departure from its slot are separate facts, and
-// the revisit policy (Result.Revisit) decides when the operator acts on
-// them. The baseline is RevisitManual, declared on the controlled clock
-// (Schedule.Revisit) as an offset from the first decision and an interval,
-// through the cutoff. The schedule is an input: aggregate Wiki buckets say
-// nothing about when a person comes back. At each revisit the replay
-// performs, in this fixed order:
+// An Offer ending and its Departure from its slot are separate; the revisit
+// policy (Result.Revisit) decides when the operator acts. RevisitManual,
+// declared on the controlled clock (Schedule.Revisit) as an offset and
+// interval, is an input: aggregate buckets say nothing about when a person
+// returns. Each revisit, in order:
 //
-//  1. collect: every Offer's uncollected gold reaches free cash -- sell
-//     proceeds, and a terminal buy's refund -- and every completed or
-//     cancelled Offer leaves its slot with its units (its Departure);
-//  2. cancel: every Active Offer whose deadline has been reached is
-//     cancelled; it keeps its slot, refund and units until the next
-//     revisit's collection;
-//  3. place-sell: each buy collected in step 1 that acquired units gets its
-//     sell, in the slot its collection freed. A buy that filled nothing
-//     never creates a sell.
+//  1. collect: uncollected gold (sell proceeds, a terminal buy's refund)
+//     becomes cash and every ended Offer departs with its units;
+//  2. cancel: Active Offers past their deadline are cancelled, keeping slot,
+//     refund and units until the next collection;
+//  3. place-sell: each buy collected in step 1 with units gets its sell in
+//     the freed slot. A buy that filled nothing never sells.
 //
-// A decision at the same instant as a revisit runs after it. A decision
-// between revisits collects nothing, so a completed Offer's slot and gold
-// are invisible to it. A deadline only requests cancellation: the Offer
-// keeps filling, and is walked, until the revisit that cancels it. Slot
-// time is charged through Departure, and whatever is still waiting at the
-// cutoff is reported in BoundaryState (TerminalOffers, UncollectedGP), not
-// spent.
+// A decision at a revisit's instant runs after it; one between revisits sees
+// no freed slot or gold. A deadline only requests cancellation: the Offer
+// keeps filling until cancelled. Slot time runs through Departure; what is
+// still waiting at the cutoff is reported in BoundaryState (TerminalOffers,
+// UncollectedGP), not spent.
+//
+// RevisitZeroDelay (every action at its triggering event) is the historical
+// behaviour, the only policy on the legacy grid, a labelled sensitivity case,
+// and what the frozen parity fixtures pin.
 //
 // # Holdings, valuation and conservation
 //
-// Units a sell leaves unsold at its Departure become a Holding: still
-// owned, their cost still committed, their possible proceeds not spendable,
-// and carried across every later decision. Nothing marks them out at a
-// deadline. At the boundary each Holding, and each Offer still holding
-// units, is listed with a valuation (Options.HoldingMark) that moves only
-// BoundaryState.Equity; an absent mark is null with a reason, never zero.
-// The only way a Holding turns into gold is a declared liquidation
-// (Schedule.Liquidation): a sell Offer at the item's last bid, in a free
-// slot, consuming its window's volume through the fill walker and paying
-// Tax. Total counts sold units only, whether at the quote or by
-// liquidation.
-//
-// Result.Economics is the versioned economic result over the fixed period
-// from the first decision to the boundary: sold and valuation-inclusive
-// profit kept apart, physical Slot-hours through Departure, and the
-// realized gp/slot-hr, unavailable rather than zero when no slot was
-// occupied (economics.go).
-//
-// After every event the replay reconciles the Portfolio's gold and slots
-// against the trades' own fills (ConservationPoint), and
-// Options.ExportConservation exports that reconciliation at every decision
-// and at the boundary.
-//
-// RevisitZeroDelay -- every action at the event that prompts it, so a buy's
-// close places its sell in the same instant -- is the replay's historical
-// behaviour and the only policy on the legacy grid. It is kept as a
-// labelled sensitivity case (Sensitivity in the report), and it is what
-// the frozen parity fixtures pin.
+// Units unsold at Departure become a Holding: owned, cost committed, carried
+// across decisions, never marked out at a deadline. At the boundary each
+// Holding and unit-holding Offer is valued by Options.HoldingMark, moving
+// only BoundaryState.Equity; an absent mark is null with a reason, never
+// zero. Only a declared liquidation (Schedule.Liquidation: a sell at the last
+// bid, in a free slot, through the fill walker, paying Tax) turns a Holding
+// into gold. Total counts sold units only. Result.Economics (economics.go) is
+// the versioned result from first decision to boundary; realized gp/slot-hr
+// is unavailable, not zero, when no slot was occupied. After every event the
+// replay reconciles gold and slots against fills (ConservationPoint);
+// Options.ExportConservation exports it.
 //
 // # Paired comparison
 //
-// Compare (compare.go) replays a Manifest's control and variant on the same
-// clock, cutoff, initial Personal context and execution assumptions, refuses
-// any pair that differs in one of them or in anything but its declared
-// treatment, and reports paired differences of the arms' Economics, with
-// every input the result depends on pinned in the manifest it returns.
-// Declared temporal blocks (temporal.go) add per-block replays under an
-// embargo, pooled per validation role with a paired block bootstrap and an
-// item concentration sensitivity.
+// Compare (compare.go) replays a Manifest's control and variant, refusing any
+// pair differing in anything but its declared treatment, and reports paired
+// differences of Economics with every input pinned. temporal.go adds blocked
+// validation under an embargo.
 //
 // # A causal population
 //
-// On either clock, a DB replay's population is decided before each decision
-// only: admission reads completed history, evaluation reads the lookback,
-// and a candidate is never skipped because its item has no rows after t0.
-// (The API replay, a shallow calibration of today's panel, keeps that
-// compatibility guard; so do this package's parity fixtures.) An Offer whose
-// window held no trade therefore stays in the report, and its outcome is
-// labelled from the collection record (CoverageBasis), which is kept apart
-// from the item's own rows: over a fully collected window it is a no-fill;
-// over one with any uncollected timestamp it is unknown, and any partial
-// fill is only a lower bound (EvidenceBounded). Options.ExportDecisions
-// exports every decision -- admissions, rejections with their reason, top-N
-// truncation, evaluation and allocation, and empty epochs too.
-// Options.ShadowAudit goes further for a prefilter universe (shadow.go): it
-// evaluates every candidate with admission history whether or not it was
-// admitted, from the market and the strategy alone, and attributes each
-// one's fate to one cause, with exact Tax beside the Prefilter's
-// approximation and each profit floor's basis. It is built apart from the
-// replay, so no selection, Portfolio or journal can reach it.
+// A DB replay's population is decided before each decision: admission reads
+// completed history, evaluation the lookback, and a candidate is never
+// skipped for lacking rows after t0 (the API replay and parity fixtures keep
+// that guard). A tradeless window's outcome comes from the collection record
+// (CoverageBasis): no-fill when fully collected, unknown otherwise, and a
+// partial fill over a gap is a lower bound (EvidenceBounded).
+// Options.ExportDecisions exports every decision, empty ones included.
+// Options.ShadowAudit (shadow.go, prefilter universe) evaluates every
+// candidate with admission history, admitted or not, from market data alone,
+// and attributes each fate to one cause.
 //
-// No lookahead within a cycle: Evaluate fits levels only on data before the
-// cycle start (now=t0), and SimulateFlip only walks buckets strictly after
-// t0 (its own windowing). Deliberately simpler than the live pipeline in
-// one respect: no staleness check, since that needs a live /latest snapshot
-// that has no historical equivalent to replay against.
+// No lookahead: Evaluate fits only data before t0 and SimulateFlip walks
+// only buckets after it. There is no staleness check, which needs a live
+// /latest with no historical equivalent.
 package backtest
 
 import (
