@@ -92,3 +92,60 @@ func TestPersonalHistoryKeepsCharactersApart(t *testing.T) {
 	f.want(map[int64]int64{561: 7})
 	other.want(map[int64]int64{561: 2})
 }
+
+// The last prices advice reads are the ones LastBuyPrice and LastSellPrice
+// give, including which of two Offers that moved at once is last.
+func TestPersonalHistoryLastPricesMatchTheLastOfferQueries(t *testing.T) {
+	f := newHoldingsFixture(t)
+	f.offers(
+		heldOffer{uuid: "buy-a", isBuy: true, filled: 1, state: "BOUGHT", postedAt: 100, completedAt: 500},
+		// Posted later than buy-a completed, never completed.
+		heldOffer{uuid: "buy-b", isBuy: true, state: "BUYING", postedAt: 600},
+		heldOffer{uuid: "sale-a", filled: 1, state: "SOLD", postedAt: 100, completedAt: 700},
+		heldOffer{uuid: "sale-b", filled: 1, state: "SOLD", postedAt: 200, completedAt: 700},
+		heldOffer{uuid: "ambiguous-buy", isBuy: true, state: "BUYING", postedAt: 900, pairing: "ambiguous"},
+	)
+	price := func(uuid string, p int64) {
+		if _, err := f.j.db.Exec(`UPDATE ge_offers SET price = ? WHERE uuid = ?`, p, uuid); err != nil {
+			t.Fatal(err)
+		}
+	}
+	price("buy-a", 10)
+	price("buy-b", 11)
+	price("sale-a", 20)
+	price("sale-b", 21)
+	price("ambiguous-buy", 99)
+
+	check := func() {
+		t.Helper()
+		offers := portfolioOf(t, f.u).Offers()
+		history, err := offers.PersonalHistory(context.Background(), 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, side := range []struct {
+			name  string
+			query func(int64) (*int64, error)
+			got   map[int64]int64
+		}{{"buy", offers.LastBuyPrice, history.LastBuy}, {"sell", offers.LastSellPrice, history.LastSell}} {
+			want, err := side.query(561)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, ok := side.got[561]
+			if want == nil || !ok || got != *want {
+				t.Fatalf("last %s price: PersonalHistory %d (present %v), query %v", side.name, got, ok, want)
+			}
+			if _, ok := side.got[562]; ok {
+				t.Fatalf("last %s price for an item with no Offers: %d", side.name, side.got[562])
+			}
+		}
+	}
+	check()
+	if got, _ := portfolioOf(t, f.u).Offers().PersonalHistory(context.Background(), 0); got.LastBuy[561] != 11 || got.LastSell[561] != 21 {
+		t.Fatalf("last prices = buy %d, sell %d; want 11, 21", got.LastBuy[561], got.LastSell[561])
+	}
+	f.offers(heldOffer{uuid: "buy-c", isBuy: true, state: "BUYING", postedAt: 800})
+	price("buy-c", 12)
+	check()
+}

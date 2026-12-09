@@ -98,14 +98,15 @@ func slotsFit(slots int, active []activeOffer, usable int) bool {
 
 // personalContext is what Recommendations and Quotes share about the caller
 // beyond the market: unsold holdings by item, the trailing-four-hour buy
-// estimate, and the items and count of the client's active Offers.
+// estimate, each item's last buy and sell prices, and the items and count of
+// the client's active Offers.
 type personalContext struct {
-	recentBuys map[int64]int64
-	holding    map[int64]int64
-	openItems  map[int64]struct{}
-	openOffers int
-	game       gameContext
-	offers     *journal.Offers
+	recentBuys        map[int64]int64
+	holding           map[int64]int64
+	lastBuy, lastSell map[int64]int64
+	openItems         map[int64]struct{}
+	openOffers        int
+	game              gameContext
 }
 
 // readPersonalContext reads only the caller's reconciled, counted history.
@@ -117,20 +118,23 @@ func readPersonalContext(ctx context.Context, offers *journal.Offers, active []a
 	if err != nil {
 		return personalContext{}, err
 	}
-	p := personalContext{recentBuys: history.BoughtSince, holding: history.Held, openItems: map[int64]struct{}{}, openOffers: len(active), game: game, offers: offers}
+	p := personalContext{recentBuys: history.BoughtSince, holding: history.Held, lastBuy: history.LastBuy, lastSell: history.LastSell,
+		openItems: map[int64]struct{}{}, openOffers: len(active), game: game}
 	for _, o := range active {
 		p.openItems[o.ItemID] = struct{}{}
 	}
 	return p, nil
 }
 
-func (p personalContext) lastPrices(itemID int64) (buy, sell *int64, err error) {
-	buy, err = p.offers.LastBuyPrice(itemID)
-	if err != nil {
-		return nil, nil, err
+// lastPrices is itemID's LastBuyPrice and LastSellPrice.
+func (p personalContext) lastPrices(itemID int64) (buy, sell *int64) {
+	if price, ok := p.lastBuy[itemID]; ok {
+		buy = &price
 	}
-	sell, err = p.offers.LastSellPrice(itemID)
-	return buy, sell, err
+	if price, ok := p.lastSell[itemID]; ok {
+		sell = &price
+	}
+	return buy, sell
 }
 
 // appliedPersonalConfig is the saved configuration plus the effective personal

@@ -10,12 +10,15 @@ import (
 )
 
 // PersonalHistory is what advice reads from a Character's counted Offer
-// history: Held is HoldingQuantities, and BoughtSince sums, by item, the
-// filled units of buy Offers whose completion time, else posting time, is at
-// or after the moment asked for.
+// history: Held is HoldingQuantities; BoughtSince sums, by item, the filled
+// units of buy Offers whose completion time, else posting time, is at or
+// after the moment asked for; LastBuy and LastSell are each item's
+// LastBuyPrice and LastSellPrice, absent when it has no such Offer.
 type PersonalHistory struct {
 	Held        map[int64]int64
 	BoughtSince map[int64]int64
+	LastBuy     map[int64]int64
+	LastSell    map[int64]int64
 }
 
 // PersonalHistory reads the Character's PersonalHistory as of sinceMs.
@@ -68,12 +71,40 @@ func (s *Offers) readHistory(ctx context.Context, sinceMs int64) (*historyEntry,
 		return nil, err
 	}
 	e.held = heldQuantities(lots)
+	last := map[lastKey]Offer{}
 	for _, o := range offers {
-		if o.IsBuy && o.QtyFilled > 0 && o.effectiveAtMs() >= sinceMs {
-			e.buys = append(e.buys, timedBuy{itemID: o.ItemID, qty: o.QtyFilled, atMs: o.effectiveAtMs()})
+		at := o.effectiveAtMs()
+		if o.IsBuy && o.QtyFilled > 0 && at >= sinceMs {
+			e.buys = append(e.buys, timedBuy{itemID: o.ItemID, qty: o.QtyFilled, atMs: at})
+		}
+		k := lastKey{o.ItemID, o.IsBuy}
+		if prior, ok := last[k]; !ok || movedLater(o, prior) {
+			last[k] = o
+		}
+	}
+	e.lastBuy, e.lastSell = map[int64]int64{}, map[int64]int64{}
+	for k, o := range last {
+		if k.isBuy {
+			e.lastBuy[k.itemID] = o.Price
+		} else {
+			e.lastSell[k.itemID] = o.Price
 		}
 	}
 	return e, nil
+}
+
+type lastKey struct {
+	itemID int64
+	isBuy  bool
+}
+
+// movedLater orders Offers as lastOfferPrice does: by when they last moved,
+// then by UUID.
+func movedLater(a, b Offer) bool {
+	if a.effectiveAtMs() != b.effectiveAtMs() {
+		return a.effectiveAtMs() > b.effectiveAtMs()
+	}
+	return a.UUID > b.UUID
 }
 
 // effectiveAtMs is when the Offer last moved: its completion, else its
@@ -94,10 +125,11 @@ type historyKey struct{ owner, character string }
 // every counted buy with filled units effective at or after sinceMs. An entry
 // is never changed once cached; read copies out of it.
 type historyEntry struct {
-	revision int64
-	sinceMs  int64
-	held     map[int64]int64
-	buys     []timedBuy
+	revision          int64
+	sinceMs           int64
+	held              map[int64]int64
+	buys              []timedBuy
+	lastBuy, lastSell map[int64]int64
 }
 
 type timedBuy struct{ itemID, qty, atMs int64 }
@@ -109,7 +141,8 @@ func (e *historyEntry) read(sinceMs int64) PersonalHistory {
 			bought[b.itemID] = min(MaxSafeInteger, bought[b.itemID]+b.qty)
 		}
 	}
-	return PersonalHistory{Held: maps.Clone(e.held), BoughtSince: bought}
+	return PersonalHistory{Held: maps.Clone(e.held), BoughtSince: bought,
+		LastBuy: maps.Clone(e.lastBuy), LastSell: maps.Clone(e.lastSell)}
 }
 
 // maxHistoryEntries bounds the cache. An entry holds derived totals, never

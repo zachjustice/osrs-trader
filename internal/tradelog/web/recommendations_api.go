@@ -294,10 +294,7 @@ func (s *Server) handleRecommendations(w http.ResponseWriter, r *http.Request) {
 			}
 			guidance = recommendationSellGuidance(holdings, snap)
 		}
-		items, err := recommendationItems(picks, portfolio)
-		if err != nil {
-			return journal.ServedRecommendationDraft{}, fmt.Errorf("read Portfolio last prices: %w", err)
-		}
+		items := recommendationItems(picks, portfolio)
 		response := recommendationResponse{
 			AccessDecision:     decision.AccessDecision,
 			BillingNotice:      decision.BillingNotice,
@@ -643,15 +640,11 @@ func parseItemIDSet(raw json.RawMessage) ([]int64, bool) {
 }
 
 // recommendationItems is the response's items, always a non-nil array.
-// Prices are read through this caller's Account-scoped Offer repository.
-func recommendationItems(picks []evaluate.Pick, personal personalContext) ([]recommendationItem, error) {
+func recommendationItems(picks []evaluate.Pick, personal personalContext) []recommendationItem {
 	items := make([]recommendationItem, 0, len(picks))
 	for _, p := range picks {
 		q := p.Quote
-		lastBuy, lastSell, err := personal.lastPrices(p.Eval.Item.ID)
-		if err != nil {
-			return nil, err
-		}
+		lastBuy, lastSell := personal.lastPrices(p.Eval.Item.ID)
 		items = append(items, recommendationItem{
 			ItemID: p.Eval.Item.ID, Name: p.Eval.Item.Name,
 			Buy: int64(q.Buy), Sell: int64(q.Sell), Qty: int64(q.Qty),
@@ -662,7 +655,7 @@ func recommendationItems(picks []evaluate.Pick, personal personalContext) ([]rec
 			RemainingBuyLimit: evaluate.RemainingBuyLimit(p.Eval.Item.Limit, personal.recentBuys[p.Eval.Item.ID]),
 		})
 	}
-	return items, nil
+	return items
 }
 
 // suggestionRows are the saved Suggestions: exactly the returned picks, at

@@ -193,12 +193,7 @@ func (s *Server) handleQuote(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "could not quote the item")
 		return
 	}
-	lastBuy, lastSell, err := portfolio.lastPrices(ev.Item.ID)
-	if err != nil {
-		s.logger.Printf("flip web: read Portfolio last prices for quote: %v", err)
-		writeError(w, http.StatusInternalServerError, "could not quote the item")
-		return
-	}
+	lastBuy, lastSell := portfolio.lastPrices(ev.Item.ID)
 	_, heldItem := portfolio.holding[ev.Item.ID]
 	_, openItem := portfolio.openItems[ev.Item.ID]
 	capacity := personalCapacity{
