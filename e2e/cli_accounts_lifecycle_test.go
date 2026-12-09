@@ -40,8 +40,7 @@ func (a *lifecycleAccount) path(suffix string) string {
 func TestCompiledMultiAccountLifecycleThroughDeletionAndRestore(t *testing.T) {
 	t.Parallel()
 	w := harness.NewWorkdir(t)
-	// Registration copies these into each Account's Personal preferences:
-	// no floors, so the market fixture has advice for both.
+	// Use zero floors so the fixture has advice for both Accounts.
 	def, members, minProfit, margin := 480, true, int64(0), 0.0
 	w.WriteConfig(t, harness.Config{TradeHorizonMinutes: []int{240, 480}, DefaultTradeHorizonMinutes: &def,
 		Members: &members, MinProfitPerSlot: &minProfit, MinNetMargin: &margin})

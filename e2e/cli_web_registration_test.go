@@ -21,7 +21,6 @@ package e2e
 
 import (
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -121,17 +120,6 @@ func verifyActionsFor(t *testing.T, w *harness.Workdir, email string) (string, [
 func TestWebRegistrationCreatesAPendingAccountProvenByMail(t *testing.T) {
 	t.Parallel()
 	w := seedRegistrationWorkdir(t)
-	// Non-default trading values in every field the template carries, so the
-	// preferences read at the end can only match if registration copied them.
-	members := false
-	minProfit := int64(1234)
-	margin := 0.02
-	def := 60
-	w.WriteConfig(t, harness.Config{
-		Members: &members, MinProfitPerSlot: &minProfit, MinNetMargin: &margin,
-		TradeHorizonMinutes: []int{30, 60}, DefaultTradeHorizonMinutes: &def,
-		BlacklistIDs: []int{4151, 2, 4151},
-	})
 	proc, smtp := startWebWithMail(t, w)
 
 	const newAddress = "New.Registrant@example.com"
@@ -212,15 +200,6 @@ func TestWebRegistrationCreatesAPendingAccountProvenByMail(t *testing.T) {
 	// Restart: the pending Account and its verification live in journal.db,
 	// not in the process. A retry after the restart supersedes the first
 	// action, which is only observable if that action survived.
-	//
-	// The configuration changes in every trading value across the restart: the
-	// Account keeps the preferences it was registered with, and only the tier
-	// list it is served against follows the new configuration.
-	members, minProfit, margin, def = true, 999, 0.5, 120
-	w.WriteConfig(t, harness.Config{
-		Members: &members, MinProfitPerSlot: &minProfit, MinNetMargin: &margin,
-		TradeHorizonMinutes: []int{120, 480}, DefaultTradeHorizonMinutes: &def,
-	})
 	proc.Stop()
 	proc = w.StartWeb(t, smtp.MailEnv(mailOrigin))
 
@@ -259,44 +238,11 @@ func TestWebRegistrationCreatesAPendingAccountProvenByMail(t *testing.T) {
 			fresh.expiresAtMs-fresh.createdAtMs, dayMs)
 	}
 
-	// Verify the Account with the fresh link, then read its preferences: the
-	// path every real Account takes to a preferences row. They are the
-	// values the configuration held at registration, not the restart's.
+	// Verify the Account with the fresh link after the restart.
 	if status, body := verifyAt(t, independentWebClient(t), proc.BaseURL, secondToken); status != http.StatusOK {
 		t.Fatalf("redeeming the fresh link = %d, want 200: %s", status, body)
 	}
-	resp, raw := getPreferences(t, signedIn, proc.BaseURL, "", "")
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("GET /api/preferences = %d: %s", resp.StatusCode, raw)
-	}
-	var prefs struct {
-		DefaultHorizonMinutes int             `json:"default_horizon_minutes"`
-		Members               bool            `json:"members"`
-		BlacklistIDs          []int           `json:"blacklist_ids"`
-		MinProfitPerSlot      int64           `json:"min_profit_per_slot"`
-		MinNetMargin          float64         `json:"min_net_margin"`
-		Display               json.RawMessage `json:"display"`
-		Notifications         json.RawMessage `json:"notifications"`
-		Version               int             `json:"version"`
-		AvailableHorizons     []int           `json:"available_horizons"`
-	}
-	if err := json.Unmarshal([]byte(raw), &prefs); err != nil {
-		t.Fatalf("decode preferences: %v: %s", err, raw)
-	}
-	if prefs.DefaultHorizonMinutes != 60 || prefs.Members || prefs.MinProfitPerSlot != 1234 ||
-		prefs.MinNetMargin != 0.02 || prefs.Version != 1 {
-		t.Errorf("preferences = %s, want the registration-time configuration's values at version 1", raw)
-	}
-	if got := fmt.Sprint(prefs.BlacklistIDs); got != "[4151 2]" {
-		t.Errorf("blacklist_ids = %s, want [4151 2]: first occurrences, in order", got)
-	}
-	if string(prefs.Display) != `{"theme":"system","timezone":"UTC"}` ||
-		string(prefs.Notifications) != `{"fills":true,"sound":false}` {
-		t.Errorf("display/notifications = %s / %s, want the fixed defaults", prefs.Display, prefs.Notifications)
-	}
-	if got := fmt.Sprint(prefs.AvailableHorizons); got != "[120 480]" {
-		t.Errorf("available_horizons = %s, want the restarted server's tier list [120 480]", got)
-	}
+
 }
 
 // TestWebRegistrationRevealsNothingAboutAnExistingAccount pins the

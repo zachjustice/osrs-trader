@@ -10,7 +10,7 @@ package e2e
 //	cd e2e && go test . -run TestWebAccountIsolation -update
 //
 // Accounts A and B differ in every personal view: profile, Personal
-// preferences, Offers and Flips, a Recommendation, a Quote, sessions and a
+// Offers and Flips, a Recommendation, a Quote, sessions and a
 // Linked device. A third, pending Account records what a pending Browser can
 // still read. The browser suite switches between them; this test pins what
 // only the server can show, in real cookies, redirects and headers:
@@ -62,14 +62,15 @@ const (
 )
 
 // isolationPages are every page shell a signed-in Browser can load.
-var isolationPages = []string{"/", "/history", "/settings", "/account", "/account/identity", "/account/profile",
+var isolationPages = []string{"/", "/history", "/account", "/account/identity", "/account/profile",
 	"/account/password", "/account/email", "/account/sessions", "/account/devices"}
 
 func TestWebAccountIsolation(t *testing.T) {
 	t.Parallel()
 	w := harness.NewWorkdir(t)
 	def := 240
-	w.WriteConfig(t, harness.Config{TradeHorizonMinutes: []int{240, 480}, DefaultTradeHorizonMinutes: &def})
+	zero, margin := int64(0), float64(0)
+	w.WriteConfig(t, harness.Config{TradeHorizonMinutes: []int{240, 480}, DefaultTradeHorizonMinutes: &def, MinProfitPerSlot: &zero, MinNetMargin: &margin})
 	for _, account := range []struct{ id, email, name, status string }{
 		{isolationUserA, isolationEmailA, isolationNameA, "active"},
 		{isolationUserB, isolationEmailB, isolationNameB, "active"},
@@ -80,17 +81,6 @@ func TestWebAccountIsolation(t *testing.T) {
 		w.SeedPasswordCredential(t, account.id, loginFixtureHash, 1_700_000_000_000)
 		w.SeedCharacter(t, account.id)
 	}
-	w.SeedPreferences(t, []harness.Preferences{
-		{UserID: isolationUserA, Version: 3, DefaultHorizonMinutes: 240, Members: true, BlacklistIDsJSON: `[4151]`,
-			MinProfitPerSlot: 1000, MinNetMargin: 0.01, DisplayJSON: `{"theme":"dark","timezone":"UTC"}`,
-			NotificationsJSON: `{"fills":true,"sound":false}`, UpdatedAtMs: 1_700_000_000_000},
-		{UserID: isolationUserB, Version: 7, DefaultHorizonMinutes: 480, Members: false, BlacklistIDsJSON: `[561]`,
-			MinProfitPerSlot: 25000, MinNetMargin: 0.05, DisplayJSON: `{"theme":"light","timezone":"Asia/Tokyo"}`,
-			NotificationsJSON: `{"fills":false,"sound":true}`, UpdatedAtMs: 1_700_000_000_000},
-		{UserID: isolationUserP, Version: 1, DefaultHorizonMinutes: 240, Members: true, BlacklistIDsJSON: `[]`,
-			DisplayJSON: `{"theme":"system","timezone":"UTC"}`, NotificationsJSON: `{"fills":true,"sound":false}`,
-			UpdatedAtMs: 1_700_000_000_000},
-	})
 	// Each Account flipped one item of its own, both since departed their
 	// Slot, so each has a Flip, a cashflow day and a Top Earner nobody else
 	// has.
@@ -233,7 +223,7 @@ func TestWebAccountIsolation(t *testing.T) {
 
 	// -- every personal view, per Account ----------------------------------
 	reads := map[string]string{
-		"me": "/api/me", "preferences": "/api/preferences", "offers": "/api/offers", "flips": "/api/flips",
+		"me": "/api/me", "offers": "/api/offers", "flips": "/api/flips",
 		"timeseries": "/api/timeseries?tz=America/New_York", "top_items": "/api/top-items", "sessions": "/api/sessions", "devices": "/api/devices",
 	}
 	own := map[string]map[string]string{}
@@ -369,13 +359,13 @@ func TestWebAccountIsolation(t *testing.T) {
 	step("me_pending", pending, http.MethodGet, "/api/me", nil, http.StatusOK)
 	step("sessions_pending", pending, http.MethodGet, "/api/sessions", nil, http.StatusOK)
 	step("devices_pending", pending, http.MethodGet, "/api/devices", nil, http.StatusOK)
-	for _, path := range []string{"/api/preferences", "/api/offers", "/api/flips", "/api/timeseries", "/api/top-items",
+	for _, path := range []string{"/api/offers", "/api/flips", "/api/timeseries", "/api/top-items",
 		fmt.Sprintf("/api/quote/%d?%s", isolationQuoteItem, isolationQuoteA), "/api/auth/authorize/preview?request_id=x"} {
 		status, got := call(pending, http.MethodGet, path, nil)
 		if status != http.StatusForbidden || !strings.Contains(got, `"code":"email_verification_required"`) {
 			t.Errorf("pending GET %s = %d %s, want 403 email_verification_required", path, status, got)
 		}
-		if path == "/api/preferences" {
+		if path == "/api/offers" {
 			live.record(t, "denied_pending", status, got)
 		}
 	}

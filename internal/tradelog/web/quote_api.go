@@ -1,14 +1,12 @@
 package web
 
-// quote_api.go is GET /api/quote/{item_id}: one Account's
-// personal Quote for a single item, priced for an explicit Horizon, gold
-// amount and Slot count and filtered and sized by that Account's own Personal
-// preferences and Portfolio. The item may be one the Prefilter never admitted.
+// GET /api/characters/{character_id}/quote/{item_id} prices one item for
+// an explicit horizon and applies operator filters and the Character's live
+// inputs and Portfolio. The item may be one the Prefilter never admitted.
 //
 // The Account comes only from the Principal the policy layer resolved (a
 // verified Browser, or a Plugin bearer holding recommendations:read); the
-// request names no owner, and neither the server's YAML trading values nor
-// another Account's history is read. A Quote is advice, so the Character's
+// request names no owner and reads only the caller's Portfolio. A Quote is advice, so the Character's
 // current assignment is read on every request before any Snapshot or cached
 // answer is consulted.
 //
@@ -188,20 +186,6 @@ func (s *Server) handleQuote(w http.ResponseWriter, r *http.Request) {
 		ev, measurement, scoredAtMs = score.Evaluation, measured, score.ScoredAtMs
 	}
 
-	stored, err := j.Preferences().Get(r.Context())
-	if err != nil {
-		var corrupt *journal.CorruptPreferencesError
-		switch {
-		case errors.Is(err, journal.ErrPreferencesMissing):
-			s.logger.Printf("flip web: integrity error: Account has no preferences row")
-		case errors.As(err, &corrupt):
-			s.logger.Printf("flip web: integrity error: %v", corrupt)
-		default:
-			s.logger.Printf("flip web: read preferences for quote: %v", err)
-		}
-		writeError(w, http.StatusInternalServerError, "could not quote the item")
-		return
-	}
 	offers := pf.Offers()
 	all, err := offers.AllOffers()
 	if err != nil {
@@ -209,15 +193,9 @@ func (s *Server) handleQuote(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "could not quote the item")
 		return
 	}
-	portfolio, err := readPersonalContext(stored, offers, all, req.activeOffers, req.game, nowMS())
+	portfolio, err := readPersonalContext(offers, all, req.activeOffers, req.game, nowMS())
 	if err != nil {
 		s.logger.Printf("flip web: read personal context for quote: %v", err)
-		writeError(w, http.StatusInternalServerError, "could not quote the item")
-		return
-	}
-	profile, err := portfolio.profile()
-	if err != nil {
-		s.logger.Printf("flip web: integrity error: stored preferences do not form a profile")
 		writeError(w, http.StatusInternalServerError, "could not quote the item")
 		return
 	}
@@ -234,6 +212,9 @@ func (s *Server) handleQuote(w http.ResponseWriter, r *http.Request) {
 		buyLimit: evaluate.RemainingBuyLimit(ev.Item.Limit, portfolio.recentBuys[ev.Item.ID]),
 		held:     heldItem, open: openItem,
 	}
+	profileCfg := *s.cfg
+	profileCfg.Members = req.game.effectiveMembers()
+	profile := evaluate.ConfigProfile(&profileCfg)
 	personal := evaluate.ApplyPersonalProfile(ev, measurement, profile)
 
 	var response quoteResponse

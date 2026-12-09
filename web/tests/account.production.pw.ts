@@ -34,7 +34,7 @@ async function fits(page: Page) {
   }
 }
 
-test('Account manages identity and timezone without inventing membership', async ({
+test('Account manages identity and access', async ({
   page,
   browser,
 }, testInfo) => {
@@ -58,9 +58,6 @@ test('Account manages identity and timezone without inventing membership', async
   await expect(page.getByRole('main')).toContainText(
     'You can still update your name, email address and password here.',
   )
-  await expect(page.locator('#timezone')).toContainText(
-    'Verify your email before changing the timezone',
-  )
 
   await open(page, 'profile')
   await page.locator('#profile').getByLabel('Display name').fill('   ')
@@ -83,30 +80,11 @@ test('Account manages identity and timezone without inventing membership', async
   await nav(page).getByRole('link', { name: 'Account' }).click()
   await expect(heading(page, 'Account')).toBeVisible()
 
-  await open(page, 'timezone')
-  const timezone = page.locator('#timezone').getByLabel('Display timezone')
-  await timezone.fill('Mars/Olympus')
-  await page.getByRole('button', { name: 'Save timezone' }).click()
-  await expect(page.getByRole('alert')).toBeFocused()
-  await timezone.fill('Europe/London')
-  await page.getByRole('button', { name: 'Save timezone' }).click()
-  await expect(page.getByRole('status')).toContainText(
-    'Display timezone saved.',
-  )
-  const preferences = await page.request.get('/api/preferences')
-  expect(preferences.status()).toBe(200)
-  const savedPreferences: unknown = await preferences.json()
-  expect(savedPreferences).not.toHaveProperty('members')
-  expect(savedPreferences).toMatchObject({
-    display: { timezone: 'Europe/London' },
-  })
-
   for (const [path, hash] of [
     ['/account/identity', '#profile'],
     ['/account/profile', '#profile'],
     ['/account/password', '#password'],
     ['/account/email', '#email'],
-    ['/settings', '#trading-controls'],
   ] as const) {
     await page.goto(path)
     await expect(page).toHaveURL(new RegExp('/account' + hash + '$'))

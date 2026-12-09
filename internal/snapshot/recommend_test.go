@@ -1,11 +1,11 @@
 package snapshot
 
 import (
+	"github.com/zachjustice/osrs-trader/internal/config"
 	"reflect"
 	"testing"
 
 	"github.com/zachjustice/osrs-trader/internal/evaluate"
-	"github.com/zachjustice/osrs-trader/internal/preferences"
 )
 
 func live(p evaluate.Profile, gold int64, slots int, exclude ...int64) Live {
@@ -50,7 +50,7 @@ func TestRecommendAppliesTheAccountsNamedChecks(t *testing.T) {
 		t.Fatalf("permissive overlay = %v, want every item", got)
 	}
 
-	exclusive := personal(t, func(p *preferences.Preferences) {
+	exclusive := personal(t, func(p *config.Config) {
 		p.Members = false
 		p.BlacklistIDs = []int64{blacklisted}
 		p.MinNetMargin = 0.05
@@ -60,7 +60,7 @@ func TestRecommendAppliesTheAccountsNamedChecks(t *testing.T) {
 		t.Errorf("members/blacklist/margin overlay = %v, want only the free item", got)
 	}
 
-	floor := personal(t, func(p *preferences.Preferences) { p.MinProfitPerSlot = preferences.MaxMinProfitPerSlot })
+	floor := personal(t, func(p *config.Config) { p.MinProfitPerSlot = 2_147_483_647 })
 	if got := snap.Recommend(live(floor, 1_000_000_000, 8)); len(got) != 0 {
 		t.Errorf("unreachable profit floor = %v, want nothing", pickIDs(got))
 	}
@@ -192,10 +192,8 @@ func TestRecommendLeavesTheSnapshotUnchanged(t *testing.T) {
 // the same picks, in the same order, with the same Quotes.
 func TestRecommendMatchesTheCopyingOverlay(t *testing.T) {
 	prod := productionSnapshot()
-	defaults, err := evaluate.PersonalProfile(preferences.FallbackTemplate())
-	if err != nil {
-		t.Fatal(err)
-	}
+	defaultsCfg := config.Default()
+	defaults := evaluate.ConfigProfile(&defaultsCfg)
 	small := New(30, 1_700_000_000_000, measurements(), evaluations())
 	cases := []struct {
 		name string
@@ -211,7 +209,7 @@ func TestRecommendMatchesTheCopyingOverlay(t *testing.T) {
 		}}},
 		{"production, short of gold", prod, live(defaults, 3_000_000, 8)},
 		{"global floor", small, live(evaluate.GlobalAdmissionProfile(), 1_234_567, 3, blacklisted)},
-		{"free to play", small, live(personal(t, func(p *preferences.Preferences) { p.Members = false }), 10_000_000, 8)},
+		{"free to play", small, live(personal(t, func(p *config.Config) { p.Members = false }), 10_000_000, 8)},
 		{"no slots", small, live(defaults, 10_000_000, 0)},
 	}
 	for _, c := range cases {

@@ -86,26 +86,25 @@ its class first; the class decides who may change it and what it may affect.
   code constants. A Personal profile cannot relax it.
 - **Shared tier policy**: the deployment's trade-horizon tiers. A tier fixes
   the buy and sell windows a Market Snapshot is scored at.
-- **Personal preference** (`preferences.Preferences`): one Account's settings.
-  It **only filters**. It never changes a measurement, a Quote or a size, which
-  is what lets one shared Snapshot serve every Account.
 - **Live Portfolio input**: the Character's membership, current world restriction,
   spendable gold, free Slots, active Offers, recent buys and holdings at the
   moment a Recommendation is built.
 
-The personal preferences are `blacklist_ids`, `min_net_margin` and
-`min_profit_per_slot`, plus a default trade-horizon tier, which selects a tier
-rather than filtering. `user_agent`, `db_path`, `journal_path` and the cache and concurrency settings
-are infrastructure the model never reads. `config.OperatorKeys` and
+Deployment filters are `blacklist_ids`, `min_net_margin` and
+`min_profit_per_slot`. Browser Recommendations use
+`default_trade_horizon_minutes` when the request omits a tier. The RuneLite
+Sidebar starts at 30 minutes, stores the selected tier locally, and sends it
+with advice requests. `user_agent`, `db_path`, `journal_path` and the cache
+and concurrency settings are infrastructure the model never reads. `config.OperatorKeys` and
 `config.RemovedKeys` define the supported configuration surface.
 
 ## Personal filtering
 
 Three consequences are easy to break:
 - The global admission profile must stay the *least* restrictive profile a
-  Personal preferences record can express. Per-Account filtering is only sound
-  because no Account can remove a candidate another Account would keep.
-- Truncation to `MaxPrefilterItems` happens after an Account's profile is
+  request can use. Every candidate a filtered request can admit must be
+  available to the shared Snapshot.
+- Truncation to `MaxPrefilterItems` happens after the request's profile is
   applied, not before. A narrower profile frees ranks and moves the medians the
   ranking sorts by.
 - Only `min_profit` is visible in `flip explain`'s check table. Membership,
@@ -145,8 +144,7 @@ caused it. Manual `skip` and `holding` sets are extra exclusions; the Plugin
 never sends `holding` because it is not an authoritative inventory snapshot.
 
 **Replays are byte-identical.** Served Recommendations save the applied
-preferences and effective personal context as JSON metadata (historical readers
-accept its absence, so no schema bump). The idempotency hash covers every
+configuration and effective personal context as JSON metadata. The idempotency hash covers every
 normalized client input but excludes server history, so a retry after history
 advances replays the original stored response bytes instead of recomputing.
 

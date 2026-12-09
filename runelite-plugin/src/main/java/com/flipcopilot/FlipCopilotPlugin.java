@@ -698,10 +698,8 @@ public class FlipCopilotPlugin extends Plugin
 		return configManager.getConfig(FlipCopilotConfig.class);
 	}
 
-	@Override
-	protected void startUp()
+	private void initializeSidebar()
 	{
-		sessionStartMs = System.currentTimeMillis();
 		// RuneLite stores an enum by name and falls back to the interface's
 		// default when the stored name no longer resolves, so a range dropped
 		// in a later build cannot break startup. The null check is only for
@@ -718,6 +716,13 @@ public class FlipCopilotPlugin extends Plugin
 		panel.setHotkeys(hotkeyLabel(config.skipHotkey()), hotkeyLabel(config.fillHotkey()));
 		panel.setStatsRange(statsWindow);
 		panel.setTier(tradeHorizonTier);
+	}
+
+	@Override
+	protected void startUp()
+	{
+		sessionStartMs = System.currentTimeMillis();
+		initializeSidebar();
 		offerTracker.configureAuthenticated(authenticatedEvidenceRoot());
 		startPluginSession();
 		clientThread.invokeLater(this::readCurrentInventory);

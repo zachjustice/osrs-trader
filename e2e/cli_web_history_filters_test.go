@@ -23,15 +23,6 @@ func startHistoryFilterWeb(t *testing.T, w *harness.Workdir, now int64) (*harnes
 	return w.StartWeb(t, map[string]string{"TZ": "America/New_York", "FLIP_NOW": clock.EnvValue()}), clock
 }
 
-func setDisplayZone(t *testing.T, w *harness.Workdir, owner, zone string) {
-	t.Helper()
-	db := harness.OpenJournalDB(t, w.JournalPath())
-	defer db.Close()
-	if _, err := db.Exec(`UPDATE user_preferences SET display_json = json_set(display_json, '$.timezone', ?) WHERE user_id = ?`, zone, owner); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func historySells(body map[string]any) []string {
 	var out []string
 	for _, row := range body["flips"].([]any) {
@@ -78,14 +69,14 @@ func assertChartAgrees(t *testing.T, label string, body map[string]any) {
 	}
 }
 
-func TestWebHistoryDateRangesFollowTheAccountCalendar(t *testing.T) {
+func TestWebHistoryDateRangesFollowTheRequestedCalendar(t *testing.T) {
 	t.Parallel()
 	w := seedHistoryWorkdir(t)
 	proc, _ := startHistoryFilterWeb(t, w, historyNow)
 	a := historyLogin(t, proc, historyEmailA)
 
 	// Trailing 24 hours: law-sell sits exactly at the inclusive start.
-	day := historyOK(t, a, proc.BaseURL, "/api/history?range=24h")
+	day := historyOK(t, a, proc.BaseURL, "/api/history?tz=America/New_York&range=24h")
 	if day["start_ms"] != num(historyNow-24*3600*1000) || day["end_ms"] != num(historyNow) || day["bucket_interval"] != "hour" || len(day["buckets"].([]any)) != 24 {
 		t.Errorf("24h = %v..%v %v with %d buckets", day["start_ms"], day["end_ms"], day["bucket_interval"], len(day["buckets"].([]any)))
 	}
@@ -96,7 +87,7 @@ func TestWebHistoryDateRangesFollowTheAccountCalendar(t *testing.T) {
 
 	// The 23-hour spring-forward date, inclusive: sell-1 at 23:30 keeps
 	// buy-1's exact cost from two days before the selection.
-	spring := historyOK(t, a, proc.BaseURL, "/api/history?range=custom&start_date=2026-03-08&end_date=2026-03-08")
+	spring := historyOK(t, a, proc.BaseURL, "/api/history?tz=America/New_York&range=custom&start_date=2026-03-08&end_date=2026-03-08")
 	if spring["start_ms"] != num(ny(2026, 3, 8, 0, 0, 0, 0)) || spring["end_ms"] != num(ny(2026, 3, 9, 0, 0, 0, 0)) || ny(2026, 3, 9, 0, 0, 0, 0)-ny(2026, 3, 8, 0, 0, 0, 0) != 23*3600*1000 {
 		t.Errorf("spring-forward day = %v..%v", spring["start_ms"], spring["end_ms"])
 	}
@@ -105,7 +96,7 @@ func TestWebHistoryDateRangesFollowTheAccountCalendar(t *testing.T) {
 	}
 	assertChartAgrees(t, "spring", spring)
 	// sell-2 at exactly local midnight belongs to 2026-03-10, not the 9th.
-	if sells := historySells(historyOK(t, a, proc.BaseURL, "/api/history?range=custom&start_date=2026-03-09&end_date=2026-03-09")); len(sells) != 0 {
+	if sells := historySells(historyOK(t, a, proc.BaseURL, "/api/history?tz=America/New_York&range=custom&start_date=2026-03-09&end_date=2026-03-09")); len(sells) != 0 {
 		t.Errorf("2026-03-09 Flips = %v, want none", sells)
 	}
 
@@ -129,10 +120,9 @@ func TestWebHistoryDateRangesFollowTheAccountCalendar(t *testing.T) {
 
 	// UTC+14 against a New York server: noon in New York is already 06:00
 	// on the 13th, so seven local dates start on the 7th at local midnight.
-	setDisplayZone(t, w, historyUserA, "Pacific/Kiritimati")
-	kiritimati := historyOK(t, a, proc.BaseURL, "/api/history?range=7d")
+	kiritimati := historyOK(t, a, proc.BaseURL, "/api/history?range=7d&tz=Pacific/Kiritimati")
 	if kiritimati["timezone"] != "Pacific/Kiritimati" || kiritimati["start_ms"] != num(time.Date(2026, 3, 6, 10, 0, 0, 0, time.UTC).UnixMilli()) || kiritimati["end_ms"] != num(time.Date(2026, 3, 13, 10, 0, 0, 0, time.UTC).UnixMilli()) {
-		t.Errorf("Account zone ignored: %v %v..%v", kiritimati["timezone"], kiritimati["start_ms"], kiritimati["end_ms"])
+		t.Errorf("requested zone ignored: %v %v..%v", kiritimati["timezone"], kiritimati["start_ms"], kiritimati["end_ms"])
 	}
 }
 
@@ -152,7 +142,7 @@ func TestWebHistoryPresetsRollOverWhileCursorsKeepTheirRead(t *testing.T) {
 	proc, clock := startHistoryFilterWeb(t, w, beforeMidnight)
 	c := historyLogin(t, proc, historyEmailC)
 
-	first := historyOK(t, c, proc.BaseURL, "/api/history?range=7d&query=coal")
+	first := historyOK(t, c, proc.BaseURL, "/api/history?tz=America/New_York&range=7d&query=coal")
 	if first["start_ms"] != num(ny(2026, 3, 6, 0, 0, 0, 0)) || summaryOf(first)["flip_count"] != num(23) {
 		t.Fatalf("before midnight = %v with %v", first["start_ms"], summaryOf(first))
 	}
@@ -160,14 +150,14 @@ func TestWebHistoryPresetsRollOverWhileCursorsKeepTheirRead(t *testing.T) {
 	clock.Set(t, float64(ny(2026, 3, 13, 0, 0, 0, 0))/1000)
 
 	// The open sequence finishes on the first page's seven days.
-	second := historyOK(t, c, proc.BaseURL, "/api/history?range=7d&query=coal&cursor="+url.QueryEscape(cursor))
+	second := historyOK(t, c, proc.BaseURL, "/api/history?tz=America/New_York&range=7d&query=coal&cursor="+url.QueryEscape(cursor))
 	if second["snapshot_id"] != first["snapshot_id"] || second["start_ms"] != first["start_ms"] || len(second["flips"].([]any)) != 3 {
 		t.Errorf("cursor page after midnight = %v..%v with %d rows", second["start_ms"], second["end_ms"], len(second["flips"].([]any)))
 	}
-	historyRefused(t, c, proc.BaseURL, "/api/history?range=7d&query=coa&cursor="+url.QueryEscape(cursor), http.StatusConflict, "snapshot_invalidated")
+	historyRefused(t, c, proc.BaseURL, "/api/history?tz=America/New_York&range=7d&query=coa&cursor="+url.QueryEscape(cursor), http.StatusConflict, "snapshot_invalidated")
 
 	// Refresh resolves the preset again: the 6th has left the seven days.
-	rolled := historyOK(t, c, proc.BaseURL, "/api/history?range=7d&query=coal")
+	rolled := historyOK(t, c, proc.BaseURL, "/api/history?tz=America/New_York&range=7d&query=coal")
 	if rolled["start_ms"] != num(ny(2026, 3, 7, 0, 0, 0, 0)) || summaryOf(rolled)["flip_count"] != num(0) || len(historyItemNames(rolled)) != 1 {
 		t.Errorf("after midnight = %v with %v and items %v", rolled["start_ms"], summaryOf(rolled), historyItemNames(rolled))
 	}

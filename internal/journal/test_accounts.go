@@ -41,7 +41,6 @@ import (
 
 	"github.com/zachjustice/osrs-trader/internal/accounts"
 	"github.com/zachjustice/osrs-trader/internal/auth"
-	"github.com/zachjustice/osrs-trader/internal/preferences"
 )
 
 const (
@@ -144,7 +143,7 @@ func (a *Accounts) ProvisionTestAccounts(ctx context.Context, count int, hashes 
 				return err
 			}
 			write := accounts.RegistrationWrite{UserID: id, Email: email, DisplayName: "Test Account", Hash: hash, NowMS: nowMs}
-			if err := createTestAccount(ctx, conn, write, a.prefTemplate); err != nil {
+			if err := createTestAccount(ctx, conn, write); err != nil {
 				return err
 			}
 			out = append(out, TestAccount{UserID: id, Email: email.Display, Created: true})
@@ -204,7 +203,7 @@ func drawTestAccountAddress(ctx context.Context, conn *sql.Conn) (auth.Normalize
 	return auth.NormalizedEmail{}, fmt.Errorf("journal: %d drawn Test Account addresses were all taken", testAccountAddressDraws)
 }
 
-func createTestAccount(ctx context.Context, conn *sql.Conn, write accounts.RegistrationWrite, template preferences.Preferences) error {
+func createTestAccount(ctx context.Context, conn *sql.Conn, write accounts.RegistrationWrite) error {
 	if _, err := conn.ExecContext(ctx, `INSERT INTO users
 		(user_id, email, email_key, display_name, status, role,
 		 email_verified_at_ms, created_at_ms, updated_at_ms, live_mode)
@@ -219,9 +218,6 @@ func createTestAccount(ctx context.Context, conn *sql.Conn, write accounts.Regis
 		string(write.UserID), string(write.Hash), write.NowMS,
 	); err != nil {
 		return fmt.Errorf("journal: store test Account credential: %w", err)
-	}
-	if err := insertPreferences(ctx, conn, write.UserID, template, write.NowMS); err != nil {
-		return fmt.Errorf("journal: create test Account preferences: %w", err)
 	}
 	if _, err := conn.ExecContext(ctx, `INSERT INTO billing_accounts (user_id, capacity) VALUES (?, ?)`,
 		string(write.UserID), testAccountCapacity); err != nil {

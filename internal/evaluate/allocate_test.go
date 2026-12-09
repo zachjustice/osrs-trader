@@ -5,7 +5,6 @@ import (
 
 	"github.com/zachjustice/osrs-trader/internal/config"
 	"github.com/zachjustice/osrs-trader/internal/estimators"
-	"github.com/zachjustice/osrs-trader/internal/preferences"
 )
 
 // nearCertain is an Estimate whose LCB is extremely close to 1.0 (but not
@@ -155,12 +154,9 @@ func TestAllocationUsesPersonalProfitFloorAfterCap(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := &config.Config{AvailableGold: 10_000, MinProfitPerSlot: tc.deploymentFloor}
-			prefs := preferences.FallbackTemplate()
+			prefs := config.Default()
 			prefs.MinProfitPerSlot = tc.personalFloor
-			profile, err := PersonalProfile(prefs)
-			if err != nil {
-				t.Fatal(err)
-			}
+			profile := ConfigProfile(&prefs)
 			ev := ApplyProfile(global, profile)
 			if ev.Rejected() != nil {
 				t.Fatalf("uncapped personal evaluation rejected: %v", *ev.Rejected())

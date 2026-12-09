@@ -134,7 +134,7 @@ func (f *fakeStripe) deliveries() []struct {
 }
 
 // seedDeletionAccount gives userID a verified login, one Character with a
-// Primary and a free slot, Personal preferences, and a Portfolio record:
+// Primary and a free slot, and a Portfolio record:
 // a Recommendation with its Suggestion and Decision, an Offer with its raw
 // Observation, an override and a notified fill.
 func seedDeletionAccount(t *testing.T, w *harness.Workdir, userID, email, role string) string {
@@ -150,8 +150,6 @@ func seedDeletionAccount(t *testing.T, w *harness.Workdir, userID, email, role s
 		`INSERT INTO primary_characters(user_id,character_id) VALUES(?1,?2)`,
 		`INSERT INTO character_slots(slot_id,user_id,kind,created_at_ms) VALUES(?1||'-free',?1,'free',1)`,
 		`INSERT INTO character_assignments(assignment_id,user_id,slot_id,character_id,assigned_at_ms) VALUES(?1||'-assign',?1,?1||'-free',?2,1)`,
-		`INSERT INTO user_preferences(user_id,version,default_horizon_minutes,members,blacklist_ids_json,min_profit_per_slot,min_net_margin,display_json,notifications_json,updated_at_ms)
-			VALUES(?1,1,480,1,'[]',0,0,'{}','{}',1)`,
 		`INSERT INTO recommendations(user_id,character_id,created_at_ms,source,git_sha,semantics,config_json) VALUES(?1,?2,10,'cli','sha',1,'{}')`,
 		`INSERT INTO suggestions(user_id,character_id,recommendation_id,item_id,name,buy_price,sell_price,qty,net_unit,e_profit,p_buy,p_sell,q,horizon_hours)
 			SELECT ?1,?2,recommendation_id,560,'Death rune',100,110,10,5,50,0.5,0.5,1,8 FROM recommendations WHERE user_id=?1`,

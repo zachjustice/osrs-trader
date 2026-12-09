@@ -35,8 +35,7 @@ func addPortfolioFlags(cmd *cobra.Command, user, character *string) {
 // analysis. See journal.OpenForUser and UserJournal.SelectCharacter for why
 // none of the refusals picks an Account or a Character.
 func resolvePortfolioOwner(cfg *config.Config, rawUser, rawCharacter string) (journal.PortfolioOwner, error) {
-	j, pf, err := journal.OpenPortfolio(cfg.JournalPath, "--user", rawUser, "--character", rawCharacter,
-		journal.WithOperatorConfig(cfg))
+	j, pf, err := journal.OpenPortfolio(cfg.JournalPath, "--user", rawUser, "--character", rawCharacter)
 	if err != nil {
 		return journal.PortfolioOwner{}, err
 	}

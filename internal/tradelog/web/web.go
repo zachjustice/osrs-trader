@@ -343,15 +343,7 @@ func (s *Server) openJournalLocked() (*journal.Journal, error) {
 	if s.openErr != nil && time.Since(s.openErrAt) < openRetryCooldown(s.openFailures) {
 		return nil, s.openErr
 	}
-	// The operator configuration is the Personal preferences template every
-	// Account registered here (or upgraded on this open) copies; without one
-	// the journal uses the code defaults. cmd/flip refuses at startup a
-	// configuration that cannot seed a record.
-	var opts []journal.Option
-	if s.cfg != nil {
-		opts = append(opts, journal.WithOperatorConfig(s.cfg))
-	}
-	opened, err := journal.Open(s.journalPath, opts...)
+	opened, err := journal.Open(s.journalPath)
 	if err != nil {
 		// Opening an older journal writes a full backup before it upgrades,
 		// so an upgrade that keeps failing must not be retried by every
@@ -572,22 +564,10 @@ func (s *Server) routes() {
 	// Character. Like /history it admits a pending Account for verification
 	// guidance; the connection routes behind it are verified-only.
 	s.registerPage("/characters/confirm", PolicyBrowserPage)
-	// The Personal preferences page. Like the workspace, its
-	// shell admits a pending Account, which the client shows verification
-	// guidance; GET and PUT /api/preferences stay verified-only.
-	s.registerPage("/settings", PolicyBrowserPage)
 	// The billing destination the Plugin opens for the Free allowance. Its
-	// shell admits a pending Account like /settings; GET /api/billing stays
+	// shell admits a pending Account; GET /api/billing stays
 	// verified-only.
 	s.registerPage("/billing", PolicyPublic)
-
-	// The read side of Personal preferences; the PUT replaces the record
-	// behind the verified-Browser policy plus CSRF, with no Plugin
-	// alternative. A Plugin holding recommendations:read may read it too;
-	// the handler binds to the Principal either credential resolved.
-	// Preferences are the Account's, shared by its Characters.
-	s.registerBrowserOrPluginScope("GET /api/preferences", journal.PluginScopeRecommendationsRead, s.handlePreferences)
-	s.register("PUT /api/preferences", PolicyVerifiedBrowser, wrapHandlerFunc(s.csrf, s.handlePutPreferences))
 
 	// Every Portfolio route is served under the Character it belongs to,
 	// resolved as Principal -> Account -> owned Character -> Portfolio

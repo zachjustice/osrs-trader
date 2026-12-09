@@ -53,7 +53,6 @@ import (
 
 	"github.com/zachjustice/osrs-trader/internal/accounts"
 	"github.com/zachjustice/osrs-trader/internal/auth"
-	"github.com/zachjustice/osrs-trader/internal/preferences"
 )
 
 // EventTypeAccountRegistered, EventTypeAccountVerificationRequested and
@@ -215,7 +214,7 @@ func (a *Accounts) Register(ctx context.Context, write accounts.RegistrationWrit
 	var result Registration
 	if err := withImmediateTx(ctx, a.db, func(ctx context.Context, conn *sql.Conn) error {
 		var err error
-		result, err = registerOnConn(ctx, conn, write, a.prefTemplate)
+		result, err = registerOnConn(ctx, conn, write)
 		return err
 	}); err != nil {
 		return Registration{}, err
@@ -223,14 +222,14 @@ func (a *Accounts) Register(ctx context.Context, write accounts.RegistrationWrit
 	return result, nil
 }
 
-func registerOnConn(ctx context.Context, conn *sql.Conn, write accounts.RegistrationWrite, template preferences.Preferences) (Registration, error) {
+func registerOnConn(ctx context.Context, conn *sql.Conn, write accounts.RegistrationWrite) (Registration, error) {
 	var existingID, existingEmail, existingStatus string
 	err := conn.QueryRowContext(ctx,
 		`SELECT user_id, email, status FROM users WHERE email_key = ?`, write.Email.Key,
 	).Scan(&existingID, &existingEmail, &existingStatus)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
-		return createAccount(ctx, conn, write, template)
+		return createAccount(ctx, conn, write)
 	case err != nil:
 		return Registration{}, fmt.Errorf("journal: look up registration address: %w", err)
 	}
@@ -355,7 +354,7 @@ func resendVerification(
 // verification action exists. role is `user` unconditionally -- there is no
 // request field, and no combination of them, that could ask for `admin`.
 // No code path in this build creates an administrator.
-func createAccount(ctx context.Context, conn *sql.Conn, write accounts.RegistrationWrite, template preferences.Preferences) (Registration, error) {
+func createAccount(ctx context.Context, conn *sql.Conn, write accounts.RegistrationWrite) (Registration, error) {
 	if _, err := conn.ExecContext(ctx, `INSERT INTO users
 		(user_id, email, email_key, display_name, status, role,
 		 email_verified_at_ms, created_at_ms, updated_at_ms)
@@ -376,9 +375,6 @@ func createAccount(ctx context.Context, conn *sql.Conn, write accounts.Registrat
 		string(write.UserID), string(write.Hash), write.NowMS,
 	); err != nil {
 		return Registration{}, &StorageError{Op: StorageOpStoreCredential}
-	}
-	if err := insertPreferences(ctx, conn, write.UserID, template, write.NowMS); err != nil {
-		return Registration{}, &StorageError{Op: StorageOpCreatePreferences}
 	}
 	issued, err := issueVerification(ctx, conn, write.UserID, write.Email, write.NowMS)
 	if err != nil {

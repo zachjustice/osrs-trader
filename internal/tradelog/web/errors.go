@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 )
 
 // errorBody is the wire shape of every JSON error response in this package.
@@ -205,4 +206,52 @@ func decodeClosedObject(data []byte, fields map[string]*json.RawMessage) error {
 		return errors.New("body did not end as a JSON object")
 	}
 	return nil
+}
+
+// parseExactInt reads one JSON number that is a plain integer literal that
+// fits int64. A fraction, an exponent, a string, null or an overflow is not
+// one.
+func parseExactInt(raw json.RawMessage) (int64, bool) {
+	if len(raw) == 0 || (raw[0] != '-' && (raw[0] < '0' || raw[0] > '9')) {
+		return 0, false
+	}
+	n, err := strconv.ParseInt(string(raw), 10, 64)
+	return n, err == nil
+}
+
+func parseExactBool(raw json.RawMessage) (value, ok bool) {
+	switch string(raw) {
+	case "true":
+		return true, true
+	case "false":
+		return false, true
+	}
+	return false, false
+}
+
+// parseFiniteNumber reads one JSON number (integer or fractional) into a
+// float64. The standard decoder refuses a string, an overflow to infinity and
+// anything that is not a number; null is refused here because it would
+// otherwise decode as a silent zero.
+func parseFiniteNumber(raw json.RawMessage) (float64, bool) {
+	if len(raw) == 0 || (raw[0] != '-' && (raw[0] < '0' || raw[0] > '9')) {
+		return 0, false
+	}
+	var f float64
+	if err := json.Unmarshal(raw, &f); err != nil {
+		return 0, false
+	}
+	return f, true
+}
+
+// singleJSONValue reports whether body is exactly one JSON value with only
+// whitespace after it.
+func singleJSONValue(body []byte) bool {
+	dec := json.NewDecoder(bytes.NewReader(body))
+	var v json.RawMessage
+	if err := dec.Decode(&v); err != nil {
+		return false
+	}
+	_, err := dec.Token()
+	return errors.Is(err, io.EOF)
 }

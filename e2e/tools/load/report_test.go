@@ -264,16 +264,6 @@ func TestWriteReportShowsP95ForUnmeasuredEndpoint(t *testing.T) {
 	}
 }
 
-func TestWriteReportNamesThePreferencesTheLoadRanUnder(t *testing.T) {
-	r := baseline()
-	var got bytes.Buffer
-	writeReport(&got, &runOutput{Results: r, Report: evaluate(r)})
-	want := "- Personal preferences, set on every Account before the load: default horizon 480 minutes, min_profit_per_slot 0, min_net_margin 0, empty blacklist\n"
-	if !strings.Contains(got.String(), want) {
-		t.Errorf("report does not contain %q:\n%s", want, got.String())
-	}
-}
-
 // TestWriteReportShowsARunThatSentNoDecisions: when no Account was ever
 // served advice with an item, every planned Decision went out as a
 // Recommendation and the Decision endpoint is unmeasured, not passed.

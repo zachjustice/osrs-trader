@@ -181,47 +181,6 @@ func TestQuoteShapeAndNullSemantics(t *testing.T) {
 	}
 }
 
-func TestQuoteAppliesTheCallersOwnPreferences(t *testing.T) {
-	f := newRecFixture(t)
-	f.tick(t)
-	const query = "active_offers=[]&horizon=120&gold=1000000000&slots=8"
-
-	// B excludes members items, blacklists recBlacklisted and holds a margin
-	// floor only recThin fails; A takes them all.
-	for _, tc := range []struct {
-		item int64
-		want string
-	}{{recMembers, "members"}, {recBlacklisted, "blacklist"}, {recThin, "min_net_margin"}} {
-		b := decodeQuote(t, getQuote(f.b, tc.item, query))
-		if b.Rejected == nil || *b.Rejected != tc.want {
-			t.Errorf("B item %d rejected = %v, want %s", tc.item, b.Rejected, tc.want)
-		}
-		if b.Buy == nil || b.Qty == nil {
-			t.Errorf("B item %d = %+v, want a rejected item still priced", tc.item, b)
-		}
-		if a := decodeQuote(t, getQuote(f.a, tc.item, query)); a.Rejected != nil {
-			t.Errorf("A item %d rejected = %q, want none: A's own preferences admit it", tc.item, *a.Rejected)
-		}
-	}
-
-	// A profit floor is the Account's own, re-checked on its own Quote.
-	db := openJournalFile(t, f.s.journalPath)
-	if _, err := db.Exec(`UPDATE user_preferences SET min_profit_per_slot = 2000000000 WHERE user_id = ?`, string(recOwnerB)); err != nil {
-		t.Fatal(err)
-	}
-	if b := decodeQuote(t, getQuote(f.b, recFree, query)); b.Rejected == nil || *b.Rejected != "min_profit" {
-		t.Errorf("B item with an unreachable profit floor rejected = %v, want min_profit", b.Rejected)
-	}
-	if a := decodeQuote(t, getQuote(f.a, recFree, query)); a.Rejected != nil {
-		t.Errorf("A rejected = %q; B's floor must not reach A", *a.Rejected)
-	}
-
-	// Personal checks apply to an item scored on demand too.
-	if b := decodeQuote(t, getQuote(f.b, recOutside, query)); b.Rejected == nil || *b.Rejected != "min_profit" {
-		t.Errorf("B on-demand item rejected = %v, want min_profit", b.Rejected)
-	}
-}
-
 func TestQuoteZeroLimitPrecedesMembersAndHourlyGate(t *testing.T) {
 	f := newRecFixture(t)
 	f.tick(t)
@@ -507,7 +466,7 @@ func TestQuoteCreatesNoRecommendationAndDoesNotChangeTheSnapshot(t *testing.T) {
 	}
 }
 
-// A cap that drops the plan below the Account's profit floor leaves no
+// A cap that drops the plan below the configured profit floor leaves no
 // quantity, explained by the constraint that capped it: min_profit is a
 // rejection of the proposal itself, never a capacity reason.
 func TestQuoteCappedBelowTheProfitFloorNamesOnlyTheCap(t *testing.T) {
@@ -518,11 +477,7 @@ func TestQuoteCappedBelowTheProfitFloorNamesOnlyTheCap(t *testing.T) {
 	if full.Rejected != nil || full.EProfit == nil || *full.Qty != *full.FullQty {
 		t.Fatalf("uncapped Quote = %+v, want an admitted full plan", full)
 	}
-	db := openJournalFile(t, f.s.journalPath)
-	floor := int64(*full.EProfit / 2)
-	if _, err := db.Exec(`UPDATE user_preferences SET min_profit_per_slot = ? WHERE user_id = ?`, floor, string(recOwnerA)); err != nil {
-		t.Fatal(err)
-	}
+	f.s.cfg.MinProfitPerSlot = int64(*full.EProfit / 2)
 	// 9,990 of the 10,000 limit bought in the trailing window leaves 10.
 	seedOffersFor(t, f.s, recOwnerA, offerRecord("a-buy", true, 990, 9_990, "BOUGHT", i64(time.Now().UnixMilli()-60_000), recFree, "Free"),
 		offerRecord("a-sell", false, 1_160, 9_990, "SOLD", i64(time.Now().UnixMilli()-30_000), recFree, "Free"))

@@ -21,11 +21,11 @@ cmd/flip ── composes everything; owns the wiki fetch pipeline (fetchStage, m
    │  store (every market.db query)
    │
    └─ primitives, no database handle:
-      auth, accounts, access, preferences, mail, errorreport, taxes, config,
+      auth, accounts, access, mail, errorreport, taxes, config,
       ratelimit, deletionledger, tradelog/flipcopilot
 ```
 
-- `snapshot` never imports `journal` or `preferences`, so a Market Snapshot
+- `snapshot` never imports `journal`, so a Market Snapshot
   cannot hold Account data: it has no way to reach any.
 - `mail` never imports `tradelog/web`. A primitive below the HTTP layer
   duplicates small policies (canonical-origin validation) rather than import
@@ -207,7 +207,7 @@ flip web loader (no fetch, no model pass, no market.db)
   → snapshot.Store installs it whole, rotating the on-demand Quote cache
 
 request (no fetch, no model pass)
-  Store.Lookup(tier) → deep copy → Snapshot.Recommend(preferences, Portfolio)
+  Store.Lookup(tier) → deep copy → Snapshot.Recommend(profile, Portfolio)
   → saved Recommendation and response bytes, one transaction
 ```
 
@@ -274,7 +274,7 @@ goes to a temporary file in the same directory, is synced and is renamed over
   without anyone remembering to. `snapshot.LoadGeneration` refuses an unknown
   version, a truncated file, trailing bytes and a payload that fails its
   checksum. `snapshot` owns the format because it holds the Snapshot's
-  unexported fields; it still imports neither `journal` nor `preferences`.
+  unexported fields; it still is independent of `journal`.
 - **`flip web` loads before it serves.** It reads the current generation at
   startup, so a restart answers Recommendations at once while that generation
   is fresh, and then notices a replaced file within a second by its identity,

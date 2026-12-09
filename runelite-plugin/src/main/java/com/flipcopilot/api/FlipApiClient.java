@@ -820,7 +820,6 @@ public class FlipApiClient
 		requireLong(response, "score_generated_at_ms");
 		requireLong(response, "requested_at_ms");
 		requireInt(response, "horizon_minutes");
-		requireLong(response, "preferences_version");
 		requireLong(response, "remaining_gold");
 		requireInt(response, "remaining_slots");
 		requireInt(response, "open_offers");

@@ -57,7 +57,7 @@ func newAccountsCreateTestCmd() *cobra.Command {
 		if err != nil {
 			return err
 		}
-		j, err := journal.Open(cfg.JournalPath, journal.WithOperatorConfig(cfg))
+		j, err := journal.Open(cfg.JournalPath)
 		if err != nil {
 			return err
 		}

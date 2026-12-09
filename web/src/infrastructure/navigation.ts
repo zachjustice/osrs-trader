@@ -11,7 +11,6 @@ const destinations = new Set([
   '/account/profile',
   '/account/sessions',
   '/account/devices',
-  '/settings',
   '/billing',
 ])
 const handleSchema = z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/)

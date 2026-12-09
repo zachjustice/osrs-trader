@@ -17,14 +17,6 @@ import (
 func TestWebRecommendationsUseOnlyTheCallerPortfolio(t *testing.T) {
 	t.Parallel()
 	w := seedRecommendationsWorkdir(t)
-	db := harness.OpenJournalDB(t, w.JournalPath())
-	// Both Accounts use the same market and Personal preferences so every
-	// difference below must come from their own Portfolio.
-	if _, err := db.Exec(`UPDATE user_preferences SET default_horizon_minutes=480, members=1,
-		blacklist_ids_json='[]', min_profit_per_slot=0, min_net_margin=0 WHERE user_id=?`, recUserB); err != nil {
-		t.Fatal(err)
-	}
-	db.Close()
 	fw := harness.NewFakeWiki(t, "testdata/wiki")
 	proc := startRecommendationsWeb(t, w, fw.BaseURL())
 	a := loginFollowing(t, proc, recEmailA)
@@ -90,7 +82,7 @@ func TestWebRecommendationsUseOnlyTheCallerPortfolio(t *testing.T) {
 		{Owner: recUserB, UUID: "b-detached", ItemID: 99005, ItemName: "Detached",
 			Price: 1, QtyTotal: 1, State: "BUYING", Slot: intPtr(7), PostedAtMs: &old, ImportedAtMs: old},
 	})
-	db = harness.OpenJournalDB(t, w.JournalPath())
+	db := harness.OpenJournalDB(t, w.JournalPath())
 	if _, err := db.Exec(`UPDATE ge_offers SET departed=1 WHERE uuid IN
 		('a-water-buy','a-water-sell','a-held-earth','a-detached',
 		 'b-water-buy','b-water-sell','b-held-arrow','b-detached')`); err != nil {

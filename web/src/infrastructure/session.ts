@@ -12,7 +12,6 @@ import {
   loginSchema,
   messageSchema,
   noContentSchema,
-  preferencesSchema,
   profileSchema,
   historySchema,
   linkedDevicesSchema,
@@ -32,12 +31,7 @@ import {
   primaryCharacterSchema,
   sessionsSchema,
 } from './schemas'
-import type {
-  CharacterConnection,
-  Preferences,
-  User,
-  historyRanges,
-} from './schemas'
+import type { CharacterConnection, User, historyRanges } from './schemas'
 import {
   clearPluginContexts,
   forgetPluginContext,
@@ -68,9 +62,11 @@ function historyPath(
   characterId: string,
   filters: HistoryFilters,
   { sort, direction }: HistoryOrder,
+  zone: string,
   cursor?: string,
 ) {
   const params = new URLSearchParams({ range: filters.range })
+  if (zone && zone !== 'UTC') params.set('tz', zone)
   if (filters.range === 'custom') {
     params.set('start_date', filters.startDate)
     params.set('end_date', filters.endDate)
@@ -132,6 +128,9 @@ export type Registration = {
 export class Session {
   readonly queryClient: QueryClient
   private readonly http: HttpClient
+  // Keep a calendar and its pagination cursors on one zone until reload.
+  private readonly historyTimezone =
+    Intl.DateTimeFormat().resolvedOptions().timeZone
   private state: SessionSnapshot = {
     generation: 0,
     status: 'unknown',
@@ -422,21 +421,6 @@ export class Session {
     )
     this.retire('anonymous')
   }
-  preferencesOptions() {
-    const generation = this.state.generation
-    return queryOptions({
-      queryKey: ['personal', generation, 'preferences'],
-      queryFn: ({ signal }) =>
-        this.read(
-          '/api/preferences',
-          preferencesSchema,
-          this.captureGeneration(generation),
-          signal,
-        ),
-      staleTime: 0,
-      retry: retryRead,
-    })
-  }
   // History stays cached until retirement so Back restores the loaded pages.
   // A new order keeps the previous snapshot as placeholder data only when it
   // answers the same Character and selection: its totals still hold, but the
@@ -463,7 +447,12 @@ export class Session {
       queryFn: async ({ signal }) => {
         const lease = this.captureGeneration(generation)
         const snapshot = await this.read(
-          historyPath(characterId, filters, { sort, direction }),
+          historyPath(
+            characterId,
+            filters,
+            { sort, direction },
+            this.historyTimezone,
+          ),
           historySchema,
           lease,
           signal,
@@ -510,7 +499,13 @@ export class Session {
       queryFn: async ({ pageParam, signal }) => {
         const lease = this.captureGeneration(generation)
         const page = await this.read(
-          historyPath(characterId, filters, { sort, direction }, pageParam),
+          historyPath(
+            characterId,
+            filters,
+            { sort, direction },
+            this.historyTimezone,
+            pageParam,
+          ),
           historySchema,
           lease,
           signal,
@@ -1015,42 +1010,6 @@ export class Session {
       }),
     ])
   }
-  async updateDisplayTimezone(
-    preferences: Preferences,
-    timezone: string,
-    signal?: AbortSignal,
-  ) {
-    const lease = this.capture()
-    const updated = await this.http.request(
-      '/api/preferences',
-      preferencesSchema,
-      lease,
-      {
-        method: 'PUT',
-        body: {
-          default_horizon_minutes: preferences.default_horizon_minutes,
-          blacklist_ids: preferences.blacklist_ids,
-          min_profit_per_slot: preferences.min_profit_per_slot,
-          min_net_margin: preferences.min_net_margin,
-          display: { ...preferences.display, timezone },
-          notifications: preferences.notifications,
-          version: preferences.version,
-        },
-        personal: true,
-        signal,
-      },
-    )
-    this.http.assertCurrent(lease, signal)
-    this.queryClient.setQueryData(
-      ['personal', lease.generation, 'preferences'],
-      updated,
-    )
-    // History resolved in the previous zone answers a different calendar.
-    this.queryClient.removeQueries({
-      queryKey: ['personal', lease.generation, 'history'],
-    })
-    return updated
-  }
   read<T>(
     path: string,
     schema: z.ZodType<T>,
@@ -1158,11 +1117,9 @@ export type AccountSession = Pick<
   | 'updateDisplayName'
   | 'requestEmailChange'
   | 'changePassword'
-  | 'preferencesOptions'
   | 'historyOptions'
   | 'historyPagesOptions'
   | 'retireHistory'
-  | 'updateDisplayTimezone'
   | 'sessionsOptions'
   | 'devicesOptions'
   | 'charactersOptions'
