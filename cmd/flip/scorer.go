@@ -157,9 +157,9 @@ func (s *scorer) run(ctx context.Context) error {
 			return nil
 		}
 		// flip web shares this 1 GiB host and installs the generation just
-		// published right now. The cycle's Generation went out of scope with
-		// publishCycle, but Go returns freed heap to the OS only over minutes,
-		// so without this the two peaks overlap past the memory gate.
+		// published right now. Nothing references the cycle's Generation any
+		// more, but Go returns freed heap to the OS only over minutes, so
+		// without this the two peaks overlap past the memory gate.
 		release()
 		select {
 		case <-ctx.Done():
@@ -170,8 +170,8 @@ func (s *scorer) run(ctx context.Context) error {
 }
 
 // publishCycle runs and publishes generation number, reporting false for a
-// cycle cut short by shutdown, which it does not publish. The Generation
-// lives only in this frame, so none of it is reachable once it returns.
+// cycle cut short by shutdown, which it does not publish. It keeps the
+// Generation out of run, which outlives every cycle.
 func (s *scorer) publishCycle(ctx context.Context, number uint64) bool {
 	g := s.market.Cycle(ctx, number, s.tiers)
 	if g.Err != nil && ctx.Err() != nil {

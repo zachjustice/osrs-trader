@@ -297,10 +297,10 @@ func TestScorerReturnsMemoryAfterEveryPublication(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
 			if !publishable {
-				if err := os.Chmod(dir, 0o500); err != nil {
+				// No file can be renamed over a directory, even by root.
+				if err := os.Mkdir(snapshot.GenerationPath(dir), 0o755); err != nil {
 					t.Fatal(err)
 				}
-				t.Cleanup(func() { os.Chmod(dir, 0o700) })
 			}
 			market := &fakeCycles{ran: make(chan struct{}, 1)}
 			var published []string
