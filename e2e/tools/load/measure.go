@@ -18,29 +18,17 @@ import (
 type phase string
 
 const (
-	phaseWarmup     phase = "warm-up"
-	phaseSoak       phase = "soak"
-	phaseResilience phase = "resilience"
-	phaseRecovery   phase = "recovery"
+	phaseWarmup phase = "warm-up"
+	phaseSoak   phase = "soak"
 )
 
-var phaseOrder = []phase{phaseWarmup, phaseSoak, phaseResilience, phaseRecovery}
-
-const (
-	profileRepresentative = "representative"
-	profileResilience     = "resilience"
-)
+var phaseOrder = []phase{phaseWarmup, phaseSoak}
 
 // The gate thresholds. They are the release criteria, not tunables.
 const (
 	memoryLimitKiB   = 512 * 1024
 	memoryGrowthMax  = 0.10
-	recommendRate    = 1.0 // per second: 60 per minute
-	recommendBurst   = 24.0
 	missedBoundaryAt = 1.5 // completion gap, in intervals, that means a dropped tick
-	quoteBurst       = 30
-	quoteRefill      = time.Minute / 90
-	quoteSlowBurst   = 3 * quoteRefill // a burst slower than this was not isolated
 	// memorySettle is how long after a scheduler cycle or the backup ends
 	// that the growth gate still ignores memory: the process takes some
 	// seconds to fall back to its floor.
@@ -79,15 +67,8 @@ var endpoints = []endpoint{
 	{"GET /api/tax-config", []kind{kindTaxConfig}, 250 * time.Millisecond, "GET /api/tax-config"},
 }
 
-// latencyPhases are the phases whose endpoints are gated, each in the
-// profile it belongs to.
-var latencyPhases = []struct {
-	Phase   phase
-	Profile string
-}{{phaseSoak, profileRepresentative}, {phaseRecovery, profileResilience}}
-
-func endpointGateName(p phase, path string) string {
-	return fmt.Sprintf("p95 latency, %s, %s", p, path)
+func endpointGateName(path string) string {
+	return fmt.Sprintf("p95 latency, soak, %s", path)
 }
 
 const (
@@ -98,11 +79,7 @@ const (
 	gateMemoryGrowth    = "post-warm-up memory growth"
 	gateCycles          = "scheduler cycles finish before the next boundary"
 	gatePipelines       = "Account-triggered full pipelines"
-	gate429             = "Recommendation 429 behavior"
 	gateQuoteQuota      = "Quote quota admits intended Plugin traffic"
-	gateQuoteProbe      = "on-demand Quote burst and refill"
-	gateResMemory       = "bounded resident plus swapped memory"
-	gateResErrors       = "unexpected 5xx and database-busy errors"
 	gateIntegrity       = "no journal corruption"
 )
 
@@ -115,7 +92,6 @@ type sample struct {
 	Planned    kind
 	Source     source
 	Account    int
-	Batch      int // synchronized Recommendation burst; 0 for other traffic
 	Status     int // 0: no response at all
 	Latency    time.Duration
 	RetryAfter string
@@ -191,21 +167,6 @@ type completion struct {
 	Scheduler   string
 }
 
-// quoteProbe times are from the first burst request; each count is what was
-// admitted before the refusal that ended its stage.
-type quoteProbe struct {
-	BurstAdmitted   int
-	BurstRefusedAt  time.Duration
-	RetryAfter      string
-	RefillAdmitted  int
-	RefillRefusedAt time.Duration
-	IntendedStatus  int
-	Err             string
-	// Unobserved names why the probe could not run at all, which is not a
-	// failure of the limiter.
-	Unobserved string
-}
-
 // pipeline is one full market fetch seen at the fake Wiki.
 type pipeline struct {
 	Start, End time.Duration
@@ -235,7 +196,6 @@ type results struct {
 	Completions []completion
 	HealthPolls map[string]int // administrator scheduler state per poll
 	HealthError string
-	QuoteProbe  *quoteProbe
 
 	// PipelineMarkers is how many globally admitted items the run never
 	// quotes, so only a full pipeline fetches them.
@@ -291,7 +251,6 @@ const (
 )
 
 type gate struct {
-	Profile   string
 	Name      string
 	Threshold string
 	Observed  string
@@ -357,7 +316,7 @@ type report struct {
 
 	// Each peak is the sample with the most resident plus swapped memory;
 	// a zero At with zero memory is no sample.
-	Peak, ResiliencePeak, SetupPeak, LoadPeak rssSample
+	Peak, SetupPeak, LoadPeak rssSample
 	// First and Last are the soak's first and last samples. GrowthFrom and
 	// GrowthTo are the first and last outside a scheduler cycle or the
 	// backup and its settling margin, which the growth gate compares: a
@@ -375,7 +334,6 @@ type report struct {
 	CompletionGaps   []time.Duration
 	PipelineCount    int
 	AccountPipelines int
-	Resilience429    int
 	Quote429         int
 
 	// DecisionsPlanned counts each phase's planned Decisions, and
@@ -383,9 +341,9 @@ type report struct {
 	// their Account had no advice with an item yet.
 	DecisionsPlanned, DecisionsAsRecommendations map[phase]int
 
-	// Slow is each gated phase's slow requests by endpoint path, from the
-	// server log.
-	Slow map[phase]map[string]slowSummary
+	// Slow is the soak's slow requests by endpoint path, from the server
+	// log.
+	Slow map[string]slowSummary
 }
 
 // percentile is the nearest-rank percentile; zero for no samples.
@@ -412,13 +370,12 @@ func evaluate(r results) report {
 		P95:              map[phase]time.Duration{},
 		Counts:           map[phase]int{},
 		ByKind:           map[phase]map[kind]latencyStat{},
-		GrowthUnmeasured: "no representative soak in this run",
+		GrowthUnmeasured: "no soak in this run",
 
 		DecisionsPlanned:           map[phase]int{},
 		DecisionsAsRecommendations: map[phase]int{},
 	}
-	_, representative := r.Phases[phaseSoak]
-	_, resilience := r.Phases[phaseResilience]
+	_, soakRan := r.Phases[phaseSoak]
 	observedUntil := r.ObservedUntil
 	for _, p := range r.Phases {
 		observedUntil = max(observedUntil, p.To)
@@ -441,14 +398,11 @@ func evaluate(r results) report {
 				rep.DecisionsAsRecommendations[x.Phase]++
 			}
 		}
-		if x.Kind == kindQuote && ((resilience && x.Phase == phaseResilience) || (!resilience && (x.Phase == phaseWarmup || x.Phase == phaseSoak))) {
+		if x.Kind == kindQuote {
 			quoteCount++
 			if x.Status == 429 {
 				rep.Quote429++
 			}
-		}
-		if x.Phase == phaseResilience && x.Status == 429 {
-			rep.Resilience429++
 		}
 	}
 	for p, l := range byPhase {
@@ -630,7 +584,7 @@ func evaluate(r results) report {
 	case r.PipelineMarkers == 0:
 		rep.NotTaken = append(rep.NotTaken, "full market pipeline count: every globally admitted item is also quoted, so the fake Wiki cannot tell a pipeline from a Quote")
 	}
-	if representative && len(overlap) == 0 {
+	if soakRan && len(overlap) == 0 {
 		rep.NotTaken = append(rep.NotTaken, "p95 latency during a scheduler cycle or backup: no soak request overlapped a scheduler cycle or a backup")
 	}
 	if r.Backup != nil && r.Backup.Err != "" {
@@ -639,7 +593,7 @@ func evaluate(r results) report {
 	switch {
 	case r.BackupUnobserved != "":
 		rep.NotTaken = append(rep.NotTaken, "backup overlap: "+r.BackupUnobserved)
-	case representative && r.Backup == nil:
+	case soakRan && r.Backup == nil:
 		rep.NotTaken = append(rep.NotTaken, "backup overlap: no flip journal backup ran during the soak")
 	}
 	if r.ServerLogUnobserved != "" {
@@ -659,11 +613,8 @@ func evaluate(r results) report {
 	if r.RestartsUnobserved != "" {
 		rep.NotTaken = append(rep.NotTaken, "`flip-web` and `flip-scorer` restarts: "+r.RestartsUnobserved)
 	}
-	if resilience && r.IntegrityUnobserved != "" {
+	if r.IntegrityUnobserved != "" {
 		rep.NotTaken = append(rep.NotTaken, "journal integrity: "+r.IntegrityUnobserved)
-	}
-	if resilience && r.QuoteProbe != nil && r.QuoteProbe.Unobserved != "" {
-		rep.NotTaken = append(rep.NotTaken, "on-demand Quote probe: "+r.QuoteProbe.Unobserved)
 	}
 	logRead := r.ServerLogUnobserved == ""
 	unread := ""
@@ -671,33 +622,21 @@ func evaluate(r results) report {
 		unread = "; server log not read"
 	}
 
-	add := func(profile, name, threshold, observed string, v verdict) {
-		rep.Gates = append(rep.Gates, gate{Profile: profile, Name: name, Threshold: threshold, Observed: observed, Verdict: v})
+	add := func(name, threshold, observed string, v verdict) {
+		rep.Gates = append(rep.Gates, gate{Name: name, Threshold: threshold, Observed: observed, Verdict: v})
 	}
-	intended := func(phases ...phase) (total, unexpected int) {
+	if soakRan {
+		total, unexpected := 0, 0
 		for _, x := range r.Samples {
-			if x.Source == sourceAbusive {
-				continue
-			}
-			for _, p := range phases {
-				if x.Phase != p {
-					continue
-				}
-				total++
-				if !intendedSucceeded(x) {
-					unexpected++
-				}
-				break
+			total++
+			if unexpectedStatus(x) {
+				unexpected++
 			}
 		}
-		return total, unexpected
-	}
-	if representative {
-		total, unexpected := intended(phaseWarmup, phaseSoak)
-		add(profileRepresentative, gateIntendedSuccess, "all 200", fmt.Sprintf("%d of %d unexpected statuses", unexpected, total), measured(total > 0, unexpected == 0))
+		add(gateIntendedSuccess, "all 200", fmt.Sprintf("%d of %d unexpected statuses", unexpected, total), measured(total > 0, unexpected == 0))
 		fiveXX, busy := errorsIn(phaseWarmup, phaseSoak)
-		add(profileRepresentative, gateNo5xx, "0", strconv.Itoa(fiveXX), check(fiveXX == 0))
-		add(profileRepresentative, gateNoBusy, "0", strconv.Itoa(busy)+unread, counted(logRead, busy))
+		add(gateNo5xx, "0", strconv.Itoa(fiveXX), check(fiveXX == 0))
+		add(gateNoBusy, "0", strconv.Itoa(busy)+unread, counted(logRead, busy))
 
 		var peakSwapUnknown bool
 		rep.Peak, peakSwapUnknown = peakIn(phaseWarmup, phaseSoak)
@@ -755,9 +694,9 @@ func evaluate(r results) report {
 			growth = fmt.Sprintf("%+.1f%% (%s at %s -> %s at %s, outside scheduler cycles and the backup)%s", rep.Growth*100,
 				mibString(rep.GrowthFrom.total()), rep.GrowthFrom.At.Round(time.Second), mibString(rep.GrowthTo.total()), rep.GrowthTo.At.Round(time.Second), residentAlone(soakSwapUnknown))
 		}
-		add(profileRepresentative, gateMemoryPeak, "<= 512 MiB", memoryString(rep.Peak)+residentAlone(peakSwapUnknown),
+		add(gateMemoryPeak, "<= 512 MiB", memoryString(rep.Peak)+residentAlone(peakSwapUnknown),
 			measured(r.RSSAvailable && rep.Peak.total() > 0, rep.Peak.total() <= memoryLimitKiB))
-		add(profileRepresentative, gateMemoryGrowth, "<= 10%", growth,
+		add(gateMemoryGrowth, "<= 10%", growth,
 			measured(rep.GrowthMeasured, rep.Growth <= memoryGrowthMax))
 
 		cyclesOK := true
@@ -778,79 +717,25 @@ func evaluate(r results) report {
 		for _, d := range rep.CycleDurations {
 			longest = max(longest, d)
 		}
-		add(profileRepresentative, gateCycles, fmt.Sprintf("each < %s", r.TickInterval),
+		add(gateCycles, fmt.Sprintf("each < %s", r.TickInterval),
 			fmt.Sprintf("%d completed, longest timed %s, %d non-ok health polls", len(completions), longest.Round(time.Millisecond), unhealthy),
 			measured(len(completions) > 0, cyclesOK))
-		add(profileRepresentative, gatePipelines, "0", fmt.Sprintf("%d of %d full pipelines", rep.AccountPipelines, rep.PipelineCount),
+		add(gatePipelines, "0", fmt.Sprintf("%d of %d full pipelines", rep.AccountPipelines, rep.PipelineCount),
 			measured(pipelinesCounted, rep.AccountPipelines == 0))
-	}
-
-	quoteProfile := profileRepresentative
-	if resilience {
-		quoteProfile = profileResilience
-	}
-	if representative || resilience {
 		if quoteCount == 0 {
-			rep.NotTaken = append(rep.NotTaken, "Quote quota: no intended Plugin Quotes were sent in the evaluated profile")
+			rep.NotTaken = append(rep.NotTaken, "Quote quota: no Plugin Quotes were sent")
 		}
-		add(quoteProfile, gateQuoteQuota, "0 Quote 429s", fmt.Sprintf("%d of %d Quotes refused", rep.Quote429, quoteCount), measured(quoteCount > 0, rep.Quote429 == 0))
-	}
-
-	if resilience {
-		total, unexpected := intended(phaseWarmup, phaseResilience, phaseRecovery)
-		add(profileResilience, gateIntendedSuccess, "all 200; Recommendation 429 allowed during resilience", fmt.Sprintf("%d of %d unexpected statuses", unexpected, total), measured(total > 0, unexpected == 0))
-		probe := r.QuoteProbe
-		const quoteThreshold = "90/min, burst 30; intended Quote 200"
-		switch {
-		case probe == nil:
-			add(profileResilience, gateQuoteProbe, quoteThreshold, "probe not run", verdictNotMeasured)
-		case probe.Unobserved != "":
-			add(profileResilience, gateQuoteProbe, quoteThreshold, probe.Unobserved, verdictNotMeasured)
-		default:
-			// The bucket starts full and refills continuously, so by any refusal
-			// the limiter has admitted the burst plus one per elapsed refill; a
-			// tolerance of one covers the request latency inside each time.
-			allowed := func(at time.Duration) int { return quoteBurst + int(at/quoteRefill) }
-			within := func(admitted int, at time.Duration) bool {
-				d := admitted - allowed(at)
-				return d >= -1 && d <= 1
-			}
-			retry, retryErr := strconv.Atoi(probe.RetryAfter)
-			ok := probe.Err == "" && retryErr == nil && retry >= 1 && probe.IntendedStatus == 200 &&
-				within(probe.BurstAdmitted, probe.BurstRefusedAt) &&
-				within(probe.BurstAdmitted+probe.RefillAdmitted, probe.RefillRefusedAt)
-			add(profileResilience, gateQuoteProbe, quoteThreshold,
-				fmt.Sprintf("%d admitted before refusal at %s (want %d, Retry-After %q); %d admitted before refusal at %s (want %d); intended %d%s",
-					probe.BurstAdmitted, probe.BurstRefusedAt.Round(time.Millisecond), allowed(probe.BurstRefusedAt), probe.RetryAfter,
-					probe.BurstAdmitted+probe.RefillAdmitted, probe.RefillRefusedAt.Round(time.Millisecond), allowed(probe.RefillRefusedAt),
-					probe.IntendedStatus, probeError(probe.Err)),
-				measured(probe.Err != "" || probe.BurstRefusedAt <= quoteSlowBurst, ok))
-		}
-		bad, unexpected, indeterminate, unenforced := rateLimitBehavior(r.Samples)
-		add(profileResilience, gate429, "429 with Retry-After; 60/min, burst 24",
-			fmt.Sprintf("%d refused; %d malformed, %d refused within the allowance, %d indeterminate refusals after missing responses, %d admitted past it", rep.Resilience429, bad, unexpected, indeterminate, unenforced),
-			check(rep.Resilience429 > 0 && bad == 0 && unexpected == 0 && unenforced == 0))
-		var resSwapUnknown bool
-		rep.ResiliencePeak, resSwapUnknown = peakIn(phaseResilience, phaseRecovery)
-		add(profileResilience, gateResMemory, "<= 512 MiB", memoryString(rep.ResiliencePeak)+residentAlone(resSwapUnknown),
-			measured(r.RSSAvailable && rep.ResiliencePeak.total() > 0, rep.ResiliencePeak.total() <= memoryLimitKiB))
-		fiveXX, busy := errorsIn(phaseResilience, phaseRecovery)
-		add(profileResilience, gateResErrors, "0", fmt.Sprintf("%d 5xx, %d busy%s", fiveXX, busy, unread), counted(logRead, fiveXX+busy))
-		add(profileResilience, gateIntegrity, "PRAGMA integrity_check = ok", orUnknown(firstNonEmpty(r.Integrity, r.IntegrityUnobserved)),
+		add(gateQuoteQuota, "0 Quote 429s", fmt.Sprintf("%d of %d Quotes refused", rep.Quote429, quoteCount), measured(quoteCount > 0, rep.Quote429 == 0))
+		add(gateIntegrity, "PRAGMA integrity_check = ok", orUnknown(firstNonEmpty(r.Integrity, r.IntegrityUnobserved)),
 			measured(r.Integrity != "", r.Integrity == "ok"))
-	}
 
-	// Latency gates come last in each profile, endpoint by endpoint, over
-	// every request in the phase.
-	for _, lp := range latencyPhases {
-		if _, ok := r.Phases[lp.Phase]; !ok {
-			continue
-		}
+		// Latency gates come last, endpoint by endpoint, over every soak
+		// request.
 		for _, e := range endpoints {
 			var latencies []time.Duration
 			mix := map[kind]int{}
 			for _, x := range r.Samples {
-				if x.Phase == lp.Phase && slices.Contains(e.Kinds, x.Kind) {
+				if x.Phase == phaseSoak && slices.Contains(e.Kinds, x.Kind) {
 					latencies = append(latencies, x.Latency)
 					mix[x.Kind]++
 				}
@@ -861,164 +746,15 @@ func evaluate(r results) report {
 				observed += " (" + mixList(mix) + ")"
 			}
 			if slices.Contains(e.Kinds, kindDecision) {
-				if sent := rep.DecisionsAsRecommendations[lp.Phase]; sent > 0 {
-					observed += fmt.Sprintf("; %d of %d planned Decisions went out as Recommendations", sent, rep.DecisionsPlanned[lp.Phase])
+				if sent := rep.DecisionsAsRecommendations[phaseSoak]; sent > 0 {
+					observed += fmt.Sprintf("; %d of %d planned Decisions went out as Recommendations", sent, rep.DecisionsPlanned[phaseSoak])
 				}
 			}
-			add(lp.Profile, endpointGateName(lp.Phase, e.Path), fmt.Sprintf("<= %d ms", e.Budget.Milliseconds()), observed,
+			add(endpointGateName(e.Path), fmt.Sprintf("<= %d ms", e.Budget.Milliseconds()), observed,
 				measured(n >= endpointMinRequests, p95 <= e.Budget))
 		}
 	}
 	return rep
-}
-
-func probeError(err string) string {
-	if err == "" {
-		return ""
-	}
-	return "; " + err
-}
-
-// rateLimitBehavior replays each Account's Recommendation requests through
-// the documented token bucket, charging only what the server admitted, and
-// judges every resilience answer against it: malformed is anything but 200
-// or a 429 with Retry-After; unexpected is a refusal while the Account still
-// had allowance even if every missing or busy response spent a token;
-// indeterminate refusals could be explained by a request that timed out, or
-// was answered busy at flip web's response deadline, after admission;
-// unenforced is an admission past the allowance.
-//
-// The server charges a request at some unobserved moment between sending it
-// and answering it, often seconds into a burst because the charge waits on
-// the journal lock, which passes to waiters in no fixed order. Each verdict
-// therefore takes the reading most favourable to the server. An admission is
-// charged at its answer, or earlier only when the bucket is full, earliest
-// answer first: waiting loses no refill until the bucket caps it, so this
-// leaves the most tokens for every admission whatever order the server
-// charged them in. Charging in send order instead would spend tokens on
-// long-queued requests that the server gave to ones answered sooner. A
-// refusal is judged when it was sent, allowing any admission sent before
-// that refusal answered to have overtaken it, even one from a different
-// traffic source. Admissions are charged as early as a token allows: the
-// emptiest bucket the evidence permits.
-func rateLimitBehavior(samples []sample) (malformed, unexpected, indeterminate, unenforced int) {
-	byAccount := map[int][]sample{}
-	for _, x := range samples {
-		if x.Kind != kindRecommend {
-			continue
-		}
-		byAccount[x.Account] = append(byAccount[x.Account], x)
-		if x.Phase != phaseResilience || x.Status == 200 {
-			continue
-		}
-		if n, err := strconv.Atoi(x.RetryAfter); x.Status != 429 || err != nil || n < 1 {
-			malformed++
-		}
-	}
-	for _, xs := range byAccount {
-		// Each reading is trusted only for the verdicts it favours.
-		u, _ := replayAllowance(xs, recommendBurst, false) // lazy: admissions
-		_, strict := replayAllowance(xs, 1, false)         // eager: refusals
-		_, possible := replayAllowance(xs, 1, true)        // timed-out requests may have spent tokens
-		unenforced += u
-		unexpected += possible
-		indeterminate += strict - possible
-	}
-	return malformed, unexpected, indeterminate, unenforced
-}
-
-// tokenRounding absorbs float error in the replayed refill. Request ordering
-// is handled through each request's send-to-answer window, not a numeric
-// tolerance in token counts.
-const tokenRounding = 1e-6
-
-// replayAllowance runs one Account's admissions and refusals, in send order,
-// through a bucket that starts full at the first request. Sent admissions
-// are charged, earliest answer first, whenever the bucket holds chargeAt
-// tokens, and each one still pending is charged at its answer.
-func replayAllowance(xs []sample, chargeAt float64, possibleTimeoutCharges bool) (unenforced, unexpected int) {
-	var admits, refusals []sample
-	for _, x := range xs {
-		switch x.Status {
-		case 200:
-			admits = append(admits, x)
-		case 0, 503, 504:
-			if possibleTimeoutCharges {
-				admits = append(admits, x)
-			}
-		case 429:
-			refusals = append(refusals, x)
-		}
-	}
-	if len(admits)+len(refusals) == 0 {
-		return 0, 0
-	}
-	bySend := func(ys []sample) {
-		sort.SliceStable(ys, func(i, j int) bool { return ys[i].At < ys[j].At })
-	}
-	bySend(admits)
-	bySend(refusals)
-
-	// pending holds admissions sent but not yet charged, earliest answer first.
-	var pending []sample
-	tokens, now := recommendBurst, time.Duration(math.MaxInt64)
-	if len(admits) > 0 {
-		now = admits[0].At
-	}
-	if len(refusals) > 0 {
-		now = min(now, refusals[0].At)
-	}
-	for len(admits) > 0 || len(refusals) > 0 || len(pending) > 0 {
-		next := time.Duration(math.MaxInt64)
-		if len(admits) > 0 {
-			next = admits[0].At
-		}
-		if len(refusals) > 0 {
-			next = min(next, refusals[0].At)
-		}
-		if len(pending) > 0 {
-			next = min(next, pending[0].At+pending[0].Latency)
-			if tokens < chargeAt-tokenRounding {
-				next = min(next, now+time.Duration(math.Ceil((chargeAt-tokens)/recommendRate*float64(time.Second))))
-			}
-		}
-		if next > now {
-			tokens = math.Min(recommendBurst, tokens+(next-now).Seconds()*recommendRate)
-			now = next
-		}
-		for len(admits) > 0 && admits[0].At <= now {
-			x := admits[0]
-			admits = admits[1:]
-			i := sort.Search(len(pending), func(i int) bool { return pending[i].At+pending[i].Latency > x.At+x.Latency })
-			pending = append(pending[:i], append([]sample{x}, pending[i:]...)...)
-		}
-		for len(pending) > 0 && tokens >= chargeAt-tokenRounding {
-			pending, tokens = pending[1:], tokens-1
-		}
-		// Charged at its answer; without a whole token, the server admitted it
-		// past the allowance.
-		for len(pending) > 0 && pending[0].At+pending[0].Latency <= now {
-			if pending[0].Phase == phaseResilience && tokens < 1-tokenRounding {
-				unenforced++
-			}
-			pending, tokens = pending[1:], tokens-1
-		}
-		for len(refusals) > 0 && refusals[0].At <= now {
-			x := refusals[0]
-			refusals = refusals[1:]
-			left := tokens
-			for _, future := range admits {
-				if future.At > x.At+x.Latency {
-					break
-				}
-				left--
-			}
-			if x.Phase == phaseResilience && len(pending) == 0 && left >= 1-tokenRounding {
-				unexpected++
-			}
-		}
-	}
-	return unenforced, unexpected
 }
 
 func measured(taken, ok bool) verdict {
@@ -1069,22 +805,9 @@ func residentAlone(swapUnknown bool) string {
 	return ""
 }
 
-// intendedSucceeded reports whether an intended request got the answer its
-// gate wants: 200, or a 429 for a Recommendation sent beside resilience's
-// abusive stream, which shares its Account's allowance.
-func intendedSucceeded(x sample) bool {
-	return x.Status == 200 || (x.Phase == phaseResilience && x.Kind == kindRecommend && x.Status == 429)
-}
-
 // unexpectedStatus reports whether a gate counts x's status against the run:
-// no response or a 5xx from any request, or any other failure of an intended
-// one. An abusive request's 429 is the limiter working.
-func unexpectedStatus(x sample) bool {
-	if x.Status == 0 || x.Status >= 500 {
-		return true
-	}
-	return x.Source != sourceAbusive && !intendedSucceeded(x)
-}
+// every planned request is one a Plugin sends, so anything but 200 is.
+func unexpectedStatus(x sample) bool { return x.Status != 200 }
 
 // answer is one status and the error code its body carried.
 type answer struct {

@@ -86,7 +86,7 @@ func TestPagePoliciesServeOnlyApprovedPublicShellsAndRedirectProtectedNavigation
 		}
 	}
 
-	for _, path := range []string{"/history", "/account", "/account/sessions", "/account/profile", "/account/password", "/account/email", "/settings", "/authorize"} {
+	for _, path := range []string{"/history", "/account", "/account/sessions", "/account/profile", "/account/password", "/account/email", "/authorize"} {
 		rr := httptest.NewRecorder()
 		h.ServeHTTP(rr, secureRequest(http.MethodGet, path+"?tab=current"))
 		if rr.Code != http.StatusSeeOther {
@@ -226,7 +226,7 @@ func TestPagePoliciesReloadCurrentAccountEligibility(t *testing.T) {
 		t.Fatalf("login = %d: %s", rr.Code, rr.Body.String())
 	}
 
-	for _, page := range []string{"/history", "/account", "/account/sessions", "/settings"} {
+	for _, page := range []string{"/history", "/account", "/account/sessions"} {
 		if rr := c.do(http.MethodGet, page, nil, nil); rr.Code != http.StatusOK {
 			t.Errorf("pending GET %s = %d, want 200: %s", page, rr.Code, rr.Body.String())
 		}
@@ -425,13 +425,10 @@ func TestEveryRegisteredRouteHasAnExplicitPolicy(t *testing.T) {
 		"GET /account/password":                                  PolicyBrowserPage,
 		"GET /account/email":                                     PolicyBrowserPage,
 		"GET /history":                                           PolicyBrowserPage,
-		"GET /settings":                                          PolicyBrowserPage,
 		"GET /billing":                                           PolicyPublic,
 		"GET /api/last-buy/{item_id}":                            PolicyPublic,
 		"GET /api/offers":                                        PolicyPublic,
 		"PUT /api/overrides/{uuid}":                              PolicyPublic,
-		"GET /api/preferences":                                   PolicyBrowserOrPluginScope,
-		"PUT /api/preferences":                                   PolicyVerifiedBrowser,
 		"GET /api/flips":                                         PolicyPublic,
 		"GET /api/history":                                       PolicyPublic,
 		"GET /api/timeseries":                                    PolicyPublic,
@@ -572,8 +569,6 @@ func TestSecureHandlerDeniesEveryNonPublicPolicy(t *testing.T) {
 		{http.MethodGet, "/api/character-connections/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"},
 		{http.MethodPost, "/api/character-connections/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA/confirm"},
 		{http.MethodPut, "/api/me/primary-character"},
-		{http.MethodGet, "/api/preferences"},
-		{http.MethodPut, "/api/preferences"},
 		{http.MethodGet, "/api/me"},
 		{http.MethodPost, "/api/auth/logout"},
 		{http.MethodGet, "/api/sessions"},
@@ -841,7 +836,7 @@ func TestAuthorizeShellKeepsSameOriginReferrer(t *testing.T) {
 // no-referrer in its header as well as its unchanged meta tag.
 func TestOrdinaryPageShellsKeepNoReferrer(t *testing.T) {
 	s := securePageTestServer(t)
-	for _, path := range []string{"/", "/history", "/settings", "/billing", "/account", "/account/sessions", "/account/devices",
+	for _, path := range []string{"/", "/history", "/billing", "/account", "/account/sessions", "/account/devices",
 		"/account/profile", "/account/password", "/account/email", "/login", "/register", "/verify-email",
 		"/change-email/confirm", "/forgot-password", "/reset-password", "/reactivate"} {
 		rr := httptest.NewRecorder()

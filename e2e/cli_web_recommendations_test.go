@@ -4,7 +4,7 @@ package e2e
 // `flip web` binary over real HTTPS. The production scheduler's first tick
 // fetches the frozen testdata/wiki market once and publishes a shared Market
 // Snapshot per tier; every Account's Recommendations are then derived from
-// that one tick by its own Personal preferences and live inputs, saved, and
+// that one tick by operator filters and its own live inputs, saved, and
 // only then sent.
 //
 // Two snapshot-unavailable reasons are not reachable from outside the
@@ -84,13 +84,11 @@ const (
 	recUserB     = "f0000000-0000-4000-8000-0000000158b2"
 	recUserP     = "f0000000-0000-4000-8000-0000000158c3"
 	recUserD     = "f0000000-0000-4000-8000-0000000158d4"
-	recUserM     = "f0000000-0000-4000-8000-0000000158e5"
 	recUserAdmin = "f0000000-0000-4000-8000-0000000158f6"
 	recEmailA    = "rec-a@example.com"
 	recEmailB    = "rec-b@example.com"
 	recEmailP    = "rec-pending@example.com"
 	recEmailD    = "rec-deactivated@example.com"
-	recEmailM    = "rec-missing-tier@example.com"
 	recEmailAdm  = "rec-admin@example.com"
 
 	recWater  = 555   // free
@@ -114,7 +112,6 @@ type e2eRecommendation struct {
 	ScoreGeneratedAtMs int64                   `json:"score_generated_at_ms"`
 	RequestedAtMs      int64                   `json:"requested_at_ms"`
 	HorizonMinutes     int                     `json:"horizon_minutes"`
-	PreferencesVersion int64                   `json:"preferences_version"`
 	Items              []e2eRecommendationItem `json:"items"`
 	SellGuidance       []e2eSellGuidance       `json:"sell_guidance"`
 	RemainingGold      int64                   `json:"remaining_gold"`
@@ -172,20 +169,16 @@ func (r e2eRecommendation) withoutIdentity() e2eRecommendation {
 	return r
 }
 
-// seedRecommendationsWorkdir serves tiers 240 and 480 and seeds Accounts
-// whose Personal preferences disagree on every check. A takes members
-// items, blacklists nothing, has no floors and defaults to 480 minutes; B
-// excludes members items, blacklists Earth rune, holds a 0.05 margin floor
-// and a 30,000 profit floor, and defaults to 240 minutes. M's saved default
-// is a tier the configuration no longer offers.
+// seedRecommendationsWorkdir gives each Account the same market settings and its own Character.
 func seedRecommendationsWorkdir(t *testing.T) *harness.Workdir {
 	t.Helper()
 	w := harness.NewWorkdir(t)
 	def := 480
-	w.WriteConfig(t, harness.Config{TradeHorizonMinutes: []int{240, 480}, DefaultTradeHorizonMinutes: &def})
+	zero, margin := int64(0), float64(0)
+	w.WriteConfig(t, harness.Config{TradeHorizonMinutes: []int{240, 480}, DefaultTradeHorizonMinutes: &def, MinProfitPerSlot: &zero, MinNetMargin: &margin})
 	for _, u := range []struct{ id, email, status string }{
 		{recUserA, recEmailA, "active"}, {recUserB, recEmailB, "active"}, {recUserD, recEmailD, "active"},
-		{recUserM, recEmailM, "active"}, {recUserAdmin, recEmailAdm, "active"}, {recUserP, recEmailP, "pending"},
+		{recUserAdmin, recEmailAdm, "active"}, {recUserP, recEmailP, "pending"},
 	} {
 		seedLoginFixture(t, w, u.id, u.email, u.status, u.status == "active")
 		w.SeedCharacter(t, u.id)
@@ -195,22 +188,6 @@ func seedRecommendationsWorkdir(t *testing.T) *harness.Workdir {
 		t.Fatal(err)
 	}
 	db.Close()
-	pref := func(id string, version int64, horizon int, members bool, blacklist string, profit int64, margin float64) harness.Preferences {
-		return harness.Preferences{
-			UserID: id, Version: version, DefaultHorizonMinutes: horizon, Members: members,
-			BlacklistIDsJSON: blacklist, MinProfitPerSlot: profit, MinNetMargin: margin,
-			DisplayJSON: `{"theme":"system","timezone":"UTC"}`, NotificationsJSON: `{"fills":true,"sound":false}`,
-			UpdatedAtMs: 1_700_000_000_000,
-		}
-	}
-	w.SeedPreferences(t, []harness.Preferences{
-		pref(recUserA, 3, 480, true, `[]`, 0, 0),
-		pref(recUserB, 7, 240, false, fmt.Sprintf(`[%d]`, recEarth), 30_000, 0.05),
-		pref(recUserD, 1, 480, true, `[]`, 0, 0),
-		pref(recUserM, 1, 60, true, `[]`, 0, 0),
-		pref(recUserAdmin, 1, 480, true, `[]`, 0, 0),
-		pref(recUserP, 1, 480, true, `[]`, 0, 0),
-	})
 	return w
 }
 
@@ -440,10 +417,9 @@ func TestWebRecommendationsRejectIncompleteMarketPass(t *testing.T) {
 
 // TestWebRecommendationsTwoAccountsSeeOnlyTheirOwnInputsAfterOneSharedTick
 // is the multi-Account proof: after one shared tick, A and B -- with
-// conflicting gold, Slots, membership, blacklist, floors and Horizons --
+// different gold, Slots, membership and Horizons --
 // each get exactly the answer their own inputs produce, unchanged by the
-// other's order or concurrency, and neither the requests nor a preference
-// write cause any market fetch.
+// other's order or concurrency. The requests cause no market fetch.
 func TestWebRecommendationsTwoAccountsSeeOnlyTheirOwnInputsAfterOneSharedTick(t *testing.T) {
 	t.Parallel()
 	w := seedRecommendationsWorkdir(t)
@@ -452,26 +428,24 @@ func TestWebRecommendationsTwoAccountsSeeOnlyTheirOwnInputsAfterOneSharedTick(t 
 	a := loginFollowing(t, proc, recEmailA)
 	b := loggedInClient(t, proc, recEmailB)
 	const bodyA = `{"active_offers":[],"gold":1000000000,"slots":8}`
-	const bodyB = `{"active_offers":[],"gold":100000,"slots":1}`
+	const bodyB = `{"active_offers":[],"gold":100000,"slots":1,"horizon_minutes":240,"membership":"f2p","f2p_world":true}`
 
 	gotA := waitForSnapshot(t, a, proc.BaseURL, bodyA)
 	fetched := fw.Requests()
 	gotB := mustRecommend(t, b, proc.BaseURL, bodyB)
 
-	if gotA.UserID != recUserA || gotA.HorizonMinutes != 480 || gotA.PreferencesVersion != 3 ||
+	if gotA.UserID != recUserA || gotA.HorizonMinutes != 480 ||
 		gotA.RemainingGold != 1_000_000_000 || gotA.RemainingSlots != 8 {
 		t.Errorf("A context = %+v", gotA.withoutIdentity())
 	}
 	if want := []int64{recWater, recEarth, recArrow, recScales}; !slices.Equal(gotA.ids(), want) {
 		t.Errorf("A items = %v, want %v: A takes members items and blacklists nothing", gotA.ids(), want)
 	}
-	if gotB.UserID != recUserB || gotB.HorizonMinutes != 240 || gotB.PreferencesVersion != 7 ||
+	if gotB.UserID != recUserB || gotB.HorizonMinutes != 240 ||
 		gotB.RemainingGold != 100_000 || gotB.RemainingSlots != 1 {
 		t.Errorf("B context = %+v", gotB.withoutIdentity())
 	}
-	// B: no members items, Earth blacklisted, and only Water clears its
-	// 30,000 profit floor at 240 minutes; one Slot, and 100,000 gold buys
-	// 20,000 runes at 5 gp.
+	// B supplies a free-world snapshot and enough gold for 20,000 runes at 5 gp.
 	if len(gotB.Items) != 1 || gotB.Items[0].ItemID != recWater || gotB.Items[0].Qty != 20_000 || gotB.spend() > 100_000 {
 		t.Errorf("B items = %+v, want only Water, capped to its own gold", gotB.Items)
 	}
@@ -534,23 +508,8 @@ func TestWebRecommendationsTwoAccountsSeeOnlyTheirOwnInputsAfterOneSharedTick(t 
 	assertFrozenShortlist(t, `{"items":`+string(items)+`}`,
 		`{"items":[`+strings.Join([]string{frozenWater, frozenEarth, frozenArrow, frozenScales}, ",")+`]}`)
 
-	// A preference change reaches A's next answer, and B's not at all.
-	put := `{"default_horizon_minutes":240,"blacklist_ids":[],"min_profit_per_slot":0,"min_net_margin":0,` +
-		`"display":{"theme":"system","timezone":"UTC"},"notifications":{"fills":true,"sound":false},"version":3}`
-	if resp, raw := putPreferences(t, a, proc.BaseURL, put, "", "application/json"); resp.StatusCode != http.StatusOK {
-		t.Fatalf("PUT /api/preferences = %d: %s", resp.StatusCode, raw)
-	}
-	changed := mustRecommend(t, a, proc.BaseURL, bodyA)
-	if changed.PreferencesVersion != 4 || changed.HorizonMinutes != 240 || !slices.Equal(changed.ids(), []int64{recWater, recArrow, recScales, recEarth}) {
-		t.Errorf("A after its PUT = version %d horizon %d items %v, want version 4, 240 minutes with its live membership intact",
-			changed.PreferencesVersion, changed.HorizonMinutes, changed.ids())
-	}
-	if again := mustRecommend(t, b, proc.BaseURL, bodyB); !reflect.DeepEqual(again.withoutIdentity(), gotB.withoutIdentity()) {
-		t.Errorf("B after A's PUT = %+v, want %+v", again.withoutIdentity(), gotB.withoutIdentity())
-	}
-
 	if got := fw.Requests(); got != fetched {
-		t.Errorf("market API requests = %d after the tick's %d; Recommendations and a preference write must fetch nothing", got, fetched)
+		t.Errorf("market API requests = %d after the tick's %d; Recommendation requests must fetch nothing", got, fetched)
 	}
 }
 
@@ -718,7 +677,7 @@ func assertRecommendationShape(t *testing.T, raw string) {
 	if err := json.Unmarshal([]byte(raw), &doc); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"access_decision", "allowance", "billing_notice", "character_id", "horizon_minutes", "items", "open_offers", "preferences_version", "recommendation_id",
+	want := []string{"access_decision", "allowance", "billing_notice", "character_id", "horizon_minutes", "items", "open_offers", "recommendation_id",
 		"remaining_gold", "remaining_slots", "requested_at_ms", "score_generated_at_ms", "sell_guidance", "user_id"}
 	if got := e2eSortedKeys(doc); !slices.Equal(got, want) {
 		t.Fatalf("response members = %v, want exactly %v", got, want)
@@ -871,18 +830,16 @@ func gatedWiki(t *testing.T, fw *harness.FakeWiki, open <-chan struct{}) *httpte
 
 // TestWebRecommendationsAre503UntilAUsableSnapshotExists covers the
 // unavailable cases the compiled process can reach -- before the first
-// tick, a tier the Account's saved default names but the configuration no
-// longer offers, and a failed tick -- each saving nothing, and success
+// tick and after a failed tick. Both save nothing. Success is
 // reporting the snapshot's own score time.
 func TestWebRecommendationsAre503UntilAUsableSnapshotExists(t *testing.T) {
 	t.Parallel()
-	t.Run("before the first tick and a missing tier", func(t *testing.T) {
+	t.Run("before the first tick", func(t *testing.T) {
 		w := seedRecommendationsWorkdir(t)
 		open := make(chan struct{})
 		gate := gatedWiki(t, harness.NewFakeWiki(t, "testdata/wiki"), open)
 		proc := startRecommendationsWeb(t, w, gate.URL)
 		a := loggedInClient(t, proc, recEmailA)
-		m := loggedInClient(t, proc, recEmailM)
 
 		status, raw := postRecommendations(t, a, proc.BaseURL, `{"active_offers":[],"gold":1000000,"slots":8}`)
 		if status != http.StatusServiceUnavailable || !strings.Contains(raw, "not_ready") {
@@ -898,14 +855,6 @@ func TestWebRecommendationsAre503UntilAUsableSnapshotExists(t *testing.T) {
 			t.Errorf("score/request time = %d/%d, want the tick's frozen %d for both", got.ScoreGeneratedAtMs, got.RequestedAtMs, recScoreMs)
 		}
 
-		status, raw = postRecommendations(t, m, proc.BaseURL, `{"active_offers":[],"gold":1000000,"slots":8}`)
-		if status != http.StatusServiceUnavailable || !strings.Contains(raw, "missing_tier") {
-			t.Errorf("saved default 60 = %d %s, want 503 missing_tier", status, raw)
-		}
-		mustRecommend(t, m, proc.BaseURL, `{"active_offers":[],"gold":1000000,"slots":8,"horizon_minutes":480}`)
-		if recs, _ := countRecommendationRows(t, w); recs != 2 {
-			t.Errorf("Recommendations = %d, want only the two answered", recs)
-		}
 	})
 
 	t.Run("a failed tick", func(t *testing.T) {
@@ -1008,19 +957,19 @@ func TestWebRecommendationsArePersistedExactlyAsSent(t *testing.T) {
 func assertSavedAsSent(t *testing.T, db *sql.DB, got e2eRecommendation, raw, owner string) {
 	t.Helper()
 	var userID, source, gitSHA, response, configJSON string
-	var createdAtMs, scoreMs, version, semantics int64
+	var createdAtMs, scoreMs, semantics int64
 	if err := db.QueryRow(`SELECT user_id, source, git_sha, response_json, created_at_ms, score_generated_at_ms,
-		preferences_version, semantics, config_json FROM recommendations WHERE recommendation_id = ?`, got.RecommendationID).Scan(
-		&userID, &source, &gitSHA, &response, &createdAtMs, &scoreMs, &version, &semantics, &configJSON); err != nil {
+		semantics, config_json FROM recommendations WHERE recommendation_id = ?`, got.RecommendationID).Scan(
+		&userID, &source, &gitSHA, &response, &createdAtMs, &scoreMs, &semantics, &configJSON); err != nil {
 		t.Fatalf("read Recommendation %d: %v", got.RecommendationID, err)
 	}
 	if response != raw {
 		t.Errorf("response_json =\n%s\nsent =\n%s", response, raw)
 	}
 	if userID != owner || got.UserID != owner || source != "recommendation" || createdAtMs != got.RequestedAtMs ||
-		scoreMs != got.ScoreGeneratedAtMs || version != got.PreferencesVersion || gitSHA == "" || semantics != servedSemantics {
-		t.Errorf("saved %s/%s/%s created %d score %d version %d semantics %d; sent %+v",
-			userID, source, gitSHA, createdAtMs, scoreMs, version, semantics, got.withoutIdentity())
+		scoreMs != got.ScoreGeneratedAtMs || gitSHA == "" || semantics != servedSemantics {
+		t.Errorf("saved %s/%s/%s created %d score %d semantics %d; sent %+v",
+			userID, source, gitSHA, createdAtMs, scoreMs, semantics, got.withoutIdentity())
 	}
 	var cfg map[string]any
 	if err := json.Unmarshal([]byte(configJSON), &cfg); err != nil {
@@ -1066,4 +1015,15 @@ func assertSavedAsSent(t *testing.T, db *sql.DB, got e2eRecommendation, raw, own
 	if !bytes.Contains([]byte(raw), []byte(`"recommendation_id":`+strconv.FormatInt(got.RecommendationID, 10))) {
 		t.Errorf("sent body does not name its own Recommendation id: %s", raw)
 	}
+}
+
+func loggedInClient(t *testing.T, proc *harness.WebProcess, email string) *http.Client {
+	t.Helper()
+	client := independentWebClient(t)
+	if resp := e2eLoginClient(t, client, proc.BaseURL, email, loginFixturePassword); resp.StatusCode != http.StatusOK {
+		t.Fatalf("login %s = %d: %s", email, resp.StatusCode, readAndClose(t, resp))
+	} else {
+		readAndClose(t, resp)
+	}
+	return client
 }

@@ -29,6 +29,8 @@ import com.flipcopilot.ui.FlipCopilotPanel;
 import com.flipcopilot.ui.TradeHorizonTier;
 import com.google.gson.Gson;
 import java.io.BufferedReader;
+import java.io.File;
+import java.lang.reflect.Constructor;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.lang.reflect.Field;
@@ -53,6 +55,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
+import javax.swing.JComboBox;
 import javax.swing.SwingUtilities;
 import net.runelite.api.Client;
 import net.runelite.api.GameState;
@@ -61,6 +64,11 @@ import net.runelite.api.GrandExchangeOfferState;
 import net.runelite.api.events.GameStateChanged;
 import net.runelite.api.events.GrandExchangeOfferChanged;
 import net.runelite.client.callback.ClientThread;
+import net.runelite.client.account.SessionManager;
+import net.runelite.client.config.ConfigClient;
+import net.runelite.client.config.ConfigManager;
+import net.runelite.client.config.ProfileManager;
+import net.runelite.client.eventbus.EventBus;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Rule;
@@ -98,6 +106,7 @@ public class CharacterChangeTest
 	private ScheduledExecutorService sessionExecutor;
 	private ScheduledExecutorService evidenceExecutor;
 	private int fed;
+	private Integer requestedHorizon;
 
 	private final AtomicLong accountHash = new AtomicLong(CHARACTER_A_HASH);
 	private final AtomicReference<GameState> gameState = new AtomicReference<>(GameState.LOGGED_IN);
@@ -200,6 +209,83 @@ public class CharacterChangeTest
 		sessionExecutor.shutdownNow();
 		evidenceExecutor.shutdownNow();
 		h.close();
+	}
+
+	@Test
+	public void sidebarStartsAtThirtyMinutesAndRestoresTheLocalChoice() throws Exception
+	{
+		File settings = temp.getRoot().toPath().resolve("settings.properties").toFile();
+		ConfigManager fresh = configFrom(settings);
+		initializeSidebar(fresh);
+		assertEquals(TradeHorizonTier.M30, picker().getSelectedItem());
+		connectAccount(1, "Op Alpha", SessionHarness.DEVICE_A);
+		assertEquals(Integer.valueOf(30), requestedHorizon);
+
+		JComboBox<?> picker = picker();
+		SwingUtilities.invokeAndWait(() -> picker.setSelectedItem(TradeHorizonTier.M240));
+		assertEquals(Integer.valueOf(240), requestedHorizon);
+		flushConfigFile(fresh);
+
+		plugin = new FlipCopilotPlugin();
+		set("offerTracker", tracker);
+		initializeSidebar(configFrom(settings));
+		assertEquals(TradeHorizonTier.M240, picker().getSelectedItem());
+	}
+
+	private void initializeSidebar(ConfigManager manager) throws Exception
+	{
+		set("configManager", manager);
+		set("config", manager.getConfig(FlipCopilotConfig.class));
+		Method initialize = FlipCopilotPlugin.class.getDeclaredMethod("initializeSidebar");
+		initialize.setAccessible(true);
+		SwingUtilities.invokeAndWait(() -> {
+			try
+			{
+				initialize.invoke(plugin);
+			}
+			catch (ReflectiveOperationException e)
+			{
+				throw new AssertionError(e);
+			}
+		});
+		panel = (FlipCopilotPanel) get("panel");
+	}
+
+	private JComboBox<?> picker() throws Exception
+	{
+		Field field = FlipCopilotPanel.class.getDeclaredField("tierPicker");
+		field.setAccessible(true);
+		return (JComboBox<?>) field.get(panel);
+	}
+
+	// Use RuneLite's real config proxy and file format with a disposable
+	// profile, without starting the client or touching its active profile.
+	private ConfigManager configFrom(File file) throws Exception
+	{
+		Constructor<ConfigManager> manager = ConfigManager.class.getDeclaredConstructor(String.class,
+			ScheduledExecutorService.class, EventBus.class, Client.class, Gson.class, ConfigClient.class,
+			ProfileManager.class, SessionManager.class);
+		manager.setAccessible(true);
+		ConfigManager config = manager.newInstance(null, sessionExecutor, new EventBus(), null,
+			new Gson(), null, null, null);
+		Field profile = ConfigManager.class.getDeclaredField("configProfile");
+		profile.setAccessible(true);
+		Constructor<?> data = profile.getType().getDeclaredConstructor(File.class);
+		data.setAccessible(true);
+		profile.set(config, data.newInstance(file));
+		return config;
+	}
+
+	private static void flushConfigFile(ConfigManager config) throws Exception
+	{
+		Field profile = ConfigManager.class.getDeclaredField("configProfile");
+		profile.setAccessible(true);
+		Object data = profile.get(config);
+		Method pending = data.getClass().getDeclaredMethod("swapChanges");
+		pending.setAccessible(true);
+		Method patch = data.getClass().getDeclaredMethod("patch", Map.class);
+		patch.setAccessible(true);
+		patch.invoke(data, pending.invoke(data));
 	}
 
 	// --- the first check, a genuine login, a world hop, a game logout ----------
@@ -660,6 +746,7 @@ public class CharacterChangeTest
 				RecommendationSetCallback callback)
 			{
 				asked.add("recommendations");
+				requestedHorizon = poll.request().horizonMinutes();
 				pollReplies.add(callback);
 			}
 
@@ -934,7 +1021,7 @@ public class CharacterChangeTest
 	private static String recommendationsJson()
 	{
 		return "{\"user_id\":\"u-1\",\"recommendation_id\":42,\"score_generated_at_ms\":1787273002000,"
-			+ "\"requested_at_ms\":1787273010123,\"horizon_minutes\":30,\"preferences_version\":3,\"items\":["
+			+ "\"requested_at_ms\":1787273010123,\"horizon_minutes\":30,\"items\":["
 			+ "{\"item_id\":555,\"name\":\"Water rune\",\"buy\":4,\"sell\":7,\"qty\":12000,\"net_unit\":2.5,"
 			+ "\"e_profit\":29500.5,\"score\":1250.75,\"insta_buy\":6,\"insta_sell\":4,\"last_buy_price\":4,"
 			+ "\"last_sell_price\":7,\"full_qty\":20000,\"remaining_buy_limit\":12000}],"

@@ -165,10 +165,8 @@ stays out of the automated suite because its numbers depend on the host. Each
 simulated Account is a Test Account
 ([docs/account-administration.md §6](../docs/account-administration.md#6-test-accounts)).
 A failed gate exits nonzero, and `NOT MEASURED` needs operator review. Record
-the report verbatim in the release rehearsal. The harness overwrites each
-Account's Personal preferences with the same load preferences (the report
-names them), so both targets load the same operating point whatever an
-earlier run left.
+the report verbatim in the release rehearsal. The harness sends the same
+trade horizon with every advice request and uses each target’s operator filters.
 
 The representative profile staggers Account interactions and Plugin polls,
 then tops up traffic to at least 10 requests per second. Each Account starts
@@ -176,12 +174,11 @@ its evidence uploads at a different offset and adds 0–30 seconds of jitter
 to the five-minute interval after each upload, following RuneLite's ordinary
 delivery cadence.
 
-Latency is gated per endpoint, in the soak and in recovery, over every request
-in the phase: someone waiting cannot tell whether a scheduler cycle, a backup
-or a `flip collect` run is under way. Recommendations get a 500 ms p95 budget
+Latency is gated per endpoint over every soak request: someone waiting cannot
+tell whether a scheduler cycle, a backup or a `flip collect` run is under way. Recommendations get a 500 ms p95 budget
 because they are the only request that scores; every other endpoint gets
 250 ms (`endpoints` in `tools/load/measure.go`). An endpoint with fewer than 20
-requests in a phase reads `NOT MEASURED`. The p95 during cycles and the backup,
+requests in the soak reads `NOT MEASURED`. The p95 during cycles and the backup,
 and the slowest window, are diagnostics without a verdict. Every report also
 reads the server log's slow-request lines, so a slow endpoint shows whether it
 queued for a slot or worked.
@@ -189,7 +186,7 @@ queued for a slot or worked.
 ```sh
 e2e/setup.sh
 cd e2e
-FLIP_BIN="$PWD/../bin/flip" go run ./tools/load -out load-rehearsal.md     # about an hour
+FLIP_BIN="$PWD/../bin/flip" go run ./tools/load -out load-rehearsal.md     # about 45 minutes
 FLIP_BIN="$PWD/../bin/flip" go run ./tools/load -smoke -out load-smoke.md  # a few minutes; checks the harness only
 ```
 
@@ -249,7 +246,7 @@ mkdir -p onecpu
 printf '#!/bin/sh\nGOMAXPROCS=1 GOMEMLIMIT=430MiB exec %s/bin/flip "$@"\n' "$PWD" > onecpu/flip
 chmod +x onecpu/flip
 cd e2e
-go run ./tools/load -profile resilience -warmup 5m -bin "$PWD/../onecpu/flip" \
+go run ./tools/load -bin "$PWD/../onecpu/flip" \
   -wiki /path/to/corpus -market-db /path/to/market.db -out load-scale.md
 ```
 
@@ -295,13 +292,13 @@ mkdir -p $S/bin $S/linuxbin $S/onecpu && git archive HEAD | tar -x -C $S
 (cd $S/web && npm ci && npm run build && rm -rf node_modules)
 printf '#!/bin/sh\nGOMAXPROCS=1 GOMEMLIMIT=430MiB exec %s/bin/flip "$@"\n' $S > $S/onecpu/flip && chmod +x $S/onecpu/flip
 limactl start flip464
-limactl shell flip464 -- bash -c ". $W/env.sh && cd $S/e2e && ../linuxbin/load -profile resilience -warmup 5m \
+limactl shell flip464 -- bash -c ". $W/env.sh && cd $S/e2e && ../linuxbin/load \
   -bin $S/onecpu/flip -wiki $W/corpus -market-db /var/tmp/market.db -out $S.md > $S.log 2>&1"
 limactl stop flip464
 ```
 
 `go mod download` fills the mounted cache for the harness's
-`go build ./tools/qa` inside the VM. The run takes about 17 minutes, so start
+`go build ./tools/qa` inside the VM. The run takes about 45 minutes, so start
 the `limactl shell` line in the background. The report lands at `$S.md`.
 
 ### Against the production host
@@ -331,9 +328,7 @@ go run ./tools/load -url https://flip.zachjustice.dev -ssh root@HOST -out load-p
 - `-tick-seconds` must match the host's `FLIP_MARKET_TICK_SECONDS` (default
   300), even with `-smoke`.
 - Full market pipelines always report `NOT MEASURED`, because the host's Wiki
-  traffic is invisible. The on-demand Quote probe also reports
-  `NOT MEASURED` if the host's Market Snapshot already holds every candidate
-  item.
+  traffic is invisible.
 - Setup comes from one address, so it waits out the rate limits: about five
   minutes for 25 Accounts.
 - Latency includes the network round trip. To judge the server, run on the
@@ -378,7 +373,7 @@ facts: the release `/opt/flip` resolves to, `flip-web`'s and `flip-scorer`'s
 release you deployed and the units' limits before going on.
 
 Run the smoke run first. It takes a few minutes and proves the harness works
-against the host before an hour goes into the full run:
+against the host before 45 minutes go into the full run:
 
 ```sh
 ssh flipprod 'cd /root/flip-load && tmux new-session -d -s flipload "./run.sh /root/flip-load/load-smoke.md -smoke"'

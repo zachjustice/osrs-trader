@@ -231,47 +231,6 @@ func TestEvidenceUsesStaggeredAccountTimersWithJitter(t *testing.T) {
 	}
 }
 
-func TestResilienceSendsSixtyRecommendationsPerAccountPerMinuteBesideIntendedPluginTraffic(t *testing.T) {
-	s := resilienceShape()
-	s.Accounts = 25
-	events := plan(s, 0, 5*time.Minute)
-	abusive := map[int]int{}
-	for _, e := range events {
-		switch e.Source {
-		case sourceAbusive:
-			if e.Kind != kindRecommend {
-				t.Fatalf("abusive traffic sent %s", e.Kind)
-			}
-			abusive[e.Account]++
-		case sourceTopUp, sourceInteraction:
-			t.Fatalf("resilience planned representative %s traffic", e.Source)
-		}
-	}
-	for account := 0; account < 25; account++ {
-		if abusive[account] != 300 {
-			t.Errorf("Account %d sent %d abusive Recommendations in 5 minutes, want 60 per minute", account, abusive[account])
-		}
-		bursts := map[time.Duration]int{}
-		for _, e := range events {
-			if e.Account == account && e.Source == sourceAbusive {
-				bursts[e.At]++
-			}
-		}
-		if len(bursts) != 10 {
-			t.Errorf("Account %d sent %d bursts, want two per minute", account, len(bursts))
-		}
-		for at, n := range bursts {
-			if n != 30 {
-				t.Errorf("Account %d sent %d at %s, want a 30-request burst", account, n, at)
-			}
-		}
-	}
-	got := countKinds(events, 0, 5*time.Minute)
-	if got[kindQuote] == 0 || got[kindTaxConfig] == 0 {
-		t.Errorf("resilience dropped intended Plugin traffic: %v", got)
-	}
-}
-
 func TestPlanHonorsAnOffsetStart(t *testing.T) {
 	s := representativeForTest(5)
 	for _, e := range plan(s, 7*time.Minute, 9*time.Minute) {

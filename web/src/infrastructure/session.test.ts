@@ -15,12 +15,11 @@ import {
   authorizationFixtures,
   recoveryFixtures,
   resendFixtures,
-  preferencesFixtures,
   accountSessionsFixtures,
   historySnapshotFixtures,
   sessionFixtures as fixtures,
 } from '../../tests/fixtures'
-import { preferencesSchema, sessionsSchema } from './schemas'
+import { sessionsSchema } from './schemas'
 import type { Fixture } from '../../tests/fixtures'
 
 const fixture = (name: string) => response(getFixture(fixtures, name))
@@ -296,8 +295,15 @@ it('reads History through the selected Character and keys the snapshot beneath i
     ),
   )
   expect(snapshot.character_id).toBe('character-alt')
-  expect(fetcher.mock.calls.map(([path]) => path)).toContain(
-    '/api/characters/character-alt/history?range=7d&sort=completed_at&direction=desc',
+  const request = fetcher.mock.calls
+    .map(([path]) => (typeof path === 'string' ? path : undefined))
+    .find((path) => path?.startsWith('/api/characters/character-alt/history?'))
+  const params = new URLSearchParams(request?.split('?')[1])
+  expect(params.get('range')).toBe('7d')
+  expect(params.get('sort')).toBe('completed_at')
+  expect(params.get('direction')).toBe('desc')
+  expect(params.get('tz') ?? 'UTC').toBe(
+    Intl.DateTimeFormat().resolvedOptions().timeZone,
   )
   expect(
     session.queryClient
@@ -597,42 +603,6 @@ describe('Account transport and lifetime', () => {
     release(fixture('login'))
     await cancelled
     expect(session.getSnapshot().user?.email).toBe('second@example.com')
-  })
-
-  it('refuses a late preference update after Account retirement', async () => {
-    const { session, fetcher } = server()
-    await session.resolveIdentity()
-    let release: (value: Response) => void = () => {
-      throw new Error('Request did not start')
-    }
-    fetcher.mockImplementation((input) => {
-      if (input === '/api/auth/csrf') return Promise.resolve(fixture('csrf'))
-      if (input === '/api/preferences')
-        return new Promise<Response>((resolve) => {
-          release = resolve
-        })
-      throw new Error('Unexpected request')
-    })
-    const preferences = preferencesSchema.parse(
-      getFixture(preferencesFixtures, 'preferences').body,
-    )
-    const generation = session.getSnapshot().generation
-    const update = session.updateDisplayTimezone(preferences, 'Europe/London')
-    const cancelled = expect(update).rejects.toMatchObject({
-      kind: 'cancelled',
-    })
-    await vi.waitFor(() =>
-      expect(fetcher).toHaveBeenCalledWith(
-        '/api/preferences',
-        expect.anything(),
-      ),
-    )
-    session.retire('anonymous')
-    release(response(getFixture(preferencesFixtures, 'preferences')))
-    await cancelled
-    expect(
-      session.queryClient.getQueryData(['personal', generation, 'preferences']),
-    ).toBeUndefined()
   })
 })
 

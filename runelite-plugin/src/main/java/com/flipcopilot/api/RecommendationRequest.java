@@ -45,7 +45,7 @@ public final class RecommendationRequest
 	 * @param slots the Slots currently free (0 through 8)
 	 * @param skip item ids the operator skipped; sent as a sorted set, omitted when empty
 	 * @param activeOffers complete active buy and sell snapshot, including an explicit empty list
-	 * @param horizonMinutes the configured tier to price under, or null for the Account's saved default
+	 * @param horizonMinutes the configured tier to price under, or null for the operator-configured default
 	 */
 	public RecommendationRequest(long gold, int slots, Collection<Integer> skip, Collection<ActiveOffer> activeOffers,
 		@Nullable Integer horizonMinutes)

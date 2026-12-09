@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -18,7 +19,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/zachjustice/osrs-trader/internal/journal"
-	"github.com/zachjustice/osrs-trader/internal/preferences"
 	"github.com/zachjustice/osrs-trader/internal/tradelog/matching"
 )
 
@@ -151,7 +151,7 @@ func firstInstantOfDate(date time.Time, loc *time.Location) int64 {
 	return lo
 }
 
-// civilDate is the Account-local calendar date of ms, as UTC midnight so
+// civilDate is the local calendar date of ms, as UTC midnight so
 // date arithmetic never meets a daylight-saving transition.
 func civilDate(ms int64, loc *time.Location) time.Time {
 	y, m, d := time.UnixMilli(ms).In(loc).Date()
@@ -258,6 +258,7 @@ func (s *Server) historyCursorMAC(payload []byte) []byte {
 // historyRequest is the page order and optional cursor; the selection is
 // parsed alongside it.
 type historyRequest struct {
+	Location        *time.Location
 	Sort, Direction string
 	Cursor          *historyCursor
 }
@@ -273,7 +274,7 @@ var (
 // and direction arrive together or not at all; the default is newest first.
 func (s *Server) parseHistoryRequest(r *http.Request) (historySelection, historyRequest, string) {
 	sel := historySelection{Range: "7d"}
-	request := historyRequest{Sort: "completed_at", Direction: "desc"}
+	request := historyRequest{Location: time.UTC, Sort: "completed_at", Direction: "desc"}
 	if requestHasBody(r) {
 		return sel, request, "GET /api/history accepts no body."
 	}
@@ -282,12 +283,19 @@ func (s *Server) parseHistoryRequest(r *http.Request) (historySelection, history
 		return sel, request, "The History query could not be parsed."
 	}
 	for name, values := range query {
-		if !slices.Contains([]string{"range", "start_date", "end_date", "item_id", "query", "sort", "direction", "cursor"}, name) {
+		if !slices.Contains([]string{"range", "start_date", "end_date", "item_id", "query", "sort", "direction", "cursor", "tz"}, name) {
 			return sel, request, "GET /api/history does not accept " + strconv.Quote(name) + "."
 		}
 		if len(values) != 1 {
 			return sel, request, strconv.Quote(name) + " may appear once."
 		}
+	}
+	if zone, ok := query["tz"]; ok {
+		loc, err := loadHistoryTimezone(zone[0])
+		if err != nil {
+			return sel, request, "tz must be an IANA time zone name."
+		}
+		request.Location = loc
 	}
 	_, hasSort := query["sort"]
 	_, hasDirection := query["direction"]
@@ -394,25 +402,27 @@ func (sel historySelection) matches(itemID int, name string) bool {
 	return sel.Query == nil || strings.Contains(strings.ToLower(name), strings.ToLower(*sel.Query))
 }
 
-func snapshotIdentity(owner, characterID string, evidence journal.HistoryEvidence, sel historySelection, start *int64, end int64) string {
+func snapshotIdentity(owner, characterID, timezone string, evidence journal.HistoryEvidence, sel historySelection, start *int64, end int64) string {
 	b, _ := json.Marshal(struct {
 		Owner     string
 		Character string
+		Timezone  string
 		Evidence  journal.HistoryEvidence
 		Selection historySelection
 		Start     *int64
 		End       int64
-	}{owner, characterID, evidence, sel, start, end})
+	}{owner, characterID, timezone, evidence, sel, start, end})
 	h := sha256.Sum256(b)
 	return hex.EncodeToString(h[:])
 }
 
 // @Summary      Read one owned History snapshot
-// @Description  Verified Browser. The Character comes from the path and is resolved inside the caller's Account before the query, any other path record or the body is read: an unknown Character and another Account's get the same 404 not_found. The response names it as character_id. One response contains exact profit, grouped completed sells, cumulative chart buckets, and the caller's historical items from one owned Portfolio read. No body. The Account's saved IANA timezone resolves the range at the read instant: 24h is the trailing 24 hours; 7d and 30d are that many calendar dates including today; custom is inclusive start_date through end_date (at most 366 dates); all has no lower bound (start_ms is null) and ends at the read instant. Bounds are half-open [start_ms, end_ms). item_id selects one item exactly; query is a trimmed, case-insensitive partial item-name match. Matching covers the complete Portfolio and groups each sell's Matched lots before any filter applies, so earlier buys keep their exact cost. items lists every item with a completed Flip, unaffected by filters. bucket_interval is hour for 24h, otherwise calendar_day, calendar_week, calendar_month, or calendar_year as the span grows; buckets cover the selection contiguously and the last cumulative_profit equals summary.profit. The default order is completed_at desc. Every order sorts the full selected set before paging, then breaks ties by newest completion and sell UUID; sort never changes summary, buckets, or snapshot_id. The authenticated cursor keeps its first page's read instant and is bound to the Account and Character's Portfolio, timezone, selection, sort, and direction: an altered cursor returns 422 invalid_fields; changed evidence, timezone, or selection returns 409 snapshot_invalidated; and an intact cursor sent for another Character, sort or direction returns 422 cursor_mismatch. In each case the client must start without a cursor. Cache-Control: no-store.
+// @Description  Verified Browser. The Character comes from the path and is resolved inside the caller's Account before the query, any other path record or the body is read: an unknown Character and another Account's get the same 404 not_found. The response names it as character_id. One response contains exact profit, grouped completed sells, cumulative chart buckets, and the caller's historical items from one owned Portfolio read. No body. The requested IANA timezone (UTC by default) resolves the range at the read instant: 24h is the trailing 24 hours; 7d and 30d are that many calendar dates including today; custom is inclusive start_date through end_date (at most 366 dates); all has no lower bound (start_ms is null) and ends at the read instant. Bounds are half-open [start_ms, end_ms). item_id selects one item exactly; query is a trimmed, case-insensitive partial item-name match. Matching covers the complete Portfolio and groups each sell's Matched lots before any filter applies, so earlier buys keep their exact cost. items lists every item with a completed Flip, unaffected by filters. bucket_interval is hour for 24h, otherwise calendar_day, calendar_week, calendar_month, or calendar_year as the span grows; buckets cover the selection contiguously and the last cumulative_profit equals summary.profit. The default order is completed_at desc. Every order sorts the full selected set before paging, then breaks ties by newest completion and sell UUID; sort never changes summary, buckets, or snapshot_id. The authenticated cursor keeps its first page's read instant and is bound to the Account and Character's Portfolio, timezone, selection, sort, and direction: an altered cursor returns 422 invalid_fields; changed evidence, timezone, or selection returns 409 snapshot_invalidated; and an intact cursor sent for another Character, sort or direction returns 422 cursor_mismatch. In each case the client must start without a cursor. Cache-Control: no-store.
 // @Tags         flips
 // @Produce      json
 // @Security     BrowserSession
 // @Param        character_id  path  string  true  "Opaque id of one of the caller's Characters"
+// @Param        tz query string false "IANA timezone for calendar dates, default UTC"
 // @Param        range query string false "Date range, default 7d" Enums(24h, 7d, 30d, all, custom)
 // @Param        start_date query string false "Inclusive first local date (YYYY-MM-DD), only and required with range=custom"
 // @Param        end_date query string false "Inclusive last local date (YYYY-MM-DD), only and required with range=custom"
@@ -450,11 +460,6 @@ func (s *Server) handleHistory(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "could not read History")
 		return
 	}
-	loc, err := preferences.LoadTimezone(evidence.Timezone)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "could not read History")
-		return
-	}
 	now := nowMS()
 	if cursor != nil {
 		if cursor.ReadAtMs > now {
@@ -463,8 +468,9 @@ func (s *Server) handleHistory(w http.ResponseWriter, r *http.Request) {
 		}
 		now = cursor.ReadAtMs
 	}
+	loc := request.Location
 	start, end := historyRange(sel, now, loc)
-	id := snapshotIdentity(string(j.UserID()), pf.CharacterID(), evidence, sel, start, end)
+	id := snapshotIdentity(string(j.UserID()), pf.CharacterID(), loc.String(), evidence, sel, start, end)
 	if cursor != nil && cursor.Snapshot != id {
 		writeErrorCode(w, http.StatusConflict, "snapshot_invalidated", "History changed. Refresh from the first page.")
 		return
@@ -523,7 +529,7 @@ func (s *Server) handleHistory(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	interval, edges := historyEdges(sel.Range, start, end, first, loc)
-	response := historyResponse{CharacterID: pf.CharacterID(), StartMs: start, EndMs: end, Timezone: evidence.Timezone, BucketInterval: interval, Sort: request.Sort, Direction: request.Direction, GeneratedAtMs: now, SnapshotID: id, Filters: sel, Items: items, Buckets: []historyBucket{}, Flips: []historyFlip{}}
+	response := historyResponse{CharacterID: pf.CharacterID(), StartMs: start, EndMs: end, Timezone: loc.String(), BucketInterval: interval, Sort: request.Sort, Direction: request.Direction, GeneratedAtMs: now, SnapshotID: id, Filters: sel, Items: items, Buckets: []historyBucket{}, Flips: []historyFlip{}}
 	response.Summary.FlipCount = len(flips)
 	for i := 0; i+1 < len(edges); i++ {
 		response.Buckets = append(response.Buckets, historyBucket{StartMs: edges[i], EndMs: edges[i+1]})
@@ -583,4 +589,12 @@ func (s *Server) handleHistory(w http.ResponseWriter, r *http.Request) {
 	}
 	s.refreshLedgerSession(r, w)
 	writeJSON(w, http.StatusOK, response)
+}
+
+// loadHistoryTimezone accepts named zones independently of the server’s local zone.
+func loadHistoryTimezone(name string) (*time.Location, error) {
+	if name == "" || name == "Local" {
+		return nil, fmt.Errorf("history: timezone %q is not in the platform timezone database", name)
+	}
+	return time.LoadLocation(name)
 }

@@ -205,7 +205,7 @@ type Tick struct {
 //
 // A Recommendation served on request (journal.ServedSemantics) is never a
 // tick, whatever minSemantics says: its created_at_ms is a poll, not a
-// scoring moment, and its items are what one Account's preferences and gold
+// scoring moment, and its items are what the operator filters and the Character's gold
 // left of the snapshot, not the candidate set that was scored.
 //
 // The journal supplies ONLY the (Recommendation, item) pairs. Its stored p_buy/p_sell
@@ -229,7 +229,7 @@ type Tick struct {
 // hour apart. Any number meant to be compared against another must come from
 // a panel built with the same cap.
 func LoadTicks(cfg *config.Config, owner journal.PortfolioOwner, minSemantics int64, minCandidates int, outcomeSpanH float64, endTS int64) ([]Tick, error) {
-	j, err := journal.Open(cfg.JournalPath, journal.WithOperatorConfig(cfg))
+	j, err := journal.Open(cfg.JournalPath)
 	if err != nil {
 		return nil, err
 	}

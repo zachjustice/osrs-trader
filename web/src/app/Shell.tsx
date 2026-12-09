@@ -38,16 +38,12 @@ export function Shell() {
     '/account/sessions',
     '/account/devices',
     '/history',
-    '/settings',
     '/authorize',
     '/characters/confirm',
   ].includes(location.pathname)
-  const verified = [
-    '/history',
-    '/settings',
-    '/authorize',
-    '/characters/confirm',
-  ].includes(location.pathname)
+  const verified = ['/history', '/authorize', '/characters/confirm'].includes(
+    location.pathname,
+  )
   function signOut() {
     if (ending) return
     setEnding(true)

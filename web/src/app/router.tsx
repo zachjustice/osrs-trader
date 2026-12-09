@@ -287,7 +287,6 @@ export function createAppRouter(
       ['/account/password', 'password'],
       ['/account/sessions', 'sessions'],
       ['/account/devices', 'devices'],
-      ['/settings', 'trading-controls'],
     ] as const
   ).map(([path, hash]) =>
     createRoute({

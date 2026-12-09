@@ -89,7 +89,7 @@ func TestWebRecommendationKeyReplaysAcrossPortfolioTickTimeAndRestart(t *testing
 	}
 
 	// A semantically identical encoding uses the same hash; each changed
-	// input and a changed Personal preferences version conflicts with the key.
+	// input conflicts with the key.
 	call.body = ` { "active_offers":[], "slots":4, "holding":[892], "skip":[555,557], "gold":1000000, "horizon_minutes":480 } `
 	assertReplay("normalized encoding")
 	for name, changed := range map[string]string{
@@ -105,15 +105,7 @@ func TestWebRecommendationKeyReplaysAcrossPortfolioTickTimeAndRestart(t *testing
 			t.Errorf("changed %s = %d %s, want 409", name, status, raw)
 		}
 	}
-	put := `{"default_horizon_minutes":480,"blacklist_ids":[],"min_profit_per_slot":0,"min_net_margin":0,` +
-		`"display":{"theme":"system","timezone":"UTC"},"notifications":{"fills":true,"sound":false},"version":3}`
-	if resp, raw := putPreferences(t, a, proc.BaseURL, put, "", "application/json"); resp.StatusCode != http.StatusOK {
-		t.Fatalf("PUT preferences = %d: %s", resp.StatusCode, raw)
-	}
-	call.body = body
-	if status, raw, _ := call.send(t); status != http.StatusConflict {
-		t.Errorf("changed preferences version = %d %s, want 409", status, raw)
-	}
+
 	b := loggedInClient(t, proc, recEmailB)
 	other := recommendationsCall{client: b, baseURL: proc.BaseURL, body: strings.Replace(body, `"slots":4`, `"slots":3`, 1), key: key}
 	status, raw, _ := other.send(t)

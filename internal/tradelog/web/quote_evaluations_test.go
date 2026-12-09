@@ -645,7 +645,7 @@ func TestQuoteEightColdItemsAtOnce(t *testing.T) {
 
 // Identical concurrent Quotes from two Accounts share one evaluation, and
 // the shared market fact is personalized per caller: neither Account's
-// Portfolio or preferences reach the other's answer, or the cache.
+// Portfolio reaches the other's answer, or the cache.
 func TestQuoteSharedEvaluationIsPersonalizedPerAccount(t *testing.T) {
 	f := newRecFixture(t)
 	f.tick(t)
@@ -657,10 +657,6 @@ func TestQuoteSharedEvaluationIsPersonalizedPerAccount(t *testing.T) {
 	held.QtyTotal, held.Slot = 100, &slot
 	seedOffersFor(t, f.s, recOwnerA, held,
 		offerRecord("a-sold-outside", false, 2_250, 40, "SOLD", i64(now-30_000), recOutside, "Outside"))
-	db := openJournalFile(t, f.s.journalPath)
-	if _, err := db.Exec(`UPDATE user_preferences SET min_profit_per_slot = 2000000000 WHERE user_id = ?`, string(recOwnerB)); err != nil {
-		t.Fatal(err)
-	}
 	tokenA := issuePluginBearer(t, f.s, f.a, "recommendations:read")
 	tokenB := issuePluginBearer(t, f.s, f.b, "recommendations:read")
 
@@ -686,8 +682,8 @@ func TestQuoteSharedEvaluationIsPersonalizedPerAccount(t *testing.T) {
 	assertB := func(q quoteResponse) {
 		t.Helper()
 		if q.UserID != recOwnerB || q.OpenOffers != 0 || q.RemainingSlots != 8 || q.LastSellPrice != nil ||
-			q.LastBuyPrice != nil || q.Qty == nil || *q.Qty != 500 || q.Rejected == nil || *q.Rejected != "min_profit" {
-			t.Errorf("B = %+v, want an empty Portfolio, the full plan and its own min_profit rejection", q)
+			q.LastBuyPrice != nil || q.Qty == nil || *q.Qty != 500 || q.Rejected != nil {
+			t.Errorf("B = %+v, want an empty Portfolio, the full plan and no rejection", q)
 		}
 	}
 	for i := range fromA {

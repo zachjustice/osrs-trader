@@ -77,12 +77,12 @@ _Avoid_: order, trade
 
 **Market snapshot**:
 A time-indexed shared evaluation of market conditions with no operator-specific
-budget, exclusions, or preferences. It is the input to personal Recommendations.
+budget or exclusions. It is the input to personal Recommendations.
 _Avoid_: user run, personal shortlist
 
 **Recommendations**:
 The operator-specific result derived from a Market Snapshot using current
-constraints and preferences. It may be empty.
+constraints and configured filters. It may be empty.
 _Avoid_: global shortlist
 
 **Personal context**:

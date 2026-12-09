@@ -13,45 +13,45 @@
       "buckets": [
         {
           "cumulative_profit": 0,
-          "end_ms": 1772859600000,
+          "end_ms": 1772841600000,
           "profit": 0,
-          "start_ms": 1772773200000
+          "start_ms": 1772755200000
         },
         {
           "cumulative_profit": 0,
-          "end_ms": 1772946000000,
+          "end_ms": 1772928000000,
           "profit": 0,
-          "start_ms": 1772859600000
+          "start_ms": 1772841600000
         },
         {
           "cumulative_profit": 0,
-          "end_ms": 1773028800000,
+          "end_ms": 1773014400000,
           "profit": 0,
-          "start_ms": 1772946000000
+          "start_ms": 1772928000000
         },
         {
           "cumulative_profit": 0,
-          "end_ms": 1773115200000,
+          "end_ms": 1773100800000,
           "profit": 0,
-          "start_ms": 1773028800000
+          "start_ms": 1773014400000
         },
         {
           "cumulative_profit": 0,
-          "end_ms": 1773201600000,
+          "end_ms": 1773187200000,
           "profit": 0,
-          "start_ms": 1773115200000
+          "start_ms": 1773100800000
         },
         {
           "cumulative_profit": 296,
-          "end_ms": 1773288000000,
+          "end_ms": 1773273600000,
           "profit": 296,
-          "start_ms": 1773201600000
+          "start_ms": 1773187200000
         },
         {
           "cumulative_profit": 779,
-          "end_ms": 1773374400000,
+          "end_ms": 1773360000000,
           "profit": 483,
-          "start_ms": 1773288000000
+          "start_ms": 1773273600000
         }
       ],
       "character_id": "0fc39515-1839-5c12-b638-08f66be65ebc",
@@ -63,7 +63,7 @@
         "unmatched_sell_count": 1
       },
       "direction": "desc",
-      "end_ms": 1773374400000,
+      "end_ms": 1773360000000,
       "filters": {
         "end_date": null,
         "item_id": null,
@@ -741,10 +741,10 @@
           "item_name": "Vial"
         }
       ],
-      "next_cursor": "eyJjIjoiMGZjMzk1MTUtMTgzOS01YzEyLWI2MzgtMDhmNjZiZTY1ZWJjIiwicyI6ImEyYTYwZDA0MjMwZDQzNTNmZTM4OWNiNmNlMzdiZTJiMmMxNjM5MGJhZGI0MTFmNDMxN2ZmZjQ2MTJlZWUyYzciLCJrIjoiY29tcGxldGVkX2F0IiwiZCI6ImRlc2MiLCJvIjoyMCwidCI6MTc3MzMzMTIwMDAwMH0.MzeNsHfInNwrR7XAG59tEICCDVLrtkeI7YtrZfAFEqU",
-      "snapshot_id": "a2a60d04230d4353fe389cb6ce37be2b2c16390badb411f4317fff4612eee2c7",
+      "next_cursor": "eyJjIjoiMGZjMzk1MTUtMTgzOS01YzEyLWI2MzgtMDhmNjZiZTY1ZWJjIiwicyI6IjQ4NmYyY2YwZmZlYjliZGQ1Y2M5NzYzODc4Yzc0MzkyZTMwYzgxNGIyMDA0YmFhNmZkMjdlMjRkMmJkMzc3ZWUiLCJrIjoiY29tcGxldGVkX2F0IiwiZCI6ImRlc2MiLCJvIjoyMCwidCI6MTc3MzMzMTIwMDAwMH0.5c_jiyNElSbu88KrZ3tDohYGy_0esUWhaHSCoutHcdY",
+      "snapshot_id": "486f2cf0ffeb9bdd5cc9763878c74392e30c814b2004baa6fd27e24d2bd377ee",
       "sort": "completed_at",
-      "start_ms": 1772773200000,
+      "start_ms": 1772755200000,
       "summary": {
         "buy_cost": 4599,
         "flip_count": 22,
@@ -753,7 +753,7 @@
         "sell_revenue_net": 5378,
         "tax": 92
       },
-      "timezone": "America/New_York"
+      "timezone": "UTC"
     }
   },
   "history_after_upload": {
@@ -763,45 +763,45 @@
       "buckets": [
         {
           "cumulative_profit": 0,
-          "end_ms": 1772859600000,
+          "end_ms": 1772841600000,
           "profit": 0,
-          "start_ms": 1772773200000
+          "start_ms": 1772755200000
         },
         {
           "cumulative_profit": 0,
-          "end_ms": 1772946000000,
+          "end_ms": 1772928000000,
           "profit": 0,
-          "start_ms": 1772859600000
+          "start_ms": 1772841600000
         },
         {
           "cumulative_profit": 0,
-          "end_ms": 1773028800000,
+          "end_ms": 1773014400000,
           "profit": 0,
-          "start_ms": 1772946000000
+          "start_ms": 1772928000000
         },
         {
           "cumulative_profit": 0,
-          "end_ms": 1773115200000,
+          "end_ms": 1773100800000,
           "profit": 0,
-          "start_ms": 1773028800000
+          "start_ms": 1773014400000
         },
         {
           "cumulative_profit": 0,
-          "end_ms": 1773201600000,
+          "end_ms": 1773187200000,
           "profit": 0,
-          "start_ms": 1773115200000
+          "start_ms": 1773100800000
         },
         {
           "cumulative_profit": 296,
-          "end_ms": 1773288000000,
+          "end_ms": 1773273600000,
           "profit": 296,
-          "start_ms": 1773201600000
+          "start_ms": 1773187200000
         },
         {
           "cumulative_profit": 1071,
-          "end_ms": 1773374400000,
+          "end_ms": 1773360000000,
           "profit": 775,
-          "start_ms": 1773288000000
+          "start_ms": 1773273600000
         }
       ],
       "character_id": "0fc39515-1839-5c12-b638-08f66be65ebc",
@@ -813,7 +813,7 @@
         "unmatched_sell_count": 1
       },
       "direction": "desc",
-      "end_ms": 1773374400000,
+      "end_ms": 1773360000000,
       "filters": {
         "end_date": null,
         "item_id": null,
@@ -1491,10 +1491,10 @@
           "item_name": "Vial"
         }
       ],
-      "next_cursor": "eyJjIjoiMGZjMzk1MTUtMTgzOS01YzEyLWI2MzgtMDhmNjZiZTY1ZWJjIiwicyI6ImJkY2E0YWQ1ZTE0NjYwYjE0NzBhOTVmM2Q2ZWIwMTA1ZWJmMjU2ZDRjMjAzNTJiMjgwYjgwZjgwNTE1NGEyNzQiLCJrIjoiY29tcGxldGVkX2F0IiwiZCI6ImRlc2MiLCJvIjoyMCwidCI6MTc3MzMzMTIwMDAwMH0.KG0GGfInAJyIIfqMU5OE9wJF-4kDrGxItlBqqw9XGXU",
-      "snapshot_id": "bdca4ad5e14660b1470a95f3d6eb0105ebf256d4c20352b280b80f805154a274",
+      "next_cursor": "eyJjIjoiMGZjMzk1MTUtMTgzOS01YzEyLWI2MzgtMDhmNjZiZTY1ZWJjIiwicyI6Ijc5M2JmZTI2ZmM2MGMzMWRiMWNhOTMyNmE5ZjM4NTNkZWQzOWIyNGE5ZmJmYmQ5MjAxYjRmMzNhMzg1ZTgzNWQiLCJrIjoiY29tcGxldGVkX2F0IiwiZCI6ImRlc2MiLCJvIjoyMCwidCI6MTc3MzMzMTIwMDAwMH0.PS8BjlWTGVCT8pkgV7KtUP0DRzNtQjPIwmqbxR1nYWs",
+      "snapshot_id": "793bfe26fc60c31db1ca9326a9f3853ded39b24a9fbfbd9201b4f33a385e835d",
       "sort": "completed_at",
-      "start_ms": 1772773200000,
+      "start_ms": 1772755200000,
       "summary": {
         "buy_cost": 4699,
         "flip_count": 23,
@@ -1503,7 +1503,7 @@
         "sell_revenue_net": 5770,
         "tax": 100
       },
-      "timezone": "America/New_York"
+      "timezone": "UTC"
     }
   },
   "history_item_name_asc": {
@@ -1513,45 +1513,45 @@
       "buckets": [
         {
           "cumulative_profit": 0,
-          "end_ms": 1772859600000,
+          "end_ms": 1772841600000,
           "profit": 0,
-          "start_ms": 1772773200000
+          "start_ms": 1772755200000
         },
         {
           "cumulative_profit": 0,
-          "end_ms": 1772946000000,
+          "end_ms": 1772928000000,
           "profit": 0,
-          "start_ms": 1772859600000
+          "start_ms": 1772841600000
         },
         {
           "cumulative_profit": 0,
-          "end_ms": 1773028800000,
+          "end_ms": 1773014400000,
           "profit": 0,
-          "start_ms": 1772946000000
+          "start_ms": 1772928000000
         },
         {
           "cumulative_profit": 0,
-          "end_ms": 1773115200000,
+          "end_ms": 1773100800000,
           "profit": 0,
-          "start_ms": 1773028800000
+          "start_ms": 1773014400000
         },
         {
           "cumulative_profit": 0,
-          "end_ms": 1773201600000,
+          "end_ms": 1773187200000,
           "profit": 0,
-          "start_ms": 1773115200000
+          "start_ms": 1773100800000
         },
         {
           "cumulative_profit": 296,
-          "end_ms": 1773288000000,
+          "end_ms": 1773273600000,
           "profit": 296,
-          "start_ms": 1773201600000
+          "start_ms": 1773187200000
         },
         {
           "cumulative_profit": 779,
-          "end_ms": 1773374400000,
+          "end_ms": 1773360000000,
           "profit": 483,
-          "start_ms": 1773288000000
+          "start_ms": 1773273600000
         }
       ],
       "character_id": "0fc39515-1839-5c12-b638-08f66be65ebc",
@@ -1563,7 +1563,7 @@
         "unmatched_sell_count": 1
       },
       "direction": "asc",
-      "end_ms": 1773374400000,
+      "end_ms": 1773360000000,
       "filters": {
         "end_date": null,
         "item_id": null,
@@ -2224,10 +2224,10 @@
           "item_name": "Vial"
         }
       ],
-      "next_cursor": "eyJjIjoiMGZjMzk1MTUtMTgzOS01YzEyLWI2MzgtMDhmNjZiZTY1ZWJjIiwicyI6ImEyYTYwZDA0MjMwZDQzNTNmZTM4OWNiNmNlMzdiZTJiMmMxNjM5MGJhZGI0MTFmNDMxN2ZmZjQ2MTJlZWUyYzciLCJrIjoiaXRlbV9uYW1lIiwiZCI6ImFzYyIsIm8iOjIwLCJ0IjoxNzczMzMxMjAwMDAwfQ.0mwrqhyr3y9fU0BLw9YWZC3TRZbWDx2em_yRIvVPkOY",
-      "snapshot_id": "a2a60d04230d4353fe389cb6ce37be2b2c16390badb411f4317fff4612eee2c7",
+      "next_cursor": "eyJjIjoiMGZjMzk1MTUtMTgzOS01YzEyLWI2MzgtMDhmNjZiZTY1ZWJjIiwicyI6IjQ4NmYyY2YwZmZlYjliZGQ1Y2M5NzYzODc4Yzc0MzkyZTMwYzgxNGIyMDA0YmFhNmZkMjdlMjRkMmJkMzc3ZWUiLCJrIjoiaXRlbV9uYW1lIiwiZCI6ImFzYyIsIm8iOjIwLCJ0IjoxNzczMzMxMjAwMDAwfQ.LoevGcV_VOcFzvKj8Jbyecf7Z-P85K-e4-XoIop3grY",
+      "snapshot_id": "486f2cf0ffeb9bdd5cc9763878c74392e30c814b2004baa6fd27e24d2bd377ee",
       "sort": "item_name",
-      "start_ms": 1772773200000,
+      "start_ms": 1772755200000,
       "summary": {
         "buy_cost": 4599,
         "flip_count": 22,
@@ -2236,7 +2236,7 @@
         "sell_revenue_net": 5378,
         "tax": 92
       },
-      "timezone": "America/New_York"
+      "timezone": "UTC"
     }
   },
   "history_page_two": {
@@ -2246,45 +2246,45 @@
       "buckets": [
         {
           "cumulative_profit": 0,
-          "end_ms": 1772859600000,
+          "end_ms": 1772841600000,
           "profit": 0,
-          "start_ms": 1772773200000
+          "start_ms": 1772755200000
         },
         {
           "cumulative_profit": 0,
-          "end_ms": 1772946000000,
+          "end_ms": 1772928000000,
           "profit": 0,
-          "start_ms": 1772859600000
+          "start_ms": 1772841600000
         },
         {
           "cumulative_profit": 0,
-          "end_ms": 1773028800000,
+          "end_ms": 1773014400000,
           "profit": 0,
-          "start_ms": 1772946000000
+          "start_ms": 1772928000000
         },
         {
           "cumulative_profit": 0,
-          "end_ms": 1773115200000,
+          "end_ms": 1773100800000,
           "profit": 0,
-          "start_ms": 1773028800000
+          "start_ms": 1773014400000
         },
         {
           "cumulative_profit": 0,
-          "end_ms": 1773201600000,
+          "end_ms": 1773187200000,
           "profit": 0,
-          "start_ms": 1773115200000
+          "start_ms": 1773100800000
         },
         {
           "cumulative_profit": 296,
-          "end_ms": 1773288000000,
+          "end_ms": 1773273600000,
           "profit": 296,
-          "start_ms": 1773201600000
+          "start_ms": 1773187200000
         },
         {
           "cumulative_profit": 779,
-          "end_ms": 1773374400000,
+          "end_ms": 1773360000000,
           "profit": 483,
-          "start_ms": 1773288000000
+          "start_ms": 1773273600000
         }
       ],
       "character_id": "0fc39515-1839-5c12-b638-08f66be65ebc",
@@ -2296,7 +2296,7 @@
         "unmatched_sell_count": 1
       },
       "direction": "desc",
-      "end_ms": 1773374400000,
+      "end_ms": 1773360000000,
       "filters": {
         "end_date": null,
         "item_id": null,
@@ -2382,9 +2382,9 @@
         }
       ],
       "next_cursor": null,
-      "snapshot_id": "a2a60d04230d4353fe389cb6ce37be2b2c16390badb411f4317fff4612eee2c7",
+      "snapshot_id": "486f2cf0ffeb9bdd5cc9763878c74392e30c814b2004baa6fd27e24d2bd377ee",
       "sort": "completed_at",
-      "start_ms": 1772773200000,
+      "start_ms": 1772755200000,
       "summary": {
         "buy_cost": 4599,
         "flip_count": 22,
@@ -2393,7 +2393,7 @@
         "sell_revenue_net": 5378,
         "tax": 92
       },
-      "timezone": "America/New_York"
+      "timezone": "UTC"
     }
   },
   "history_profit_asc": {
@@ -2403,45 +2403,45 @@
       "buckets": [
         {
           "cumulative_profit": 0,
-          "end_ms": 1772859600000,
+          "end_ms": 1772841600000,
           "profit": 0,
-          "start_ms": 1772773200000
+          "start_ms": 1772755200000
         },
         {
           "cumulative_profit": 0,
-          "end_ms": 1772946000000,
+          "end_ms": 1772928000000,
           "profit": 0,
-          "start_ms": 1772859600000
+          "start_ms": 1772841600000
         },
         {
           "cumulative_profit": 0,
-          "end_ms": 1773028800000,
+          "end_ms": 1773014400000,
           "profit": 0,
-          "start_ms": 1772946000000
+          "start_ms": 1772928000000
         },
         {
           "cumulative_profit": 0,
-          "end_ms": 1773115200000,
+          "end_ms": 1773100800000,
           "profit": 0,
-          "start_ms": 1773028800000
+          "start_ms": 1773014400000
         },
         {
           "cumulative_profit": 0,
-          "end_ms": 1773201600000,
+          "end_ms": 1773187200000,
           "profit": 0,
-          "start_ms": 1773115200000
+          "start_ms": 1773100800000
         },
         {
           "cumulative_profit": 296,
-          "end_ms": 1773288000000,
+          "end_ms": 1773273600000,
           "profit": 296,
-          "start_ms": 1773201600000
+          "start_ms": 1773187200000
         },
         {
           "cumulative_profit": 779,
-          "end_ms": 1773374400000,
+          "end_ms": 1773360000000,
           "profit": 483,
-          "start_ms": 1773288000000
+          "start_ms": 1773273600000
         }
       ],
       "character_id": "0fc39515-1839-5c12-b638-08f66be65ebc",
@@ -2453,7 +2453,7 @@
         "unmatched_sell_count": 1
       },
       "direction": "asc",
-      "end_ms": 1773374400000,
+      "end_ms": 1773360000000,
       "filters": {
         "end_date": null,
         "item_id": null,
@@ -3114,10 +3114,10 @@
           "item_name": "Vial"
         }
       ],
-      "next_cursor": "eyJjIjoiMGZjMzk1MTUtMTgzOS01YzEyLWI2MzgtMDhmNjZiZTY1ZWJjIiwicyI6ImEyYTYwZDA0MjMwZDQzNTNmZTM4OWNiNmNlMzdiZTJiMmMxNjM5MGJhZGI0MTFmNDMxN2ZmZjQ2MTJlZWUyYzciLCJrIjoicHJvZml0IiwiZCI6ImFzYyIsIm8iOjIwLCJ0IjoxNzczMzMxMjAwMDAwfQ.rxllNXCa0fDy145Rsluse2ilJym9wtbwx1Lz4S04fUo",
-      "snapshot_id": "a2a60d04230d4353fe389cb6ce37be2b2c16390badb411f4317fff4612eee2c7",
+      "next_cursor": "eyJjIjoiMGZjMzk1MTUtMTgzOS01YzEyLWI2MzgtMDhmNjZiZTY1ZWJjIiwicyI6IjQ4NmYyY2YwZmZlYjliZGQ1Y2M5NzYzODc4Yzc0MzkyZTMwYzgxNGIyMDA0YmFhNmZkMjdlMjRkMmJkMzc3ZWUiLCJrIjoicHJvZml0IiwiZCI6ImFzYyIsIm8iOjIwLCJ0IjoxNzczMzMxMjAwMDAwfQ.TewjktoKOo0HCrKcfZozFKIFQ4DqRjeQroBT86WiE7k",
+      "snapshot_id": "486f2cf0ffeb9bdd5cc9763878c74392e30c814b2004baa6fd27e24d2bd377ee",
       "sort": "profit",
-      "start_ms": 1772773200000,
+      "start_ms": 1772755200000,
       "summary": {
         "buy_cost": 4599,
         "flip_count": 22,
@@ -3126,7 +3126,7 @@
         "sell_revenue_net": 5378,
         "tax": 92
       },
-      "timezone": "America/New_York"
+      "timezone": "UTC"
     }
   },
   "history_profit_desc": {
@@ -3136,45 +3136,45 @@
       "buckets": [
         {
           "cumulative_profit": 0,
-          "end_ms": 1772859600000,
+          "end_ms": 1772841600000,
           "profit": 0,
-          "start_ms": 1772773200000
+          "start_ms": 1772755200000
         },
         {
           "cumulative_profit": 0,
-          "end_ms": 1772946000000,
+          "end_ms": 1772928000000,
           "profit": 0,
-          "start_ms": 1772859600000
+          "start_ms": 1772841600000
         },
         {
           "cumulative_profit": 0,
-          "end_ms": 1773028800000,
+          "end_ms": 1773014400000,
           "profit": 0,
-          "start_ms": 1772946000000
+          "start_ms": 1772928000000
         },
         {
           "cumulative_profit": 0,
-          "end_ms": 1773115200000,
+          "end_ms": 1773100800000,
           "profit": 0,
-          "start_ms": 1773028800000
+          "start_ms": 1773014400000
         },
         {
           "cumulative_profit": 0,
-          "end_ms": 1773201600000,
+          "end_ms": 1773187200000,
           "profit": 0,
-          "start_ms": 1773115200000
+          "start_ms": 1773100800000
         },
         {
           "cumulative_profit": 296,
-          "end_ms": 1773288000000,
+          "end_ms": 1773273600000,
           "profit": 296,
-          "start_ms": 1773201600000
+          "start_ms": 1773187200000
         },
         {
           "cumulative_profit": 779,
-          "end_ms": 1773374400000,
+          "end_ms": 1773360000000,
           "profit": 483,
-          "start_ms": 1773288000000
+          "start_ms": 1773273600000
         }
       ],
       "character_id": "0fc39515-1839-5c12-b638-08f66be65ebc",
@@ -3186,7 +3186,7 @@
         "unmatched_sell_count": 1
       },
       "direction": "desc",
-      "end_ms": 1773374400000,
+      "end_ms": 1773360000000,
       "filters": {
         "end_date": null,
         "item_id": null,
@@ -3864,10 +3864,10 @@
           "item_name": "Vial"
         }
       ],
-      "next_cursor": "eyJjIjoiMGZjMzk1MTUtMTgzOS01YzEyLWI2MzgtMDhmNjZiZTY1ZWJjIiwicyI6ImEyYTYwZDA0MjMwZDQzNTNmZTM4OWNiNmNlMzdiZTJiMmMxNjM5MGJhZGI0MTFmNDMxN2ZmZjQ2MTJlZWUyYzciLCJrIjoicHJvZml0IiwiZCI6ImRlc2MiLCJvIjoyMCwidCI6MTc3MzMzMTIwMDAwMH0.u_oBntrgWln7_eIDPJ2DKGhCE15CSIUIQg89-7QfISc",
-      "snapshot_id": "a2a60d04230d4353fe389cb6ce37be2b2c16390badb411f4317fff4612eee2c7",
+      "next_cursor": "eyJjIjoiMGZjMzk1MTUtMTgzOS01YzEyLWI2MzgtMDhmNjZiZTY1ZWJjIiwicyI6IjQ4NmYyY2YwZmZlYjliZGQ1Y2M5NzYzODc4Yzc0MzkyZTMwYzgxNGIyMDA0YmFhNmZkMjdlMjRkMmJkMzc3ZWUiLCJrIjoicHJvZml0IiwiZCI6ImRlc2MiLCJvIjoyMCwidCI6MTc3MzMzMTIwMDAwMH0.MQ4mgHVxjUeYJ2cE-RDX0EnzQSmUZ6p8xU3TC_Mu-tw",
+      "snapshot_id": "486f2cf0ffeb9bdd5cc9763878c74392e30c814b2004baa6fd27e24d2bd377ee",
       "sort": "profit",
-      "start_ms": 1772773200000,
+      "start_ms": 1772755200000,
       "summary": {
         "buy_cost": 4599,
         "flip_count": 22,
@@ -3876,7 +3876,7 @@
         "sell_revenue_net": 5378,
         "tax": 92
       },
-      "timezone": "America/New_York"
+      "timezone": "UTC"
     }
   },
   "history_profit_desc_page_two": {
@@ -3886,45 +3886,45 @@
       "buckets": [
         {
           "cumulative_profit": 0,
-          "end_ms": 1772859600000,
+          "end_ms": 1772841600000,
           "profit": 0,
-          "start_ms": 1772773200000
+          "start_ms": 1772755200000
         },
         {
           "cumulative_profit": 0,
-          "end_ms": 1772946000000,
+          "end_ms": 1772928000000,
           "profit": 0,
-          "start_ms": 1772859600000
+          "start_ms": 1772841600000
         },
         {
           "cumulative_profit": 0,
-          "end_ms": 1773028800000,
+          "end_ms": 1773014400000,
           "profit": 0,
-          "start_ms": 1772946000000
+          "start_ms": 1772928000000
         },
         {
           "cumulative_profit": 0,
-          "end_ms": 1773115200000,
+          "end_ms": 1773100800000,
           "profit": 0,
-          "start_ms": 1773028800000
+          "start_ms": 1773014400000
         },
         {
           "cumulative_profit": 0,
-          "end_ms": 1773201600000,
+          "end_ms": 1773187200000,
           "profit": 0,
-          "start_ms": 1773115200000
+          "start_ms": 1773100800000
         },
         {
           "cumulative_profit": 296,
-          "end_ms": 1773288000000,
+          "end_ms": 1773273600000,
           "profit": 296,
-          "start_ms": 1773201600000
+          "start_ms": 1773187200000
         },
         {
           "cumulative_profit": 779,
-          "end_ms": 1773374400000,
+          "end_ms": 1773360000000,
           "profit": 483,
-          "start_ms": 1773288000000
+          "start_ms": 1773273600000
         }
       ],
       "character_id": "0fc39515-1839-5c12-b638-08f66be65ebc",
@@ -3936,7 +3936,7 @@
         "unmatched_sell_count": 1
       },
       "direction": "desc",
-      "end_ms": 1773374400000,
+      "end_ms": 1773360000000,
       "filters": {
         "end_date": null,
         "item_id": null,
@@ -4022,9 +4022,9 @@
         }
       ],
       "next_cursor": null,
-      "snapshot_id": "a2a60d04230d4353fe389cb6ce37be2b2c16390badb411f4317fff4612eee2c7",
+      "snapshot_id": "486f2cf0ffeb9bdd5cc9763878c74392e30c814b2004baa6fd27e24d2bd377ee",
       "sort": "profit",
-      "start_ms": 1772773200000,
+      "start_ms": 1772755200000,
       "summary": {
         "buy_cost": 4599,
         "flip_count": 22,
@@ -4033,7 +4033,7 @@
         "sell_revenue_net": 5378,
         "tax": 92
       },
-      "timezone": "America/New_York"
+      "timezone": "UTC"
     }
   },
   "snapshot_invalidated": {

@@ -137,7 +137,7 @@ func TestWebQuoteEightColdItemsAtOnce(t *testing.T) {
 
 // Many identical Quotes in flight together, from two Accounts, share one
 // evaluation; the cached market fact then answers each Account with its own
-// Portfolio and preferences, A's never reaching B.
+// Portfolio, A's never reaching B.
 func TestWebQuoteSharesOneEvaluationAndPersonalizesIt(t *testing.T) {
 	t.Parallel()
 	w := seedRecommendationsWorkdir(t)

@@ -210,16 +210,13 @@ type recFixture struct {
 	a, b   *authClient
 }
 
-// newRecFixture serves tiers 30 and 120 with a controlled snapshot clock and
-// two verified Accounts whose Personal preferences disagree on every check:
-// A takes members items, blacklists nothing and has no floors, defaulting to
-// 30 minutes; B excludes members items, blacklists recBlacklisted, keeps a
-// margin floor only recThin fails, and defaults to 120 minutes.
+// newRecFixture serves two tiers with a controlled snapshot clock and two verified Accounts.
 func newRecFixture(t *testing.T) *recFixture {
 	t.Helper()
 	cfg := config.Default()
 	cfg.TradeHorizonMinutes = []int{30, 120}
 	cfg.DefaultTradeHorizonMinutes = 30
+	cfg.MinProfitPerSlot, cfg.MinNetMargin = 0, 0
 	market := &recMarket{}
 	var logs bytes.Buffer
 	s := mustNewServer(t, Config{
@@ -237,27 +234,11 @@ func newRecFixture(t *testing.T) *recFixture {
 	seedCredential(t, s.journalPath, recOwnerA, recEmailA, authTestPassword, "active", true)
 	seedCredential(t, s.journalPath, recOwnerB, recEmailB, authTestPassword, "active", true)
 	seedCredential(t, s.journalPath, recOwnerP, recEmailP, authTestPassword, "pending", false)
-	seedRecPreferences(t, s.journalPath, recOwnerA, 2, 30, true, `[]`, 0, 0)
-	seedRecPreferences(t, s.journalPath, recOwnerB, 5, 120, false, fmt.Sprintf("[%d]", recBlacklisted), 0, 0.05)
-	seedRecPreferences(t, s.journalPath, recOwnerP, 1, 30, true, `[]`, 0, 0)
 	for _, owner := range []auth.UserID{recOwnerA, recOwnerB, recOwnerP} {
 		seedCharacter(t, s.journalPath, owner)
 	}
 	return &recFixture{s: s, market: market, nowMs: nowMs, logs: &logs,
 		a: loginAs(t, s, recEmailA), b: loginAs(t, s, recEmailB)}
-}
-
-func seedRecPreferences(t *testing.T, journalPath string, owner auth.UserID, version int64, horizon int,
-	members bool, blacklistJSON string, minProfit int64, minMargin float64) {
-	t.Helper()
-	db := openJournalFile(t, journalPath)
-	if _, err := db.Exec(`INSERT INTO user_preferences
-		(user_id, version, default_horizon_minutes, members, blacklist_ids_json,
-		 min_profit_per_slot, min_net_margin, display_json, notifications_json, updated_at_ms)
-		VALUES (?, ?, ?, ?, ?, ?, ?, '{"theme":"system","timezone":"UTC"}', '{"fills":true,"sound":false}', 1700000000000)`,
-		string(owner), version, horizon, members, blacklistJSON, minProfit, minMargin); err != nil {
-		t.Fatalf("seed user_preferences: %v", err)
-	}
 }
 
 func (f *recFixture) tick(t *testing.T) {
@@ -359,7 +340,7 @@ func TestRecommendationsServeEachAccountOnlyItsOwnInputs(t *testing.T) {
 	f := newRecFixture(t)
 	f.tick(t)
 	const bodyA = `{"active_offers":[],"gold":1000000000,"slots":8}`
-	const bodyB = `{"active_offers":[],"gold":700000,"slots":2}`
+	const bodyB = `{"active_offers":[],"gold":700000,"slots":2,"membership":"f2p","f2p_world":true}`
 
 	a := decodeRecs(t, postRecs(f.a, bodyA))
 	b := decodeRecs(t, postRecs(f.b, bodyB))
@@ -367,16 +348,16 @@ func TestRecommendationsServeEachAccountOnlyItsOwnInputs(t *testing.T) {
 	if a.UserID != recOwnerA || b.UserID != recOwnerB {
 		t.Fatalf("user ids = %s, %s", a.UserID, b.UserID)
 	}
-	if a.HorizonMinutes != 30 || b.HorizonMinutes != 120 || a.PreferencesVersion != 2 || b.PreferencesVersion != 5 {
-		t.Errorf("A horizon/version = %d/%d, B = %d/%d; want each Account's own saved values",
-			a.HorizonMinutes, a.PreferencesVersion, b.HorizonMinutes, b.PreferencesVersion)
+	if a.HorizonMinutes != 30 || b.HorizonMinutes != 30 {
+		t.Errorf("A horizon = %d, B = %d; want the server default horizon for both",
+			a.HorizonMinutes, b.HorizonMinutes)
 	}
 	if got := recItemIDs(a); len(got) != 5 {
 		t.Errorf("A items = %v, want every item: A blacklists nothing and takes members items", got)
 	}
 	for _, id := range recItemIDs(b) {
-		if id == recMembers || id == recBlacklisted || id == recThin {
-			t.Errorf("B was suggested item %d, which its own preferences exclude", id)
+		if id == recMembers {
+			t.Errorf("B was suggested item %d, despite playing on a free world", id)
 		}
 	}
 	if len(b.Items) > 2 || b.RemainingGold != 700_000 || b.RemainingSlots != 2 {
@@ -602,23 +583,11 @@ func TestRecommendationsAnswer503WhenNoSnapshotIsUsable(t *testing.T) {
 		t.Error("requested_at_ms equals the score time; the request time must be the server's own clock")
 	}
 
-	// A saved default the configuration no longer offers is a missing tier.
-	db := openJournalFile(t, f.s.journalPath)
-	if _, err := db.Exec(`UPDATE user_preferences SET default_horizon_minutes = 45 WHERE user_id = ?`, string(recOwnerA)); err != nil {
-		t.Fatal(err)
-	}
-	rr := postRecs(f.a, body)
-	if rr.Code != http.StatusServiceUnavailable || !strings.Contains(rr.Body.String(), string(snapshot.ReasonMissingTier)) {
-		t.Errorf("unconfigured saved default = %d, want 503 missing_tier: %s", rr.Code, rr.Body.String())
-	}
-	if got := countRows(t, f.s.journalPath, "recommendations"); got != 1 {
-		t.Errorf("Recommendations = %d, want only the one answered at the boundary", got)
-	}
 }
 
 type savedRecommendation struct {
 	userID, source, gitSHA, response string
-	createdAtMs, scoreMs, version    int64
+	createdAtMs, scoreMs             int64
 	semantics                        int64
 	configJSON                       string
 }
@@ -628,8 +597,8 @@ func readSaved(t *testing.T, db *sql.DB, id int64) savedRecommendation {
 	var r savedRecommendation
 	var response sql.NullString
 	if err := db.QueryRow(`SELECT user_id, source, git_sha, response_json, created_at_ms, score_generated_at_ms,
-		preferences_version, semantics, config_json FROM recommendations WHERE recommendation_id = ?`, id).Scan(
-		&r.userID, &r.source, &r.gitSHA, &response, &r.createdAtMs, &r.scoreMs, &r.version, &r.semantics, &r.configJSON); err != nil {
+		semantics, config_json FROM recommendations WHERE recommendation_id = ?`, id).Scan(
+		&r.userID, &r.source, &r.gitSHA, &response, &r.createdAtMs, &r.scoreMs, &r.semantics, &r.configJSON); err != nil {
 		t.Fatalf("read recommendation %d: %v", id, err)
 	}
 	r.response = response.String
@@ -650,14 +619,14 @@ func TestRecommendationsAreSavedExactlyAsSentBeforeSuccess(t *testing.T) {
 		t.Errorf("stored response_json =\n%s\nsent =\n%s", saved.response, rr.Body.String())
 	}
 	if saved.userID != string(recOwnerB) || saved.source != "recommendation" || saved.createdAtMs != got.RequestedAtMs ||
-		saved.scoreMs != got.ScoreGeneratedAtMs || saved.version != 5 || saved.gitSHA != "test-sha" || saved.semantics != journal.SemanticsServedRecommendation {
+		saved.scoreMs != got.ScoreGeneratedAtMs || saved.gitSHA != "test-sha" || saved.semantics != journal.SemanticsServedRecommendation {
 		t.Errorf("saved Recommendation = %+v, response = %+v", saved, got)
 	}
 	var cfg map[string]any
 	if err := json.Unmarshal([]byte(saved.configJSON), &cfg); err != nil {
 		t.Fatal(err)
 	}
-	if cfg["horizon_hours"] != 0.25 || cfg["members"] != false || cfg["min_net_margin"] != 0.05 || cfg["available_gold"] != float64(3_000_000) {
+	if cfg["horizon_hours"] != 0.25 || cfg["members"] != false || cfg["min_net_margin"] != float64(0) || cfg["available_gold"] != float64(3_000_000) {
 		t.Errorf("saved config = %v, want the tier's windows and the values this request applied", cfg)
 	}
 
@@ -734,8 +703,7 @@ func TestRecommendationsForcedJournalFailureSendsNothingAndSavesNothing(t *testi
 }
 
 // TestRecommendationRequestsDoNoMarketWork: one tick is the only market
-// fetch and model pass; any number of Recommendation requests and
-// preference writes, from either credential, add none.
+// fetch and model pass; Recommendation requests from either credential add none.
 func TestRecommendationRequestsDoNoMarketWork(t *testing.T) {
 	f := newRecFixture(t)
 	f.tick(t)
@@ -747,24 +715,9 @@ func TestRecommendationRequestsDoNoMarketWork(t *testing.T) {
 		decodeRecs(t, postRecs(f.a, fmt.Sprintf(`{"active_offers":[],"gold":%d,"slots":%d}`, 100_000*(i+1), i)))
 		decodeRecs(t, postRecsAsPlugin(f.s, token, fmt.Sprintf(`{"active_offers":[],"gold":%d,"slots":8,"horizon_minutes":120}`, 1_000_000*(i+1))))
 	}
-	if rr := putPrefs(f.a, "/api/preferences", putRecPrefsBody(2)); rr.Code != http.StatusOK {
-		t.Fatalf("PUT /api/preferences = %d: %s", rr.Code, rr.Body.String())
-	}
-	after := decodeRecs(t, postRecs(f.a, `{"active_offers":[],"gold":1000000000,"slots":8}`))
-	if after.PreferencesVersion != 3 || after.HorizonMinutes != 120 {
-		t.Errorf("after the PUT: version %d horizon %d, want the new version 3 and its default 120", after.PreferencesVersion, after.HorizonMinutes)
-	}
-	if !slices.Contains(recItemIDs(after), recMembers) {
-		t.Error("a preferences write changed the Character's live membership")
-	}
 	if got := f.market.calls.Load(); got != 1 {
-		t.Errorf("market passes = %d after requests and a preference write, want still 1", got)
+		t.Errorf("market passes = %d after requests, want still 1", got)
 	}
-}
-
-func putRecPrefsBody(version int) string {
-	return fmt.Sprintf(`{"default_horizon_minutes":120,"blacklist_ids":[],"min_profit_per_slot":0,`+
-		`"min_net_margin":0,"display":{"theme":"system","timezone":"UTC"},"notifications":{"fills":true,"sound":false},"version":%d}`, version)
 }
 
 func TestRecommendationExclusionsNeverComeBack(t *testing.T) {

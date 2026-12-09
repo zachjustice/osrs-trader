@@ -7,10 +7,8 @@ package com.flipcopilot.ui;
  * is a two-hour buy window followed by a two-hour sell window, four hours in
  * all.
  *
- * The list is a constant here, not read from the server's
- * {@code available_horizons} ({@code GET /api/preferences}). A tier the
- * server does not have configured comes back as a 422: that drift is meant to
- * be loud, not silently rounded to the nearest tier the server does know.
+ * The Sidebar offers these fixed tiers. A tier the server does not
+ * have configured is rejected with 422.
  *
  * Swing-free on purpose, like {@link StatsWindow} -- the picker renders enum
  * values directly, so {@link #toString()} returns the label and no cell

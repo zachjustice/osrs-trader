@@ -183,8 +183,8 @@ func TestWebDecisionsUnownedUnknownAndUnsuggestedAre404Alike(t *testing.T) {
 	t.Parallel()
 	f := newDecisionsFixture(t)
 	water := f.recB.Items[0]
-	// Earth rune is in the market and in A's Recommendation, but B's own
-	// preferences never returned it: quoted-but-not-suggested for B.
+	// Earth rune appears in A's Recommendation. B can get a Quote for it
+	// without having received it as a Suggestion.
 	var earth e2eRecommendationItem
 	for _, it := range f.recA.Items {
 		if it.ItemID == recEarth {

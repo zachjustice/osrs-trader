@@ -79,39 +79,35 @@ func spreadOf(ds []time.Duration) spread {
 	return spread{percentile(ds, 0.5), percentile(ds, 0.95)}
 }
 
-// slowSummary is one endpoint's slow requests in one phase.
+// slowSummary is one endpoint's slow soak requests.
 type slowSummary struct {
 	N                            int
 	WorkWait, PreflightWait, Run spread
 	Preflight                    bool
 }
 
-// summarizeSlow groups the slow requests by the phase they arrived in and
-// the endpoint whose route they name, for each gated phase the run had.
-func summarizeSlow(r results) map[phase]map[string]slowSummary {
+// summarizeSlow groups the slow requests that arrived in the soak by the
+// endpoint whose route they name.
+func summarizeSlow(r results) map[string]slowSummary {
+	if _, ok := r.Phases[phaseSoak]; !ok {
+		return nil
+	}
 	type times struct{ work, preflight, run []time.Duration }
-	grouped := map[phase]map[string]*times{}
-	for _, lp := range latencyPhases {
-		if _, ok := r.Phases[lp.Phase]; !ok {
-			continue
-		}
-		grouped[lp.Phase] = map[string]*times{}
-		for _, e := range endpoints {
-			grouped[lp.Phase][e.Path] = &times{}
-		}
+	grouped := map[string]*times{}
+	for _, e := range endpoints {
+		grouped[e.Path] = &times{}
 	}
 	for _, x := range r.SlowRequests {
 		// x.Start came from the host's clock. Map it into the harness clock
 		// before selecting a phase, since LoadStarted came from the harness.
-		p, ok := phaseAt(x.Start.Add(-r.HostClockOffset).Sub(r.LoadStarted), r.Phases)
-		if !ok || grouped[p] == nil {
+		if p, ok := phaseAt(x.Start.Add(-r.HostClockOffset).Sub(r.LoadStarted), r.Phases); !ok || p != phaseSoak {
 			continue
 		}
 		for _, e := range endpoints {
 			if e.Route != x.Route {
 				continue
 			}
-			t := grouped[p][e.Path]
+			t := grouped[e.Path]
 			t.work = append(t.work, x.WorkWait)
 			t.run = append(t.run, x.Run)
 			if x.Preflight {
@@ -119,14 +115,11 @@ func summarizeSlow(r results) map[phase]map[string]slowSummary {
 			}
 		}
 	}
-	out := map[phase]map[string]slowSummary{}
-	for p, byPath := range grouped {
-		out[p] = map[string]slowSummary{}
-		for path, t := range byPath {
-			out[p][path] = slowSummary{
-				N: len(t.run), WorkWait: spreadOf(t.work), Run: spreadOf(t.run),
-				PreflightWait: spreadOf(t.preflight), Preflight: len(t.preflight) > 0,
-			}
+	out := map[string]slowSummary{}
+	for path, t := range grouped {
+		out[path] = slowSummary{
+			N: len(t.run), WorkWait: spreadOf(t.work), Run: spreadOf(t.run),
+			PreflightWait: spreadOf(t.preflight), Preflight: len(t.preflight) > 0,
 		}
 	}
 	return out
