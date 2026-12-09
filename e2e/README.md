@@ -143,6 +143,7 @@ loses the return context. The pending Plugin authorization survives.
   stderr, so keep it. The fields are a contract pinned by
   `tools/qa/report_test.go`; see `environment` in `describe.go` and the
   events in `report.go`.
+- The `ready` event includes `web_pid` and `scorer_pid` for local memory sampling.
 - A failed start never prints `ready`. Wait for the first line **or** for the
   process to exit, or the script hangs.
 - Stop with SIGTERM, because a background job from a non-interactive shell

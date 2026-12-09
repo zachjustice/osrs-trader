@@ -40,7 +40,7 @@ func TestJSONModeStreamsTheReadyMailAndStoppingEvents(t *testing.T) {
 	ready := waitForEvent(t, out, "ready", 1)
 	wantKeys := []string{
 		"base_url", "cert_file", "dir", "dir_removed_on_exit", "event", "flip_bin",
-		"journal_path", "mail_addr", "plugin", "web_dist",
+		"journal_path", "mail_addr", "plugin", "scorer_pid", "web_dist", "web_pid",
 	}
 	if got := sortedKeys(ready); !slices.Equal(got, wantKeys) {
 		t.Errorf("ready keys = %v, want %v", got, wantKeys)
@@ -63,6 +63,14 @@ func TestJSONModeStreamsTheReadyMailAndStoppingEvents(t *testing.T) {
 	} {
 		if ready[key] != want {
 			t.Errorf("ready.%s = %v, want %q", key, ready[key], want)
+		}
+	}
+	for key, want := range map[string]int{
+		"web_pid":    session.proc.PID(),
+		"scorer_pid": session.scorer.PID(),
+	} {
+		if want <= 0 || ready[key] != float64(want) {
+			t.Errorf("ready.%s = %v, want live process ID %d", key, ready[key], want)
 		}
 	}
 	if plugin["authorization_url"] != session.Plugin.EntryURL(session.BaseURL) ||
