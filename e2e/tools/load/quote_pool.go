@@ -2,7 +2,7 @@ package main
 
 // quote_pool.go chooses the items each Account quotes. Quotes are meant to
 // reach items outside the Market Snapshot, which the server evaluates on
-// demand and meters per Account; the on-demand Quote probe needs one too.
+// demand and meters per Account.
 
 import (
 	"encoding/json"

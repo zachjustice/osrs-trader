@@ -101,7 +101,7 @@ func TestRemoteUnitRestartsReadBeforeSSHOpened(t *testing.T) {
 }
 
 // restartBaseline is the baseline run on a host clock 2 s ahead, with
-// flip-web restarted 750 s into the load for 3 s, in resilience, failing the
+// flip-web restarted 450 s into the load for 3 s, in the soak, failing the
 // requests it overlapped.
 func restartBaseline() results {
 	r := baseline()
@@ -111,7 +111,7 @@ func restartBaseline() results {
 	r.UnitRestarts = []unitRestart{
 		// Before the load, so no load request saw it.
 		{Unit: remoteScorerUnit, Down: host.Add(-300 * s), Up: host.Add(-299 * s)},
-		{Unit: remoteWebUnit, Down: host.Add(750 * s), Up: host.Add(753 * s)},
+		{Unit: remoteWebUnit, Down: host.Add(450 * s), Up: host.Add(453 * s)},
 	}
 	return r
 }
@@ -121,14 +121,14 @@ func restartBaseline() results {
 // it was observed, even for the requests it failed.
 func TestARestartIsMarkedOnTheLoadsClockWithoutAVerdict(t *testing.T) {
 	r := restartBaseline()
-	for at := 750 * s; at <= 753*s; at += s {
-		r.Samples = append(r.Samples, sample{At: at, Phase: phaseResilience, Kind: kindQuote, Source: sourceQuoteCache, Status: 502, Latency: ms(5)})
+	for at := 450 * s; at <= 453*s; at += s {
+		r.Samples = append(r.Samples, sample{At: at, Phase: phaseSoak, Kind: kindQuote, Source: sourceQuoteCache, Status: 502, Latency: ms(5)})
 	}
 	rep := evaluate(r)
-	if len(rep.Restarts) != 1 || rep.Restarts[0].Unit != remoteWebUnit || rep.Restarts[0].From != 750*s || rep.Restarts[0].To != 753*s {
-		t.Fatalf("restarts in the load = %+v, want flip-web's from 750s to 753s", rep.Restarts)
+	if len(rep.Restarts) != 1 || rep.Restarts[0].Unit != remoteWebUnit || rep.Restarts[0].From != 450*s || rep.Restarts[0].To != 453*s {
+		t.Fatalf("restarts in the load = %+v, want flip-web's from 450s to 453s", rep.Restarts)
 	}
-	if g := gateForProfile(t, rep.Gates, profileResilience, gateResErrors); g.Verdict != verdictFail {
+	if g := gateNamed(t, rep.Gates, gateNo5xx); g.Verdict != verdictFail {
 		t.Errorf("502s during a restart = %s (%s), want FAIL", g.Verdict, g.Observed)
 	}
 
@@ -159,15 +159,15 @@ func TestWriteReportMarksEachRestart(t *testing.T) {
 	r := restartBaseline()
 	host := r.LoadStarted.Add(r.HostClockOffset)
 	r.UnitRestarts = append(r.UnitRestarts,
-		unitRestart{Unit: remoteScorerUnit, Down: host.Add(760 * s), Up: host.Add(ms(765_500)), Failed: true},
-		unitRestart{Unit: remoteWebUnit, Down: host.Add(790 * s)})
+		unitRestart{Unit: remoteScorerUnit, Down: host.Add(460 * s), Up: host.Add(ms(465_500)), Failed: true},
+		unitRestart{Unit: remoteWebUnit, Down: host.Add(490 * s)})
 	var got bytes.Buffer
 	writeReport(&got, &runOutput{Results: r, Report: evaluate(r)})
 	for _, want := range []string{
 		"- `flip-web` and `flip-scorer` restarted 3 times in the load window:\n",
-		"  - flip-web down 12m30s into the load (2026-11-01T00:12:30Z) for 3s\n",
-		"  - flip-scorer down 12m40s into the load (2026-11-01T00:12:40Z) for 5.5s, after failing\n",
-		"  - flip-web down 13m10s into the load (2026-11-01T00:13:10Z), still down when read\n",
+		"  - flip-web down 7m30s into the load (2026-11-01T00:07:30Z) for 3s\n",
+		"  - flip-scorer down 7m40s into the load (2026-11-01T00:07:40Z) for 5.5s, after failing\n",
+		"  - flip-web down 8m10s into the load (2026-11-01T00:08:10Z), still down when read\n",
 	} {
 		if !strings.Contains(got.String(), want) {
 			t.Errorf("report does not contain %q:\n%s", want, got.String())
@@ -204,17 +204,17 @@ func TestWriteReportMarksEachMissedMemorySample(t *testing.T) {
 	r := restartBaseline()
 	r.RSSMissed = []missedSample{
 		{At: -ms(1_500), Step: setupSignIn, Reason: "flip-scorer has no main process: restarting (activating, 0 job(s) queued)"},
-		{At: ms(751_200), Reason: "flip-web has no main process: restarting (inactive, 1 job(s) queued)"},
+		{At: ms(451_200), Reason: "flip-web has no main process: restarting (inactive, 1 job(s) queued)"},
 	}
 	rep := evaluate(r)
-	if g := gateForProfile(t, rep.Gates, profileResilience, gateResMemory); g.Verdict != verdictPass {
+	if g := gateNamed(t, rep.Gates, gateMemoryPeak); g.Verdict != verdictPass {
 		t.Errorf("memory gate with a missed sample = %s (%s), want PASS", g.Verdict, g.Observed)
 	}
 	var got bytes.Buffer
 	writeReport(&got, &runOutput{Results: r, Report: rep})
 	for _, want := range []string{
 		"- 1.5s before load, " + setupSignIn + ": flip-scorer has no main process: restarting (activating, 0 job(s) queued)\n",
-		"- 12m31s into the load: flip-web has no main process: restarting (inactive, 1 job(s) queued)\n",
+		"- 7m31s into the load: flip-web has no main process: restarting (inactive, 1 job(s) queued)\n",
 	} {
 		if !strings.Contains(got.String(), want) {
 			t.Errorf("report does not contain %q:\n%s", want, got.String())

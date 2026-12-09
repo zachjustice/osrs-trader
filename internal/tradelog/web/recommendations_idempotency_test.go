@@ -203,8 +203,8 @@ func TestRecommendationPreflightRefusesConcurrentOverload(t *testing.T) {
 	}
 }
 
-// TestRecommendationPreflightAbsorbsAnAccountBurst sends one Account's
-// resilience burst at one instant. While preflight is slow, the burst waits
+// TestRecommendationPreflightAbsorbsAnAccountBurst sends 30 of one Account's
+// Recommendations at one instant. While preflight is slow, the burst waits
 // rather than being refused busy, and the allowance alone answers it.
 func TestRecommendationPreflightAbsorbsAnAccountBurst(t *testing.T) {
 	f := newRecFixture(t)
