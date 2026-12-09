@@ -6,6 +6,7 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"runtime/debug"
 	"slices"
 	"syscall"
 	"time"
@@ -130,6 +131,9 @@ type scorer struct {
 	dir      string
 	interval time.Duration
 	logf     func(format string, args ...any)
+	// release returns freed heap to the OS after each publication; nil
+	// selects debug.FreeOSMemory. A test substitutes a recorder.
+	release func()
 }
 
 // run returns nil once ctx ends, and an error only when it cannot learn
@@ -143,25 +147,44 @@ func (s *scorer) run(ctx context.Context) error {
 	}
 	ticker := time.NewTicker(s.interval)
 	defer ticker.Stop()
+	release := s.release
+	if release == nil {
+		release = debug.FreeOSMemory
+	}
 	for {
 		number++
-		g := s.market.Cycle(ctx, number, s.tiers)
-		if g.Err != nil && ctx.Err() != nil {
-			// The cycle failed because the scorer is stopping, which says
-			// nothing about the market: the last generation stays current.
+		if !s.publishCycle(ctx, number) {
 			return nil
 		}
-		if err := snapshot.PublishGeneration(s.dir, g); err != nil {
-			s.logf("flip scorer: publish generation %d: %v", number, err)
-		} else {
-			s.logf("flip scorer: published generation %d: %s", number, generationOutcome(g, s.tiers))
-		}
+		// flip web shares this 1 GiB host and installs the generation just
+		// published right now. The cycle's Generation went out of scope with
+		// publishCycle, but Go returns freed heap to the OS only over minutes,
+		// so without this the two peaks overlap past the memory gate.
+		release()
 		select {
 		case <-ctx.Done():
 			return nil
 		case <-ticker.C:
 		}
 	}
+}
+
+// publishCycle runs and publishes generation number, reporting false for a
+// cycle cut short by shutdown, which it does not publish. The Generation
+// lives only in this frame, so none of it is reachable once it returns.
+func (s *scorer) publishCycle(ctx context.Context, number uint64) bool {
+	g := s.market.Cycle(ctx, number, s.tiers)
+	if g.Err != nil && ctx.Err() != nil {
+		// The cycle failed because the scorer is stopping, which says
+		// nothing about the market: the last generation stays current.
+		return false
+	}
+	if err := snapshot.PublishGeneration(s.dir, g); err != nil {
+		s.logf("flip scorer: publish generation %d: %v", number, err)
+	} else {
+		s.logf("flip scorer: published generation %d: %s", number, generationOutcome(g, s.tiers))
+	}
+	return true
 }
 
 // generationOutcome names g's outcome for the log, as snapshot.Store would judge it

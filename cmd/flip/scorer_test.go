@@ -4,11 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"reflect"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+	"weak"
 
 	"github.com/zachjustice/osrs-trader/internal/config"
 	"github.com/zachjustice/osrs-trader/internal/evaluate"
@@ -231,6 +234,104 @@ func TestScorerPublishesNothingForACycleCutShortByShutdown(t *testing.T) {
 	}
 	if last, err := snapshot.LastPublished(dir); err != nil || last != 0 {
 		t.Errorf("LastPublished = %d, %v; want nothing published", last, err)
+	}
+}
+
+// listedCycles is a scorer's market whose every Cycle lists items in a
+// fresh allocation, watched through a weak pointer so a test can tell when
+// the scorer no longer holds that cycle.
+type listedCycles struct {
+	ran     chan struct{}
+	watched chan weak.Pointer[evaluate.PrefilterMeasurement]
+}
+
+func (f *listedCycles) Cycle(ctx context.Context, number uint64, tiers []int) snapshot.Generation {
+	listed := make([]evaluate.PrefilterMeasurement, 1024)
+	for i := range listed {
+		listed[i] = evaluate.PrefilterMeasurement{ID: int64(i + 1), Name: fmt.Sprintf("item %d", i+1)}
+	}
+	f.watched <- weak.Make(&listed[0])
+	f.ran <- struct{}{}
+	return snapshot.Generation{Number: number, Listed: listed}
+}
+
+// On one host the scorer's leftover heap overlaps flip web's install of the
+// generation just published, so nothing of a published cycle may outlive
+// its publication into the wait for the next tick.
+func TestScorerHoldsNoPublishedGenerationWhileItWaits(t *testing.T) {
+	dir := t.TempDir()
+	market := &listedCycles{ran: make(chan struct{}, 1), watched: make(chan weak.Pointer[evaluate.PrefilterMeasurement], 1)}
+	waiting := make(chan struct{}, 1)
+	s := &scorer{market: market, tiers: []int{30}, dir: dir, interval: time.Hour, logf: func(string, ...any) {},
+		release: func() { waiting <- struct{}{} }}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- s.run(ctx) }()
+	<-market.ran
+	watched := <-market.watched
+	<-waiting
+	if last, err := snapshot.LastPublished(dir); err != nil || last != 1 {
+		t.Fatalf("LastPublished = %d, %v; want generation 1 published", last, err)
+	}
+	cleared := false
+	for range 10 {
+		runtime.GC()
+		if watched.Value() == nil {
+			cleared = true
+			break
+		}
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if !cleared {
+		t.Error("the published generation's Listed is still reachable while the scorer waits for the next tick")
+	}
+}
+
+// Every publication, failed or not, returns the cycle's freed heap to the OS
+// before the scorer waits: Go otherwise keeps it resident for minutes.
+func TestScorerReturnsMemoryAfterEveryPublication(t *testing.T) {
+	for name, publishable := range map[string]bool{"published": true, "publish failed": false} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			if !publishable {
+				if err := os.Chmod(dir, 0o500); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { os.Chmod(dir, 0o700) })
+			}
+			market := &fakeCycles{ran: make(chan struct{}, 1)}
+			var published []string
+			released := make(chan []string, 1)
+			s := &scorer{market: market, tiers: []int{30}, dir: dir, interval: time.Hour,
+				logf: func(format string, args ...any) {
+					published = append(published, fmt.Sprintf(format, args...))
+				},
+				release: func() { released <- published }}
+			ctx, cancel := context.WithCancel(context.Background())
+			done := make(chan error, 1)
+			go func() { done <- s.run(ctx) }()
+			<-market.ran
+			logged := <-released
+			cancel()
+			if err := <-done; err != nil {
+				t.Fatalf("run: %v", err)
+			}
+			want := "flip scorer: published generation 1: failed: wiki unreachable"
+			if !publishable {
+				want = "flip scorer: publish generation 1: "
+			}
+			if len(logged) != 1 || !strings.HasPrefix(logged[0], want) {
+				t.Errorf("logged %q before returning memory, want only %q", logged, want)
+			}
+			select {
+			case <-released:
+				t.Error("returned memory twice for one cycle")
+			default:
+			}
+		})
 	}
 }
 
