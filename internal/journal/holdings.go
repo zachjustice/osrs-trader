@@ -1,6 +1,7 @@
 package journal
 
 import (
+	"context"
 	"fmt"
 
 	"slices"
@@ -22,13 +23,17 @@ func (s *Offers) HoldingQuantities() (map[int64]int64, error) {
 	if err != nil {
 		return nil, err
 	}
+	return heldQuantities(lots), nil
+}
+
+func heldQuantities(lots map[int64][]heldLot) map[int64]int64 {
 	held := map[int64]int64{}
 	for id, queue := range lots {
 		for _, l := range queue {
 			held[id] = min(MaxSafeInteger, held[id]+l.qty)
 		}
 	}
-	return held, nil
+	return held
 }
 
 // heldLot is the unsold remainder of one counted buy Offer's fill, in the
@@ -42,7 +47,11 @@ type heldLot struct {
 // first, after every sale consumed the earliest lots still held. offers holds
 // every counted Offer by UUID.
 func (s *Offers) heldLots() (map[int64][]heldLot, map[string]Offer, error) {
-	all, err := s.AllOffers()
+	return s.heldLotsOn(context.Background(), s.db)
+}
+
+func (s *Offers) heldLotsOn(ctx context.Context, q rowQuerier) (map[int64][]heldLot, map[string]Offer, error) {
+	all, err := s.allOffersOn(ctx, q)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -53,7 +62,7 @@ func (s *Offers) heldLots() (map[int64][]heldLot, map[string]Offer, error) {
 	var fills []fill
 	// Paired observations also advance the counted parent. Read their evidence
 	// under that parent's identity; unresolved observations never contribute.
-	rows, err := s.db.Query(`SELECT COALESCE(p.duplicate_of, p.uuid), o.observed_at_ms, o.qty_filled
+	rows, err := q.QueryContext(ctx, `SELECT COALESCE(p.duplicate_of, p.uuid), o.observed_at_ms, o.qty_filled
  FROM ge_offer_observations o
  JOIN ge_offers p ON p.user_id=o.user_id AND p.character_id=o.character_id AND p.uuid=o.offer_uuid
  WHERE o.user_id=? AND o.character_id=? AND o.unresolved_reason IS NULL AND o.kind<>'departed'

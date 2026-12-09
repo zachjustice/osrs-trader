@@ -1,6 +1,7 @@
 package journal
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -113,11 +114,12 @@ type Offers struct {
 	db        *sql.DB
 	owner     string
 	character string
+	history   *historyCache
 }
 
 // Offers returns a fresh repository over this Character's offer tables.
 func (u *Portfolio) Offers() *Offers {
-	return &Offers{db: u.j.db, owner: string(u.userID), character: u.characterID}
+	return &Offers{db: u.j.db, owner: string(u.userID), character: u.characterID, history: u.j.history}
 }
 
 // openStateSQL is the SQL predicate for "this offer is still open" -- the
@@ -595,7 +597,11 @@ const pairingNoneSQL = `AND pairing = 'none'`
 // by COALESCE(completed_at_ms, posted_at_ms, 0) descending (most recently
 // observed first).
 func (s *Offers) AllOffers() ([]Offer, error) {
-	rows, err := s.db.Query(`SELECT `+offerColumns+`
+	return s.allOffersOn(context.Background(), s.db)
+}
+
+func (s *Offers) allOffersOn(ctx context.Context, q rowQuerier) ([]Offer, error) {
+	rows, err := q.QueryContext(ctx, `SELECT `+offerColumns+`
 		FROM ge_offers WHERE user_id=? AND character_id=? `+pairingNoneSQL+`
 		ORDER BY COALESCE(completed_at_ms, posted_at_ms, 0) DESC`, s.owner, s.character)
 	if err != nil {

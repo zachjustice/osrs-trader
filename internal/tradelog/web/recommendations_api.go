@@ -271,11 +271,7 @@ func (s *Server) handleRecommendations(w http.ResponseWriter, r *http.Request) {
 			return journal.ServedRecommendationDraft{}, err
 		}
 		offers := pf.Offers()
-		all, err := offers.AllOffers()
-		if err != nil {
-			return journal.ServedRecommendationDraft{}, fmt.Errorf("read Portfolio Offers: %w", err)
-		}
-		portfolio, err := readPersonalContext(offers, all, req.activeOffers, req.game, requestedAtMs)
+		portfolio, err := readPersonalContext(r.Context(), offers, req.activeOffers, req.game, requestedAtMs)
 		if err != nil {
 			return journal.ServedRecommendationDraft{}, fmt.Errorf("read personal context: %w", err)
 		}

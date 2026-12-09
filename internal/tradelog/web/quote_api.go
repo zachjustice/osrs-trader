@@ -187,13 +187,7 @@ func (s *Server) handleQuote(w http.ResponseWriter, r *http.Request) {
 	}
 
 	offers := pf.Offers()
-	all, err := offers.AllOffers()
-	if err != nil {
-		s.logger.Printf("flip web: read Portfolio Offers for quote: %v", err)
-		writeError(w, http.StatusInternalServerError, "could not quote the item")
-		return
-	}
-	portfolio, err := readPersonalContext(offers, all, req.activeOffers, req.game, nowMS())
+	portfolio, err := readPersonalContext(r.Context(), offers, req.activeOffers, req.game, nowMS())
 	if err != nil {
 		s.logger.Printf("flip web: read personal context for quote: %v", err)
 		writeError(w, http.StatusInternalServerError, "could not quote the item")

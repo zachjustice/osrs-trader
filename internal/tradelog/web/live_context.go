@@ -1,6 +1,7 @@
 package web
 
 import (
+	"context"
 	"encoding/json"
 	"slices"
 
@@ -111,20 +112,14 @@ type personalContext struct {
 // Open Offers and spendable resources come exclusively from the complete live
 // request, so a stale journal Offer can neither exclude an item nor count as
 // open.
-func readPersonalContext(offers *journal.Offers, all []journal.Offer, active []activeOffer, game gameContext, nowMs int64) (personalContext, error) {
-	held, err := offers.HoldingQuantities()
+func readPersonalContext(ctx context.Context, offers *journal.Offers, active []activeOffer, game gameContext, nowMs int64) (personalContext, error) {
+	history, err := offers.PersonalHistory(ctx, nowMs-int64(evaluate.BuyLimitWindowHours*60*60*1000))
 	if err != nil {
 		return personalContext{}, err
 	}
-	p := personalContext{recentBuys: map[int64]int64{}, holding: held, openItems: map[int64]struct{}{}, openOffers: len(active), game: game, offers: offers}
+	p := personalContext{recentBuys: history.BoughtSince, holding: history.Held, openItems: map[int64]struct{}{}, openOffers: len(active), game: game, offers: offers}
 	for _, o := range active {
 		p.openItems[o.ItemID] = struct{}{}
-	}
-	sinceMs := nowMs - int64(evaluate.BuyLimitWindowHours*60*60*1000)
-	for _, o := range all {
-		if o.IsBuy && o.QtyFilled > 0 && offerEffectiveAtMs(o) >= sinceMs {
-			p.recentBuys[o.ItemID] = min(journal.MaxSafeInteger, p.recentBuys[o.ItemID]+o.QtyFilled)
-		}
 	}
 	return p, nil
 }
@@ -136,16 +131,6 @@ func (p personalContext) lastPrices(itemID int64) (buy, sell *int64, err error) 
 	}
 	sell, err = p.offers.LastSellPrice(itemID)
 	return buy, sell, err
-}
-
-func offerEffectiveAtMs(o journal.Offer) int64 {
-	if o.CompletedAtMs != nil {
-		return *o.CompletedAtMs
-	}
-	if o.PostedAtMs != nil {
-		return *o.PostedAtMs
-	}
-	return 0
 }
 
 // appliedPersonalConfig is the saved configuration plus the effective personal

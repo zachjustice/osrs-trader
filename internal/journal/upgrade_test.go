@@ -475,6 +475,7 @@ var upgradeFixtures = map[int]func(t *testing.T, db *sql.DB){
 	35: seedV35Rows,
 	36: seedV36Rows,
 	37: seedV37Rows,
+	38: seedV38Rows,
 }
 
 // seedV13Rows is the base rows plus an adopted Offer, which v13 could store
@@ -1332,6 +1333,16 @@ func seedV37Rows(t *testing.T, db *sql.DB) {
 	seedV35Rows(t, db)
 	if _, err := db.Exec(`INSERT INTO users (user_id, email, email_key, display_name, status, role, email_verified_at_ms, created_at_ms, updated_at_ms, live_mode)
 		VALUES ('u-test', 'test@example.com', 'test@example.com', 'Test', 'active', 'user', 4000, 4000, 4000, 0)`); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// seedV38Rows is the v37 rows with Characters whose Offer history has moved
+// their offer_revision.
+func seedV38Rows(t *testing.T, db *sql.DB) {
+	t.Helper()
+	seedV37Rows(t, db)
+	if _, err := db.Exec(`UPDATE characters SET offer_revision = offer_revision + 3`); err != nil {
 		t.Fatal(err)
 	}
 }
