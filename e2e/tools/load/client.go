@@ -529,8 +529,8 @@ func (a *account) request(e event) (*http.Request, kind, error) {
 		req, err := a.pluginRequest(http.MethodPost, a.path("/offer-observations"), body)
 		return req, k, err
 	case kindEvidence:
-		// The five-minute pass: a progress Observation for the newest buy,
-		// or an empty batch when the Character has placed none yet.
+		// Each delivery sends a progress Observation for the newest buy, or
+		// an empty batch when the Character has placed none yet.
 		a.mu.Lock()
 		offer := a.offer
 		a.mu.Unlock()

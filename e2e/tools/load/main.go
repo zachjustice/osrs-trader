@@ -115,11 +115,9 @@ func applySmoke(o *runOptions, set map[string]bool) {
 		}
 	}
 	for _, s := range []*shape{&o.Representative, &o.Abusive} {
-		s.BurstEvery = 20 * time.Second
 		s.EvidenceEvery = 30 * time.Second
 		s.IdleRecommendEvery = time.Minute
 	}
-	o.Representative.BurstSize = 2 * o.Accounts
 	o.HealthEvery, o.MemoryEvery = time.Second, 2*time.Second
 }
 

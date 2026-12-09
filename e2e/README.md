@@ -169,6 +169,12 @@ Account's Personal preferences with the same load preferences (the report
 names them), so both targets load the same operating point whatever an
 earlier run left.
 
+The representative profile staggers Account interactions and Plugin polls,
+then tops up traffic to at least 10 requests per second. Each Account starts
+its evidence uploads at a different offset and adds 0–30 seconds of jitter
+to the five-minute interval after each upload, following RuneLite's ordinary
+delivery cadence.
+
 Latency is gated per endpoint, in the soak and in recovery, over every request
 in the phase: someone waiting cannot tell whether a scheduler cycle, a backup
 or a `flip collect` run is under way. Recommendations get a 500 ms p95 budget

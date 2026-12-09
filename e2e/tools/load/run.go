@@ -223,13 +223,12 @@ func rehearseOn(ctx context.Context, tg target, opts runOptions) (*runOutput, er
 	t0 := memory.beginLoad()
 	r.LoadStarted = t0.UTC()
 	r.HostClockOffset = hostClockOffset
-	wallPhase := time.Duration(t0.UnixNano())
 	addPhase := func(p phase, length time.Duration, s shape) {
 		if length <= 0 {
 			return
 		}
 		r.Phases[p] = interval{From: at, To: at + length}
-		schedule = append(schedule, plan(s, at, at+length, wallPhase)...)
+		schedule = append(schedule, plan(s, at, at+length)...)
 		at += length
 	}
 	warm := opts.Representative
