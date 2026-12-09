@@ -670,7 +670,8 @@ func buildFlip(root string, log io.Writer) (string, error) {
 
 // ensureWebDist resolves the page shells the same way the server will --
 // beside the binary, at <bin>/../web/dist -- and builds them with npm when
-// they are missing or force is set.
+// they are missing or force is set, installing web's dependencies first if a
+// fresh checkout has none.
 //
 // Resolving it here rather than trusting <root>/web/dist is the point: a
 // binary somewhere else would leave the running server serving nothing, and
@@ -688,7 +689,12 @@ func ensureWebDist(root, bin string, force bool, log io.Writer) (string, error) 
 	}
 	web := filepath.Join(root, "web")
 	if _, err := os.Stat(filepath.Join(web, "node_modules")); err != nil {
-		return "", fmt.Errorf("web/dist is missing and %s has no node_modules; run `npm ci` in %s first", web, web)
+		fmt.Fprintf(log, "installing the web dependencies in %s\n", web)
+		cmd := exec.Command("npm", "ci")
+		cmd.Dir = web
+		if combined, err := cmd.CombinedOutput(); err != nil {
+			return "", fmt.Errorf("npm ci in %s: %w\n%s", web, err, combined)
+		}
 	}
 	fmt.Fprintf(log, "building the page shells in %s\n", web)
 	cmd := exec.Command("npm", "run", "build")

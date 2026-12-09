@@ -134,6 +134,9 @@ fresh journal, and no test mode. It prints the certificate, a Plugin
 authorization URL, every delivered mail and both processes' output. Ctrl-C
 removes the workdir.
 
+The first run in a fresh worktree is slow: it installs and builds the web
+pages (`npm ci`, `npm run build` in `web/`) before starting.
+
 A verification link opened in a different browser profile or a private window
 loses the return context. The pending Plugin authorization survives.
 
