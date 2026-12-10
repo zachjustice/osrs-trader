@@ -132,7 +132,7 @@ type scorer struct {
 	interval time.Duration
 	logf     func(format string, args ...any)
 	// release returns freed heap to the OS after each publication; nil
-	// selects debug.FreeOSMemory. A test substitutes a recorder.
+	// selects debug.FreeOSMemory.
 	release func()
 }
 
@@ -156,10 +156,11 @@ func (s *scorer) run(ctx context.Context) error {
 		if !s.publishCycle(ctx, number) {
 			return nil
 		}
-		// flip web shares this 1 GiB host and installs the generation just
-		// published right now. Nothing references the cycle's Generation any
-		// more, but Go returns freed heap to the OS only over minutes, so
-		// without this the two peaks overlap past the memory gate.
+		// flip web shares this host's memory (docs/deployment.md) and installs
+		// the generation just published right now. Nothing references the
+		// cycle's Generation any more, but Go returns freed heap to the OS
+		// only over minutes, so without this the two peaks overlap past the
+		// memory gate.
 		release()
 		select {
 		case <-ctx.Done():
