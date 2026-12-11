@@ -157,7 +157,18 @@ recipient listed.
    backup now opens with either identity. When the new identity is hybrid and
    the old one classical, the two cannot share a file: replace the old key
    instead, so backups from then on open with the new identity only, and
-   check the next one at once ([First backup](#first-backup)).
+   check the next successfully published **hourly** artifact at once with the
+   new identity. Do not use the daily artifact from [First backup](#first-backup):
+   it may have been published before the replacement and still be encrypted to
+   the old recipient.
+
+   ```sh
+   aws s3 ls s3://BUCKET/hourly/ --profile flip-backup-read
+   aws s3 cp s3://BUCKET/hourly/flip-journal-NEXT-HOURLY-ARTIFACT.tar.gz.age next.age --profile flip-backup-read
+   pbpaste > new-identity.txt   # after copying the new AGE-SECRET-KEY-PQ-1… line
+   /path/to/checkout/bin/flip accounts restore-check --backup next.age --identity new-identity.txt --destination journal.db
+   rm new-identity.txt journal.db next.age
+   ```
 3. Once you have confirmed a new backup opens with the new identity
    (section 3), remove the old key from the recipients file.
 4. Keep the old identity until the last backup written before step 2 has
