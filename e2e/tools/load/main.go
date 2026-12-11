@@ -106,10 +106,8 @@ func applySmoke(o *runOptions, set map[string]bool) {
 		}
 	}
 	s := &o.Representative
-	s.BurstEvery = 20 * time.Second
 	s.EvidenceEvery = 30 * time.Second
 	s.IdleRecommendEvery = time.Minute
-	s.BurstSize = 2 * o.Accounts
 	o.HealthEvery, o.MemoryEvery = time.Second, 2*time.Second
 }
 

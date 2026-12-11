@@ -143,6 +143,7 @@ loses the return context. The pending Plugin authorization survives.
   stderr, so keep it. The fields are a contract pinned by
   `tools/qa/report_test.go`; see `environment` in `describe.go` and the
   events in `report.go`.
+- The `ready` event includes `web_pid` and `scorer_pid` for local memory sampling.
 - A failed start never prints `ready`. Wait for the first line **or** for the
   process to exit, or the script hangs.
 - Stop with SIGTERM, because a background job from a non-interactive shell
@@ -166,6 +167,12 @@ simulated Account is a Test Account
 A failed gate exits nonzero, and `NOT MEASURED` needs operator review. Record
 the report verbatim in the release rehearsal. The harness sends the same
 trade horizon with every advice request and uses each target’s operator filters.
+
+The representative profile staggers Account interactions and Plugin polls,
+then tops up traffic to at least 10 requests per second. Each Account starts
+its evidence uploads at a different offset and adds 0–30 seconds of jitter
+to the five-minute interval after each upload, following RuneLite's ordinary
+delivery cadence.
 
 Latency is gated per endpoint over every soak request: someone waiting cannot
 tell whether a scheduler cycle, a backup or a `flip collect` run is under way. Recommendations get a 500 ms p95 budget
