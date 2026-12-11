@@ -93,7 +93,7 @@ its class first; the class decides who may change it and what it may affect.
 Deployment filters are `blacklist_ids`, `min_net_margin` and
 `min_profit_per_slot`. Browser Recommendations use
 `default_trade_horizon_minutes` when the request omits a tier. The RuneLite
-Sidebar starts at 30 minutes, stores the selected tier locally, and sends it
+Sidebar starts at 480 minutes, stores the selected tier locally, and sends it
 with advice requests. `user_agent`, `db_path`, `journal_path` and the cache
 and concurrency settings are infrastructure the model never reads. `config.OperatorKeys` and
 `config.RemovedKeys` define the supported configuration surface.

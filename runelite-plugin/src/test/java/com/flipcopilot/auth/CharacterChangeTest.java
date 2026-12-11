@@ -212,14 +212,14 @@ public class CharacterChangeTest
 	}
 
 	@Test
-	public void sidebarStartsAtThirtyMinutesAndRestoresTheLocalChoice() throws Exception
+	public void sidebarStartsAtEightHoursAndRestoresTheLocalChoice() throws Exception
 	{
 		File settings = temp.getRoot().toPath().resolve("settings.properties").toFile();
 		ConfigManager fresh = configFrom(settings);
 		initializeSidebar(fresh);
-		assertEquals(TradeHorizonTier.M30, picker().getSelectedItem());
+		assertEquals(TradeHorizonTier.M480, picker().getSelectedItem());
 		connectAccount(1, "Op Alpha", SessionHarness.DEVICE_A);
-		assertEquals(Integer.valueOf(30), requestedHorizon);
+		assertEquals(Integer.valueOf(480), requestedHorizon);
 
 		JComboBox<?> picker = picker();
 		SwingUtilities.invokeAndWait(() -> picker.setSelectedItem(TradeHorizonTier.M240));

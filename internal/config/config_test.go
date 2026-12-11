@@ -93,6 +93,7 @@ func TestDefault(t *testing.T) {
 		"default_trade_horizon_minutes": cfg.DefaultTradeHorizonMinutes,
 		"min_profit_per_slot":           cfg.MinProfitPerSlot,
 		"min_net_margin":                cfg.MinNetMargin,
+		"blacklist_ids":                 cfg.BlacklistIDs,
 		"shortlist_size":                cfg.ShortlistSize,
 		"user_agent":                    cfg.UserAgent,
 		"db_path":                       cfg.DBPath,
@@ -380,15 +381,13 @@ func TestLoadConfig_TaxKeysRemoved(t *testing.T) {
 }
 
 // TestToJSONMap_EmptyBlacklistMarshalsAsEmptyArray pins that a Config with a
-// nil BlacklistIDs (Default()'s own value) still round-trips through
+// nil BlacklistIDs still round-trips through
 // ToJSONMap and encoding/json as `[]`, never `null` -- recommendations.config_json is
 // read back by internal/grade and by the tradelog web UI, both of which
 // would need to special-case a null blacklist_ids if this ever regressed.
 func TestToJSONMap_EmptyBlacklistMarshalsAsEmptyArray(t *testing.T) {
 	cfg := Default()
-	if cfg.BlacklistIDs != nil {
-		t.Fatalf("test assumes Default().BlacklistIDs is nil, got %v", cfg.BlacklistIDs)
-	}
+	cfg.BlacklistIDs = nil
 
 	m := ToJSONMap(&cfg)
 	b, err := json.Marshal(m)
@@ -463,6 +462,24 @@ func TestLoadConfig_DefaultTierDefaultsToShortest(t *testing.T) {
 	}
 }
 
+// A config that names no tiers inherits Default()'s default tier, not the
+// shortest one: production runs without a config.yaml.
+func TestLoadConfig_UnnamedTiersKeepDefaultTier(t *testing.T) {
+	dir := t.TempDir()
+	path := writeConfig(t, dir, "min_profit_per_slot: 1000\n")
+	cfg, err := LoadConfig(path, Overrides{})
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	want := Default()
+	if cfg.DefaultTradeHorizonMinutes != want.DefaultTradeHorizonMinutes {
+		t.Errorf("DefaultTradeHorizonMinutes = %d, want %d", cfg.DefaultTradeHorizonMinutes, want.DefaultTradeHorizonMinutes)
+	}
+	if cfg.HorizonHours != want.HorizonHours || cfg.SellWindowHours != want.SellWindowHours {
+		t.Errorf("windows = %v / %v, want %v / %v", cfg.HorizonHours, cfg.SellWindowHours, want.HorizonHours, want.SellWindowHours)
+	}
+}
+
 func TestLoadConfig_TierValidationRejects(t *testing.T) {
 	dir := t.TempDir()
 	for name, tc := range map[string]struct{ body, wantSubstr string }{
@@ -531,11 +548,11 @@ func TestToJSONMapCarriesResolvedWindowAndTiers(t *testing.T) {
 	m := ToJSONMap(&cfg)
 	// grade's decision calibration reads config_json["horizon_hours"]
 	// directly, so the resolved window must survive the tier rewrite.
-	if m["horizon_hours"] != 0.25 || m["sell_window_hours"] != 0.25 {
-		t.Errorf("ToJSONMap windows = %v / %v, want 0.25 / 0.25", m["horizon_hours"], m["sell_window_hours"])
+	if m["horizon_hours"] != 4.0 || m["sell_window_hours"] != 4.0 {
+		t.Errorf("ToJSONMap windows = %v / %v, want 4 / 4", m["horizon_hours"], m["sell_window_hours"])
 	}
-	if m["default_trade_horizon_minutes"] != 30 {
-		t.Errorf("ToJSONMap default tier = %v, want 30", m["default_trade_horizon_minutes"])
+	if m["default_trade_horizon_minutes"] != 480 {
+		t.Errorf("ToJSONMap default tier = %v, want 480", m["default_trade_horizon_minutes"])
 	}
 	if !reflect.DeepEqual(m["trade_horizon_minutes"], []int{30, 60, 240, 480}) {
 		t.Errorf("ToJSONMap tiers = %v", m["trade_horizon_minutes"])
