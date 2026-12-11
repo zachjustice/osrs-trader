@@ -2455,7 +2455,7 @@
                         "BrowserSession": []
                     }
                 ],
-                "description": "Verified Browser. The Character comes from the path and is resolved inside the caller's Account before the query, any other path record or the body is read: an unknown Character and another Account's get the same 404 not_found. The response names it as character_id. One response contains exact profit, grouped completed sells, cumulative chart buckets, and the caller's historical items from one owned Portfolio read. No body. The Account's saved IANA timezone resolves the range at the read instant: 24h is the trailing 24 hours; 7d and 30d are that many calendar dates including today; custom is inclusive start_date through end_date (at most 366 dates); all has no lower bound (start_ms is null) and ends at the read instant. Bounds are half-open [start_ms, end_ms). item_id selects one item exactly; query is a trimmed, case-insensitive partial item-name match. Matching covers the complete Portfolio and groups each sell's Matched lots before any filter applies, so earlier buys keep their exact cost. items lists every item with a completed Flip, unaffected by filters. bucket_interval is hour for 24h, otherwise calendar_day, calendar_week, calendar_month, or calendar_year as the span grows; buckets cover the selection contiguously and the last cumulative_profit equals summary.profit. The default order is completed_at desc. Every order sorts the full selected set before paging, then breaks ties by newest completion and sell UUID; sort never changes summary, buckets, or snapshot_id. The authenticated cursor keeps its first page's read instant and is bound to the Account and Character's Portfolio, timezone, selection, sort, and direction: an altered cursor returns 422 invalid_fields; changed evidence, timezone, or selection returns 409 snapshot_invalidated; and an intact cursor sent for another Character, sort or direction returns 422 cursor_mismatch. In each case the client must start without a cursor. Cache-Control: no-store.",
+                "description": "Verified Browser. The Character comes from the path and is resolved inside the caller's Account before the query, any other path record or the body is read: an unknown Character and another Account's get the same 404 not_found. The response names it as character_id. One response contains exact profit, grouped completed sells, cumulative chart buckets, and the caller's historical items from one owned Portfolio read. No body. The requested IANA timezone (UTC by default) resolves the range at the read instant: 24h is the trailing 24 hours; 7d and 30d are that many calendar dates including today; custom is inclusive start_date through end_date (at most 366 dates); all has no lower bound (start_ms is null) and ends at the read instant. Bounds are half-open [start_ms, end_ms). item_id selects one item exactly; query is a trimmed, case-insensitive partial item-name match. Matching covers the complete Portfolio and groups each sell's Matched lots before any filter applies, so earlier buys keep their exact cost. items lists every item with a completed Flip, unaffected by filters. bucket_interval is hour for 24h, otherwise calendar_day, calendar_week, calendar_month, or calendar_year as the span grows; buckets cover the selection contiguously and the last cumulative_profit equals summary.profit. The default order is completed_at desc. Every order sorts the full selected set before paging, then breaks ties by newest completion and sell UUID; sort never changes summary, buckets, or snapshot_id. The authenticated cursor keeps its first page's read instant and is bound to the Account and Character's Portfolio, timezone, selection, sort, and direction: an altered cursor returns 422 invalid_fields; changed evidence, timezone, or selection returns 409 snapshot_invalidated; and an intact cursor sent for another Character, sort or direction returns 422 cursor_mismatch. In each case the client must start without a cursor. Cache-Control: no-store.",
                 "produces": [
                     "application/json"
                 ],
@@ -2470,6 +2470,12 @@
                         "name": "character_id",
                         "in": "path",
                         "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "IANA timezone for calendar dates, default UTC",
+                        "name": "tz",
+                        "in": "query"
                     },
                     {
                         "enum": [
@@ -3169,7 +3175,7 @@
                         "PluginBearer": []
                     }
                 ],
-                "description": "Verified Browser with X-CSRF-Token, or Plugin bearer with recommendations:read. The Character comes from the path and is resolved inside the caller's Account before the query, any other path record or the body is read: an unknown Character and another Account's get the same 404 not_found. The response names it as character_id. The current Character access decision is checked before new or replayed advice; a linked inactive Character receives 403 character_inactive, whose character member is that Character as detection shows it now. The response carries access_decision, billing_notice and allowance. Owner comes only from the Principal. A missing scope is 403 insufficient_scope; a request presenting both a cookie and a bearer token is 400. No query. JSON body: required gold (spendable, nonnegative safe integer), slots (free, 0-8), membership (current game signal: member or f2p), f2p_world (current world restriction), active_offers (complete current BUYING and SELLING snapshot, explicit [] for none); optional skip and holding (manual additional exclusion sets, at most 1000 distinct positive safe item ids), horizon_minutes (configured tier, defaults to saved preference). Each active Offer is exactly slot (0-7, distinct), item_id (positive safe integer), is_buy (boolean); terminal or cancelled Offers awaiting collection are inactive but consume the client's free Slots. slots plus the number of active Offers must not exceed the usable Slots (8 for a member Character, otherwise 3). Missing, null, repeated, unknown or malformed fields return 422. The Plugin waits for its first complete game-state read; it sends no historical holding set. Gold and free Slots are used directly. Active count and excluded item ids come from that snapshot alone; stale journal Offers never add exclusions. Shared counted cumulative Offer evidence derives unsold holdings, including prior devices and partial fills; sales consume earlier purchases. Departures, collection and logout never erase held units. The Character's trailing-four-hour buys cap the estimated remaining buy limit; its recorded history supplies last prices. Personal preferences and joint allocation apply to a usable Market Snapshot (503 otherwise); zero gold or Slots yields []. Saved config includes effective personal context and preferences. One Idempotency-Key UUID per logical request, scoped by Account and Character. Normalized gold, slots, membership, f2p_world, active_offers sorted by Slot, skip/holding sets, resolved Horizon and preferences version define its hash. History changes do not change the request hash. Same key and hash replays the committed response bytes, including original id and times, without snapshot work, but only while the current access decision's state matches the one in the stored bytes; a missing recorded state or different inputs return 409. Recommendation, Suggestions and response commit atomically before 200. For the Character on the free slot, the same transaction opens the Account's Usage window when none is current (ending exactly 24 hours later; later requests never extend it) and records each Suggestion as an idea for this Character and item in that window, one idea however often it is served there; allowance is the Account's usage after that write. A replay meters nothing. The access decision a new response is served under is read in that same transaction: once the Account's current window holds ten or more uses (ideas served earlier may still be acted on, so the count can exceed ten), the state is free_exhausted and the response has empty items, saves no Suggestions and records no idea. Its sell_guidance lists this Character's allocated Holdings needing action, by item: units of allocated buys that FIFO matching of recorded sales has not sold, less the unsold remainder of active sell Offers in active_offers (an active sell the server has not yet recorded covers every unit of its item), and active_buy_offers, the allocated buy Offers still active in active_offers; sell is the Snapshot's proposed sell price or null. It never carries a buy price, buy quantity or buy plan and continues across later windows until the units are sold. sell_guidance is [] for every other response. New requests are limited to 60/minute, burst 24 per Account, with Retry-After on 429. Every response is Cache-Control: no-store.",
+                "description": "Verified Browser with X-CSRF-Token, or Plugin bearer with recommendations:read. The Character comes from the path and is resolved inside the caller's Account before the query, any other path record or the body is read: an unknown Character and another Account's get the same 404 not_found. The response names it as character_id. The current Character access decision is checked before new or replayed advice; a linked inactive Character receives 403 character_inactive, whose character member is that Character as detection shows it now. The response carries access_decision, billing_notice and allowance. Owner comes only from the Principal. A missing scope is 403 insufficient_scope; a request presenting both a cookie and a bearer token is 400. No query. JSON body: required gold (spendable, nonnegative safe integer), slots (free, 0-8), membership (current game signal: member or f2p), f2p_world (current world restriction), active_offers (complete current BUYING and SELLING snapshot, explicit [] for none); optional skip and holding (manual additional exclusion sets, at most 1000 distinct positive safe item ids), horizon_minutes (configured tier, defaults to the operator-configured horizon). Each active Offer is exactly slot (0-7, distinct), item_id (positive safe integer), is_buy (boolean); terminal or cancelled Offers awaiting collection are inactive but consume the client's free Slots. slots plus the number of active Offers must not exceed the usable Slots (8 for a member Character, otherwise 3). Missing, null, repeated, unknown or malformed fields return 422. The Plugin waits for its first complete game-state read; it sends no historical holding set. Gold and free Slots are used directly. Active count and excluded item ids come from that snapshot alone; stale journal Offers never add exclusions. Shared counted cumulative Offer evidence derives unsold holdings, including prior devices and partial fills; sales consume earlier purchases. Departures, collection and logout never erase held units. The Character's trailing-four-hour buys cap the estimated remaining buy limit; its recorded history supplies last prices. Operator filters and joint allocation apply to a usable Market Snapshot (503 otherwise); zero gold or Slots yields []. Saved config includes effective configuration and personal context. One Idempotency-Key UUID per logical request, scoped by Account and Character. Normalized gold, slots, membership, f2p_world, active_offers sorted by Slot, skip/holding sets, and the resolved Horizon define its hash. History changes do not change the request hash. Same key and hash replays the committed response bytes, including original id and times, without snapshot work, but only while the current access decision's state matches the one in the stored bytes; a missing recorded state or different inputs return 409. Recommendation, Suggestions and response commit atomically before 200. For the Character on the free slot, the same transaction opens the Account's Usage window when none is current (ending exactly 24 hours later; later requests never extend it) and records each Suggestion as an idea for this Character and item in that window, one idea however often it is served there; allowance is the Account's usage after that write. A replay meters nothing. The access decision a new response is served under is read in that same transaction: once the Account's current window holds ten or more uses (ideas served earlier may still be acted on, so the count can exceed ten), the state is free_exhausted and the response has empty items, saves no Suggestions and records no idea. Its sell_guidance lists this Character's allocated Holdings needing action, by item: units of allocated buys that FIFO matching of recorded sales has not sold, less the unsold remainder of active sell Offers in active_offers (an active sell the server has not yet recorded covers every unit of its item), and active_buy_offers, the allocated buy Offers still active in active_offers; sell is the Snapshot's proposed sell price or null. It never carries a buy price, buy quantity or buy plan and continues across later windows until the units are sold. sell_guidance is [] for every other response. New requests are limited to 60/minute, burst 24 per Account, with Retry-After on 429. Every response is Cache-Control: no-store.",
                 "consumes": [
                     "application/json"
                 ],
@@ -4151,156 +4157,6 @@
                     },
                     "429": {
                         "description": "Too Many Requests",
-                        "schema": {
-                            "$ref": "#/definitions/web.errorBody"
-                        }
-                    },
-                    "500": {
-                        "description": "Internal Server Error",
-                        "schema": {
-                            "$ref": "#/definitions/web.errorBody"
-                        }
-                    }
-                }
-            }
-        },
-        "/api/preferences": {
-            "get": {
-                "security": [
-                    {
-                        "BrowserSession": []
-                    },
-                    {
-                        "PluginBearer": []
-                    }
-                ],
-                "description": "Verified Browser, or a Plugin bearer token whose scope includes recommendations:read (a missing scope is 403 insufficient_scope; a request presenting both a cookie and a bearer token is 400). Writes remain Browser-only. No query parameters or body. Returns the authenticated Account's one preferences record: the complete write shape (default_horizon_minutes, blacklist_ids in stored order, min_profit_per_slot, min_net_margin, display {theme, timezone}, notifications {fills, sound}) plus the server-owned version and updated_at_ms and available_horizons, a copy of the server's configured trade-horizon tiers that is never stored. Character membership and world restrictions come from current game input on advice requests. The read creates nothing and triggers no market fetch or recommendation run; an Account with no row, or a corrupt stored row, is a 500. Every response is Cache-Control: no-store.",
-                "produces": [
-                    "application/json"
-                ],
-                "tags": [
-                    "preferences"
-                ],
-                "summary": "Read the caller's Personal preferences",
-                "responses": {
-                    "200": {
-                        "description": "OK",
-                        "schema": {
-                            "$ref": "#/definitions/web.PreferencesDoc"
-                        }
-                    },
-                    "400": {
-                        "description": "Bad Request",
-                        "schema": {
-                            "$ref": "#/definitions/web.errorBody"
-                        }
-                    },
-                    "401": {
-                        "description": "Unauthorized",
-                        "schema": {
-                            "$ref": "#/definitions/web.errorBody"
-                        }
-                    },
-                    "403": {
-                        "description": "Forbidden",
-                        "schema": {
-                            "$ref": "#/definitions/web.errorBody"
-                        }
-                    },
-                    "422": {
-                        "description": "Unprocessable Entity",
-                        "schema": {
-                            "$ref": "#/definitions/web.errorBody"
-                        }
-                    },
-                    "500": {
-                        "description": "Internal Server Error",
-                        "schema": {
-                            "$ref": "#/definitions/web.errorBody"
-                        }
-                    }
-                }
-            },
-            "put": {
-                "security": [
-                    {
-                        "BrowserSession": []
-                    }
-                ],
-                "description": "Verified Browser only, requires X-CSRF-Token; every Plugin bearer is refused whatever its scopes, and the Account comes only from the Principal. No query parameters. The body is the COMPLETE write shape plus the version last read: default_horizon_minutes (an integer that is one of available_horizons), blacklist_ids (array of at most 1000 distinct positive integer item ids), min_profit_per_slot (integer 0..2147483647), min_net_margin (number 0..1), display {theme: system|light|dark, timezone: a name in the platform timezone database such as UTC or Europe/London}, notifications {fills, sound} (booleans), version (integer, at least 1). Content-Type must be application/json. An omitted field, an unknown field at any level, a repeated field, trailing JSON, a null or string where another type is expected, a fractional or overflowing integer, or a value outside its bound is a 422 and changes nothing. The server never merges writable fields: they are replaced in one statement, and only when version still equals the stored version, otherwise 409 and nothing changes (refetch with GET and retry). Each success, including one with identical values, increments version by exactly one and sets updated_at_ms from server time. Returns the complete document, the same shape GET returns. No market fetch, scheduler wake-up or recommendation run happens. Every response is Cache-Control: no-store.",
-                "consumes": [
-                    "application/json"
-                ],
-                "produces": [
-                    "application/json"
-                ],
-                "tags": [
-                    "preferences"
-                ],
-                "summary": "Replace the caller's Personal preferences",
-                "parameters": [
-                    {
-                        "type": "string",
-                        "description": "token issued by GET /api/auth/csrf",
-                        "name": "X-CSRF-Token",
-                        "in": "header",
-                        "required": true
-                    },
-                    {
-                        "description": "complete preferences plus the version last read",
-                        "name": "body",
-                        "in": "body",
-                        "required": true,
-                        "schema": {
-                            "$ref": "#/definitions/web.PreferencesPutDoc"
-                        }
-                    }
-                ],
-                "responses": {
-                    "200": {
-                        "description": "OK",
-                        "schema": {
-                            "$ref": "#/definitions/web.PreferencesDoc"
-                        }
-                    },
-                    "400": {
-                        "description": "Bad Request",
-                        "schema": {
-                            "$ref": "#/definitions/web.errorBody"
-                        }
-                    },
-                    "401": {
-                        "description": "Unauthorized",
-                        "schema": {
-                            "$ref": "#/definitions/web.errorBody"
-                        }
-                    },
-                    "403": {
-                        "description": "Forbidden",
-                        "schema": {
-                            "$ref": "#/definitions/web.errorBody"
-                        }
-                    },
-                    "409": {
-                        "description": "Conflict",
-                        "schema": {
-                            "$ref": "#/definitions/web.errorBody"
-                        }
-                    },
-                    "413": {
-                        "description": "Request Entity Too Large",
-                        "schema": {
-                            "$ref": "#/definitions/web.errorBody"
-                        }
-                    },
-                    "422": {
-                        "description": "Unprocessable Entity",
-                        "schema": {
-                            "$ref": "#/definitions/web.errorBody"
-                        }
-                    },
-                    "429": {
-                        "description": "more than 30 writes per minute for this Account; Retry-After says when to retry",
                         "schema": {
                             "$ref": "#/definitions/web.errorBody"
                         }
@@ -5544,133 +5400,6 @@
                     "type": "string",
                     "maxLength": 128,
                     "minLength": 1
-                }
-            }
-        },
-        "web.PreferencesDisplayDoc": {
-            "type": "object",
-            "required": [
-                "theme",
-                "timezone"
-            ],
-            "properties": {
-                "theme": {
-                    "type": "string",
-                    "enum": [
-                        "system",
-                        "light",
-                        "dark"
-                    ]
-                },
-                "timezone": {
-                    "type": "string"
-                }
-            }
-        },
-        "web.PreferencesDoc": {
-            "type": "object",
-            "required": [
-                "available_horizons",
-                "blacklist_ids",
-                "default_horizon_minutes",
-                "display",
-                "min_net_margin",
-                "min_profit_per_slot",
-                "notifications",
-                "updated_at_ms",
-                "version"
-            ],
-            "properties": {
-                "available_horizons": {
-                    "type": "array",
-                    "items": {
-                        "type": "integer"
-                    }
-                },
-                "blacklist_ids": {
-                    "type": "array",
-                    "items": {
-                        "type": "integer"
-                    }
-                },
-                "default_horizon_minutes": {
-                    "type": "integer"
-                },
-                "display": {
-                    "$ref": "#/definitions/web.PreferencesDisplayDoc"
-                },
-                "min_net_margin": {
-                    "type": "number"
-                },
-                "min_profit_per_slot": {
-                    "type": "integer"
-                },
-                "notifications": {
-                    "$ref": "#/definitions/web.PreferencesNotificationsDoc"
-                },
-                "updated_at_ms": {
-                    "type": "integer"
-                },
-                "version": {
-                    "type": "integer"
-                }
-            }
-        },
-        "web.PreferencesNotificationsDoc": {
-            "type": "object",
-            "required": [
-                "fills",
-                "sound"
-            ],
-            "properties": {
-                "fills": {
-                    "type": "boolean"
-                },
-                "sound": {
-                    "type": "boolean"
-                }
-            }
-        },
-        "web.PreferencesPutDoc": {
-            "type": "object",
-            "required": [
-                "blacklist_ids",
-                "default_horizon_minutes",
-                "display",
-                "min_net_margin",
-                "min_profit_per_slot",
-                "notifications",
-                "version"
-            ],
-            "properties": {
-                "blacklist_ids": {
-                    "type": "array",
-                    "items": {
-                        "type": "integer"
-                    }
-                },
-                "default_horizon_minutes": {
-                    "type": "integer"
-                },
-                "display": {
-                    "$ref": "#/definitions/web.PreferencesDisplayDoc"
-                },
-                "min_net_margin": {
-                    "type": "number",
-                    "maximum": 1,
-                    "minimum": 0
-                },
-                "min_profit_per_slot": {
-                    "type": "integer",
-                    "maximum": 2147483647,
-                    "minimum": 0
-                },
-                "notifications": {
-                    "$ref": "#/definitions/web.PreferencesNotificationsDoc"
-                },
-                "version": {
-                    "type": "integer",
-                    "minimum": 1
                 }
             }
         },
@@ -7320,7 +7049,6 @@
                 "horizon_minutes",
                 "items",
                 "open_offers",
-                "preferences_version",
                 "recommendation_id",
                 "remaining_gold",
                 "remaining_slots",
@@ -7362,9 +7090,6 @@
                     }
                 },
                 "open_offers": {
-                    "type": "integer"
-                },
-                "preferences_version": {
                     "type": "integer"
                 },
                 "recommendation_id": {

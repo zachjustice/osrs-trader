@@ -16,7 +16,6 @@ import (
 
 	"github.com/zachjustice/osrs-trader/internal/config"
 	"github.com/zachjustice/osrs-trader/internal/evaluate"
-	"github.com/zachjustice/osrs-trader/internal/preferences"
 	"github.com/zachjustice/osrs-trader/internal/snapshot"
 )
 
@@ -72,11 +71,9 @@ func TestGenerationFileRoundTripsAScoredCycle(t *testing.T) {
 		edit(c)
 		profiles[name] = evaluate.ConfigProfile(c)
 	}
-	template, err := evaluate.PersonalProfile(preferences.FallbackTemplate())
-	if err != nil {
-		t.Fatal(err)
-	}
-	profiles["personal template"] = template
+
+	defaults := config.Default()
+	profiles["operator defaults"] = evaluate.ConfigProfile(&defaults)
 
 	recommended := 0
 	for _, tier := range cfg.TradeHorizonMinutes {

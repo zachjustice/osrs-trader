@@ -63,10 +63,10 @@ func seedServedJournal(t *testing.T, w *harness.Workdir, other string) {
 	snap1, snap2 := (servedBase-600)*1000, (servedBase+900)*1000
 	tier := func(h float64) map[string]any { return map[string]any{"horizon_hours": h, "sell_window_hours": h} }
 	served := func(owner string, id, createdAtMs, scoreMs int64, h float64) harness.Recommendation {
-		key, hash, resp, version := fmt.Sprintf("00000000-0000-4000-8000-%012d", id%1_000_000_000_000), "hash", "{}", int64(1)
+		key, hash, resp := fmt.Sprintf("00000000-0000-4000-8000-%012d", id%1_000_000_000_000), "hash", "{}"
 		return harness.Recommendation{Owner: owner, RecommendationID: id, CreatedAtMs: createdAtMs, ScoreGeneratedAtMs: &scoreMs,
 			Source: "recommendation", GitSHA: "sha", Semantics: servedSemantics, ConfigJSON: tier(h),
-			RequestKey: &key, RequestHash: &hash, ResponseJSON: &resp, PreferencesVersion: &version}
+			RequestKey: &key, RequestHash: &hash, ResponseJSON: &resp}
 	}
 	w.SeedRecommendations(t, []harness.Recommendation{
 		served("", 5_000_000_009, at, snap1, 0.25),

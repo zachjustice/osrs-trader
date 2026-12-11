@@ -2,11 +2,11 @@ package snapshot
 
 import (
 	"fmt"
+	"github.com/zachjustice/osrs-trader/internal/config"
 	"testing"
 
 	"github.com/zachjustice/osrs-trader/internal/estimators"
 	"github.com/zachjustice/osrs-trader/internal/evaluate"
-	"github.com/zachjustice/osrs-trader/internal/preferences"
 )
 
 // productionItems is how many items the global Prefilter admits into one
@@ -113,7 +113,7 @@ func productionEvaluation(id int64, members bool, limit int64, buy, sell int) ev
 
 // BenchmarkRecommend is the personal overlay on a production-sized
 // Snapshot: one Recommendation for an Account on the default Personal
-// preferences, whose floor admits most of the market, with gold enough to
+// filters, whose floor admits most of the market, with gold enough to
 // fill all 8 Slots. Three of the items it would otherwise pick are held, in
 // an Active Offer or partly bought, and its last pick is capped to the gold
 // left. It covers admission, the min_profit re-check, Allocate's capped
@@ -124,10 +124,8 @@ func productionEvaluation(id int64, members bool, limit int64, buy, sell int) ev
 // the first at the default floor, "first at floor" the one that ranks it.
 func BenchmarkRecommend(b *testing.B) {
 	snap := productionSnapshot()
-	profile, err := evaluate.PersonalProfile(preferences.FallbackTemplate())
-	if err != nil {
-		b.Fatal(err)
-	}
+	defaultsCfg := config.Default()
+	profile := evaluate.ConfigProfile(&defaultsCfg)
 	if err := productionAdmissionGuard(snap, profile); err != nil {
 		b.Fatal(err)
 	}
@@ -181,10 +179,8 @@ func productionAdmissionGuard(snap *Snapshot, profile evaluate.Profile) error {
 
 func TestProductionAdmissionGuardRequiresEvaluations(t *testing.T) {
 	snap := productionSnapshot()
-	profile, err := evaluate.PersonalProfile(preferences.FallbackTemplate())
-	if err != nil {
-		t.Fatal(err)
-	}
+	defaultsCfg := config.Default()
+	profile := evaluate.ConfigProfile(&defaultsCfg)
 	if err := productionAdmissionGuard(snap, profile); err != nil {
 		t.Fatalf("complete production fixture failed admission guard: %v", err)
 	}

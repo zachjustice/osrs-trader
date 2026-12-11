@@ -60,7 +60,6 @@ var erasedTables = []string{
 	"plugin_devices",
 	"browser_sessions",
 	"account_actions",
-	"user_preferences",
 	"password_credentials",
 }
 

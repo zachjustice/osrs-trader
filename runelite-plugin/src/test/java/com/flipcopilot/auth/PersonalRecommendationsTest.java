@@ -63,7 +63,7 @@ public class PersonalRecommendationsTest
 	private static final String DECISIONS = SessionHarness.portfolio("/decisions");
 	private static final String SET_JSON = "{\"user_id\":\"u-1\",\"recommendation_id\":42,"
 		+ "\"score_generated_at_ms\":1787273002000,\"requested_at_ms\":1787273010123,\"horizon_minutes\":240,"
-		+ "\"preferences_version\":3,\"items\":[{\"item_id\":555,\"name\":\"Water rune\",\"buy\":4,\"sell\":7,"
+		+ "\"items\":[{\"item_id\":555,\"name\":\"Water rune\",\"buy\":4,\"sell\":7,"
 		+ "\"qty\":12000,\"net_unit\":2.5,\"e_profit\":29500.5,\"score\":1250.75,\"insta_buy\":6,\"insta_sell\":4,"
 		+ "\"last_buy_price\":4,\"last_sell_price\":7,\"full_qty\":20000,\"remaining_buy_limit\":12000}],"
 		+ "\"remaining_gold\":904000,\"remaining_slots\":1,\"open_offers\":4}";
@@ -75,7 +75,7 @@ public class PersonalRecommendationsTest
 	{
 		return "{\"user_id\":\"u-1\",\"recommendation_id\":43,"
 			+ "\"score_generated_at_ms\":1787273002000,\"requested_at_ms\":1787273010123,\"horizon_minutes\":"
-			+ horizonMinutes + ",\"preferences_version\":3,\"items\":[],\"remaining_gold\":0,"
+			+ horizonMinutes + ",\"items\":[],\"remaining_gold\":0,"
 			+ "\"remaining_slots\":0,\"open_offers\":8}";
 	}
 

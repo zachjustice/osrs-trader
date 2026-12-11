@@ -226,14 +226,14 @@ func TestDominancePruningKeepsEveryNonDominatedAlternative(t *testing.T) {
 	}
 }
 
-// TestPersonalPreferencesFilterAlternativesWithoutRefitting: a Market
+// TestProfilesFilterAlternativesWithoutRefitting: a Market
 // Snapshot scored under the global profile keeps every plan; one
 // Portfolio's 3,000 floor moves its Best to the plan that clears it,
 // exactly what an evaluation under that floor chooses, and reads the curves
 // the shared evaluation built rather than fitting new ones. That request
 // leaves the shared evaluation as it was, so another Portfolio's lenient
 // profile still sees the shared Best.
-func TestPersonalPreferencesFilterAlternativesWithoutRefitting(t *testing.T) {
+func TestProfilesFilterAlternativesWithoutRefitting(t *testing.T) {
 	item, s5m, cfg := altFixture(0)
 	o := defaultOpts(cfg)
 	o.profile, o.liveCurves, o.alternatives = GlobalAdmissionProfile(), true, true
@@ -264,7 +264,7 @@ func TestPersonalPreferencesFilterAlternativesWithoutRefitting(t *testing.T) {
 	}
 
 	if !reflect.DeepEqual(shared, before) {
-		t.Fatal("one Portfolio's preferences changed the shared evaluation")
+		t.Fatal("one Portfolio's profile changed the shared evaluation")
 	}
 	b := ApplyProfile(shared, lenient)
 	if !reflect.DeepEqual(b, ApplyProfile(before, lenient)) || b.Best.Buy != 1052 || b.Rejected() != nil {

@@ -156,7 +156,7 @@ func TestPluginContractPersonalResponsesEncode(t *testing.T) {
 		AccessDecision: access.Decide(access.Input{Assignment: access.AssignmentFree}).AccessDecision,
 		Allowance:      allowanceOf(&journal.FreeUsage{Uses: 3, WindowEndMs: int64p(1_787_359_402_000)}),
 		CharacterID:    contractCharacter, UserID: user, RecommendationID: 42, ScoreGeneratedAtMs: 1_787_273_002_000, RequestedAtMs: 1_787_273_010_123,
-		HorizonMinutes: 240, PreferencesVersion: 3,
+		HorizonMinutes: 240,
 		Items: []recommendationItem{
 			{ItemID: 555, Name: "Water rune", Buy: 4, Sell: 7, Qty: 12_000, NetUnit: 2.5, EProfit: 29_500.5, Score: 1250.75,
 				InstaBuy: int64p(6), InstaSell: int64p(4), LastBuyPrice: int64p(4), LastSellPrice: int64p(7),
@@ -172,7 +172,7 @@ func TestPluginContractPersonalResponsesEncode(t *testing.T) {
 	assertSameJSON(t, "recommendation-response-exhausted.json", recommendationResponse{
 		AccessDecision: exhausted.AccessDecision, Allowance: exhausted.Allowance,
 		CharacterID: contractCharacter, UserID: user, RecommendationID: 43, ScoreGeneratedAtMs: 1_787_273_002_000, RequestedAtMs: 1_787_273_010_123,
-		HorizonMinutes: 240, PreferencesVersion: 3, Items: []recommendationItem{},
+		HorizonMinutes: 240, Items: []recommendationItem{},
 		SellGuidance: []sellGuidance{
 			{ItemID: 555, Name: "Water rune", Units: 12_000, Sell: int64p(7)},
 			{ItemID: 561, Name: "Nature rune", ActiveBuyOffers: 1},

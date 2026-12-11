@@ -33,7 +33,7 @@ import (
 // the same reason even though nothing writes it yet), the two credential
 // stores browser_sessions and account_actions, and the Plugin
 // authorization and session tables: plugin_authorizations, plugin_sessions,
-// and plugin_access_tokens; user_preferences; the Character links, Primary
+// and plugin_access_tokens; the Character links, Primary
 // selection, slots and assignments; and the Free tier's Usage windows, ideas,
 // uses and allocated buys.
 //
@@ -48,7 +48,6 @@ var personalTables = []string{
 	"recommendations", "suggestions", "decisions", "ge_offers", "ge_offer_observations", "flip_overrides", "notified_fills",
 	"plugin_devices", "browser_sessions", "account_actions",
 	"plugin_sessions", "plugin_access_tokens", "plugin_authorizations",
-	"user_preferences",
 	"characters", "primary_characters", "character_slots", "character_assignments",
 	"usage_windows", "usage_ideas", "usage_uses", "usage_allocated_buys"}
 

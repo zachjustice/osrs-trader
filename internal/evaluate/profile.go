@@ -4,10 +4,9 @@ import (
 	"fmt"
 
 	"github.com/zachjustice/osrs-trader/internal/config"
-	"github.com/zachjustice/osrs-trader/internal/preferences"
 )
 
-// The four Personal-preference checks, by the name every audit reports them
+// The four configurable checks, by the name every audit reports them
 // under. Each has exactly one predicate in this file; the Prefilter, the
 // evaluator's check table, allocation's recheck and the per-Account
 // re-application below all reach the decision through it, so there is no
@@ -27,7 +26,7 @@ const (
 
 // CheckPrefilter names the fixed half of the Prefilter's admission gate: the
 // volume and edge-flow gates an item must clear in enough hours under the
-// global profile, whatever an Account's own preferences are. Only a
+// global profile, regardless of the configured filters. Only a
 // single-item read reports it (ApplyPersonalProfile); a normal Evaluation is
 // of an item that already passed it.
 const CheckPrefilter = "prefilter"
@@ -36,14 +35,13 @@ const CheckPrefilter = "prefilter"
 const CheckLimit = "limit"
 
 // Profile is the Account-dependent part of filtering: the settings the four
-// Personal-preference checks read, and nothing else. Every fixed safety
+// configurable checks read, and nothing else. Every fixed safety
 // check (the buy-limit structural check, the Prefilter's volume and
 // edge-flow gates, and Evaluate's data-quality, liquidity and drift checks)
 // is mandatory under every Profile.
 //
-// A Profile is built only by GlobalAdmissionProfile, PersonalProfile or
-// ConfigProfile; its fields are unexported so no caller can assemble one
-// that a Personal preferences record could not express. The zero value is
+// A Profile is built only by GlobalAdmissionProfile or
+// ConfigProfile. The zero value is
 // a free-to-play profile with no floors and no blacklist.
 type Profile struct {
 	members          bool
@@ -54,8 +52,7 @@ type Profile struct {
 
 // GlobalAdmissionProfile is the permissive profile a shared Market Snapshot
 // is measured under: every members item, no blacklist, and the least
-// restrictive floors a Personal preferences record permits (margin 0,
-// profit 0). Every PersonalProfile is at least this restrictive on every
+// restrictive floors (margin 0, profit 0). A configured Profile can narrow the market on each
 // check, which is what makes filtering one snapshot per Account sound: an
 // item a personal profile would admit is never one the global profile
 // dropped.
@@ -63,21 +60,9 @@ func GlobalAdmissionProfile() Profile {
 	return Profile{members: true}
 }
 
-// PersonalProfile is the profile one Account's Personal preferences
-// describe. p must be a coherent stored value (preferences.ValidateStored);
-// its bounds are what guarantee the profile only ever narrows the global
-// one: floors are non-negative and a blacklist only removes items.
-func PersonalProfile(p preferences.Preferences) (Profile, error) {
-	if err := preferences.ValidateStored(p); err != nil {
-		return Profile{}, err
-	}
-	return newProfile(p.Members, p.BlacklistIDs, p.MinNetMargin, p.MinProfitPerSlot), nil
-}
-
 // ConfigProfile is the profile the operator configuration's own trading
 // values describe -- what the CLI and the single-operator scheduler have
-// always filtered with. It is the same profile PersonalProfile builds from
-// preferences.Template(cfg).
+// always filtered with.
 func ConfigProfile(cfg *config.Config) Profile {
 	return newProfile(cfg.Members, cfg.BlacklistIDs, cfg.MinNetMargin, cfg.MinProfitPerSlot)
 }
@@ -173,7 +158,7 @@ func MinProfitCheck(q Quote, limit int64, p Profile) Check {
 		fmt.Sprintf("cycle profit %s (min %s)", commaFloat0(cycleProfit), commaInt(p.minProfitPerSlot))}
 }
 
-// AdmissionChecks are the Personal-preference admission checks for one
+// AdmissionChecks are the configurable admission checks for one
 // measured item, in the order the Prefilter applies them. The item is
 // admitted under p only if every one passes.
 func AdmissionChecks(m PrefilterMeasurement, p Profile) []Check {
@@ -226,7 +211,7 @@ func ApplyProfile(ev Evaluation, p Profile) Evaluation {
 	return ev
 }
 
-// ApplyPersonalProfile is ev as one Account's Personal preferences see it:
+// ApplyPersonalProfile applies deployment filters and the Character's membership to ev:
 // ApplyProfile's min_profit re-check, with the item's admission checks in
 // front of the evaluator's, in the order the Prefilter applies them before it
 // ever evaluates an item -- blacklist, limit, members, then the margin gate. The

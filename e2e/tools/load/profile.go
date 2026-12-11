@@ -35,7 +35,6 @@ const (
 	sourceIdleRecommend source = "idle-recommendation-poll"
 	sourceBurst         source = "burst"
 	sourceTopUp         source = "top-up"
-	sourceAbusive       source = "abusive-recommendation"
 )
 
 // interactionMix is what one person does in turn every InteractionEvery.
@@ -52,7 +51,7 @@ type event struct {
 	Seq     int
 }
 
-// shape is one load profile. A zero duration or count switches its stream
+// shape is a traffic profile. A zero duration or count switches its stream
 // off.
 type shape struct {
 	Accounts int
@@ -75,36 +74,22 @@ type shape struct {
 	TaxConfigEvery     time.Duration
 	EvidenceEvery      time.Duration
 	IdleRecommendEvery time.Duration
-	// AbusiveRecommendEvery is each Account's resilience burst interval.
-	// Each burst contains 30 requests, giving 60 per minute and spending
-	// the documented burst-24 allowance.
-	AbusiveRecommendEvery time.Duration
-}
-
-func pluginBackground(s shape) shape {
-	s.QuoteItems = 8
-	s.QuoteTTL = 60 * time.Second
-	s.TaxConfigEvery = time.Minute
-	s.EvidenceEvery = 5 * time.Minute
-	s.IdleRecommendEvery = 10 * time.Minute
-	return s
 }
 
 func representativeShape() shape {
-	return pluginBackground(shape{
-		Accounts:         25,
-		InteractionEvery: 30 * time.Second,
-		RatePerSecond:    10,
-		BurstSize:        50,
-		BurstEvery:       time.Minute,
-		ColdQuotes:       true,
-	})
-}
-
-// resilienceShape keeps the Plugin's intended traffic running beside the
-// abusive stream, so the Quote quota is seen admitting it under pressure.
-func resilienceShape() shape {
-	return pluginBackground(shape{Accounts: 25, AbusiveRecommendEvery: 30 * time.Second})
+	return shape{
+		Accounts:           25,
+		InteractionEvery:   30 * time.Second,
+		RatePerSecond:      10,
+		BurstSize:          50,
+		BurstEvery:         time.Minute,
+		QuoteItems:         8,
+		QuoteTTL:           60 * time.Second,
+		ColdQuotes:         true,
+		TaxConfigEvery:     time.Minute,
+		EvidenceEvery:      5 * time.Minute,
+		IdleRecommendEvery: 10 * time.Minute,
+	}
 }
 
 // plan returns every request s sends in [from, to), ordered by time.
@@ -155,13 +140,6 @@ func plan(s shape, from, to time.Duration, wallPhase time.Duration) []event {
 		}
 		periodic(a, s.TaxConfigEvery, sourceTaxConfig, kindTaxConfig)
 		periodic(a, s.IdleRecommendEvery, sourceIdleRecommend, kindRecommend)
-		if s.AbusiveRecommendEvery > 0 {
-			for n, at := 0, from+stagger(a, s.AbusiveRecommendEvery); at < to; n, at = n+1, at+s.AbusiveRecommendEvery {
-				for i := 0; i < 30; i++ {
-					add(event{At: at, Account: a, Kind: kindRecommend, Source: sourceAbusive, Seq: n*30 + i})
-				}
-			}
-		}
 	}
 	if s.EvidenceEvery > 0 {
 		first := from + (s.EvidenceEvery-(wallPhase+from)%s.EvidenceEvery)%s.EvidenceEvery

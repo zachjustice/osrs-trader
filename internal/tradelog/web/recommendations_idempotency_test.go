@@ -203,8 +203,8 @@ func TestRecommendationPreflightRefusesConcurrentOverload(t *testing.T) {
 	}
 }
 
-// TestRecommendationPreflightAbsorbsAnAccountBurst sends one Account's
-// resilience burst at one instant. While preflight is slow, the burst waits
+// TestRecommendationPreflightAbsorbsAnAccountBurst sends 30 of one Account's
+// Recommendations at one instant. While preflight is slow, the burst waits
 // rather than being refused busy, and the allowance alone answers it.
 func TestRecommendationPreflightAbsorbsAnAccountBurst(t *testing.T) {
 	f := newRecFixture(t)
@@ -350,7 +350,7 @@ func TestRecommendationRetriesReplayTheStoredBytes(t *testing.T) {
 func TestRecommendationRequestHashIsTheNormalizedRequest(t *testing.T) {
 	s := newTestServer(t, nil, nil)
 	tiers := s.horizonTiers()
-	hash := func(body string, defaultTier int, version int64) string {
+	hash := func(body string, defaultTier int) string {
 		t.Helper()
 		req, detail, ok := s.decodeRecommendationRequest([]byte(adviceTestBody(recOwnerA, body)))
 		if !ok {
@@ -360,32 +360,31 @@ func TestRecommendationRequestHashIsTheNormalizedRequest(t *testing.T) {
 		if req.horizon != nil {
 			tier = *req.horizon
 		}
-		return recommendationRequestHash("", req, tier, version)
+		return recommendationRequestHash("", req, tier)
 	}
 	def := tiers[0]
-	base := hash(`{"active_offers":[],"gold":500,"slots":3,"skip":[7,3],"holding":[9]}`, def, 4)
+	base := hash(`{"active_offers":[],"gold":500,"slots":3,"skip":[7,3],"holding":[9]}`, def)
 	for _, same := range []string{
 		`{"active_offers":[],"slots":3,"gold":500,"holding":[9],"skip":[7,3]}`,
 		` { "active_offers":[], "gold" : 500 ,
 		    "slots":3, "skip":[3, 7], "holding":[9] } `,
 		fmt.Sprintf(`{"active_offers":[],"gold":500,"slots":3,"skip":[3,7],"holding":[9],"horizon_minutes":%d}`, def),
 	} {
-		if got := hash(same, def, 4); got != base {
+		if got := hash(same, def); got != base {
 			t.Errorf("%s hashes differently from the base request", same)
 		}
 	}
-	if hash(`{"active_offers":[],"gold":500,"slots":3}`, def, 4) != hash(`{"active_offers":[],"gold":500,"slots":3,"skip":[],"holding":[]}`, def, 4) {
+	if hash(`{"active_offers":[],"gold":500,"slots":3}`, def) != hash(`{"active_offers":[],"gold":500,"slots":3,"skip":[],"holding":[]}`, def) {
 		t.Error("omitted and empty exclusion arrays hash differently")
 	}
 	for name, got := range map[string]string{
-		"gold":                hash(`{"active_offers":[],"gold":501,"slots":3,"skip":[7,3],"holding":[9]}`, def, 4),
-		"slots":               hash(`{"active_offers":[],"gold":500,"slots":2,"skip":[7,3],"holding":[9]}`, def, 4),
-		"skip":                hash(`{"active_offers":[],"gold":500,"slots":3,"skip":[7],"holding":[9]}`, def, 4),
-		"holding":             hash(`{"active_offers":[],"gold":500,"slots":3,"skip":[7,3],"holding":[9,10]}`, def, 4),
-		"skip versus holding": hash(`{"active_offers":[],"gold":500,"slots":3,"skip":[9],"holding":[7,3]}`, def, 4),
-		"horizon":             hash(fmt.Sprintf(`{"active_offers":[],"gold":500,"slots":3,"skip":[7,3],"holding":[9],"horizon_minutes":%d}`, tiers[1]), def, 4),
-		"saved default":       hash(`{"active_offers":[],"gold":500,"slots":3,"skip":[7,3],"holding":[9]}`, tiers[1], 4),
-		"preferences version": hash(`{"active_offers":[],"gold":500,"slots":3,"skip":[7,3],"holding":[9]}`, def, 5),
+		"gold":                hash(`{"active_offers":[],"gold":501,"slots":3,"skip":[7,3],"holding":[9]}`, def),
+		"slots":               hash(`{"active_offers":[],"gold":500,"slots":2,"skip":[7,3],"holding":[9]}`, def),
+		"skip":                hash(`{"active_offers":[],"gold":500,"slots":3,"skip":[7],"holding":[9]}`, def),
+		"holding":             hash(`{"active_offers":[],"gold":500,"slots":3,"skip":[7,3],"holding":[9,10]}`, def),
+		"skip versus holding": hash(`{"active_offers":[],"gold":500,"slots":3,"skip":[9],"holding":[7,3]}`, def),
+		"horizon":             hash(fmt.Sprintf(`{"active_offers":[],"gold":500,"slots":3,"skip":[7,3],"holding":[9],"horizon_minutes":%d}`, tiers[1]), def),
+		"server default":      hash(`{"active_offers":[],"gold":500,"slots":3,"skip":[7,3],"holding":[9]}`, tiers[1]),
 	} {
 		if got == base {
 			t.Errorf("a changed %s hashes like the base request", name)
@@ -404,7 +403,7 @@ func TestRecommendationKeyReuseIs409AndScopedByAccount(t *testing.T) {
 	if stored.Code != http.StatusOK {
 		t.Fatalf("first = %d: %s", stored.Code, stored.Body.String())
 	}
-	// A's saved default is 30 minutes.
+	// The server default is 30 minutes.
 	for _, same := range []string{
 		`{"active_offers":[],"holding":[1],"skip":[105,104],"slots":4,"gold":1000000}`,
 		`{"active_offers":[],"gold":1000000,"slots":4,"skip":[104,105],"holding":[1],"horizon_minutes":30}`,
@@ -435,14 +434,6 @@ func TestRecommendationKeyReuseIs409AndScopedByAccount(t *testing.T) {
 		`{"active_offers":[],"gold":1000000,"slots":4,"skip":[104,105]}`,
 		`{"active_offers":[],"gold":1000000,"slots":4,"skip":[104,105],"holding":[1],"horizon_minutes":120}`,
 	)
-	if rr := putPrefs(f.a, "/api/preferences", putRecPrefsBody(2)); rr.Code != http.StatusOK {
-		t.Fatalf("PUT /api/preferences = %d: %s", rr.Code, rr.Body.String())
-	}
-	// Version 3 also moves A's default to 120 minutes; spelling the old
-	// tier out still differs by version alone.
-	conflicts("after a preferences change",
-		`{"active_offers":[],"gold":1000000,"slots":4,"skip":[104,105],"holding":[1],"horizon_minutes":30}`)
-
 	b := postRecsKeyed(f.b, key, `{"active_offers":[],"gold":1000000,"slots":3,"skip":[104,105],"holding":[1]}`)
 	if b.Code != http.StatusOK {
 		t.Fatalf("B's use of A's key = %d: %s", b.Code, b.Body.String())

@@ -139,12 +139,6 @@ actions of the same purpose: it ends them. A person who asks for a second
 verification link has exactly one usable link afterwards, not two.
 _Avoid_: revocation, expiry
 
-**Personal preferences**:
-The Account's saved choices for how market results are filtered or displayed.
-They are distinct from global market strategy, a Character's OSRS membership
-and live game inputs.
-_Avoid_: strategy configuration, live budget
-
 **Deletion receipt**:
 The minimal retained record that an Account was deleted, used to prevent a
 restore from resurrecting it.

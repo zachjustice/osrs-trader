@@ -238,7 +238,7 @@ func extractBackup(ctx context.Context, artifact string, identities []age.Identi
 // the receipts and credential retirement in one transaction, and the final
 // checks. The journal is closed before it returns, leaving one file.
 func prepareRestoredCopy(ctx context.Context, out io.Writer, staged string, snapshotVersion int, deleted []auth.UserID, cfg *config.Config, lookup func(context.Context, []auth.UserID) (map[auth.UserID]string, error), nowMs int64) (journal.RestoreCleanup, int, error) {
-	j, err := journal.Open(staged, journal.WithOperatorConfig(cfg))
+	j, err := journal.Open(staged)
 	if err != nil {
 		return journal.RestoreCleanup{}, 0, fmt.Errorf("open the restored copy: %w", err)
 	}

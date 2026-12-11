@@ -25,7 +25,6 @@ type runOptions struct {
 	FlipBin     string
 	Accounts    int
 	TickSeconds int
-	Profile     string // "all", "representative" or "resilience"
 
 	// RemoteURL is a running host to load instead of a local deployment;
 	// SSH and AccountsFile serve only a remote run.
@@ -40,8 +39,8 @@ type runOptions struct {
 	WikiCorpus string
 	MarketDB   string
 
-	Warmup, Soak, Resilience, Recovery time.Duration
-	Representative, Abusive            shape
+	Warmup, Soak   time.Duration
+	Representative shape
 
 	HealthEvery, MemoryEvery time.Duration
 	Keep                     bool
@@ -141,12 +140,11 @@ func rehearseOn(ctx context.Context, tg target, opts runOptions) (*runOutput, er
 	}
 	defer signOut(accounts, log)
 	memory.setStep(setupSignIn)
-	fmt.Fprintf(log, "signing in %d Test Accounts, each with two Linked devices and the load's preferences\n", len(accounts))
+	fmt.Fprintf(log, "signing in %d Test Accounts, each with two Linked devices\n", len(accounts))
 	// The per-address sign-in and authorize budgets pace setup, not this.
 	if err := parallel(accounts, 4, func(a *account) error {
 		for _, step := range []func() error{
 			func() error { return a.login(creds[a.idx]) },
-			a.setPreferences,
 			func() error { return a.connect(0) },
 			func() error { return a.connect(1) },
 			a.detect,
@@ -234,20 +232,8 @@ func rehearseOn(ctx context.Context, tg target, opts runOptions) (*runOutput, er
 	}
 	warm := opts.Representative
 	warm.ColdQuotes = false
-	switch opts.Profile {
-	case "representative":
-		addPhase(phaseWarmup, opts.Warmup, opts.Representative)
-		addPhase(phaseSoak, opts.Soak, warm)
-	case "resilience":
-		addPhase(phaseWarmup, opts.Warmup, opts.Representative)
-		addPhase(phaseResilience, opts.Resilience, opts.Abusive)
-		addPhase(phaseRecovery, opts.Recovery, warm)
-	default:
-		addPhase(phaseWarmup, opts.Warmup, opts.Representative)
-		addPhase(phaseSoak, opts.Soak, warm)
-		addPhase(phaseResilience, opts.Resilience, opts.Abusive)
-		addPhase(phaseRecovery, opts.Recovery, warm)
-	}
+	addPhase(phaseWarmup, opts.Warmup, opts.Representative)
+	addPhase(phaseSoak, opts.Soak, warm)
 	for p, iv := range r.Phases {
 		fmt.Fprintf(log, "%-10s %s - %s\n", p, iv.From, iv.To)
 	}
@@ -423,14 +409,11 @@ dispatch:
 	} else if r.UnitRestarts, err = tg.unitRestarts(); err != nil {
 		r.RestartsUnobserved = err.Error()
 	}
-	if _, ok := r.Phases[phaseResilience]; ok {
-		switch r.Integrity, err = tg.integrity(); {
-		case errors.Is(err, errNeedsSSH):
-			r.Integrity, r.IntegrityUnobserved = "", err.Error()
-		case err != nil:
-			r.Integrity = firstNonEmpty(r.Integrity, "integrity check failed to run: "+err.Error())
-		}
-		r.QuoteProbe = runQuoteProbe(accounts, out.OnDemandPool)
+	switch r.Integrity, err = tg.integrity(); {
+	case errors.Is(err, errNeedsSSH):
+		r.Integrity, r.IntegrityUnobserved = "", err.Error()
+	case err != nil:
+		r.Integrity = firstNonEmpty(r.Integrity, "integrity check failed to run: "+err.Error())
 	}
 	sort.Slice(r.Samples, func(i, j int) bool { return r.Samples[i].At < r.Samples[j].At })
 	out.Results, out.Report = r, evaluate(r)
@@ -443,9 +426,6 @@ func startedSample(e event, k kind, loadStarted, start time.Time, phases map[pha
 	at := start.Sub(loadStarted)
 	x := sample{At: at, Planned: e.Kind, Kind: k, Source: e.Source, Account: e.Account}
 	x.Phase, _ = phaseAt(at, phases)
-	if e.Source == sourceAbusive {
-		x.Batch = e.Seq/30 + 1
-	}
 	return x
 }
 
@@ -456,7 +436,7 @@ func phaseAt(at time.Duration, phases map[phase]interval) (phase, bool) {
 	if at < 0 {
 		return "", false
 	}
-	lastPhase, lastEnd := phaseRecovery, time.Duration(-1)
+	lastPhase, lastEnd := phaseSoak, time.Duration(-1)
 	for p, iv := range phases {
 		if iv.To > lastEnd {
 			lastPhase, lastEnd = p, iv.To

@@ -60,7 +60,6 @@ func historySortServer(t *testing.T, owners ...auth.UserID) *Server {
 	s := newTestServer(t, nil, nil)
 	for _, owner := range owners {
 		seedCharacter(t, s.journalPath, owner)
-		seedPreferences(t, s.journalPath, owner, 0, "[]", `{"theme":"dark","timezone":"UTC"}`)
 	}
 	return s
 }

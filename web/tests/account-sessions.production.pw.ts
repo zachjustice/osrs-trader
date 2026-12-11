@@ -290,7 +290,7 @@ test('Account manages named Browser and RuneLite access in the compiled HTTPS de
       '',
     )
     await expect(pending.locator('#sessions')).toContainText(
-      'Times shown in your browser timezone until your email is verified.',
+      'Times shown in your browser timezone.',
     )
     await expect(
       pending

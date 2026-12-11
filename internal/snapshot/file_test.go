@@ -3,6 +3,7 @@ package snapshot
 import (
 	"encoding/binary"
 	"errors"
+	"github.com/zachjustice/osrs-trader/internal/config"
 	"math"
 	"os"
 	"path/filepath"
@@ -11,7 +12,6 @@ import (
 	"testing"
 
 	"github.com/zachjustice/osrs-trader/internal/evaluate"
-	"github.com/zachjustice/osrs-trader/internal/preferences"
 )
 
 // edgeEvaluation carries the values a careless encoding loses: a pointer to
@@ -83,10 +83,10 @@ func TestGenerationFileRoundTripsEveryField(t *testing.T) {
 	// about members items, the blacklist and the margin floor.
 	profiles := map[string]evaluate.Profile{
 		"global":     evaluate.GlobalAdmissionProfile(),
-		"template":   personal(t, func(*preferences.Preferences) {}),
-		"free":       personal(t, func(p *preferences.Preferences) { p.Members = false }),
-		"blacklist":  personal(t, func(p *preferences.Preferences) { p.BlacklistIDs = []int64{blacklisted} }),
-		"thin floor": personal(t, func(p *preferences.Preferences) { p.MinNetMargin = 0.05 }),
+		"template":   personal(t, func(*config.Config) {}),
+		"free":       personal(t, func(p *config.Config) { p.Members = false }),
+		"blacklist":  personal(t, func(p *config.Config) { p.BlacklistIDs = []int64{blacklisted} }),
+		"thin floor": personal(t, func(p *config.Config) { p.MinNetMargin = 0.05 }),
 	}
 	for name, p := range profiles {
 		for i := range want.Snapshots {

@@ -2,8 +2,7 @@ package main
 
 // report.go renders a run as Markdown the runbook includes verbatim: the
 // host, the traffic actually sent, every measure, every gate with its
-// verdict, and the measures that could not be taken. Resilience is its own
-// section so it is never read as the latency benchmark.
+// verdict, and the measures that could not be taken.
 
 import (
 	"fmt"
@@ -38,7 +37,7 @@ func writeReport(w io.Writer, out *runOutput) {
 		addrs = "every Account from 127.0.0.1"
 	}
 	p("- %d active Test Accounts with Paid access, two Linked devices each, one active; %s; set up through production routes in %s\n", o.Accounts, addrs, out.SetupTook.Round(time.Second))
-	p("- Personal preferences, set on every Account before the load: %s\n", loadPreferencesSummary)
+	p("- Trade horizon used by load requests: %d minutes\n", adviceHorizon)
 	pool := "outside the Market Snapshot"
 	if !out.OnDemandPool {
 		pool = "in the Market Snapshot (no on-demand item was found)"
@@ -47,7 +46,6 @@ func writeReport(w io.Writer, out *runOutput) {
 	s := o.Representative
 	p("- Representative: one interaction per Account every %s (%s); %d requests/s sustained; %d-request bursts every %s; %d-item cold Quote burst then refreshes every %s; tax config every %s, evidence every %s on UTC boundaries, idle Recommendations every %s\n",
 		s.InteractionEvery, kindsList(interactionMix), s.RatePerSecond, s.BurstSize, s.BurstEvery, s.QuoteItems, s.QuoteTTL, s.TaxConfigEvery, s.EvidenceEvery, s.IdleRecommendEvery)
-	p("- Resilience: every Account sends 30 Recommendations every %s (60/min) beside its intended Plugin traffic; Account bursts are staggered\n", o.Abusive.AbusiveRecommendEvery)
 	p("- Phases:")
 	for _, ph := range phaseOrder {
 		if iv, ok := r.Phases[ph]; ok {
@@ -108,7 +106,7 @@ func writeReport(w io.Writer, out *runOutput) {
 	if r.IntegrityUnobserved != "" {
 		integrity = "not measured: " + r.IntegrityUnobserved
 	}
-	p("| Journal integrity after resilience | %s |\n\n", integrity)
+	p("| Journal integrity after the load | %s |\n\n", integrity)
 
 	if len(r.ScorerCycles) > 0 {
 		p("Scheduler cycle stages from the scorer's log, in order:\n\n```\n")
@@ -170,22 +168,9 @@ func writeReport(w io.Writer, out *runOutput) {
 			latencyWindow, w.From.Round(time.Second), w.To.Round(time.Second), w.Wall.Format(time.RFC3339), msString(w.P95), w.N, w.Overlap, collector, mixList(w.Mix))
 	}
 
-	for _, profile := range []string{profileRepresentative, profileResilience} {
-		title := "Representative gates (the latency benchmark)"
-		if profile == profileResilience {
-			title = "Resilience gates (not a latency benchmark)"
-		}
-		var rows []gate
+	if len(rep.Gates) > 0 {
+		p("### Gates: %s\n\n| Gate | Threshold | Observed | Verdict |\n|---|---|---|---|\n", overall(rep.Gates))
 		for _, g := range rep.Gates {
-			if g.Profile == profile {
-				rows = append(rows, g)
-			}
-		}
-		if len(rows) == 0 {
-			continue
-		}
-		p("### %s: %s\n\n| Gate | Threshold | Observed | Verdict |\n|---|---|---|---|\n", title, overall(rows))
-		for _, g := range rows {
 			p("| %s | %s | %s | %s |\n", g.Name, g.Threshold, g.Observed, g.Verdict)
 		}
 		p("\n")
@@ -285,11 +270,11 @@ func writeUnexpectedStatuses(p func(string, ...any), rep report) {
 	p("\n")
 }
 
-// writeSlowRequests sets out, for each gated endpoint in soak and recovery,
-// how the server says its slow requests divided their time between waiting
+// writeSlowRequests sets out, for each gated endpoint in the soak, how the
+// server says its slow requests divided their time between waiting
 // for a slot and running.
 func writeSlowRequests(p func(string, ...any), r results, rep report) {
-	p("Slow requests by endpoint, from the server's log of each request over 250 ms (p50 / p95; waiting for a work slot, for a Recommendation's preflight slot, and running):\n\n")
+	p("Slow soak requests by endpoint, from the server's log of each request over 250 ms (p50 / p95; waiting for a work slot, for a Recommendation's preflight slot, and running):\n\n")
 	if r.ServerLogUnobserved != "" {
 		p("Not measured: %s\n\n", r.ServerLogUnobserved)
 		return
@@ -299,27 +284,21 @@ func writeSlowRequests(p func(string, ...any), r results, rep report) {
 		return
 	}
 	if len(rep.Slow) == 0 {
-		p("Not measured: this run had no soak or recovery phase.\n\n")
+		p("Not measured: this run had no soak.\n\n")
 		return
 	}
-	p("| Phase | Endpoint | Slow requests | Work-slot wait | Preflight wait | Running |\n|---|---|---|---|---|---|\n")
-	for _, lp := range latencyPhases {
-		byPath, ok := rep.Slow[lp.Phase]
-		if !ok {
+	p("| Endpoint | Slow requests | Work-slot wait | Preflight wait | Running |\n|---|---|---|---|---|\n")
+	for _, e := range endpoints {
+		s := rep.Slow[e.Path]
+		if s.N == 0 {
+			p("| %s | 0 | - | - | - |\n", e.Path)
 			continue
 		}
-		for _, e := range endpoints {
-			s := byPath[e.Path]
-			if s.N == 0 {
-				p("| %s | %s | 0 | - | - | - |\n", lp.Phase, e.Path)
-				continue
-			}
-			preflight := "-"
-			if s.Preflight {
-				preflight = spreadString(s.PreflightWait)
-			}
-			p("| %s | %s | %d | %s | %s | %s |\n", lp.Phase, e.Path, s.N, spreadString(s.WorkWait), preflight, spreadString(s.Run))
+		preflight := "-"
+		if s.Preflight {
+			preflight = spreadString(s.PreflightWait)
 		}
+		p("| %s | %d | %s | %s | %s |\n", e.Path, s.N, spreadString(s.WorkWait), preflight, spreadString(s.Run))
 	}
 	p("\n")
 }
@@ -337,7 +316,7 @@ func sumOfProcesses(m rssSample) string {
 
 func spreadString(s spread) string { return msString(s.P50) + " / " + msString(s.P95) }
 
-// overall is a profile's verdict: FAIL if any gate failed, PASS only if
+// overall is the run's verdict: FAIL if any gate failed, PASS only if
 // every gate was measured and passed.
 func overall(gates []gate) verdict {
 	v := verdictPass

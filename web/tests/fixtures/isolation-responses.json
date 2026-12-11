@@ -317,56 +317,6 @@
     "status": 204,
     "body": null
   },
-  "preferences_a": {
-    "status": 200,
-    "body": {
-      "available_horizons": [
-        240,
-        480
-      ],
-      "blacklist_ids": [
-        4151
-      ],
-      "default_horizon_minutes": 240,
-      "display": {
-        "theme": "dark",
-        "timezone": "UTC"
-      },
-      "min_net_margin": 0.01,
-      "min_profit_per_slot": 1000,
-      "notifications": {
-        "fills": true,
-        "sound": false
-      },
-      "updated_at_ms": 1700000000000,
-      "version": 3
-    }
-  },
-  "preferences_b": {
-    "status": 200,
-    "body": {
-      "available_horizons": [
-        240,
-        480
-      ],
-      "blacklist_ids": [
-        561
-      ],
-      "default_horizon_minutes": 480,
-      "display": {
-        "theme": "light",
-        "timezone": "Asia/Tokyo"
-      },
-      "min_net_margin": 0.05,
-      "min_profit_per_slot": 25000,
-      "notifications": {
-        "fills": false,
-        "sound": true
-      },
-      "updated_at_ms": 1700000000000,
-      "version": 7
-    }
-  },
   "profile_pending": {
     "status": 200,
     "body": {
@@ -510,6 +460,22 @@
           "sell": 45
         },
         {
+          "buy": 160,
+          "e_profit": 27329.018788128058,
+          "full_qty": 20215,
+          "insta_buy": 160,
+          "insta_sell": 160,
+          "item_id": 12934,
+          "last_buy_price": null,
+          "last_sell_price": null,
+          "name": "Zulrah's scales",
+          "net_unit": 2,
+          "qty": 20215,
+          "remaining_buy_limit": 30000,
+          "score": 23088.05653226197,
+          "sell": 165
+        },
+        {
           "buy": 5,
           "e_profit": 38773.24362599046,
           "full_qty": 49355,
@@ -527,7 +493,6 @@
         }
       ],
       "open_offers": 0,
-      "preferences_version": 3,
       "recommendation_id": 1,
       "remaining_gold": 10000000,
       "remaining_slots": 8,
@@ -585,10 +550,25 @@
           "remaining_buy_limit": 50000,
           "score": 14408.38769160311,
           "sell": 6
+        },
+        {
+          "buy": 42,
+          "e_profit": 21271.746100053795,
+          "full_qty": 11000,
+          "insta_buy": 41,
+          "insta_sell": 42,
+          "item_id": 892,
+          "last_buy_price": null,
+          "last_sell_price": null,
+          "name": "Rune arrow",
+          "net_unit": 3,
+          "qty": 11000,
+          "remaining_buy_limit": 11000,
+          "score": 11210.785106785108,
+          "sell": 45
         }
       ],
       "open_offers": 0,
-      "preferences_version": 7,
       "recommendation_id": 2,
       "remaining_gold": 2500000,
       "remaining_slots": 3,
