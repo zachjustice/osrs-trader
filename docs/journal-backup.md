@@ -163,15 +163,18 @@ recipient listed.
    the old recipient.
 
    ```sh
-   umask 077
-   workdir="$(mktemp -d)"
-   trap 'rm -rf "$workdir"' EXIT
-   cd "$workdir"
-   aws s3 ls s3://BUCKET/hourly/ --profile flip-backup-read
-   aws s3 cp s3://BUCKET/hourly/flip-journal-NEXT-HOURLY-ARTIFACT.tar.gz.age next.age --profile flip-backup-read
-   pbpaste > new-identity.txt   # after copying the new AGE-SECRET-KEY-PQ-1… line
-   test "$(stat -c '%a' new-identity.txt)" = 600
-   /path/to/checkout/bin/flip accounts restore-check --backup next.age --identity new-identity.txt --destination journal.db
+   (
+     set -e
+     umask 077
+     workdir="$(mktemp -d)"
+     trap 'rm -rf "$workdir"' EXIT
+     cd "$workdir"
+     aws s3 ls s3://BUCKET/hourly/ --profile flip-backup-read
+     aws s3 cp s3://BUCKET/hourly/flip-journal-NEXT-HOURLY-ARTIFACT.tar.gz.age next.age --profile flip-backup-read
+     pbpaste > new-identity.txt   # after copying the new AGE-SECRET-KEY-PQ-1… line
+     test "$(stat -f '%Lp' new-identity.txt)" = 600
+     /path/to/checkout/bin/flip accounts restore-check --backup next.age --identity new-identity.txt --destination journal.db
+   )
    ```
 3. Once you have confirmed a new backup opens with the new identity
    (section 3), remove the old key from the recipients file.
