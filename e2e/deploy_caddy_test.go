@@ -212,6 +212,14 @@ func TestCaddyFrontsFlipWebAsShipped(t *testing.T) {
 		}
 	})
 
+	t.Run("passes flip verify-https", func(t *testing.T) {
+		root := filepath.Join(px.dataDir, "pki", "authorities", "local", "root.crt")
+		res := w.Run(t, "", 0, "verify-https", "--host", caddyHost, "--connect", px.httpsAddr, "--ca-file", root)
+		if res.ExitCode != 0 {
+			t.Fatalf("flip verify-https against the shipped Caddyfile: exit %d\nstdout: %s\nstderr: %s", res.ExitCode, res.Stdout, res.Stderr)
+		}
+	})
+
 	t.Run("redirects HTTP to HTTPS", func(t *testing.T) {
 		resp := px.get(t, "http", caddyHost, "/login?x=1", nil)
 		readAndClose(t, resp)

@@ -43,6 +43,7 @@ func main() {
 		newScorerCmd(),
 		newAccountsCmd(),
 		newJournalCmd(),
+		newVerifyHTTPSCmd(),
 	)
 
 	if err := root.Execute(); err != nil {

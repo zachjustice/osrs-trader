@@ -282,12 +282,8 @@ certificate aside and restart Caddy, which then obtains a P-384 one. HTTPS
 fails until the CA issues it, usually seconds. A reload is not enough: the
 running process keeps the old certificate in memory.
 
-1. See the served leaf's key:
-
-   ```sh
-   echo | openssl s_client -connect HOST:443 -servername HOST 2>/dev/null |
-     openssl x509 -noout -text | grep -E 'Public Key Algorithm|NIST CURVE'
-   ```
+1. See the served leaf's key with the
+   [verifier](#verifying-the-public-certificate); its `leaf` line names it.
 
 2. Replace it. Storage is the caddy user's `~/.local/share/caddy`; the
    directory under `certificates/` names the issuer.
@@ -302,14 +298,71 @@ running process keeps the old certificate in memory.
    curl -fsS --retry 10 --retry-all-errors --retry-delay 3 --max-time 10 https://HOST/health
    ```
 
-3. Repeat step 1: it must show `NIST CURVE: P-384`. Delete `$aside` once the
-   new certificate serves.
+3. [Verify the public certificate](#verifying-the-public-certificate) and
+   smoke-test sign-in and RuneLite linking. Delete `$aside` once the verifier
+   passes.
 
 If issuance fails (`journalctl -u caddy.service` names the ACME error), stop
 Caddy, move each saved directory back to `$certs/ISSUER/HOST` and start it;
 the old certificate then serves until the cause is fixed. Each replacement
 counts against the CA's duplicate-certificate rate limit (Let's Encrypt allows
 five a week), so do not repeat it in a loop.
+
+### Verifying the public certificate
+
+Run this after every certificate replacement or Caddy pin change, from the
+operator's machine (a `go build -o bin/flip ./cmd/flip` checkout) or on the
+host as `/opt/flip/bin/flip`. It makes one TLS 1.3 handshake, sends no
+request and needs no Account credentials. Always name the host: nothing
+defaults it.
+
+```sh
+bin/flip verify-https --host HOST
+```
+
+It prints what was served, then passes only when the chain is trusted for
+`HOST` by the system's roots, the leaf is ECDSA P-384, and key exchange
+negotiated `X25519MLKEM768`:
+
+```
+protocol  TLS 1.3
+group     X25519MLKEM768
+leaf      ECDSA P-384
+...
+chain     trusted for HOST
+OK: HOST serves a trusted ECDSA P-384 leaf over TLS 1.3 with X25519MLKEM768
+```
+
+Any other result exits non-zero and lists every unmet requirement:
+
+| Failure | Meaning | Fix |
+| --- | --- | --- |
+| `leaf key is ECDSA P-256, want ECDSA P-384` | The certificate issued before `key_type` changed still serves | [Replace it](#replacing-the-public-certificate) |
+| `negotiated X25519, want X25519MLKEM768` | Caddy offers no hybrid group: a `curves` option or an old Caddy | Remove `curves`; check `caddy version` against the pin |
+| `certificate is not trusted for HOST` | Wrong name, an unfinished issuance (Caddy's internal CA), or an expired chain | Check the name, then `journalctl -u caddy.service` |
+| `TLS 1.3 handshake with …` | Nothing answers, or the peer refuses TLS 1.3 | Check `systemctl status caddy.service` and the firewall |
+
+`--connect ADDRESS:443` checks one server directly while `HOST` names the
+certificate, and `--ca-file` replaces the system roots, for a staging CA.
+
+A passing verifier proves the handshake, not the clients. Then, with an
+operator-controlled Account:
+
+1. **Browser sign-in.** In a new private window open `https://HOST/login`. The
+   address bar must show no certificate warning. Sign in, open a personal page
+   such as History, then sign out. Chrome's DevTools Security panel should
+   show TLS 1.3, `X25519MLKEM768` and ECDSA.
+2. **RuneLite linking.** With the Plugin's **Server address** set to
+   `https://HOST`, press **Connect**, approve in the browser and confirm the
+   Sidebar reads personal data and a new entry appears under Linked devices
+   (`/account/devices`). Close and reopen RuneLite: it reconnects without
+   approval. Then revoke that Linked device and confirm the Plugin shows
+   **Reconnect required**. RuneLite's JVM trusts the public CA itself, so a
+   failure here, when the browser passes, points at the JVM's trust store
+   ([diagnosis](local-https-runelite.md#6-verify-and-diagnose)).
+
+Any other failure after a passing verifier is not the certificate's; check
+`journalctl -u flip-web.service`.
 
 ## Failed deploys
 
