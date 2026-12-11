@@ -49,7 +49,7 @@ In production the boundary is also a Unix one
 the generation directory, and cannot read `flip`'s journal, its pre-upgrade
 copies or the Deletion receipt ledger. `flip web` runs as `flip`, opens no
 `market.db`, and can read but not write the generation directory
-(`deploy/sysusers.d`, `deploy/tmpfiles.d`).
+(`deploy/sysusers.d`, `deploy/tmpfiles.d`; [host setup](deployment.md#host-setup)).
 
 Opening an older journal upgrades it after a checked backup
 ([ADR 0011](adr/0011-upgrade-journal-on-open.md)); a pre-Character journal with
@@ -232,6 +232,7 @@ encrypted off-host backup.
   per refresh, and a missing version is a retryable 503, never
   `invalid_grant` ([setup](local-https-runelite.md#3-configure-and-start-flip-web),
   [ADR 0012](adr/0012-rotate-plugin-refresh-credentials.md)).
+- **Local HTTPS for RuneLite**: [`local-https-runelite.md`](local-https-runelite.md).
 
 ## Testing strategy
 

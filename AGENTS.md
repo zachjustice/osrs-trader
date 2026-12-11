@@ -7,11 +7,13 @@ operations (ADR 0019).
 ## Where to look
 
 - Domain terms and OSRS constraints: [`docs/agents/domain.md`](docs/agents/domain.md).
-- Scoring, filtering, allocation, replay: [`docs/model.md`](docs/model.md).
+- Scoring, filtering, allocation, replay: [`docs/model.md`](docs/model.md);
+  decisions in [`docs/adr/`](docs/adr/).
 - Packages, storage, routes, configuration, test seams:
   [`docs/architecture.md`](docs/architecture.md); invariants in package doc comments.
 - API contracts: Swagger under `internal/tradelog/web/docs/`, then the handler.
-- `web/` and `runelite-plugin/` have their own `AGENTS.md`.
+- Frontend: [`web/AGENTS.md`](web/AGENTS.md); RuneLite plugin:
+  [`runelite-plugin/AGENTS.md`](runelite-plugin/AGENTS.md).
 - e2e and manual QA: [`e2e/README.md`](e2e/README.md); deployment: [`docs/deployment.md`](docs/deployment.md).
 - Tickets: read [`docs/agents/issue-tracker.md`](docs/agents/issue-tracker.md) before creating or changing one.
 
@@ -50,7 +52,8 @@ cd e2e && FLIP_BIN=$PWD/../bin/flip go test ./...
   Plugin DTO goldens, authorize page fixtures. CLI output or filter changes
   need e2e coverage; API changes need regenerated Swagger (`go generate ./cmd/flip`).
 - **Merging to `main` deploys to production** (live Stripe, real Accounts)
-  once CI passes, including unattended `ticket-afk.sh` merges.
+  once CI passes, including unattended `ticket-afk.sh` merges
+  ([pushed deploys](docs/deployment.md#pushed-deploys)).
 - **Production** is https://flip.zachjustice.dev. The maintainer is its only
   user: run authorized load tests on demand unless told a time. For manual QA,
   `cd e2e && go run ./tools/qa` starts a disposable local deployment with the

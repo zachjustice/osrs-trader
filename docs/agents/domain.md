@@ -21,8 +21,8 @@ relationship in the map. A missing term means invented language or a real gap
 
 ## ADRs
 
-Read an ADR when the work touches its decision; `docs/model.md` and
-`docs/architecture.md` link each where it applies. When your output
-contradicts one, say so:
+Read an ADR in [`docs/adr/`](../adr/) when the work touches its decision;
+`docs/model.md` and `docs/architecture.md` link many where they apply. When
+your output contradicts one, say so:
 
 > _Contradicts ADR-0009 (separate browse and live allocation), but worth reopening because…_

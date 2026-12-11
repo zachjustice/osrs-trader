@@ -117,7 +117,8 @@ loading/empty/error/stale states. axe complements inspection; it does not
 prove compliance.
 
 A runtime dependency needs a demonstrated requirement and PR rationale; a
-boundary change belongs in the ADR.
+boundary change belongs in the ADR. Ordinary component extensions need no
+approval.
 
 ## Verification
 
