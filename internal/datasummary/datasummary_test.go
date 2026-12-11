@@ -165,9 +165,8 @@ func TestChecksumsAreStableAndFollowContent(t *testing.T) {
 	if err := os.WriteFile(path+"-wal", []byte("w"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	withWAL, _ := Checksums("market", path)
-	if len(withWAL) != 2 || withWAL[1].Role != "market-wal" || withWAL[1].Path != path+"-wal" {
-		t.Errorf("checksums with WAL = %+v, want the WAL listed", withWAL)
+	if _, err := Checksums("market", path); err == nil {
+		t.Error("expected a sidecar refusal")
 	}
 }
 

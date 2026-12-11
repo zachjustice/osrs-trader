@@ -12,9 +12,8 @@
 // semantics and tier are its earliest linked accepted Decision's, and lots are
 // production matching under the Portfolio's overrides.
 //
-// Checksums cover each input file as it was before it was read, so a later
-// rerun can show it used the same bytes. A WAL beside a file is an input too:
-// its committed pages are part of what SQLite reads.
+// Checksums identify completed, self-contained backups that callers keep stable
+// throughout the report.
 package datasummary
 
 import (
@@ -26,6 +25,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"sort"
 
 	"github.com/zachjustice/osrs-trader/internal/backtest"
@@ -50,22 +50,37 @@ type Input struct {
 	SHA256 string `json:"sha256"`
 }
 
-// Checksums hashes path and, when one exists, its SQLite WAL, labelling them
-// role and role+"-wal".
+// Checksums validates and hashes a self-contained SQLite backup.
 func Checksums(role, path string) ([]Input, error) {
-	main, err := checksum(role, path)
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, fmt.Errorf("datasummary: inspect %s: %w", path, err)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("datasummary: %s is not a regular file", path)
+	}
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return nil, fmt.Errorf("datasummary: resolve %s: %w", path, err)
+	}
+	for _, base := range []string{path, resolved} {
+		for _, suffix := range []string{"-wal", "-journal"} {
+			sidecar := base + suffix
+			_, err := os.Lstat(sidecar)
+			if err == nil {
+				return nil, fmt.Errorf("datasummary: %s exists; create a self-contained SQLite backup of %s", sidecar, path)
+			}
+			if !errors.Is(err, fs.ErrNotExist) {
+				return nil, fmt.Errorf("datasummary: inspect %s: %w", sidecar, err)
+			}
+		}
+	}
+
+	input, err := checksum(role, path)
 	if err != nil {
 		return nil, err
 	}
-	out := []Input{main}
-	wal, err := checksum(role+"-wal", path+"-wal")
-	if errors.Is(err, fs.ErrNotExist) {
-		return out, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	return append(out, wal), nil
+	return []Input{input}, nil
 }
 
 func checksum(role, path string) (Input, error) {

@@ -54,8 +54,10 @@ bin/flip grade --user "$USER_ID"
 bin/flip calibrate-fill --user "$USER_ID"
 
 # Before comparing strategies, summarize the market coverage and journal
-# records a comparison would use, with a checksum of each input. Read-only.
-bin/flip data-summary --user "$USER_ID"
+# records a comparison would use, with a checksum of each input. Supply completed,
+# self-contained SQLite backups and keep them stable throughout the run. Upgrade
+# an older journal working copy before archiving and hashing it.
+bin/flip data-summary --market-db research/market.db --journal-db research/journal.db --user "$USER_ID"
 
 # Investigate one collected item, or find strong items the shortlist missed.
 # Both read one account's shortlist history, so both need that account.

@@ -19,7 +19,7 @@ type jsonDataSummary struct {
 }
 
 func newDataSummaryCmd() *cobra.Command {
-	var configPath, userID string
+	var marketPath, journalPath, userID string
 	var jsonOutput bool
 	cmd := &cobra.Command{
 		Use:   "data-summary",
@@ -30,20 +30,20 @@ func newDataSummaryCmd() *cobra.Command {
 			"Exposures, Decisions, Offers and matched lots over all its Characters, split\n" +
 			"by Offer origin, semantics and tier. A timestamp counts as collected as in\n" +
 			"backtest; Exposures and Offer contexts are counted as in calibrate-fill.\n" +
-			"Each input file's SHA-256, taken before it is read, lets a rerun confirm it\n" +
-			"used the same data.",
+			"Supply completed, self-contained SQLite backups and keep them stable for the\n" +
+			"entire run. Upgrade an older journal working copy before archiving and hashing\n" +
+			"it. Each input file's SHA-256 identifies the bytes used.",
 	}
-	cmd.Flags().StringVarP(&configPath, "config", "c", "", "YAML config file (default: config.yaml if present)")
+	cmd.Flags().StringVar(&marketPath, "market-db", "", "Path to a self-contained market SQLite backup (required)")
+	cmd.Flags().StringVar(&journalPath, "journal-db", "", "Path to a self-contained journal SQLite backup (required)")
+	_ = cmd.MarkFlagRequired("market-db")
+	_ = cmd.MarkFlagRequired("journal-db")
 	addUserFlag(cmd, &userID)
 	cmd.Flags().BoolVar(&jsonOutput, "json", false, "Print one JSON object instead of the report")
 
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
-		cfg, err := resolveConfig(configPath, 0, false, 0, false, nil)
-		if err != nil {
-			return err
-		}
 		var inputs []datasummary.Input
-		for _, in := range []struct{ role, path string }{{"market", cfg.DBPath}, {"journal", cfg.JournalPath}} {
+		for _, in := range []struct{ role, path string }{{"market", marketPath}, {"journal", journalPath}} {
 			sums, err := datasummary.Checksums(in.role, in.path)
 			if err != nil {
 				return err
@@ -51,7 +51,7 @@ func newDataSummaryCmd() *cobra.Command {
 			inputs = append(inputs, sums...)
 		}
 
-		st, err := store.OpenExistingReadOnly(cfg.DBPath)
+		st, err := store.OpenExistingReadOnly(marketPath)
 		if err != nil {
 			return err
 		}
@@ -60,7 +60,7 @@ func newDataSummaryCmd() *cobra.Command {
 		if err != nil {
 			return err
 		}
-		j, u, err := journal.OpenForUserReadOnly(cfg.JournalPath, "--user", userID)
+		j, u, err := journal.OpenForUserReadOnly(journalPath, "--user", userID)
 		if err != nil {
 			return err
 		}

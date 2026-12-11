@@ -920,7 +920,7 @@ func OpenExistingReadOnly(journalPath string) (*Journal, error) {
 	if version != SchemaVersion {
 		db.Close()
 		cleanup()
-		return nil, fmt.Errorf("journal: read-only preview requires schema version %d; %s has version %d", SchemaVersion, journalPath, version)
+		return nil, fmt.Errorf("journal: read-only preview requires schema version %d; %s has version %d. For an older journal, upgrade a working copy before archiving and hashing it", SchemaVersion, journalPath, version)
 	}
 	if immutable {
 		if _, err := os.Stat(walPath); err == nil {

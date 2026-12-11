@@ -1,7 +1,12 @@
 package e2e
 
 import (
+	"crypto/sha256"
+	"database/sql"
 	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -123,7 +128,7 @@ func seedDataSummaryFixture(t *testing.T, w *harness.Workdir) {
 
 func runDataSummaryJSON(t *testing.T, w *harness.Workdir) summaryOutJSON {
 	t.Helper()
-	res := w.MustRun(t, "", 0, "data-summary", "--json")
+	res := w.MustRun(t, "", 0, "data-summary", "--market-db", w.DBPath(), "--journal-db", w.JournalPath(), "--user", harness.DefaultOwnerID, "--json")
 	var out summaryOutJSON
 	if err := json.Unmarshal([]byte(res.Stdout), &out); err != nil {
 		t.Fatalf("data-summary --json did not parse: %v\nstdout: %s", err, res.Stdout)
@@ -255,7 +260,7 @@ func TestDataSummaryTextReport(t *testing.T) {
 	w.WriteConfig(t, harness.Config{})
 	seedDataSummaryFixture(t, w)
 
-	out := w.MustRun(t, "", 0, "data-summary").Stdout
+	out := w.MustRun(t, "", 0, "data-summary", "--market-db", w.DBPath(), "--journal-db", w.JournalPath(), "--user", harness.DefaultOwnerID).Stdout
 	for _, want := range []string{
 		"period 2023-11-14T22:40:00Z .. 2023-11-14T23:25:00Z",
 		"timestamps expected=10 collected=8 missing=2",
@@ -278,12 +283,173 @@ func TestDataSummaryRequiresAnAccount(t *testing.T) {
 	w.WriteConfig(t, harness.Config{})
 	seedDataSummaryFixture(t, w)
 
-	res := w.RunRaw(t, "", 0, "data-summary")
+	res := w.RunRaw(t, "", 0, "data-summary", "--market-db", w.DBPath(), "--journal-db", w.JournalPath())
 	if res.ExitCode == 0 || !strings.Contains(res.Stderr, "--user is required") {
 		t.Errorf("data-summary without --user = exit %d stderr %q, want the --user refusal", res.ExitCode, res.Stderr)
 	}
-	unknown := w.RunRaw(t, "", 0, "data-summary", "--user", "99999999-9999-4999-8999-999999999999")
+	unknown := w.RunRaw(t, "", 0, "data-summary", "--market-db", w.DBPath(), "--journal-db", w.JournalPath(), "--user", "99999999-9999-4999-8999-999999999999")
 	if unknown.ExitCode == 0 || !strings.Contains(unknown.Stderr, "no account") {
 		t.Errorf("data-summary for an unknown Account = exit %d stderr %q", unknown.ExitCode, unknown.Stderr)
+	}
+}
+
+func TestDataSummaryBackupFromWAL(t *testing.T) {
+	w := harness.NewWorkdir(t)
+	seedDataSummaryFixture(t, w)
+	db := harness.OpenMarketDB(t, w.DBPath())
+	defer db.Close()
+	price := int64(55)
+	harness.SeedMarketRows(t, db, []harness.FiveMinuteRow{{TS: summaryBase + 10*300, ItemID: 7304, AvgLowPrice: &price, LowPriceVolume: 1}})
+	backup := w.Path("backup.db")
+	if _, err := db.Exec("VACUUM INTO ?", backup); err != nil {
+		t.Fatal(err)
+	}
+	harness.SeedMarketRows(t, db, []harness.FiveMinuteRow{{TS: summaryBase + 11*300, ItemID: 7305, AvgLowPrice: &price, LowPriceVolume: 1}})
+	before, err := os.ReadFile(backup)
+	if err != nil {
+		t.Fatal(err)
+	}
+	journalBefore, err := os.ReadFile(w.JournalPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	journalEntriesBefore, err := os.ReadDir(filepath.Dir(w.JournalPath()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	entriesBefore, err := os.ReadDir(filepath.Dir(backup))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := w.MustRun(t, "", 0, "data-summary", "--market-db", backup, "--journal-db", w.JournalPath(), "--user", harness.DefaultOwnerID, "--json")
+	var out summaryOutJSON
+	if err := json.Unmarshal([]byte(res.Stdout), &out); err != nil {
+		t.Fatal(err)
+	}
+	sum := fmt.Sprintf("%x", sha256.Sum256(before))
+	if out.Inputs[0].SHA256 != sum || out.Inputs[0].Path != backup || out.Inputs[0].Bytes != int64(len(before)) {
+		t.Errorf("backup identity = %+v", out.Inputs[0])
+	}
+	if out.Market.LastTS == nil || *out.Market.LastTS != summaryBase+10*300 {
+		t.Errorf("backup last timestamp = %v", out.Market.LastTS)
+	}
+	seen := map[int64]bool{}
+	for _, row := range out.Market.Items {
+		seen[row.ItemID] = true
+	}
+	if !seen[7304] || seen[7305] {
+		t.Errorf("backup items = %v", seen)
+	}
+	after, err := os.ReadFile(backup)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(before, after) {
+		t.Error("backup changed")
+	}
+	journalAfter, err := os.ReadFile(w.JournalPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(journalBefore, journalAfter) {
+		t.Error("journal changed")
+	}
+	entriesAfter, err := os.ReadDir(filepath.Dir(backup))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(entriesBefore, entriesAfter) {
+		t.Error("backup directory changed")
+	}
+	journalEntriesAfter, err := os.ReadDir(filepath.Dir(w.JournalPath()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(journalEntriesBefore, journalEntriesAfter) {
+		t.Error("journal directory changed")
+	}
+}
+
+func TestDataSummaryRejectsSidecarsAndOldSchema(t *testing.T) {
+	w := harness.NewWorkdir(t)
+	seedDataSummaryFixture(t, w)
+	for _, path := range []string{w.DBPath(), w.JournalPath()} {
+		for _, suffix := range []string{"-wal", "-journal"} {
+			sidecar := path + suffix
+			if err := os.WriteFile(sidecar, []byte("sidecar"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			before, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			res := w.Run(t, "", 0, "data-summary", "--market-db", w.DBPath(), "--journal-db", w.JournalPath(), "--user", harness.DefaultOwnerID)
+			if res.ExitCode == 0 || !strings.Contains(res.Stderr, sidecar) || !strings.Contains(res.Stderr, "self-contained SQLite backup") {
+				t.Errorf("sidecar refusal: %s", res.Stderr)
+			}
+			after, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(before, after) {
+				t.Error("input changed on refusal")
+			}
+			data, err := os.ReadFile(sidecar)
+			if err != nil || string(data) != "sidecar" {
+				t.Errorf("sidecar changed: %q %v", data, err)
+			}
+			if err := os.Remove(sidecar); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	link := w.Path("market-link.db")
+	if err := os.Symlink(w.DBPath(), link); err != nil {
+		t.Fatal(err)
+	}
+	sidecar := w.DBPath() + "-wal"
+	if err := os.WriteFile(sidecar, []byte("sidecar"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	resLink := w.Run(t, "", 0, "data-summary", "--market-db", link, "--journal-db", w.JournalPath(), "--user", harness.DefaultOwnerID)
+	if resLink.ExitCode == 0 || !strings.Contains(resLink.Stderr, sidecar) {
+		t.Errorf("symlink sidecar refusal: %s", resLink.Stderr)
+	}
+	if err := os.Remove(sidecar); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", w.JournalPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var version int
+	if err := db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(fmt.Sprintf("PRAGMA user_version=%d", version-1)); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(w.JournalPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := w.Run(t, "", 0, "data-summary", "--market-db", w.DBPath(), "--journal-db", w.JournalPath(), "--user", harness.DefaultOwnerID)
+	for _, want := range []string{fmt.Sprintf("version %d", version), fmt.Sprintf("version %d", version-1), "upgrade a working copy"} {
+		if !strings.Contains(res.Stderr, want) {
+			t.Errorf("schema refusal lacks %q: %s", want, res.Stderr)
+		}
+	}
+	if res.ExitCode == 0 {
+		t.Error("old schema accepted")
+	}
+	after, err := os.ReadFile(w.JournalPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(before, after) {
+		t.Error("old journal changed")
 	}
 }
