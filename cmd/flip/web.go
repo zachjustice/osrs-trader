@@ -163,6 +163,9 @@ func runWeb(cmd *cobra.Command) error {
 		log.Printf("flip web: open journal: %v", err)
 	}
 
+	// Go's default groups give Caddy's upstream hop hybrid X25519MLKEM768
+	// key agreement (docs/deployment.md, The loopback certificate); setting
+	// CurvePreferences would drop it.
 	httpServer := &http.Server{
 		Addr:         secCfg.Addr,
 		Handler:      srv.SecureHandler(),

@@ -75,7 +75,9 @@
 
 		transport http {
 			# flip's loopback certificate is signed by a private CA Caddy
-			# trusts; verification stays on.
+			# trusts; verification stays on. Key agreement keeps Go's default
+			# groups, so this hop is hybrid X25519MLKEM768 while the CA and
+			# flip's signatures stay classical; never add tls_curves.
 			tls_trust_pool file {$FLIP_UPSTREAM_CA}
 			tls_server_name localhost
 			dial_timeout 5s

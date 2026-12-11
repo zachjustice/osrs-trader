@@ -11,7 +11,7 @@ import (
 
 	// Pinned in go.mod at v0.55.0: a golang.org/x project module,
 	// BSD-3-Clause license (the same terms as the Go standard library),
-	// declaring go1.25.0 as its minimum (satisfied by this module's go 1.26.7
+	// declaring go1.25.0 as its minimum (satisfied by this module's go 1.26.12
 	// directive).
 	// `go run golang.org/x/vuln/cmd/govulncheck@v1.1.4 ./...` against this
 	// module with this dependency in place reported zero vulnerabilities
