@@ -1,4 +1,5 @@
 import type { AccountSession } from '../../infrastructure/session'
+import { localTime } from './localTime'
 
 type AccountCharacter = Awaited<
   ReturnType<
@@ -104,7 +105,7 @@ export function characterActions(
       const replaced = characters.find(
         (value) => value.character_id === slot.character_id,
       )
-      const end = new Date(nowMs + cooldownMs).toLocaleString()
+      const end = localTime(nowMs + cooldownMs)
       actions.push({
         kind: 'reassign',
         slot_id: slot.slot_id,
