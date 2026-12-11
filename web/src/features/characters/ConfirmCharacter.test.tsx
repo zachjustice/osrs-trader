@@ -110,6 +110,7 @@ it('carries the connection through sign-in, previews an Inactive link and confir
     'Alt is linked to your Account and Inactive.',
   )
   expect(main.textContent).toContain('Its trades are still recorded.')
+  expect(main.textContent).toContain('Return to RuneLite')
   expect(pendingPluginContext()).toBeNull()
 })
 
@@ -127,6 +128,9 @@ it('previews the open slot and reports the assigned Character', async () => {
   expect(screen.getByRole('status').textContent).toBe(
     'Unnamed character is linked to your Account and active.',
   )
+  // The plugin asks again when its window is active; no new login is needed.
+  expect(document.body.textContent).toContain('Return to RuneLite')
+  expect(document.body.textContent).not.toContain('log in to it again')
 })
 
 it('explains an unavailable confirmation and stops resuming it after sign-in', async () => {

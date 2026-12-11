@@ -51,6 +51,32 @@ it('previews a free replacement naming the Character it makes Inactive, with no 
   )
 })
 
+it('says making an Inactive Character Primary does not assign it, and how to get access', () => {
+  const primary = characterActions(listed.characters, alt).find(
+    (action) => action.kind === 'primary',
+  )
+  expect(primary?.effect).toContain(
+    'Unnamed character stays Inactive: being Primary does not assign it a Character slot.',
+  )
+  expect(primary?.effect).toContain(
+    'To receive recommendations, give it a Character slot.',
+  )
+  expect(primary?.done).toContain('still Inactive')
+
+  const active = {
+    ...alt,
+    access: 'active' as const,
+    slot_kind: 'purchased' as const,
+  }
+  const activePrimary = characterActions([main, active], active).find(
+    (action) => action.kind === 'primary',
+  )
+  expect(activePrimary?.effect).not.toContain('Inactive')
+  expect(activePrimary?.done).toBe(
+    'Unnamed character is your Primary character.',
+  )
+})
+
 it('offers an open slot to a released Character, and a free replacement only while another Character holds the free slot', () => {
   const released = { ...main, access: 'unassigned' as const, slot_kind: null }
   const purchased = {

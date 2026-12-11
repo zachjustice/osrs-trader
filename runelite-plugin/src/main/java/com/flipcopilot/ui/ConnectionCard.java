@@ -29,8 +29,11 @@ import javax.swing.JTextField;
  * Character's access and billing need ({@link AccessGuide}), and the one
  * control that moves it on (Connect, Cancel, Reconnect, a device choice,
  * Check again, or opening the website to confirm the character or for the
- * access guide's remedies). With no server-origin setting it says so and
- * offers nothing to press.
+ * access guide's remedies). While the Character needs a website change
+ * (confirmation, or an inactive Character's assignment) it also offers Check
+ * character, which asks the server again without a new login; the plugin
+ * does the same when RuneLite regains focus. With no server-origin setting it
+ * says so and offers nothing to press.
  *
  * None of its buttons touches the game or a Grand Exchange box; each only
  * asks the session to talk to the server or the Browser. Its text is short
@@ -64,6 +67,9 @@ public final class ConnectionCard extends JPanel
 
 		/** Opens the website for one of the shown Character's access remedies. */
 		void openRemedy(AccessGuide.Remedy remedy);
+
+		/** Asks the server again for the logged-in Character's link and access. */
+		void refreshCharacter();
 	}
 
 	enum Action
@@ -77,7 +83,9 @@ public final class ConnectionCard extends JPanel
 		START_OVER("Start over", "Forget this Linked device and connect this RuneLite to an Account again."),
 		CHECK_AGAIN("Check again", "Ask the server again whether your Account can use the plugin."),
 		CONFIRM_CHARACTER("Confirm on website",
-			"Open your Browser to confirm this character on the website. Then log in to the character again."),
+			"Open your Browser to confirm this character on the website. Then return to RuneLite."),
+		CHECK_CHARACTER("Check character",
+			"Ask the server again for the link and access of this character. Use it after you change the character on the website."),
 		UPGRADE(AccessGuide.Remedy.UPGRADE),
 		FIX_PAYMENT(AccessGuide.Remedy.FIX_PAYMENT),
 		MANAGE_CHARACTERS(AccessGuide.Remedy.MANAGE);
@@ -202,8 +210,10 @@ public final class ConnectionCard extends JPanel
 		List<Action> remedies = new ArrayList<>();
 		if (CharacterDetection.CONFIRMATION_NEEDED.equals(detection.outcome()))
 		{
-			note = "Your Account has a Character already. Confirm this character on the website to link it.";
+			note = "Your Account has a Character already. Confirm this character on the website to link it, "
+				+ "then return to RuneLite.";
 			if (detection.websitePath() != null) remedies.add(Action.CONFIRM_CHARACTER);
+			remedies.add(Action.CHECK_CHARACTER);
 		}
 		else if (access != null && character != null && character.characterId().equals(access.characterId()))
 		{
@@ -215,6 +225,10 @@ public final class ConnectionCard extends JPanel
 				{
 					remedies.add(Action.of(remedy));
 				}
+			}
+			if (access.inactive())
+			{
+				remedies.add(Action.CHECK_CHARACTER);
 			}
 		}
 		String body = note == null ? content.body : content.body == null ? note : content.body + " " + note;
@@ -561,6 +575,9 @@ public final class ConnectionCard extends JPanel
 				{
 					actions.openWebsite(shown.websitePath());
 				}
+				break;
+			case CHECK_CHARACTER:
+				actions.refreshCharacter();
 				break;
 			case UPGRADE:
 				actions.openRemedy(AccessGuide.Remedy.UPGRADE);

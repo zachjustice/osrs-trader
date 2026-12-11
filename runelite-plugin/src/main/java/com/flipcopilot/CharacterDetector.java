@@ -25,7 +25,10 @@ import org.slf4j.LoggerFactory;
  * connected, else as soon as one is ({@link #sessionChanged}). Each
  * observation is answered once per bound origin, Account and Linked device: a
  * renewal of the same binding sends nothing, another binding sends it again.
- * {@link #logout} (the game's login screen) forgets it.
+ * {@link #logout} (the game's login screen) forgets it. The website can change
+ * an answered observation's link or access (confirming the Character,
+ * assigning it a slot) without the game noticing, so {@link #refresh} asks
+ * again for the same observation; nothing else would until the next login.
  *
  * <b>What it holds.</b> Only the last observation and whether it was answered.
  * The credential, the Linked device and the Plugin session hold no current
@@ -34,7 +37,10 @@ import org.slf4j.LoggerFactory;
  * {@link FlipApiClient}, which sends every Portfolio request under it: its
  * Offers are recorded and delivered whatever its access, and advice routes
  * say for themselves when it has none. A new observation, logout or binding
- * clears it first, so nothing is sent under the previous login. The
+ * clears it first, so nothing is sent under the previous login. A refresh
+ * keeps the card and the scoped Character until its answer replaces them,
+ * and a refresh that fails changes neither: the operator keeps the last good
+ * answer. The
  * request's {@code toString} omits the account hash, so nothing here can log
  * it.
  *
@@ -105,6 +111,25 @@ public final class CharacterDetector
 			{
 				show(null);
 			}
+			send();
+		}
+	}
+
+	/**
+	 * The website may have changed the logged-in Character's link or access:
+	 * asks again for the current observation, keeping the card until the new
+	 * answer arrives. An answer still in flight is dropped, since it may
+	 * predate the change. Nothing is sent while no Character is observed.
+	 */
+	public void refresh()
+	{
+		synchronized (lock)
+		{
+			if (observed == null)
+			{
+				return;
+			}
+			reset();
 			send();
 		}
 	}
@@ -211,6 +236,11 @@ public final class CharacterDetector
 			{
 				api.setDetectedCharacter(new DetectedCharacter(detection.character().characterId(), observed.recordingKey()));
 			}
+			else
+			{
+				// A refresh found the link gone; nothing may stay scoped to it.
+				api.clearDetectedCharacter();
+			}
 			show(detection);
 		}
 	}
@@ -306,6 +336,12 @@ public final class CharacterDetector
 	private void restart()
 	{
 		api.clearDetectedCharacter();
+		reset();
+	}
+
+	/** Forgets every send for the observation; a reply sent before this is dropped. */
+	private void reset()
+	{
 		epoch++;
 		inFlight = false;
 		answered = false;
