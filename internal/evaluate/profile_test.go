@@ -419,9 +419,9 @@ func TestAdmitPrefilterMatchesFrozenFixtures(t *testing.T) {
 			if c.Input.Members != nil {
 				prefs.Members = *c.Input.Members
 			}
-			if c.Input.BlacklistIDs != nil {
-				prefs.BlacklistIDs = c.Input.BlacklistIDs
-			}
+			// A case without a blacklist was frozen under none, not under
+			// Default()'s.
+			prefs.BlacklistIDs = c.Input.BlacklistIDs
 			personal := ConfigProfile(&prefs)
 			cfg := &config.Config{Members: prefs.Members, BlacklistIDs: prefs.BlacklistIDs, MinNetMargin: prefs.MinNetMargin}
 

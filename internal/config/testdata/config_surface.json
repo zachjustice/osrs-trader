@@ -4,13 +4,14 @@
     "cache_dir": ".cache",
     "concurrency": 5,
     "db_path": "data/market.db",
-    "horizon_hours": 0.25,
+    "horizon_hours": 4,
     "journal_path": "data/journal.db",
     "members": true,
     "min_net_margin": 0.01,
-    "min_profit_per_slot": 50000,
+    "blacklist_ids": [314, 554, 555, 556, 557, 558, 13190, 27616],
+    "min_profit_per_slot": 5000,
     "n_slots": 8,
-    "sell_window_hours": 0.25,
+    "sell_window_hours": 4,
     "shortlist_size": 10,
     "user_agent": "flip-research/1.0 - contact: claude@zachjustice.dev",
     "trade_horizon_minutes": [
@@ -19,7 +20,7 @@
       240,
       480
     ],
-    "default_trade_horizon_minutes": 30
+    "default_trade_horizon_minutes": 480
   },
   "operator_keys": [
     "available_gold",
