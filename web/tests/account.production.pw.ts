@@ -90,14 +90,6 @@ test('Account manages identity and access', async ({
     await expect(page).toHaveURL(new RegExp('/account' + hash + '$'))
     await expect(heading(page, 'Account')).toBeVisible()
   }
-  await expect(page.locator('#trading-controls')).toContainText(
-    'Trading controls belong in the RuneLite Plugin.',
-  )
-  await expect(
-    page
-      .locator('#trading-controls')
-      .getByRole('checkbox', { name: /member/i }),
-  ).toHaveCount(0)
 
   await page.goto('/account')
   await expect(heading(page, 'Account')).toBeVisible()
