@@ -244,17 +244,24 @@ Caddy, with the current Caddyfile, before the pin change merges:
    the restart interrupts service for a few seconds.
 
    ```sh
-   new="$(deploy/validate-caddy.sh --bin)"
-   scratch="$(mktemp -d)"
-   (set -a; . /etc/caddy/caddy.env; set +a
+   (
+     set -e
+     caddy="${CADDY_BIN:-/usr/local/bin/caddy}"
+     caddyfile="${CADDYFILE:-/etc/caddy/Caddyfile}"
+     caddyenv="${CADDY_ENV:-/etc/caddy/caddy.env}"
+     new="$(deploy/validate-caddy.sh --bin)"
+     scratch="$(mktemp -d)"
+     trap 'rm -rf "$scratch"' EXIT
+
+     set -a; . "$caddyenv"; set +a
      FLIP_ACCESS_LOG="$scratch/access.log" HOME="$scratch" XDG_DATA_HOME="$scratch" XDG_CONFIG_HOME="$scratch" \
-       "$new" validate --config /etc/caddy/Caddyfile --adapter caddyfile)
-   rm -rf "$scratch"
-   cp -p /usr/local/bin/caddy /usr/local/bin/caddy.previous
-   install -m 755 "$new" /usr/local/bin/caddy
-   systemctl restart caddy.service
-   /usr/local/bin/caddy version
-   curl -fsS --retry 10 --retry-all-errors --retry-delay 2 --max-time 10 https://HOST/health
+       "$new" validate --config "$caddyfile" --adapter caddyfile
+     cp -p "$caddy" "$caddy.previous"
+     install -m 755 "$new" "$caddy"
+     systemctl restart caddy.service
+     "$caddy" version
+     curl -fsS --retry 10 --retry-all-errors --retry-delay 2 --max-time 10 https://HOST/health
+   )
    ```
 
 3. Merge. The deploy validates the release's Caddyfile with the installed
