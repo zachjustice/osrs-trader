@@ -4,11 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"reflect"
+	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+	"weak"
 
 	"github.com/zachjustice/osrs-trader/internal/config"
 	"github.com/zachjustice/osrs-trader/internal/evaluate"
@@ -166,6 +170,23 @@ func (f *fakeCycles) Cycle(ctx context.Context, number uint64, tiers []int) snap
 	return snapshot.Generation{Number: number, Err: errors.New("wiki unreachable")}
 }
 
+// startScorer runs s until stop is called or the test ends, failing t if run
+// errs.
+func startScorer(t *testing.T, s *scorer) (stop func()) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- s.run(ctx) }()
+	stop = sync.OnceFunc(func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Errorf("run: %v", err)
+		}
+	})
+	t.Cleanup(stop)
+	return stop
+}
+
 func TestScorerContinuesFromTheHighestPublishedNumber(t *testing.T) {
 	dir := t.TempDir()
 	if err := snapshot.PublishGeneration(dir, snapshot.Generation{Number: 41, Err: errors.New("earlier run")}); err != nil {
@@ -180,16 +201,11 @@ func TestScorerContinuesFromTheHighestPublishedNumber(t *testing.T) {
 			defer logMu.Unlock()
 			logged = append(logged, strings.TrimSpace(fmt.Sprintf(format, args...)))
 		}}
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan error, 1)
-	go func() { done <- s.run(ctx) }()
+	stop := startScorer(t, s)
 	for range 3 {
 		<-market.ran
 	}
-	cancel()
-	if err := <-done; err != nil {
-		t.Fatalf("run: %v", err)
-	}
+	stop()
 	market.mu.Lock()
 	numbers := market.numbers
 	market.mu.Unlock()
@@ -218,16 +234,109 @@ func TestScorerPublishesNothingForACycleCutShortByShutdown(t *testing.T) {
 	dir := t.TempDir()
 	market := &fakeCycles{block: true, ran: make(chan struct{}, 1)}
 	s := &scorer{market: market, tiers: []int{30}, dir: dir, interval: time.Hour, logf: func(string, ...any) {}}
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan error, 1)
-	go func() { done <- s.run(ctx) }()
+	stop := startScorer(t, s)
 	<-market.ran
-	cancel()
-	if err := <-done; err != nil {
-		t.Fatalf("run: %v", err)
-	}
+	stop()
 	if last, err := snapshot.LastPublished(dir); err != nil || last != 0 {
 		t.Errorf("LastPublished = %d, %v; want nothing published", last, err)
+	}
+}
+
+// watchedCycles is a scorer's market that scores a real cycle and watches
+// its Generation through weak pointers, so a test can tell when the scorer
+// no longer holds it. It sends nil for a cycle that scored nothing to watch.
+type watchedCycles struct {
+	marketScorer
+	held chan func() bool
+}
+
+func (f *watchedCycles) Cycle(ctx context.Context, number uint64, tiers []int) snapshot.Generation {
+	g := f.marketScorer.Cycle(ctx, number, tiers)
+	if len(g.Snapshots) == 0 || len(g.Listed) == 0 {
+		f.held <- nil
+		return g
+	}
+	snap, listed := weak.Make(g.Snapshots[0]), weak.Make(&g.Listed[0])
+	f.held <- func() bool { return snap.Value() != nil || listed.Value() != nil }
+	return g
+}
+
+// Go already treats a local the loop no longer uses as dead; this guards
+// against the scorer keeping a reference to a published Generation anyway.
+func TestScorerHoldsNoPublishedGenerationWhileItWaits(t *testing.T) {
+	dir := t.TempDir()
+	cfg := tickConfig()
+	in := tickInputs(t)
+	market := &watchedCycles{held: make(chan func() bool, 1), marketScorer: marketScorer{cfg: cfg,
+		fetch: func(context.Context) (*snapshot.Inputs, error) {
+			// Each cycle owns its Listed, so only the scorer can keep it alive.
+			fresh := *in
+			fresh.Listed = slices.Clone(in.Listed)
+			return &fresh, nil
+		}}}
+	waiting := make(chan struct{}, 1)
+	s := &scorer{market: market, tiers: cfg.TradeHorizonMinutes, dir: dir, interval: time.Hour, logf: func(string, ...any) {},
+		release: func() { waiting <- struct{}{} }}
+	stop := startScorer(t, s)
+	held := <-market.held
+	if held == nil {
+		t.Fatal("the cycle scored no Snapshot or Listed item to watch")
+	}
+	<-waiting
+	if last, err := snapshot.LastPublished(dir); err != nil || last != 1 {
+		t.Fatalf("LastPublished = %d, %v; want generation 1 published", last, err)
+	}
+	cleared := false
+	for range 10 {
+		runtime.GC()
+		if !held() {
+			cleared = true
+			break
+		}
+	}
+	stop()
+	if !cleared {
+		t.Error("the published generation is still reachable while the scorer waits for the next tick")
+	}
+}
+
+// Every publication, failed or not, returns memory to the OS before the
+// scorer waits.
+func TestScorerReturnsMemoryAfterEveryPublication(t *testing.T) {
+	for name, publishable := range map[string]bool{"published": true, "publish failed": false} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			if !publishable {
+				// No file can be renamed over a directory, even by root.
+				if err := os.Mkdir(snapshot.GenerationPath(dir), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			market := &fakeCycles{ran: make(chan struct{}, 1)}
+			var logs []string
+			released := make(chan []string, 1)
+			s := &scorer{market: market, tiers: []int{30}, dir: dir, interval: time.Hour,
+				logf: func(format string, args ...any) {
+					logs = append(logs, fmt.Sprintf(format, args...))
+				},
+				release: func() { released <- logs }}
+			stop := startScorer(t, s)
+			<-market.ran
+			logged := <-released
+			stop()
+			want := "flip scorer: published generation 1: "
+			if !publishable {
+				want = "flip scorer: publish generation 1: "
+			}
+			if len(logged) != 1 || !strings.HasPrefix(logged[0], want) {
+				t.Errorf("logged %q before returning memory, want only a line starting %q", logged, want)
+			}
+			select {
+			case <-released:
+				t.Error("returned memory twice for one cycle")
+			default:
+			}
+		})
 	}
 }
 
