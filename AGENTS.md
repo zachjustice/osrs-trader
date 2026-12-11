@@ -58,6 +58,17 @@ cd e2e && FLIP_BIN=$PWD/../bin/flip go test ./...
   user: run authorized load tests on demand unless told a time. For manual QA,
   `cd e2e && go run ./tools/qa` starts a disposable local deployment with the
   production configuration (`flip web` has no test mode).
+- An OSRS account can be signed in on only one device at a time. Players must log
+  out before switching between mobile and desktop; the login screens usually make
+  the switch take at least 30 seconds. Only the RuneLite desktop client supports
+  plugins.
+- The game sets Grand Exchange Slots: free-to-play Characters have 3, and member
+  Characters have 8 including free-to-play worlds. World type restricts eligible
+  items, not a member Character's Slots. `flip` reads game state to plan advice;
+  it cannot change GE Slots.
+- As of Dec 10 2026, this project is a side-project with 1 user, the maintainer, and no
+  production traffic. Hard cut overs, testing in prod, load tests in prod are
+  currently acceptable. (UPDATE THIS BULLET AFTER LAUNCH)
 
 ## Workflow
 
