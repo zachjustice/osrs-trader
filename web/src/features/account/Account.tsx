@@ -1280,12 +1280,6 @@ export function Account({
             </a>
           </div>
         </section>
-        <section id="trading-controls" className="account-section">
-          <h2 id="trading-controls-title">Trading controls</h2>
-          <p className="field-help">
-            Trading controls belong in the RuneLite Plugin.
-          </p>
-        </section>
         <section
           id="account-requests"
           className="account-section"
