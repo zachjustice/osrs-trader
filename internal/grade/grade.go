@@ -428,7 +428,7 @@ func readyTS(sug journal.Suggestion, recommendationCreatedAtMs int64) float64 {
 // back with Status StatusNoData rather than being scored on holes, even if
 // GradeSuggestion found an apparent touch in the fragment that is there.
 func GradeAll(cfg *config.Config, owner journal.PortfolioOwner, sinceHours *float64, now float64) ([]GradedSuggestion, []journal.Suggestion, error) {
-	j, err := journal.Open(cfg.JournalPath, journal.WithOperatorConfig(cfg))
+	j, err := journal.Open(cfg.JournalPath)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -752,7 +752,7 @@ type CalibrationKey struct {
 // (see the package doc comment): it is left out of its stratum's summary and
 // counted in PollingCopies instead.
 func CalibrationByStratum(cfg *config.Config, owner journal.PortfolioOwner, graded []GradedSuggestion) (map[CalibrationKey]CalibrationSummary, error) {
-	j, err := journal.Open(cfg.JournalPath, journal.WithOperatorConfig(cfg))
+	j, err := journal.Open(cfg.JournalPath)
 	if err != nil {
 		return nil, err
 	}
@@ -822,7 +822,7 @@ type DecisionCalibrationKey struct {
 // realized touch but no prediction on that leg -- its point estimate is not
 // an LCB, and averaging the two would report a bound nobody predicted.
 func DecisionCalibration(cfg *config.Config, owner journal.PortfolioOwner, period ...float64) (map[DecisionCalibrationKey]DecisionCalibrationSummary, error) {
-	j, err := journal.Open(cfg.JournalPath, journal.WithOperatorConfig(cfg))
+	j, err := journal.Open(cfg.JournalPath)
 	if err != nil {
 		return nil, err
 	}

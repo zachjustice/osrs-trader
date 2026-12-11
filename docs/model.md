@@ -62,23 +62,23 @@ to exactly one class, which decides who may change it:
   named constants. No Personal profile can relax it.
 - **Shared tier policy**: the deployment's trade-horizon tiers, each fixing the
   buy and sell windows a Snapshot is scored at.
-- **Personal preference** (`preferences.Preferences`: `blacklist_ids`,
-  `min_net_margin`, `min_profit_per_slot`, a default tier) **only filters**. It
-  never changes a measurement, Quote or size, which is what lets one shared
-  Snapshot serve every Account.
 - **Live Portfolio input**: membership, world restriction, spendable gold, free
   Slots, active Offers, recent buys and holdings when the Recommendation is built.
 
-`config.OperatorKeys` and `config.RemovedKeys` define the configuration
-surface; infrastructure keys (`user_agent`, paths, cache, concurrency) are
-never read by the model.
+Deployment filters are `blacklist_ids`, `min_net_margin` and
+`min_profit_per_slot`. Browser Recommendations use
+`default_trade_horizon_minutes` when a request omits a tier; the RuneLite
+Sidebar starts at 30 minutes, stores the chosen tier locally and sends it with
+advice requests. `config.OperatorKeys` and `config.RemovedKeys` define the
+configuration surface; infrastructure keys (`user_agent`, paths, cache,
+concurrency) are never read by the model.
 
 ## Personal filtering
 
 - The global admission profile must stay the *least* restrictive profile a
-  Personal preference can express, so no Account can remove a candidate another
-  would keep.
-- Truncation to `MaxPrefilterItems` happens after an Account's profile, since a
+  request can use, so the shared Snapshot holds every candidate a filtered
+  request can admit.
+- Truncation to `MaxPrefilterItems` happens after the request's profile, since a
   narrower profile frees ranks and moves the ranking medians.
 - Only `min_profit` shows in `flip explain`'s check table; membership,
   blacklist and `min_net_margin` act in the prefilter.
@@ -104,9 +104,8 @@ never read by the model.
   personal capacity. A cap that pushes a plan below `min_profit` is reported as
   the reason. Manual `skip`/`holding` sets add exclusions; the Plugin never
   sends `holding`, which is not an authoritative inventory.
-- **Replays are byte-identical.** Served Recommendations save applied
-  preferences and personal context as JSON metadata (absence tolerated, no
-  schema bump). The idempotency hash covers normalized client inputs but not
+- **Replays are byte-identical.** Served Recommendations save the applied
+  configuration and personal context as JSON metadata. The idempotency hash covers normalized client inputs but not
   server history, so a retry replays the stored response bytes.
 
 Delivery cadence belongs to the Plugin (`offers/EvidenceDelivery.java`);

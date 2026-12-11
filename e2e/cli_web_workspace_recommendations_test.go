@@ -10,9 +10,6 @@ package e2e
 //	cd e2e && go test . -run TestWebWorkspaceRecommendations -update
 //
 // What the page needs from the server, pinned here:
-//   - GET /api/preferences names the saved default Horizon, the preferences
-//     version, and the tiers the server advertises -- which need not include
-//     that default;
 //   - POST /api/recommendations answers a 503 until a usable Market Snapshot
 //     exists, then a run whose Suggestions carry every field, with the
 //     Account's own last prices null where it has no history; an empty items
@@ -54,7 +51,7 @@ const (
 	workspacePendingEmail = "workspace-pending@example.com"
 	// workspaceMarkupName replaces Earth rune's name in the served mapping.
 	workspaceMarkupName = `Earth <img src=x onerror=alert(185)> rune`
-	// workspaceQuoteQuery is a Quote at the Account's saved default Horizon.
+	// workspaceQuoteQuery is a Quote at the server's default Horizon.
 	workspaceQuoteQuery = "active_offers=[]&horizon=240&gold=10000000&slots=8"
 )
 
@@ -89,27 +86,15 @@ func workspaceMapping(t *testing.T) json.RawMessage {
 func TestWebWorkspaceRecommendationsServeWhatThePageReliesOn(t *testing.T) {
 	t.Parallel()
 	w := harness.NewWorkdir(t)
-	def := 480
-	w.WriteConfig(t, harness.Config{TradeHorizonMinutes: []int{240, 480}, DefaultTradeHorizonMinutes: &def})
+	def := 240
+	zero, margin := int64(0), float64(0)
+	w.WriteConfig(t, harness.Config{TradeHorizonMinutes: []int{240, 480}, DefaultTradeHorizonMinutes: &def, MinProfitPerSlot: &zero, MinNetMargin: &margin})
 	seedLoginFixture(t, w, workspaceUser, workspaceEmail, "active", true)
 	seedLoginFixture(t, w, workspaceStaleUser, workspaceStaleEmail, "active", true)
 	seedLoginFixture(t, w, workspacePendingUser, workspacePendingEmail, "pending", false)
 	for _, owner := range []string{workspaceUser, workspaceStaleUser, workspacePendingUser} {
 		w.SeedCharacter(t, owner)
 	}
-	pref := func(id string, version int64, horizon int) harness.Preferences {
-		return harness.Preferences{
-			UserID: id, Version: version, DefaultHorizonMinutes: horizon, Members: true,
-			BlacklistIDsJSON: `[]`, DisplayJSON: `{"theme":"system","timezone":"UTC"}`,
-			NotificationsJSON: `{"fills":true,"sound":false}`, UpdatedAtMs: 1_700_000_000_000,
-		}
-	}
-	// The workspace Account defaults to 240 minutes, not the server's 480,
-	// so a page that preselected the configuration's default would show.
-	// The stale Account's saved default is a tier no longer advertised.
-	w.SeedPreferences(t, []harness.Preferences{
-		pref(workspaceUser, 4, 240), pref(workspaceStaleUser, 2, 60), pref(workspacePendingUser, 1, 480),
-	})
 	// Water rune bought and sold in full five hours ago, both since departed
 	// their Slot: last prices without holdings, an occupied Slot or a
 	// trailing-four-hour buy, so Water's last prices are set and every other
@@ -146,23 +131,10 @@ func TestWebWorkspaceRecommendationsServeWhatThePageReliesOn(t *testing.T) {
 	}
 	live.record(t, "csrf", resp.StatusCode, raw)
 
-	// -- preferences: the saved default and the advertised tiers -------------
-	resp, raw = e2eGetJSON(t, browser, proc.BaseURL, "/api/preferences")
-	if resp.StatusCode != http.StatusOK || !strings.Contains(raw, `"default_horizon_minutes":240`) ||
-		!strings.Contains(raw, `"available_horizons":[240,480]`) || !strings.Contains(raw, `"version":4`) {
-		t.Fatalf("GET /api/preferences = %d %s, want default 240 of [240,480] at version 4", resp.StatusCode, raw)
-	}
-	live.record(t, "preferences", resp.StatusCode, raw)
 	stale := loggedInClient(t, proc, workspaceStaleEmail)
-	resp, raw = e2eGetJSON(t, stale, proc.BaseURL, "/api/preferences")
-	if resp.StatusCode != http.StatusOK || !strings.Contains(raw, `"default_horizon_minutes":60`) ||
-		!strings.Contains(raw, `"available_horizons":[240,480]`) {
-		t.Fatalf("stale GET /api/preferences = %d %s, want an unadvertised default 60", resp.StatusCode, raw)
-	}
-	live.record(t, "preferences_unadvertised_default", resp.StatusCode, raw)
 
 	// -- 503 until the first tick has published -----------------------------
-	const body = `{"active_offers":[],"gold":10000000,"slots":8,"horizon_minutes":240}`
+	const body = `{"active_offers":[],"gold":10000000,"slots":8}`
 	status, raw := postRecommendations(t, browser, proc.BaseURL, body)
 	if status != http.StatusServiceUnavailable || !strings.Contains(raw, "not_ready") {
 		t.Fatalf("before the first tick = %d %s, want 503 not_ready", status, raw)
@@ -185,8 +157,8 @@ func TestWebWorkspaceRecommendationsServeWhatThePageReliesOn(t *testing.T) {
 	call := recommendationsCall{client: browser, baseURL: proc.BaseURL, body: body, key: key}
 	status, raw, _ = call.send(t)
 	got := decodeRecommendation(t, status, raw)
-	if got.HorizonMinutes != 240 || got.PreferencesVersion != 4 || got.RemainingGold != 10_000_000 || got.RemainingSlots != 8 {
-		t.Errorf("run context = %+v, want the 240-minute default at version 4 with the sent gold and Slots", got.withoutIdentity())
+	if got.HorizonMinutes != 240 || got.RemainingGold != 10_000_000 || got.RemainingSlots != 8 {
+		t.Errorf("run context = %+v, want the 240-minute default with the sent gold and Slots", got.withoutIdentity())
 	}
 	var withLast, withoutLast, markup bool
 	for _, it := range got.Items {
@@ -213,7 +185,7 @@ func TestWebWorkspaceRecommendationsServeWhatThePageReliesOn(t *testing.T) {
 		t.Errorf("same key and body = %d %s, want the stored run byte for byte", status, replay)
 	}
 	changed := call
-	changed.body = `{"active_offers":[],"gold":10000001,"slots":8,"horizon_minutes":240}`
+	changed.body = `{"active_offers":[],"gold":10000001,"slots":8}`
 	status, raw, _ = changed.send(t)
 	if status != http.StatusConflict || !strings.Contains(raw, `"code":"idempotency_key_reused"`) {
 		t.Fatalf("same key, changed gold = %d %s, want 409 idempotency_key_reused", status, raw)
@@ -224,7 +196,7 @@ func TestWebWorkspaceRecommendationsServeWhatThePageReliesOn(t *testing.T) {
 	}
 
 	// -- empty: zero gold is a successful run with no Suggestions ------------
-	status, raw = postRecommendations(t, browser, proc.BaseURL, `{"active_offers":[],"gold":0,"slots":8,"horizon_minutes":240}`)
+	status, raw = postRecommendations(t, browser, proc.BaseURL, `{"active_offers":[],"gold":0,"slots":8}`)
 	if empty := decodeRecommendation(t, status, raw); len(empty.Items) != 0 || !strings.Contains(raw, `"items":[]`) {
 		t.Fatalf("zero gold = %s, want an empty items array", raw)
 	}

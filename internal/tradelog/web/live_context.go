@@ -7,7 +7,6 @@ import (
 	"github.com/zachjustice/osrs-trader/internal/config"
 	"github.com/zachjustice/osrs-trader/internal/evaluate"
 	"github.com/zachjustice/osrs-trader/internal/journal"
-	"github.com/zachjustice/osrs-trader/internal/preferences"
 )
 
 // activeOffer is one active BUYING or SELLING Offer in the client's complete
@@ -100,25 +99,24 @@ func slotsFit(slots int, active []activeOffer, usable int) bool {
 // beyond the market: unsold holdings by item, the trailing-four-hour buy
 // estimate, and the items and count of the client's active Offers.
 type personalContext struct {
-	recentBuys  map[int64]int64
-	holding     map[int64]int64
-	openItems   map[int64]struct{}
-	openOffers  int
-	game        gameContext
-	preferences preferences.Stored
-	offers      *journal.Offers
+	recentBuys map[int64]int64
+	holding    map[int64]int64
+	openItems  map[int64]struct{}
+	openOffers int
+	game       gameContext
+	offers     *journal.Offers
 }
 
 // readPersonalContext reads only the caller's reconciled, counted history.
 // Open Offers and spendable resources come exclusively from the complete live
 // request, so a stale journal Offer can neither exclude an item nor count as
 // open.
-func readPersonalContext(stored preferences.Stored, offers *journal.Offers, all []journal.Offer, active []activeOffer, game gameContext, nowMs int64) (personalContext, error) {
+func readPersonalContext(offers *journal.Offers, all []journal.Offer, active []activeOffer, game gameContext, nowMs int64) (personalContext, error) {
 	held, err := offers.HoldingQuantities()
 	if err != nil {
 		return personalContext{}, err
 	}
-	p := personalContext{recentBuys: map[int64]int64{}, holding: held, openItems: map[int64]struct{}{}, openOffers: len(active), game: game, preferences: stored, offers: offers}
+	p := personalContext{recentBuys: map[int64]int64{}, holding: held, openItems: map[int64]struct{}{}, openOffers: len(active), game: game, offers: offers}
 	for _, o := range active {
 		p.openItems[o.ItemID] = struct{}{}
 	}
@@ -129,12 +127,6 @@ func readPersonalContext(stored preferences.Stored, offers *journal.Offers, all 
 		}
 	}
 	return p, nil
-}
-
-func (p personalContext) profile() (evaluate.Profile, error) {
-	prefs := p.preferences.Preferences
-	prefs.Members = p.game.effectiveMembers()
-	return evaluate.PersonalProfile(prefs)
 }
 
 func (p personalContext) lastPrices(itemID int64) (buy, sell *int64, err error) {
@@ -159,8 +151,8 @@ func offerEffectiveAtMs(o journal.Offer) int64 {
 // appliedPersonalConfig is the saved configuration plus the effective personal
 // context, so a served Recommendation can be explained without replaying
 // history that has since advanced.
-func appliedPersonalConfig(tierCfg *config.Config, p preferences.Preferences, req recommendationRequest, personal personalContext) map[string]any {
-	out := appliedConfig(tierCfg, p, req)
+func appliedPersonalConfig(cfg *config.Config, req recommendationRequest, personal personalContext) map[string]any {
+	out := config.ToJSONMap(cfg)
 	out["personal_context"] = map[string]any{
 		"active_offers": req.activeOffers, "holding_quantities": personal.holding,
 		"recent_buys_estimate": personal.recentBuys, "skip": sortedIDs(req.skip), "holding_exclusions": sortedIDs(req.holding),

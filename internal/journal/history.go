@@ -3,16 +3,13 @@ package journal
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"fmt"
 )
 
-// HistoryEvidence is one Character's counted Portfolio and classifications,
-// with the Account's saved zone, from one SQLite read transaction. Date selection happens after this read.
+// HistoryEvidence is one Character's counted Portfolio and classifications from one SQLite read transaction. Date selection happens after this read.
 type HistoryEvidence struct {
 	Offers    []Offer
 	Overrides map[string]string
-	Timezone  string
 }
 
 func (u *Portfolio) HistoryEvidence(ctx context.Context) (HistoryEvidence, error) {
@@ -56,17 +53,6 @@ func (u *Portfolio) HistoryEvidence(ctx context.Context) (HistoryEvidence, error
 	if err != nil {
 		return result, err
 	}
-	var displayJSON string
-	if err := tx.QueryRowContext(ctx, `SELECT display_json FROM user_preferences WHERE user_id=?`, u.userID).Scan(&displayJSON); err != nil {
-		return result, err
-	}
-	var display struct {
-		Timezone string `json:"timezone"`
-	}
-	if err := json.Unmarshal([]byte(displayJSON), &display); err != nil {
-		return result, err
-	}
-	result.Timezone = display.Timezone
 	if err := tx.Commit(); err != nil {
 		return result, err
 	}

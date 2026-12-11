@@ -368,7 +368,6 @@ var expectedOwnedColumns = map[string][]columnSpec{
 		{"request_key", "TEXT", 0, 0},
 		{"request_hash", "TEXT", 0, 0},
 		{"response_json", "TEXT", 0, 0},
-		{"preferences_version", "INTEGER", 0, 0},
 	},
 	"suggestions": {
 		{"user_id", "TEXT", 1, 1},

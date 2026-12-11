@@ -1,9 +1,9 @@
 package main
 
 // client.go is each simulated Account: its Browser, its two Linked devices
-// and the Plugin requests the load profiles send. Each is a Test Account
+// and the Plugin requests the load profile sends. Each is a Test Account
 // (`flip accounts create-test`); setup goes only through production routes
-// -- sign-in, preferences, loopback PKCE Connect, detection -- with no
+// -- sign-in, loopback PKCE Connect, detection -- with no
 // seeded state.
 //
 // Against a local server each Account speaks from its own loopback source
@@ -248,54 +248,6 @@ func (a *account) login(c credential) error {
 	}
 	a.userID = me.User.UserID
 	return nil
-}
-
-// The Personal preferences every Account loads under, on both targets.
-// Production's template defaults to the 30-minute tier with a 50,000 gp
-// floor, which leaves almost no item to advise (#493); 480 is a tier on both
-// targets and the one real Accounts ask at.
-const (
-	loadHorizon          = adviceHorizon
-	loadMinProfitPerSlot = 0
-	loadMinNetMargin     = 0
-)
-
-// loadPreferencesSummary names those preferences for the report.
-var loadPreferencesSummary = fmt.Sprintf("default horizon %d minutes, min_profit_per_slot %d, min_net_margin %d, empty blacklist",
-	loadHorizon, loadMinProfitPerSlot, loadMinNetMargin)
-
-// setPreferences writes the load's preferences over whatever an earlier run
-// or the template left, keeping display and notifications as read. A 409
-// means the version moved since the read, so it rereads and writes again.
-func (a *account) setPreferences() error {
-	const attempts = 5
-	for range attempts {
-		r, err := a.browserJSON(http.MethodGet, "/api/preferences", nil, http.StatusOK)
-		if err != nil {
-			return fmt.Errorf("%s: read preferences: %w", a.email, err)
-		}
-		var read struct {
-			Display       json.RawMessage `json:"display"`
-			Notifications json.RawMessage `json:"notifications"`
-			Version       int64           `json:"version"`
-		}
-		if err := json.Unmarshal(r.body, &read); err != nil || read.Display == nil || read.Notifications == nil || read.Version < 1 {
-			return fmt.Errorf("%s: GET /api/preferences = %s", a.email, r.body)
-		}
-		r, err = a.browserJSON(http.MethodPut, "/api/preferences", map[string]any{
-			"default_horizon_minutes": loadHorizon, "blacklist_ids": []int64{},
-			"min_profit_per_slot": loadMinProfitPerSlot, "min_net_margin": loadMinNetMargin,
-			"display": read.Display, "notifications": read.Notifications, "version": read.Version,
-		}, http.StatusOK)
-		if r.status == http.StatusConflict {
-			continue
-		}
-		if err != nil {
-			return fmt.Errorf("%s: set preferences: %w", a.email, err)
-		}
-		return nil
-	}
-	return fmt.Errorf("%s: PUT /api/preferences = 409 after %d reads", a.email, attempts)
 }
 
 // signOutEverywhere ends every Browser and Plugin session the run opened, so

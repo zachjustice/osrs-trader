@@ -75,7 +75,7 @@ func newAccountsListCmd() *cobra.Command {
 			os.Exit(1)
 		}
 
-		j, err := journal.Open(cfg.JournalPath, journal.WithOperatorConfig(cfg))
+		j, err := journal.Open(cfg.JournalPath)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)

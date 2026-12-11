@@ -10,8 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"time"
-
-	"github.com/zachjustice/osrs-trader/internal/preferences"
 )
 
 // This file is the whole journal-upgrade mechanism, deliberately the smallest
@@ -54,10 +52,8 @@ type upgradeStep struct {
 }
 
 // upgradeEnv is what the opener knows that a step may need and the journal
-// file cannot say: the Personal preferences template and the legacy Character
-// mapping that Open was given.
+// file cannot say: the legacy Character mapping that Open was given.
 type upgradeEnv struct {
-	prefTemplate    preferences.Preferences
 	legacyCharacter *LegacyCharacterMapping
 }
 
@@ -90,6 +86,7 @@ var upgradeSteps = []upgradeStep{
 	{from: 33, run: upgradeV33ToV34},
 	{from: 34, run: upgradeV34ToV35},
 	{from: 35, run: upgradeV35ToV36},
+	{from: 36, run: upgradeV36ToV37},
 }
 
 // upgradeNotice and upgradeClock are test seams: package variables rather than

@@ -16,7 +16,13 @@ import {
 } from '../../../tests/fixtures'
 import type { Fixture } from '../../../tests/fixtures'
 
-const base = '/api/characters/character-main/history?range=7d&sort='
+const zone = Intl.DateTimeFormat().resolvedOptions().timeZone
+const zoneParam =
+  zone && zone !== 'UTC'
+    ? 'tz=' + encodeURIComponent(zone).replaceAll('%20', '+') + '&'
+    : ''
+const base =
+  '/api/characters/character-main/history?range=7d&' + zoneParam + 'sort='
 function cursorOf(name: string) {
   return z
     .object({ next_cursor: z.string() })
@@ -117,7 +123,8 @@ it('selects one linked Character, including an inactive Character, at a time', a
   ).toBe('true')
   expect(screen.queryByRole('table', { name: /Completed Flips/ })).toBeNull()
   expect(fetcher).toHaveBeenCalledWith(
-    '/api/characters/character-alt/history?range=7d&sort=completed_at&direction=desc',
+    base.replace('/character-main/', '/character-alt/') +
+      'completed_at&direction=desc',
     expect.anything(),
   )
 })

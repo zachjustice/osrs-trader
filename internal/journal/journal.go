@@ -15,9 +15,9 @@
 // Observation event ids, Decision ids, Recommendation request keys) may
 // repeat across Characters of one Account.
 //
-// UserJournal is the Account repository: identity, Linked devices, Personal
-// preferences, Characters and pending Character connections (found by handle
-// digest only within the detecting Account). A CharacterPortfolio resolves
+// UserJournal is the Account repository: identity, Linked devices,
+// Characters and pending Character connections (found by handle digest only
+// within the detecting Account). A CharacterPortfolio resolves
 // through it only for an owned Character and scopes evidence before deriving
 // Holdings, pairing, matching, statistics or Exposures; its methods accept no
 // owner or Character id. HTTP handlers resolve the path's Character through
@@ -105,8 +105,6 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/zachjustice/osrs-trader/internal/preferences"
-
 	_ "modernc.org/sqlite"
 )
 
@@ -117,7 +115,7 @@ const DefaultJournalPath = "data/journal.db"
 // SchemaVersion is the current journal schema. New databases are created at
 // this version and older ones are upgraded to it on open. Every merged schema
 // change bumps it and adds an upgrade step; see upgrade.go.
-const SchemaVersion = 36
+const SchemaVersion = 37
 
 // MaxSafeInteger is the largest integer a JSON number can carry without
 // losing precision in a JavaScript client (2^53 - 1). Database-generated
@@ -235,7 +233,6 @@ CREATE TABLE IF NOT EXISTS recommendations (
     request_key           TEXT,
     request_hash          TEXT,
     response_json         TEXT CHECK (response_json IS NULL OR json_valid(response_json)),
-    preferences_version   INTEGER,
     UNIQUE (user_id, character_id, recommendation_id),
     FOREIGN KEY (user_id, character_id) REFERENCES characters (user_id, character_id)
 );
@@ -774,10 +771,6 @@ type Journal struct {
 	JournalPath         string
 	db                  *sql.DB
 	readOnlySnapshotDir string
-	// prefTemplate is the Personal preferences template new Accounts copy
-	// (see WithPreferencesTemplate). Nothing changes it after Open.
-	prefTemplate     preferences.Preferences
-	templateExplicit bool
 	// legacyCharacter is the mapping the upgrade to version 22 attributes
 	// existing trading records to (see WithLegacyCharacterMapping).
 	legacyCharacter *LegacyCharacterMapping
@@ -792,14 +785,17 @@ type Journal struct {
 // database file's, so setting it once here covers all three.
 const journalFileMode fs.FileMode = 0o600
 
+// Option configures a journal open.
+type Option func(*openOptions) error
+
+type openOptions struct {
+	legacyCharacter *LegacyCharacterMapping
+}
+
 // Open opens journal.db, creating the current schema when the file is empty
 // and upgrading an older journal to SchemaVersion first (after a checked
 // backup; see upgrade.go). A journal newer than this binary, or a non-empty
 // one with no version, is refused without mutation.
-//
-// Options are applied before the schema is initialized, so the Personal
-// preferences template they name is also what an upgrade gives each existing
-// Account (see upgradeV14ToV15).
 func Open(journalPath string, opts ...Option) (*Journal, error) {
 	return openWith(journalPath, productionSchema(), opts...)
 }
@@ -924,18 +920,8 @@ func copyReadOnlyFile(srcPath, dstPath string) error {
 	return errors.Join(copyErr, dst.Close())
 }
 
-// A v14-to-v15 migration seeds durable Account preferences. Its template must
-// come from the operator or an explicitly chosen test template; a default
-// opener may read a current journal but must not decide existing rows' values.
-func requireUpgradeTemplate(stored, target int, explicit bool) error {
-	if stored > 0 && stored < 15 && target >= 15 && !explicit {
-		return errors.New("journal: upgrading to schema version 15 requires an explicit Personal preferences template (WithOperatorConfig or WithPreferencesTemplate)")
-	}
-	return nil
-}
-
 func openWith(journalPath string, spec schemaSpec, opts ...Option) (*Journal, error) {
-	o := openOptions{prefTemplate: preferences.FallbackTemplate()}
+	o := openOptions{}
 	for _, opt := range opts {
 		if err := opt(&o); err != nil {
 			return nil, err
@@ -967,9 +953,6 @@ func openWith(journalPath string, spec schemaSpec, opts ...Option) (*Journal, er
 	if err != nil {
 		return nil, err
 	}
-	if err := requireUpgradeTemplate(stored, spec.version, o.templateExplicit); err != nil {
-		return nil, err
-	}
 	if err := checkLegacyCharacterMapping(journalPath, stored, spec.version, o.legacyCharacter); err != nil {
 		return nil, err
 	}
@@ -994,9 +977,6 @@ func openWith(journalPath string, spec schemaSpec, opts ...Option) (*Journal, er
 		if stored, err = inspectStoredVersion(journalPath, spec); err != nil {
 			return nil, err
 		}
-		if err := requireUpgradeTemplate(stored, spec.version, o.templateExplicit); err != nil {
-			return nil, err
-		}
 		if err := checkLegacyCharacterMapping(journalPath, stored, spec.version, o.legacyCharacter); err != nil {
 			return nil, err
 		}
@@ -1018,7 +998,7 @@ func openWith(journalPath string, spec schemaSpec, opts ...Option) (*Journal, er
 	}
 	db.SetMaxIdleConns(journalIdleConns)
 
-	j := &Journal{JournalPath: journalPath, db: db, prefTemplate: o.prefTemplate, templateExplicit: o.templateExplicit,
+	j := &Journal{JournalPath: journalPath, db: db,
 		legacyCharacter: o.legacyCharacter}
 	upgradedFrom, err := j.initializeWaitingOutContention(spec)
 	if err != nil {
@@ -1166,9 +1146,6 @@ func (j *Journal) initialize(spec schemaSpec) (upgradedFrom int, err error) {
 	case stored > spec.version:
 		return 0, &SchemaVersionError{JournalPath: j.JournalPath, StoredVersion: stored}
 	case stored < spec.version:
-		if err := requireUpgradeTemplate(stored, spec.version, j.templateExplicit); err != nil {
-			return 0, err
-		}
 		steps, ok := spec.stepsFrom(stored)
 		if !ok {
 			return 0, &SchemaVersionError{JournalPath: j.JournalPath, StoredVersion: stored}
@@ -1180,7 +1157,7 @@ func (j *Journal) initialize(spec schemaSpec) (upgradedFrom int, err error) {
 			return 0, err
 		}
 		for _, step := range steps {
-			if err := step.run(ctx, conn, upgradeEnv{prefTemplate: j.prefTemplate.Clone(), legacyCharacter: j.legacyCharacter}); err != nil {
+			if err := step.run(ctx, conn, upgradeEnv{legacyCharacter: j.legacyCharacter}); err != nil {
 				return 0, fmt.Errorf("journal: upgrade %s from schema version %d: %w", j.JournalPath, step.from, err)
 			}
 		}
@@ -1248,7 +1225,6 @@ func createCurrentSchema(ctx context.Context, conn *sql.Conn) error {
 		{"action", actionSchema},
 		{"plugin session", pluginSessionSchema},
 		{"plugin authorization", pluginAuthorizationSchema},
-		{"preferences", preferencesSchema},
 		{"character", characterSchema},
 		{"character connection", characterConnectionSchema},
 		{"usage", usageSchema},

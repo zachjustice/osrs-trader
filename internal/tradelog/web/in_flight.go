@@ -23,10 +23,9 @@ package web
 // static files included. Recommendations use a separate preflight bound
 // through authentication, replay and allowance checks, then leave it before
 // waiting for a work slot. Spent Accounts can get 429 while scoring occupies
-// every work slot and its queue. The preflight queue matches the work queue:
-// a synchronized refresh sends one Recommendation per Account at one instant,
-// and one Account's flood sends 30, and either refused busy is an error the
-// Plugin did not cause (#468).
+// every work slot and its queue. The preflight queue matches the work queue,
+// so a burst of Recommendations waits for preflight and is answered by the
+// Account's allowance rather than refused busy (#468).
 
 import (
 	"context"

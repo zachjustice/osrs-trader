@@ -134,15 +134,6 @@ var (
 		Rate: rate.Every(time.Minute / 60), Burst: 60,
 		IdleTTL: 10 * time.Minute, MaxKeys: 10_000,
 	}
-	// preferencesWriteLimiterConfig is the PUT /api/preferences
-	// budget: 30 per minute per Account, keyed by the Principal's Account so
-	// every Browser session of one Account shares it. It is its own registry,
-	// not a share of accountMuts, so saving preferences cannot exhaust the
-	// session/profile mutation budget or the reverse.
-	preferencesWriteLimiterConfig = ratelimit.Config{
-		Rate: rate.Every(time.Minute / 30), Burst: 30,
-		IdleTTL: 10 * time.Minute, MaxKeys: 10_000,
-	}
 	// recommendationLimiterConfig is the POST /api/recommendations
 	// allowance: 60 new requests per minute with burst 24, keyed by the
 	// Principal's Account so every Browser and Plugin session of one Account
@@ -204,7 +195,7 @@ var (
 // public, credential-free authorization-request creation, two for the
 // Browser preview of one such request, one for the public,
 // form-encoded PKCE code exchange, two for Offer uploads, one for
-// preferences writes, one for new Recommendation requests, and one for
+// new Recommendation requests and one for
 // Decision requests, one for on-demand Quotes, one for Character detections,
 // and one for browser failure reports.
 //
@@ -225,7 +216,6 @@ type limiters struct {
 	tokenRevoke    *ratelimit.Registry
 	uploadDevice   *ratelimit.Registry
 	uploadAccount  *ratelimit.Registry
-	prefsWrite     *ratelimit.Registry
 	recommend      *ratelimit.Registry
 	decisions      *ratelimit.Registry
 	quotes         *ratelimit.Registry
@@ -248,7 +238,6 @@ func newLimiters(emailHashKey []byte) *limiters {
 		tokenRevoke:    ratelimit.NewRegistry(tokenRevokeLimiterConfig),
 		uploadDevice:   ratelimit.NewRegistry(uploadDeviceLimiterConfig),
 		uploadAccount:  ratelimit.NewRegistry(uploadAccountLimiterConfig),
-		prefsWrite:     ratelimit.NewRegistry(preferencesWriteLimiterConfig),
 		recommend:      ratelimit.NewRegistry(recommendationLimiterConfig),
 		decisions:      ratelimit.NewRegistry(decisionLimiterConfig),
 		quotes:         ratelimit.NewRegistry(quoteLimiterConfig),

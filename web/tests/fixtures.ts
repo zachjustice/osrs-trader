@@ -5,7 +5,6 @@ import isolation from './fixtures/isolation-responses.json' with { type: 'json' 
 import recovery from './fixtures/recovery-responses.json' with { type: 'json' }
 import resend from './fixtures/resend-responses.json' with { type: 'json' }
 import account from './fixtures/account-responses.json' with { type: 'json' }
-import preferences from './fixtures/preferences-responses.json' with { type: 'json' }
 import accountSessions from './fixtures/account-sessions-responses.json' with { type: 'json' }
 import characters from './fixtures/characters-responses.json' with { type: 'json' }
 import billing from './fixtures/billing-responses.json' with { type: 'json' }
@@ -28,7 +27,6 @@ export const isolationFixtures = recorded.parse(isolation)
 export const recoveryFixtures = recorded.parse(recovery)
 export const resendFixtures = recorded.parse(resend)
 export const accountFixtures = recorded.parse(account)
-export const preferencesFixtures = recorded.parse(preferences)
 export const accountSessionsFixtures = recorded.parse(accountSessions)
 export const charactersFixtures = recorded.parse(characters)
 export const billingFixtures = recorded.parse(billing)

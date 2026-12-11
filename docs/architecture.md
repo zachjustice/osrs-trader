@@ -19,12 +19,12 @@ cmd/flip ── composes everything; owns the wiki fetch pipeline (fetchStage, m
    │  store (every market.db query)
    │
    └─ primitives, no database handle:
-      auth, accounts, access, preferences, mail, errorreport, taxes, config,
+      auth, accounts, access, mail, errorreport, taxes, config,
       ratelimit, deletionledger, tradelog/flipcopilot
 ```
 
-- `snapshot` imports neither `journal` nor `preferences`, so a Market Snapshot
-  cannot hold Account data.
+- `snapshot` never imports `journal`, so a Market Snapshot cannot hold Account
+  data.
 - Primitives never import upward (`mail` never imports `tradelog/web`); they
   duplicate small policies such as canonical-origin validation instead. They
   hold no `*sql.DB`, so their rules test without a database; `journal` writes
@@ -159,7 +159,7 @@ flip web (no fetch, no model pass, no market.db)
   rotating the on-demand Quote cache
 
 request
-  Store.Lookup(tier) → deep copy → Snapshot.Recommend(preferences, Portfolio)
+  Store.Lookup(tier) → deep copy → Snapshot.Recommend(profile, Portfolio)
   → saved Recommendation and response bytes, one transaction
 ```
 
