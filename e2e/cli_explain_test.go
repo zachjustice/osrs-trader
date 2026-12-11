@@ -187,7 +187,10 @@ func TestExplainCheckOrder(t *testing.T) {
 	t.Parallel()
 	w := harness.NewWorkdir(t)
 	fw := harness.NewFakeWiki(t, "testdata/wiki")
-	w.WriteConfig(t, harness.Config{})
+	// Fire rune's cycle profit falls between the shipped 5,000 floor and
+	// this one, so min_profit is the check that rejects it.
+	floor := int64(50_000)
+	w.WriteConfig(t, harness.Config{MinProfitPerSlot: &floor})
 
 	res := w.MustRun(t, fw.BaseURL(), marketFixtureNow, append(defaultExplainArgs(t, w, "554"), "--json")...)
 	var ev explainJSON
@@ -210,7 +213,7 @@ func TestExplainCheckOrder(t *testing.T) {
 	}
 
 	if ev.Rejected == nil {
-		t.Fatal("expected Fire rune to be rejected at the default config")
+		t.Fatal("expected Fire rune to be rejected at a 50,000 gp floor")
 	}
 	if *ev.Rejected != "min_profit" {
 		t.Errorf("rejected: got %q, want %q (the first failing check in evaluate()'s order)", *ev.Rejected, "min_profit")
