@@ -153,11 +153,11 @@ func (s *scorer) run(ctx context.Context) error {
 	}
 	for {
 		number++
-		if !s.publishCycle(ctx, number) {
+		if stopped := s.publishCycle(ctx, number); stopped {
 			return nil
 		}
-		// flip web shares this host's memory (docs/deployment.md) and installs
-		// the generation just published right now. Nothing references the
+		// flip web shares this 1 GiB host (docs/deployment.md) and is now
+		// installing the generation just published. Nothing references the
 		// cycle's Generation any more, but Go returns freed heap to the OS
 		// only over minutes, so without this the two peaks overlap past the
 		// memory gate.
@@ -170,22 +170,22 @@ func (s *scorer) run(ctx context.Context) error {
 	}
 }
 
-// publishCycle runs and publishes generation number, reporting false for a
+// publishCycle runs and publishes generation number, reporting stopped for a
 // cycle cut short by shutdown, which it does not publish. It keeps the
 // Generation out of run, which outlives every cycle.
-func (s *scorer) publishCycle(ctx context.Context, number uint64) bool {
+func (s *scorer) publishCycle(ctx context.Context, number uint64) (stopped bool) {
 	g := s.market.Cycle(ctx, number, s.tiers)
 	if g.Err != nil && ctx.Err() != nil {
 		// The cycle failed because the scorer is stopping, which says
 		// nothing about the market: the last generation stays current.
-		return false
+		return true
 	}
 	if err := snapshot.PublishGeneration(s.dir, g); err != nil {
 		s.logf("flip scorer: publish generation %d: %v", number, err)
 	} else {
 		s.logf("flip scorer: published generation %d: %s", number, generationOutcome(g, s.tiers))
 	}
-	return true
+	return false
 }
 
 // generationOutcome names g's outcome for the log, as snapshot.Store would judge it

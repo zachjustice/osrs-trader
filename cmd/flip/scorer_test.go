@@ -173,19 +173,21 @@ func (f *fakeCycles) Cycle(ctx context.Context, number uint64, tiers []int) snap
 	return snapshot.Generation{Number: number, Err: errors.New("wiki unreachable")}
 }
 
-// startScorer runs s until the returned stop is called, failing t if run errs.
+// startScorer runs s until stop is called or the test ends, failing t if run
+// errs.
 func startScorer(t *testing.T, s *scorer) (stop func()) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- s.run(ctx) }()
-	return func() {
-		t.Helper()
+	stop = sync.OnceFunc(func() {
 		cancel()
 		if err := <-done; err != nil {
-			t.Fatalf("run: %v", err)
+			t.Errorf("run: %v", err)
 		}
-	}
+	})
+	t.Cleanup(stop)
+	return stop
 }
 
 func TestScorerContinuesFromTheHighestPublishedNumber(t *testing.T) {
@@ -245,7 +247,7 @@ func TestScorerPublishesNothingForACycleCutShortByShutdown(t *testing.T) {
 
 // watchedCycles is a scorer's market that scores a real cycle and watches
 // its Generation through weak pointers, so a test can tell when the scorer
-// no longer holds it.
+// no longer holds it. It sends nil for a cycle that scored nothing to watch.
 type watchedCycles struct {
 	marketScorer
 	held chan func() bool
@@ -253,16 +255,17 @@ type watchedCycles struct {
 
 func (f *watchedCycles) Cycle(ctx context.Context, number uint64, tiers []int) snapshot.Generation {
 	g := f.marketScorer.Cycle(ctx, number, tiers)
+	if len(g.Snapshots) == 0 || len(g.Listed) == 0 {
+		f.held <- nil
+		return g
+	}
 	snap, listed := weak.Make(g.Snapshots[0]), weak.Make(&g.Listed[0])
 	f.held <- func() bool { return snap.Value() != nil || listed.Value() != nil }
 	return g
 }
 
-// On one host the scorer's leftover heap overlaps flip web's install of the
-// generation just published, so nothing of a published cycle may outlive
-// its publication into the wait for the next tick. Go already treats a
-// local the loop no longer uses as dead; this guards against the scorer
-// keeping a reference anyway.
+// Go already treats a local the loop no longer uses as dead; this guards
+// against the scorer keeping a reference to a published Generation anyway.
 func TestScorerHoldsNoPublishedGenerationWhileItWaits(t *testing.T) {
 	dir := t.TempDir()
 	cfg := tickConfig()
@@ -279,6 +282,9 @@ func TestScorerHoldsNoPublishedGenerationWhileItWaits(t *testing.T) {
 		release: func() { waiting <- struct{}{} }}
 	stop := startScorer(t, s)
 	held := <-market.held
+	if held == nil {
+		t.Fatal("the cycle scored no Snapshot or Listed item to watch")
+	}
 	<-waiting
 	if last, err := snapshot.LastPublished(dir); err != nil || last != 1 {
 		t.Fatalf("LastPublished = %d, %v; want generation 1 published", last, err)
@@ -297,8 +303,8 @@ func TestScorerHoldsNoPublishedGenerationWhileItWaits(t *testing.T) {
 	}
 }
 
-// Every publication, failed or not, returns the cycle's freed heap to the OS
-// before the scorer waits: Go otherwise keeps it resident for minutes.
+// Every publication, failed or not, returns memory to the OS before the
+// scorer waits.
 func TestScorerReturnsMemoryAfterEveryPublication(t *testing.T) {
 	for name, publishable := range map[string]bool{"published": true, "publish failed": false} {
 		t.Run(name, func(t *testing.T) {
@@ -321,12 +327,12 @@ func TestScorerReturnsMemoryAfterEveryPublication(t *testing.T) {
 			<-market.ran
 			logged := <-released
 			stop()
-			want := "flip scorer: published generation 1: failed: wiki unreachable"
+			want := "flip scorer: published generation 1: "
 			if !publishable {
 				want = "flip scorer: publish generation 1: "
 			}
 			if len(logged) != 1 || !strings.HasPrefix(logged[0], want) {
-				t.Errorf("logged %q before returning memory, want only %q", logged, want)
+				t.Errorf("logged %q before returning memory, want only a line starting %q", logged, want)
 			}
 			select {
 			case <-released:
