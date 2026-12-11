@@ -54,8 +54,10 @@ with `#` are ignored. Classical X25519 `age1…` keys, from `age-keygen` without
 `-pq`, are still accepted, and backups encrypted to them restore as before. One
 file may not mix the two kinds: an artifact is only as strong as its weakest
 recipient, so age refuses the mix and so does the backup.
-To move a classical installation to hybrid, rotate (section 4) and replace the
-file rather than adding to it. The command refuses a file holding a private
+To move a classical installation to hybrid, replace the file rather than adding
+to it, as
+[Move a classical installation to hybrid](#move-a-classical-installation-to-hybrid)
+shows. The command refuses a file holding a private
 identity or anything else, names the line number, and never prints the line.
 If it says a line holds a private identity, the identity has touched the host:
 delete that file, rotate (section 4), and treat the old identity as exposed.
@@ -150,17 +152,87 @@ credentials retired.
 ## 4. Rotate the identity
 
 Rotation needs no flag day because an artifact is encrypted to every
-recipient listed.
+recipient listed. This is for a new identity of the same kind as the old one;
+moving from classical to hybrid has its own steps in
+[Move a classical installation to hybrid](#move-a-classical-installation-to-hybrid).
 
 1. Create the new identity as in section 1 and store it the same way.
 2. Add its public key to the recipients file **below** the old one. Every new
-   backup now opens with either identity. When the new identity is hybrid and
-   the old one classical, the two cannot share a file: replace the old key
-   instead, so backups from then on open with the new identity only, and
-   check the next successfully published **hourly** artifact at once with the
-   new identity. Do not use the daily artifact from [First backup](#first-backup):
-   it may have been published before the replacement and still be encrypted to
-   the old recipient.
+   backup now opens with either identity.
+3. Once you have confirmed a new backup opens with the new identity
+   (section 3), remove the old key from the recipients file.
+4. Keep the old identity until the last backup written before step 2 has
+   expired: those open with the old identity only.
+
+### Move a classical installation to hybrid
+
+A hybrid and a classical key cannot share a recipients file (section 1), so
+there is no overlap: the file is replaced in one step, and every backup from
+then on opens with the new identity only. The e2e test
+`TestJournalBackupCutoverFromClassicalToHybrid` rehearses these steps with
+throwaway keys and a fake bucket.
+
+1. **Identify what the host is configured with.** On the host, as root,
+   define `recipient_kinds`, which names each recipient's kind by line number
+   and prints no line's content, so it is safe even on a file that might
+   wrongly hold a private identity, and run it on the live file:
+
+   ```sh
+   recipient_kinds() {
+     awk '{ sub(/^[ \t]+/, "") }
+     /^(#|$)/   { next }
+     /^age1pq1/ { print NR ": hybrid"; next }
+     /^age1/    { print NR ": classical"; next }
+                { print NR ": not a public recipient" }' "$1"
+   }
+   recipient_kinds /etc/flip/backup-recipients.txt
+   ```
+
+   A `classical` line means this section applies; `hybrid` means it is
+   already done. Any `not a public recipient` line: stop and follow the end of
+   section 1. On the trusted machine, the identity in the password manager is
+   classical if its line starts `AGE-SECRET-KEY-1` and hybrid if it starts
+   `AGE-SECRET-KEY-PQ-1`; read the prefix there rather than pasting the line
+   anywhere.
+2. **Create the hybrid identity** as in section 1, steps 1–3, and store it
+   beside the classical one. Retitle the classical note, for example "flip
+   journal backup identity (classical, legacy until YYYY-MM-DD)", with the
+   date from step 7. Do not delete it.
+3. **Stage the replacement beside the live file**, so the switch is a
+   `rename` within one filesystem. A backup that starts during the switch
+   then reads either the whole old file or the whole new one; copying over
+   the live file in place could let it read a half-written one.
+
+   ```sh
+   scp flip-backup-recipients.txt root@HOST:/etc/flip/backup-recipients.txt.new
+   rm flip-backup-recipients.txt
+   ```
+
+   Then in the step 1 shell on the host:
+
+   ```sh
+   cd /etc/flip
+   chmod 644 backup-recipients.txt.new
+   recipient_kinds backup-recipients.txt.new                      # expect 2: hybrid
+   ln -f backup-recipients.txt backup-recipients.txt.classical    # kept for rollback
+   mv -f backup-recipients.txt.new backup-recipients.txt          # the switch
+   recipient_kinds backup-recipients.txt                          # expect 2: hybrid
+   ```
+4. **Publish a backup now** rather than waiting for the timer, and note the
+   hourly key it names:
+
+   ```sh
+   systemctl start flip-backup.service
+   journalctl -u flip-backup.service -n 3 --no-pager -o cat
+   ```
+
+   It prints `published hourly/flip-journal-….tar.gz.age`. If it is the day's
+   first run it also publishes the daily; otherwise it says the daily was
+   already published, and that daily is still classical.
+5. **Verify the new off-host artifact on the trusted machine**, downloading
+   the hourly artifact step 4 named with the read credential. Do not use the
+   daily artifact from [First backup](#first-backup): it may have been
+   published before the switch and still be encrypted to the old recipient.
 
    ```sh
    (
@@ -169,17 +241,46 @@ recipient listed.
      workdir="$(mktemp -d)"
      trap 'rm -rf "$workdir"' EXIT
      cd "$workdir"
-     aws s3 ls s3://BUCKET/hourly/ --profile flip-backup-read
-     aws s3 cp s3://BUCKET/hourly/flip-journal-NEXT-HOURLY-ARTIFACT.tar.gz.age next.age --profile flip-backup-read
+     aws s3 cp s3://BUCKET/hourly/flip-journal-NEW-HOURLY-ARTIFACT.tar.gz.age next.age --profile flip-backup-read
      pbpaste > new-identity.txt   # after copying the new AGE-SECRET-KEY-PQ-1… line
      test "$(stat -f '%Lp' new-identity.txt)" = 600
      /path/to/checkout/bin/flip accounts restore-check --backup next.age --identity new-identity.txt --destination journal.db
    )
    ```
-3. Once you have confirmed a new backup opens with the new identity
-   (section 3), remove the old key from the recipients file.
-4. Keep the old identity until the last backup written before step 2 has
-   expired: those open with the old identity only.
+
+   It reports `Checks passed: …` and `Restored copy written to …`. Once it
+   does, delete `/etc/flip/backup-recipients.txt.classical` on the host.
+6. **Roll back** if the check refuses (a refusal naming `--identity` means
+   the host's file does not match the identity you stored), or for any other
+   reason before step 5 passes. On the host, as root:
+
+   ```sh
+   mv -f /etc/flip/backup-recipients.txt.classical /etc/flip/backup-recipients.txt
+   ```
+
+   Backups from then on open with the classical identity again; check the
+   next one with it as in step 5. Any artifact published while the hybrid
+   file was live opens with the hybrid identity only, so keep that identity
+   too until those expire, or until you retry the switch with it.
+7. **Keep the classical identity until the last classical artifact has
+   expired.** Everything published before the switch opens with it only:
+   hourly artifacts for 2 days, daily ones for 30, including the daily of the
+   switch day if it was published first. Allow for the lifecycle's rounding
+   to midnight UTC and its noncurrent versions (section 5), and any Object
+   Lock retention: keep it at least **33 days** after the switch. Then delete
+   the classical identity from the password manager and destroy its offline
+   recovery copy, along with any artifacts you downloaded before the switch.
+
+**What the switch does not change.** Artifacts are never re-encrypted. Every
+copy made before the switch, in the bucket until it expires, in a noncurrent
+version, on a machine you downloaded it to, or taken by anyone who read the
+bucket (an R2 host token can), stays encrypted to the classical recipient
+only. Against today's attackers it stays as safe as the classical identity is
+secret, so keep that identity protected for as long as it exists. Against
+someone who recorded it and later gains a quantum computer it has no
+post-quantum protection, and expiring the bucket's copies or deleting the
+identity does not add any to copies already taken. Only artifacts written
+after the switch carry it.
 
 ## 5. Publish off-host
 
