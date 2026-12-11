@@ -18,7 +18,8 @@ fills or a measured count of preventable `no_fill` suggestions.
   classified as far below the observed market. That is 0.15% of all 731,665
   scored exposures. They form 207 episodes across 35 items in two months.
 - A quote-time check using the same rule would have flagged 413 of them based
-  on the last complete 30-minute window and its two complete guard buckets.
+  on the 30-minute window ending five minutes before the quote's bucket, plus a
+  complete guard bucket on each side.
   The remaining rows do not establish when or whether the quote became unable
   to fill.
 - None of these rows was accepted, and 2 were skipped; their effect on operator
