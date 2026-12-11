@@ -16,36 +16,49 @@ unreadable, so its storage (section 1) matters as much as the backups.
 
 Do this once, on a trusted machine you control rather than the host. From a
 checkout of this repository, the pinned `age` tools run as `go tool age` and
-`go tool age-keygen`; a packaged `age` release works the same.
+`go tool age-keygen`; a packaged `age` release of v1.3 or later works the same.
+
+New installations use a post-quantum hybrid (ML-KEM-768 + X25519) identity, so
+an artifact recorded today stays unreadable to someone who later gains a
+quantum computer. `-pq` selects it:
 
 ```sh
 umask 077
-go tool age-keygen -o flip-backup-identity.txt   # prints the public key
-go tool age-keygen -y flip-backup-identity.txt   # prints it again, any time
+go tool age-keygen -pq -o flip-backup-identity.txt   # prints the public key
+{ echo "# flip backup, created $(date +%F)"; go tool age-keygen -y flip-backup-identity.txt; } > flip-backup-recipients.txt
 ```
 
-1. Store the whole of `flip-backup-identity.txt` (the `AGE-SECRET-KEY-1…`
+1. Store the whole of `flip-backup-identity.txt` (the `AGE-SECRET-KEY-PQ-1…`
    line) as a secure note in your password manager, titled so you will find
    it during an outage, for example "flip journal backup identity".
 2. Make **one** separate offline recovery copy, for example printed on paper or
    on an encrypted USB drive, and keep it somewhere a loss of your password
    manager (or of the device you use it on) does not also take.
 3. Delete `flip-backup-identity.txt` from disk. Nothing else should hold it.
-4. As root on the host, write the public key only into the recipients file,
-   readable by the `flip` user the backup runs as:
+4. `flip-backup-recipients.txt` holds a dated comment and the public
+   `age1pq1…` key only, one line of about two thousand characters, so it goes
+   to the host as a file rather than retyped. Install it readable by the
+   `flip` user the backup runs as:
 
    ```sh
-   printf '# flip backup, created YYYY-MM-DD\nage1...\n' > /etc/flip/backup-recipients.txt
-   chmod 644 /etc/flip/backup-recipients.txt
+   scp flip-backup-recipients.txt root@HOST:/etc/flip/backup-recipients.txt
+   ssh root@HOST chmod 644 /etc/flip/backup-recipients.txt
+   rm flip-backup-recipients.txt
    ```
 
-A recipients file lists one `age1…` public key per line; blank lines and lines
-starting with `#` are ignored. Post-quantum `age1pq1…` keys are also accepted,
-but one file may not mix the two kinds. The command refuses a file holding a
-private identity or anything else, names the line number, and never prints the
-line. If it says a line holds a private identity, the identity has touched the
-host: delete that file, rotate (section 4), and treat the old identity as
-exposed.
+5. Once the host is configured (section 5), verify the first backup from this
+   machine (section 3, [First backup](#first-backup)).
+
+A recipients file lists one public key per line; blank lines and lines starting
+with `#` are ignored. Classical X25519 `age1…` keys, from `age-keygen` without
+`-pq`, are still accepted, and backups encrypted to them restore as before. One
+file may not mix the two kinds: an artifact is only as strong as its weakest
+recipient, so age refuses the mix and so does the backup.
+To move a classical installation to hybrid, rotate (section 4) and replace the
+file rather than adding to it. The command refuses a file holding a private
+identity or anything else, names the line number, and never prints the line.
+If it says a line holds a private identity, the identity has touched the host:
+delete that file, rotate (section 4), and treat the old identity as exposed.
 
 ## 2. Take a backup
 
@@ -93,6 +106,29 @@ into a temporary file, run `flip accounts restore-check` into a new path
 ([Restoring a journal backup](account-deletion.md#restoring-a-journal-backup),
 step 3). It decrypts, checks and reports without touching the artifact; a
 copy it writes is safe to delete or, with every writer stopped, to promote.
+The artifact comes to the identity, never the identity to the host.
+
+### First backup
+
+A new installation checks its first published backup this way before relying
+on the timer. Download it with the read credential (section 5) and check it
+from a checkout built with `go build -o bin/flip ./cmd/flip`. A first backup
+carries no Deletion receipts, so the check asks Stripe nothing and needs none
+of the host's settings:
+
+```sh
+umask 077
+mkdir -p ~/flip-first-backup && cd ~/flip-first-backup
+aws s3 cp s3://BUCKET/daily/flip-journal-20261025.tar.gz.age first.age --profile flip-backup-read
+pbpaste > identity.txt   # after copying the AGE-SECRET-KEY-PQ-1… line
+/path/to/checkout/bin/flip accounts restore-check --backup first.age --identity identity.txt --destination journal.db
+rm identity.txt journal.db first.age
+```
+
+It reports `Checks passed: integrity, foreign keys, schema version …` and
+`Restored copy written to …`. A refusal naming `--identity` means the host's
+recipients file does not match the identity you stored: fix it before the
+first backup you would need.
 
 The payload is also readable with the standard tools, which is how to look at
 it without `flip`:
@@ -118,7 +154,10 @@ recipient listed.
 
 1. Create the new identity as in section 1 and store it the same way.
 2. Add its public key to the recipients file **below** the old one. Every new
-   backup now opens with either identity.
+   backup now opens with either identity. When the new identity is hybrid and
+   the old one classical, the two cannot share a file: replace the old key
+   instead, so backups from then on open with the new identity only, and
+   check the next one at once ([First backup](#first-backup)).
 3. Once you have confirmed a new backup opens with the new identity
    (section 3), remove the old key from the recipients file.
 4. Keep the old identity until the last backup written before step 2 has
