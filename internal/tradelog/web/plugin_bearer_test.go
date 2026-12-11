@@ -27,7 +27,7 @@ import (
 // approvedCodeWithScope is approvedCode (token_api_test.go) parameterized by
 // the requested scope, so a test can mint a credential deliberately missing
 // offers:write.
-func approvedCodeWithScope(t *testing.T, s *Server, client *authClient, scope string) (code, redirectURI string) {
+func approvedCodeWithScope(t testing.TB, s *Server, client *authClient, scope string) (code, redirectURI string) {
 	t.Helper()
 	values := url.Values{
 		"response_type":         {"code"},
@@ -66,7 +66,7 @@ func approvedCodeWithScope(t *testing.T, s *Server, client *authClient, scope st
 // issuePluginBearer drives the whole PKCE chain for one verified Browser
 // client and returns a real, usable Plugin access token carrying scope (the
 // canonical default -- every fixed scope -- when scope is "").
-func issuePluginBearer(t *testing.T, s *Server, client *authClient, scope string) string {
+func issuePluginBearer(t testing.TB, s *Server, client *authClient, scope string) string {
 	t.Helper()
 	code, redirect := approvedCodeWithScope(t, s, client, scope)
 	rr := postToken(t, s, tokenForm(code, redirect, testTokenVerifier).Encode(), nil)

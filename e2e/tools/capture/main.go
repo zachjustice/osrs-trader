@@ -8,10 +8,16 @@
 // It is deliberately polite: one item at a time, a short sleep between
 // requests, and a descriptive User-Agent naming this project and a contact,
 // per the wiki API's own request ("identify your project").
+//
+// With -from-cache it instead builds a production-scale corpus from flip's
+// Wiki cache, offline, for the perf host (e2e/README.md):
+//
+//	cd e2e && go run ./tools/capture -from-cache ../.cache -out ../data/perf-wiki
 package main
 
 import (
 	"encoding/json"
+	"flag"
 	"fmt"
 	"io"
 	"net/http"
@@ -122,6 +128,23 @@ func uniqueIDs(ids []int) []int {
 }
 
 func main() {
+	cache := flag.String("from-cache", "", "build a production-scale corpus from this flip Wiki cache directory instead of capturing")
+	out := flag.String("out", "", "with -from-cache: the corpus directory to write")
+	flag.Parse()
+	if *cache != "" {
+		if *out == "" {
+			fmt.Fprintln(os.Stderr, "capture: -from-cache needs -out")
+			os.Exit(2)
+		}
+		items, extras, err := fromCache(*cache, *out)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "capture: %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Printf("%d items, %d of them stand-ins outside the last scoring run\n", items, extras)
+		return
+	}
+
 	ids := uniqueIDs(itemIDs)
 	fmt.Printf("capturing %d unique item ids\n", len(ids))
 

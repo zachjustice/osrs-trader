@@ -75,6 +75,7 @@ type deployOptions struct {
 	TickSeconds int
 	WikiCorpus  string
 	MarketDB    string
+	ConfigFile  string
 	Keep        bool
 	Log         io.Writer
 }
@@ -116,7 +117,13 @@ func startDeployment(opts deployOptions) (*deployment, error) {
 			return nil, fmt.Errorf("seed market.db: %w", err)
 		}
 	}
-	if err := os.WriteFile(filepath.Join(deployDir, "config.yaml"), []byte(deployConfig), 0o600); err != nil {
+	config := []byte(deployConfig)
+	if opts.ConfigFile != "" {
+		if config, err = os.ReadFile(opts.ConfigFile); err != nil {
+			return nil, fmt.Errorf("read -config: %w", err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(deployDir, "config.yaml"), config, 0o600); err != nil {
 		return nil, err
 	}
 	args := []string{"-json", "-addr", "127.0.0.1:0", "-dir", deployDir, "-root", opts.Root}

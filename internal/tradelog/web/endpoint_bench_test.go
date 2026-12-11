@@ -1,0 +1,112 @@
+package web
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/zachjustice/osrs-trader/internal/ratelimit"
+	"golang.org/x/time/rate"
+)
+
+// BenchmarkPluginRequests times each Plugin request through the whole
+// handler, for a Character whose Portfolio carries the Offer history of
+// benchHistoryRuns production load runs. Production reuses its Test
+// Accounts, so their history grows with every run, and so does any cost
+// that reads it. Compare a branch with main through benchstat; e2e/README.md
+// covers the production-shaped soak that judges a budget.
+//
+//	go test -run '^$' -bench PluginRequests -count 6 ./internal/tradelog/web
+func BenchmarkPluginRequests(b *testing.B) {
+	f := newRecFixture(b)
+	f.tick(b)
+	f.unlimit()
+	token := issuePluginBearer(b, f.s, f.a, "")
+	f.ageHistory(b, token, benchHistoryRuns)
+
+	body := `{"active_offers":[],"gold":100000000,"slots":8}`
+	get := func(path string) func() *httptest.ResponseRecorder {
+		return func() *httptest.ResponseRecorder {
+			rr := httptest.NewRecorder()
+			f.s.SecureHandler().ServeHTTP(rr, pluginRequest(http.MethodGet, bearerChar(token, path), nil, token))
+			return rr
+		}
+	}
+	for _, c := range []struct {
+		name string
+		send func() *httptest.ResponseRecorder
+	}{
+		{"recommendations", func() *httptest.ResponseRecorder { return postRecsAsPlugin(f.s, token, body) }},
+		{"quote", func() *httptest.ResponseRecorder { return getQuoteAsPlugin(f.s, token, recFree, adviceQuery) }},
+		{"last-buy", get(fmt.Sprintf("/last-buy/%d", recFree))},
+		{"slots", get("/slots")},
+	} {
+		b.Run(c.name, func(b *testing.B) {
+			for b.Loop() {
+				if rr := c.send(); rr.Code != http.StatusOK {
+					b.Fatalf("%s = %d: %s", c.name, rr.Code, rr.Body)
+				}
+			}
+		})
+	}
+}
+
+// benchHistoryRuns is how many earlier load runs' history the benchmark's
+// Character carries, the same as the perf host's -age (e2e/README.md).
+const benchHistoryRuns = 10
+
+// benchHistoryItem is outside the fixture's Market Snapshot, so the history
+// costs its reads without changing the advice.
+const benchHistoryItem = 555
+
+// unlimit lifts the per-Account and per-device limits a benchmark's request
+// loop would otherwise run into.
+func (f *recFixture) unlimit() {
+	lift := func(c ratelimit.Config) *ratelimit.Registry {
+		c.Rate, c.Burst = rate.Inf, 1<<30
+		return ratelimit.NewRegistry(c)
+	}
+	l := f.s.limits
+	l.recommend, l.quotes, l.decisions = lift(recommendationLimiterConfig), lift(quoteLimiterConfig), lift(decisionLimiterConfig)
+	l.uploadDevice, l.uploadAccount = lift(uploadDeviceLimiterConfig), lift(uploadAccountLimiterConfig)
+}
+
+// ageHistory uploads, through the Plugin's evidence route, the history runs
+// earlier load runs leave on a reused Test Account (e2e/tools/load's -age):
+// per run, a day apart, 22 buys placed by slot changes, a posted Observation
+// each and a fill on every other one.
+func (f *recFixture) ageHistory(tb testing.TB, token string, runs int) {
+	tb.Helper()
+	for r := range runs {
+		start := time.Now().Add(-time.Duration(runs-r) * 24 * time.Hour).UnixMilli()
+		var offers, observations []map[string]any
+		for n := range 22 {
+			id := uuid.NewString()
+			at := start + int64(n)*150_000
+			offers = append(offers, map[string]any{
+				"uuid": id, "origin": "posted", "item_id": benchHistoryItem, "item_name": "Water rune", "is_buy": true, "price": 10,
+				"qty_filled": 0, "qty_total": 100, "slot": n % 8, "state": "BUYING", "posted_at_ms": at, "completed_at_ms": nil,
+			})
+			observations = append(observations, map[string]any{"event_id": uuid.NewString(), "offer_uuid": id, "offer_seq": 0,
+				"observed_at_ms": at, "qty_filled": 0, "state": "BUYING", "kind": "posted"})
+			if n%2 == 0 {
+				observations = append(observations, map[string]any{"event_id": uuid.NewString(), "offer_uuid": id, "offer_seq": 1,
+					"observed_at_ms": at + 300_000, "qty_filled": n, "state": "BUYING", "kind": "fill_change"})
+			}
+		}
+		batch, err := json.Marshal(map[string]any{"batch_id": uuid.NewString(), "sent_at_ms": time.Now().UnixMilli(),
+			"offers": offers, "observations": observations})
+		if err != nil {
+			tb.Fatal(err)
+		}
+		rr := httptest.NewRecorder()
+		f.s.SecureHandler().ServeHTTP(rr, pluginRequest(http.MethodPost, bearerChar(token, "/offer-observations"), batch, token))
+		if rr.Code != http.StatusOK {
+			tb.Fatalf("history run %d = %d: %s", r, rr.Code, rr.Body)
+		}
+	}
+}

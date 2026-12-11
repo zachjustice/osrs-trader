@@ -38,6 +38,11 @@ type runOptions struct {
 	// (market.go). Empty selects the e2e corpus and an empty market.db.
 	WikiCorpus string
 	MarketDB   string
+	// ConfigFile replaces deployConfig, and Age is how many earlier load
+	// runs' history each Test Account gets before the load (account.age).
+	// Both serve only a local run.
+	ConfigFile string
+	Age        int
 
 	Warmup, Soak   time.Duration
 	Representative shape
@@ -71,7 +76,7 @@ func openTarget(opts runOptions, log io.Writer) (target, error) {
 	}
 	return startDeployment(deployOptions{
 		Root: opts.Root, FlipBin: opts.FlipBin, TickSeconds: opts.TickSeconds,
-		WikiCorpus: opts.WikiCorpus, MarketDB: opts.MarketDB, Keep: opts.Keep, Log: log,
+		WikiCorpus: opts.WikiCorpus, MarketDB: opts.MarketDB, ConfigFile: opts.ConfigFile, Keep: opts.Keep, Log: log,
 	})
 }
 
@@ -149,6 +154,7 @@ func rehearseOn(ctx context.Context, tg target, opts runOptions) (*runOutput, er
 			func() error { return a.connect(1) },
 			a.detect,
 			a.seedHistory,
+			func() error { return a.age(opts.Age) },
 		} {
 			if err := step(); err != nil {
 				return fmt.Errorf("Account %d: %w", a.idx, err)

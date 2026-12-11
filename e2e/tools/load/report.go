@@ -37,6 +37,12 @@ func writeReport(w io.Writer, out *runOutput) {
 		addrs = "every Account from 127.0.0.1"
 	}
 	p("- %d active Test Accounts with Paid access, two Linked devices each, one active; %s; set up through production routes in %s\n", o.Accounts, addrs, out.SetupTook.Round(time.Second))
+	if o.Age > 0 {
+		p("- Each Test Account started with %d earlier load runs' Offer history (%d Offers)\n", o.Age, o.Age*agedOffersPerRun)
+	}
+	if o.ConfigFile != "" {
+		p("- Operator config from %s\n", o.ConfigFile)
+	}
 	p("- Trade horizon used by load requests: %d minutes\n", adviceHorizon)
 	pool := "outside the Market Snapshot"
 	if !out.OnDemandPool {
