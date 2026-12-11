@@ -240,20 +240,28 @@ throwaway keys and a fake bucket.
 4. **Publish and wait for a new backup now** rather than waiting for the
    timer. Stop the timer while any run that started before the switch drains;
    then start and wait for one new run. The trap restores the timer if any
-   command fails. `InvocationID` limits the log to that new run, so its hourly
-   publication cannot be confused with a classical artifact from the run that
-   was already active.
+   command fails. A oneshot backup is `activating` while it runs. Capture a
+   journal cursor after it drains and just before the fresh start; entries
+   after that cursor cannot include a publication from the earlier run, even
+   after the new service invocation has exited and been unloaded.
 
    ```sh
    (
      set -e
      systemctl stop flip-backup.timer
      trap 'systemctl start flip-backup.timer' EXIT
-     while systemctl is-active --quiet flip-backup.service; do sleep 1; done
+     while :; do
+       state="$(systemctl show --value -p ActiveState flip-backup.service)"
+       case "$state" in
+         activating|deactivating) sleep 1 ;;
+         inactive|failed) break ;;
+         *) printf 'Unexpected backup service state: %s\n' "$state" >&2; exit 1 ;;
+       esac
+     done
+     journal_cursor="$(journalctl -n 1 --show-cursor --no-pager -o cat | sed -n 's/^-- cursor: //p')"
+     test -n "$journal_cursor"
      systemctl start --wait flip-backup.service
-     run_id="$(systemctl show --value -p InvocationID flip-backup.service)"
-     test -n "$run_id"
-     run_log="$(journalctl -u flip-backup.service _SYSTEMD_INVOCATION_ID="$run_id" --no-pager -o cat)"
+     run_log="$(journalctl -u flip-backup.service --after-cursor="$journal_cursor" --no-pager -o cat)"
      printf '%s\n' "$run_log"
      hourly_key="$(printf '%s\n' "$run_log" | sed -n 's/^published \(hourly\/[^[:space:]]*\.tar\.gz\.age\)$/\1/p')"
      test "$(printf '%s\n' "$hourly_key" | awk 'NF { count++ } END { print count + 0 }')" -eq 1
