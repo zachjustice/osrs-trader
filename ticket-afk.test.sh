@@ -840,14 +840,35 @@ touch "$STATE/flow" "$STATE/comments.jsonl" "$STATE/labels" "$STATE/runs"
 WT_PATH="$WORK/wt14/osrs-ticket-87"
 export WT_PATH
 cat > "$WORK/pty_driver.py" <<'PY'
-import os, pty, sys
+import errno
+import os
+import pty
+import signal
+import sys
 
-out = open(sys.argv[1], "wb")
-def copy(fd):
-    data = os.read(fd, 4096)
-    out.write(data)
-    return data
-sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[2:], copy)))
+# Python 3.9's pty.spawn can wait forever after both stdin and the PTY reach
+# EOF. The fixture sends no input, so drain only the PTY and reap its child.
+signal.alarm(60)
+pid, fd = pty.fork()
+if pid == 0:
+    os.execvp(sys.argv[2], sys.argv[2:])
+
+with open(sys.argv[1], "wb") as out, os.fdopen(fd, "rb", buffering=0) as terminal:
+    while True:
+        try:
+            data = terminal.read(4096)
+        except OSError as exc:
+            if exc.errno != errno.EIO:  # Linux reports a closed PTY as EIO.
+                raise
+            break
+        if not data:
+            break
+        out.write(data)
+        sys.stdout.buffer.write(data)
+        sys.stdout.buffer.flush()
+
+_, status = os.waitpid(pid, 0)
+sys.exit(os.waitstatus_to_exitcode(status))
 PY
 TICKET_LOG="$REPO_DIR/.scratch/afk-logs/ticket-87.log"
 LANG=en_US.UTF-8 TERM=xterm AGENT_REPLY_MODE=flow FLOW_LIMIT_ON="review fix" FLOW_ANCHORED_FINDING=1 \
