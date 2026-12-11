@@ -12,6 +12,14 @@
 	# redirect on port 80. ACME_EMAIL lets the CA warn before expiry.
 	email {$ACME_EMAIL}
 
+	# A P-384 leaf is the interim step toward post-quantum certificates
+	# (#610). Key exchange keeps Caddy's default groups, so TLS 1.3 clients
+	# that offer X25519MLKEM768 get hybrid key exchange and classical-only
+	# clients still connect; never narrow it with `curves`. Changing this
+	# does not replace a certificate already in storage
+	# (docs/deployment.md, Replacing the public certificate).
+	key_type p384
+
 	servers {
 		# A TLS connection opened for FLIP_HOST cannot then ask for another
 		# Host, so the site block below is the only one ever served.
