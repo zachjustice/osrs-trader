@@ -28,10 +28,13 @@ if [[ $# -eq 0 ]]; then
   printf '%s\n' "$DEPLOY_SSH_KEY" > "$work/key"
   printf '%s %s\n' "$DEPLOY_HOST" "$DEPLOY_HOST_KEY" > "$work/known_hosts"
   deploy_ssh_opts "$work"
-  target=(-o ConnectTimeout=30 "${ssh_opts[@]}" "deploy@$DEPLOY_HOST")
+  target=(-o ControlMaster=no -o ControlPath=none -o ConnectTimeout=30 "${ssh_opts[@]}" "deploy@$DEPLOY_HOST")
   peer="deploy@$DEPLOY_HOST"
 else
-  target=("$kex" "$@")
+  # A multiplexed session has already exchanged keys, so ssh prints no
+  # negotiated algorithm when it reuses one. Do not mistake that session for
+  # a fresh hybrid exchange, even when the operator's usual config enables it.
+  target=(-o ControlMaster=no -o ControlPath=none "$kex" "$@")
   peer="${!#}"
 fi
 
@@ -41,9 +44,21 @@ status=$?
 set -e
 
 negotiated="$(sed -n 's/^debug1: kex: algorithm: //p' "$work/log" | head -n 1)"
-if [[ $status -eq 0 ]]; then
+negotiated="${negotiated%$'\r'}"
+hybrid=false
+for algorithm in "${DEPLOY_SSH_HYBRID_KEX[@]}"; do
+  if [[ "$negotiated" == "$algorithm" ]]; then
+    hybrid=true
+    break
+  fi
+done
+if [[ $status -eq 0 && $hybrid == true ]]; then
   printf 'ok   %s negotiated hybrid key exchange %s\n' "$peer" "$negotiated"
   exit 0
+elif [[ $status -eq 0 ]]; then
+  printf 'FAIL %s completed without a negotiated hybrid key exchange; key exchange: %s\n' "$peer" "${negotiated:-unknown}"
+  printf '     The preflight requires a fresh connection, not a reused ControlMaster session.\n'
+  exit 1
 fi
 
 offer="$(sed -n 's/.*no matching key exchange method found\. Their offer: //p' "$work/log")"

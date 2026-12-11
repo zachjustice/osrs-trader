@@ -622,9 +622,18 @@ Verify readiness on the actual machines before requiring it
    ```
 
    `gh variable delete DEPLOY_SSH_KEX --env production` returns to `preferred`.
-   An operator client requires it the same way, with
-   `KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512` in its `Host`
-   block.
+   On each operator client, first list the exchanges its installed OpenSSH
+   supports:
+
+   ```sh
+   ssh -Q kex
+   ```
+
+   In that client's `Host` block, set `KexAlgorithms` to only the hybrid names
+   from that output (one or more of `mlkem768x25519-sha256`,
+   `sntrup761x25519-sha512`, and `sntrup761x25519-sha512@openssh.com`), then
+   rerun `deploy/ssh-kex-preflight.sh root@HOST`. Do not copy an unsupported
+   name: OpenSSH rejects the entire `KexAlgorithms` directive in that case.
 
 A hybrid exchange protects recorded sessions from later decryption. It does
 not change authentication: the pinned host key (`DEPLOY_HOST_KEY`), the deploy

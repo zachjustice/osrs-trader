@@ -373,6 +373,25 @@ class DeploySSHTest(SSHHostCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn(f"negotiated hybrid key exchange {HYBRID_KEX[0]}", result.stdout)
 
+    def test_preflight_bypasses_an_existing_classical_operator_master(self):
+        control = self.work / "operator-control"
+        master = [self.ssh, "-f", "-N", "-F", "none", "-i", str(self.work / "identity"),
+                  "-o", "BatchMode=yes", "-o", f"Port={self.port}",
+                  "-o", "HostKeyAlias=127.0.0.1", "-o", f"UserKnownHostsFile={self.work / 'operator_known_hosts'}",
+                  "-o", "StrictHostKeyChecking=yes", "-o", f"KexAlgorithms={CLASSICAL_KEX}",
+                  "-o", "ControlMaster=yes", "-o", "ControlPersist=yes", "-o", f"ControlPath={control}",
+                  f"{getpass.getuser()}@127.0.0.1"]
+        (self.work / "operator_known_hosts").write_text(f"127.0.0.1 {self.host_key()}\n")
+        subprocess.run(master, check=True)
+        self.addCleanup(subprocess.run, [self.ssh, "-F", "none", "-S", str(control), "-O", "exit", "unused"],
+                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+        operator = self.operator_args(self.host_key())
+        result = self.preflight(*operator[:-1], "-o", "ControlMaster=auto", "-o", f"ControlPath={control}",
+                                operator[-1])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(f"negotiated hybrid key exchange {HYBRID_KEX[0]}", result.stdout)
+
     def test_preflight_rejects_unpinned_host_key(self):
         self.env["DEPLOY_HOST_KEY"] = self.wrong_host_key()
         result = self.preflight()
