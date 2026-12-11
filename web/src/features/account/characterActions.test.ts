@@ -1,4 +1,4 @@
-import { expect, it } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 import { characterActions } from './characterActions'
 import { charactersSchema } from '../../infrastructure/schemas'
 import {
@@ -15,6 +15,8 @@ const listed = charactersSchema.parse(
 )
 const [main, alt] = listed.characters
 if (!main || !alt) throw new Error('Expected two Characters.')
+
+afterEach(() => vi.unstubAllEnvs())
 
 function kinds(actions: ReturnType<typeof characterActions>) {
   return actions.map((action) => action.kind)
@@ -76,7 +78,8 @@ it('offers an open slot to a released Character, and a free replacement only whi
   ).toContain('its purchased slot opens')
 })
 
-it('names the purchased slot and previews the first switch deadline', () => {
+it('names the purchased slot and previews the first switch deadline in the browser zone', () => {
+  vi.stubEnv('TZ', 'Pacific/Honolulu')
   const connection = characterConnectionSchema.parse(
     getFixture(characterConnectionFixtures, 'pending-paid').body,
   )
@@ -105,8 +108,9 @@ it('names the purchased slot and previews the first switch deadline', () => {
     slot_id: 'paid-slot',
     replaces: alt.character_id,
   })
+  // The cooldown ends at 08:00Z, still the previous evening in Honolulu.
   expect(paidAction?.effect).toContain(
-    'A 30-day cooldown starts when you confirm and ends about',
+    'A 30-day cooldown starts when you confirm and ends about Feb 13, 2027, 10:00 PM if you confirm now.',
   )
   expect(paidAction?.effect).toContain('Unnamed character becomes Inactive')
   expect(
