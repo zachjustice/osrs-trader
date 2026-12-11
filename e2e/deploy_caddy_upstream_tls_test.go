@@ -71,9 +71,10 @@ func TestCaddyVerifiesFlipWebOverHybridTLS(t *testing.T) {
 		name       string
 		ca         string
 		serverName string
+		wantLog    string
 	}{
-		{"rejects an upstream from another CA", otherCA, "localhost"},
-		{"rejects an upstream certificate for another name", caFile, "flip-upstream.invalid"},
+		{"rejects an upstream from another CA", otherCA, "localhost", "x509: certificate signed by unknown authority"},
+		{"rejects an upstream certificate for another name", caFile, "flip-upstream.invalid", "not flip-upstream.invalid"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			relay := startServerHelloRelay(t, upstream)
@@ -98,8 +99,8 @@ func TestCaddyVerifiesFlipWebOverHybridTLS(t *testing.T) {
 			if len(relay.hellos()) == 0 {
 				t.Fatal("Caddy answered 502 without a TLS handshake reaching flip web")
 			}
-			if log := output.String(); !strings.Contains(log, "x509") && !strings.Contains(log, "certificate") {
-				t.Errorf("Caddy's log names no certificate error:\n%s", log)
+			if log := output.String(); !strings.Contains(log, tc.wantLog) {
+				t.Errorf("Caddy's log lacks upstream verification error %q:\n%s", tc.wantLog, log)
 			}
 		})
 	}
