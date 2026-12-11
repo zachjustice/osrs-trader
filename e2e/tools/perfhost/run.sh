@@ -17,6 +17,7 @@
 #   MARKET_DB     market.db to seed from (default: the main checkout's data/market.db)
 #   WIKI          production-scale Wiki corpus (default: the main checkout's data/perf-wiki)
 #   HOST_CPU_MAX  flip's CPU limit once the load starts (default "1700 10000"; see calibrate.sh)
+#   CHECK_SPEED   0 skips the speed check below
 set -euo pipefail
 rev=${1:?usage: run.sh REVISION [load flags...]}
 shift
@@ -28,6 +29,23 @@ wiki=${WIKI:-$main/data/perf-wiki}
 outroot=${FLIP_PERF_OUT:-$HOME/flip-perf}
 [[ -f $market ]] || { echo "run.sh: no market.db at $market; set MARKET_DB" >&2; exit 2; }
 [[ -f $wiki/meta.json ]] || { echo "run.sh: no Wiki corpus at $wiki; set WIKI, or build one (e2e/README.md)" >&2; exit 2; }
+
+# A busy Mac, such as one running a CI job on the self-hosted runner, runs
+# the vCPU slower than calibrated, and the run would measure that instead of
+# flip. Refuse when production's speed needs a limit 25 % off this one.
+limit=${HOST_CPU_MAX:-1700 10000}
+if [[ ${CHECK_SPEED:-1} != 0 ]]; then
+  echo "checking this machine's speed"
+  speed=$(HOST_CPU_MAX=$limit "$here/calibrate.sh" 2>&1 | tail -3)
+  need=$(sed -n 's/.*HOST_CPU_MAX="\([0-9]*\) 10000"/\1/p' <<< "$speed")
+  read -r quota period <<< "$limit"
+  have=$((quota * 10000 / period))
+  if [[ -z $need ]] || ((need * 4 > have * 5 || need * 5 < have * 4)); then
+    echo "$speed" >&2
+    echo "run.sh: production's speed now needs HOST_CPU_MAX=\"$need 10000\", not \"$have 10000\"; is something else running? (CHECK_SPEED=0 skips this check)" >&2
+    exit 3
+  fi
+fi
 
 if [[ $rev == . ]]; then
   sha="$(git -C "$root" rev-parse --short HEAD)-dirty"
@@ -61,7 +79,8 @@ checkout e2e cmd/flip/pprof.go
 {
   echo "flip: $rev ($sha)"
   echo "harness: $(git -C "$root" rev-parse --short HEAD)$(git -C "$root" diff --quiet HEAD -- e2e || echo ' with uncommitted e2e changes')"
-  echo "HOST_CPU_MAX: ${HOST_CPU_MAX:-1700 10000}"
+  echo "HOST_CPU_MAX: $limit"
+  echo "${speed:-speed not checked}"
   echo "load flags: $*"
 } > "$out/build.txt"
 
@@ -102,7 +121,7 @@ docker build -q --build-arg GO_VERSION="${gover#go}" -t "$image" "$build" > /dev
 echo "running; results in $out (about 45 minutes)"
 status=0
 docker run --rm --name "perfhost-$name" --privileged --cgroupns=private \
-  --memory=5g --memory-swap=9g -e HOST_CPU_MAX="${HOST_CPU_MAX:-1700 10000}" \
+  --memory=5g --memory-swap=9g -e HOST_CPU_MAX="$limit" \
   -v "$data:/data/market" -v "$wiki:/data/wiki:ro" -v "$out:/out" \
   "$image" /src/e2e/tools/perfhost/cg.sh /src/e2e/tools/perfhost/inside.sh "$@" || status=$?
 echo "load exited $status; report: $out/report.md"

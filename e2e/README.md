@@ -315,6 +315,11 @@ production's speed, so its advice requests fail with 503.
 
 Repeat runs of one build differ by about ±10 %, so compare only runs from the
 same session. Keep the Mac awake and on power, since a sleep spoils the run.
+Anything else busy on the Mac slows the vCPU too. CI on the self-hosted runner
+(`.github/workflows/pr-ci.yml`) once made a run's p95s ten times worse. So
+`run.sh` first times the calibration workload, and refuses to start when
+production's speed would need a limit 25 % off `HOST_CPU_MAX`. A CI job can
+still start mid-run, so pause the runner while measuring.
 
 #### Iterating on one endpoint
 
