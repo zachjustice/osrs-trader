@@ -3,7 +3,7 @@ package mail
 // smtp.go is the production Transport: authenticated TLS SMTP through
 // go-mail (github.com/wneessen/go-mail, pinned in go.mod at v0.8.1: an
 // MIT-licensed golang.org/x project-adjacent module declaring go1.25.0 as
-// its minimum, satisfied by this module's go 1.26.7 directive.
+// its minimum, satisfied by this module's go 1.26.12 directive.
 // `go run golang.org/x/vuln/cmd/govulncheck@v1.1.4 ./...` against this
 // module with this dependency in place reported zero vulnerabilities
 // reachable from this codebase's call graph (2026-09-23); re-run that check

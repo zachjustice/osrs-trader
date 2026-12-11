@@ -417,8 +417,28 @@ type caddyProxy struct {
 }
 
 // startCaddy runs deploy/Caddyfile on free loopback ports, issuing from
-// Caddy's internal CA instead of ACME, with upstream as flip web's address.
+// Caddy's internal CA instead of ACME, with upstream as flip web's address,
+// and returns once Caddy has proxied a request to it.
 func startCaddy(t *testing.T, bin, upstream, upstreamCA string) *caddyProxy {
+	t.Helper()
+	px, output := launchCaddy(t, bin, upstream, upstreamCA, nil)
+	for deadline := time.Now().Add(15 * time.Second); ; time.Sleep(100 * time.Millisecond) {
+		resp, err := px.do("https", caddyHost, "/api/tax-config", nil)
+		if err == nil {
+			readAndClose(t, resp)
+			if resp.StatusCode == http.StatusOK {
+				return px
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("caddy never proxied to flip web (last error %v):\n%s", err, output.String())
+		}
+	}
+}
+
+// launchCaddy starts Caddy as startCaddy does, after replacing each key of
+// edits in the shipped Caddyfile with its value, without waiting for it.
+func launchCaddy(t *testing.T, bin, upstream, upstreamCA string, edits map[string]string) (*caddyProxy, *syncBuilder) {
 	t.Helper()
 	shipped, err := os.ReadFile(filepath.Join("..", "deploy", "Caddyfile"))
 	if err != nil {
@@ -438,6 +458,12 @@ func startCaddy(t *testing.T, bin, upstream, upstreamCA string) *caddyProxy {
 	config = strings.Replace(config, "https://127.0.0.1:8443", "https://"+upstream, 1)
 	config = strings.Replace(config, "\n{\n", fmt.Sprintf("\n{\n\thttp_port %s\n\thttps_port %s\n\tadmin off\n\tlocal_certs\n\tskip_install_trust\n\tstorage file_system %s\n",
 		httpPort, httpsPort, px.dataDir), 1)
+	for from, to := range edits {
+		if !strings.Contains(config, from) {
+			t.Fatalf("deploy/Caddyfile no longer contains %q", from)
+		}
+		config = strings.Replace(config, from, to, 1)
+	}
 	configFile := filepath.Join(dir, "Caddyfile")
 	if err := os.WriteFile(configFile, []byte(config), 0o600); err != nil {
 		t.Fatal(err)
@@ -449,8 +475,8 @@ func startCaddy(t *testing.T, bin, upstream, upstreamCA string) *caddyProxy {
 		"FLIP_HOST=" + caddyHost, "ACME_EMAIL=ops@example.com",
 		"FLIP_UPSTREAM_CA=" + upstreamCA, "FLIP_ACCESS_LOG=" + px.accessLog,
 	}
-	var output strings.Builder
-	cmd.Stdout, cmd.Stderr = &output, &output
+	output := &syncBuilder{}
+	cmd.Stdout, cmd.Stderr = output, output
 	releasePorts()
 	if err := cmd.Start(); err != nil {
 		cancel()
@@ -480,18 +506,25 @@ func startCaddy(t *testing.T, bin, upstream, upstreamCA string) *caddyProxy {
 		},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
-	for deadline := time.Now().Add(15 * time.Second); ; time.Sleep(100 * time.Millisecond) {
-		resp, err := px.do("https", caddyHost, "/api/tax-config", nil)
-		if err == nil {
-			readAndClose(t, resp)
-			if resp.StatusCode == http.StatusOK {
-				return px
-			}
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("caddy never proxied to flip web (last error %v):\n%s", err, output.String())
-		}
-	}
+	return px, output
+}
+
+// syncBuilder collects a process's output while a test may read it.
+type syncBuilder struct {
+	mu sync.Mutex
+	b  strings.Builder
+}
+
+func (s *syncBuilder) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuilder) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
 }
 
 // Caddy listens on wildcard TCP ports and also starts a UDP listener for

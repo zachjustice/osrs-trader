@@ -434,6 +434,19 @@ before starting Caddy.
    and use it to sign the upstream certificate for `localhost`, the name
    Caddy verifies. Keep the CA private key there.
 
+   The hop's key agreement and its authentication are separate. Caddy and
+   `flip web` both offer Go's default TLS 1.3 groups, so the loopback
+   connection's keys come from hybrid `X25519MLKEM768`; neither side may
+   narrow its groups (no `tls_curves` on the transport). Authentication stays
+   classical: the RSA private CA below and the RSA signature `flip web` makes
+   in each handshake. Hybrid key agreement protects recorded traffic from a
+   future quantum attacker; it does not make the upstream's identity
+   quantum-resistant. If Caddy cannot verify that identity (another issuer,
+   or a certificate not valid for `localhost`), it retries the handshake for
+   `lb_try_duration`, 60 s, then answers 502, and logs the `x509` error.
+   `TestCaddyVerifiesFlipWebOverHybridTLS` in `e2e/` checks both properties
+   against the pinned Caddy.
+
    ```sh
    umask 077
    openssl genrsa -out ca.key 4096
