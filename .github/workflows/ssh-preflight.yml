@@ -1,0 +1,28 @@
+name: SSH preflight
+
+# Checks that the deploy runner and host complete a hybrid post-quantum SSH key
+# exchange with the deploy's own credentials and pinned host key, before
+# DEPLOY_SSH_KEX is set to required (docs/deployment.md, Hybrid SSH key
+# exchange). It authenticates and runs only `true` on the host.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  preflight:
+    runs-on: [self-hosted, macOS, ARM64]
+    environment: production
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+      - name: Check hybrid key exchange
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_HOST_KEY: ${{ secrets.DEPLOY_HOST_KEY }}
+        run: |
+          ssh -V
+          bash deploy/ssh-kex-preflight.sh

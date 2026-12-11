@@ -113,8 +113,11 @@ journalctl -u flip-deploy-RUN-ATTEMPT --output=cat --no-pager
 Each attempt owns one SSH master in a private, short directory under `/tmp`
 so its control socket fits macOS's path limit. Directory creation, SCP upload,
 deployment, recovery probes, log collection and remote cleanup reuse that
-transport while it is healthy. Every connection uses the pinned host key and
-dedicated deploy identity, with the runner's SSH configuration excluded. This
+transport while it is healthy. Every connection, including the comparison's
+read, uses the pinned host key, the dedicated deploy identity and the
+[key exchange policy](#hybrid-ssh-key-exchange) from
+[`ssh-policy.sh`](../deploy/ssh-policy.sh), with the runner's SSH configuration
+excluded. This
 reduces new connections against the host's per-address SSH rate budget, which
 operator sessions also consume.
 
@@ -130,7 +133,8 @@ known-hosts file and socket directory. A dead master does not block local
 cleanup; an abandoned idle master expires after 60 seconds.
 
 The SSH rehearsal uses real SSH and SCP against a disposable loopback sshd,
-with only the host's systemd commands simulated. Run it with
+with only the host's systemd commands simulated; it also covers the key
+exchange policy and preflight against a hybrid and a classical-only host. Run it with
 `python3 deploy/deploy-workflow-ssh.test.py`; it needs Python 3 and OpenSSH's
 server and clients, available on the macOS runner. The separate
 `bash deploy/deploy-workflow.test.sh` covers disconnects before unit creation
@@ -568,3 +572,63 @@ three secrets, then delete the local key files:
 After rebuilding the host, read its new key on the host and update
 `DEPLOY_HOST_KEY`. Rotate the deploy key by replacing `authorized_keys` and
 `DEPLOY_SSH_KEY` with a new pair.
+
+### Hybrid SSH key exchange
+
+Deploy connections negotiate their session keys under `DEPLOY_SSH_KEX`, a
+`production` environment variable read by
+[`ssh-policy.sh`](../deploy/ssh-policy.sh):
+
+- unset or `preferred`: OpenSSH's own order, which offers the hybrid
+  post-quantum exchanges (`mlkem768x25519-sha256`, then
+  `sntrup761x25519-sha512`) first and still accepts a classical one;
+- `required`: only the hybrids, so a classical-only peer fails the connection,
+  before authentication and upload, with `no matching key exchange method found`.
+
+Verify readiness on the actual machines before requiring it
+([OpenSSH post-quantum guidance](https://www.openssh.org/pq.html)):
+
+1. On the host, as root, the server must offer a hybrid:
+
+   ```sh
+   ssh -V    # OpenSSH 9.9 or later for mlkem768x25519-sha256
+   sshd -T | grep '^kexalgorithms'
+   ```
+
+2. On the runner, with the deploy's own credentials and pinned host key:
+
+   ```sh
+   gh workflow run ssh-preflight.yml --ref main
+   gh run watch --exit-status    # choose the SSH preflight run
+   ```
+
+   The log must end `ok   deploy@HOST negotiated hybrid key exchange ...`.
+
+3. From each operator client, through its usual configuration:
+
+   ```sh
+   deploy/ssh-kex-preflight.sh root@HOST
+   ```
+
+   [`ssh-kex-preflight.sh`](../deploy/ssh-kex-preflight.sh) offers only the
+   hybrids, authenticates, runs `true` and names the negotiated exchange. A
+   classical-only peer fails with its offer and what to change; a host key that
+   does not match the pin fails as before.
+
+4. Require it, then deploy and watch the comparison and Deploy steps succeed:
+
+   ```sh
+   gh variable set DEPLOY_SSH_KEX --env production --body required
+   ```
+
+   `gh variable delete DEPLOY_SSH_KEX --env production` returns to `preferred`.
+   An operator client requires it the same way, with
+   `KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512` in its `Host`
+   block.
+
+A hybrid exchange protects recorded sessions from later decryption. It does
+not change authentication: the pinned host key (`DEPLOY_HOST_KEY`), the deploy
+identity (`DEPLOY_SSH_KEY`) and operator keys remain Ed25519 signatures.
+Replacing them with post-quantum signatures is a separate migration, rotating
+the host key, both secrets and `authorized_keys` once OpenSSH on the runner,
+host and operator clients supports such a signature algorithm.

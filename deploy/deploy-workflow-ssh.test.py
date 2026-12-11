@@ -2,7 +2,9 @@
 """Run the Deploy step through real OpenSSH and SFTP on a disposable host.
 
 Only the host's systemd boundary is simulated. The detached worker represents
-the unit that must survive a lost runner transport.
+the unit that must survive a lost runner transport. The same host, restricted
+to classical key exchange, stands in for a peer that is not ready for
+DEPLOY_SSH_KEX=required.
 """
 
 import getpass
@@ -35,6 +37,8 @@ def wait_for(predicate, description, timeout=15):
 
 def remote(case):
     command = shlex.split(os.environ["SSH_ORIGINAL_COMMAND"])
+    if command == ["true"]:  # the preflight's whole session
+        return
     config = json.loads((case / "config.json").read_text())
     if command == [config["sftp"]]:
         if config.get("fail_upload"):
@@ -92,7 +96,19 @@ def unit(case):
     (case / "result").write_text(str(config["status"]))
 
 
-class DeploySSHTest(unittest.TestCase):
+# What DEPLOY_SSH_KEX=required offers, as deploy/ssh-policy.sh filters it for
+# this client.
+HYBRID_KEX = [kex for kex in ["mlkem768x25519-sha256", "sntrup761x25519-sha512",
+                              "sntrup761x25519-sha512@openssh.com"]
+              if kex in subprocess.run(["ssh", "-Q", "kex"], capture_output=True,
+                                       text=True, check=True).stdout.split()]
+CLASSICAL_KEX = "curve25519-sha256,curve25519-sha256@libssh.org,ecdh-sha2-nistp256"
+
+
+class SSHHostCase(unittest.TestCase):
+    # None keeps sshd's own key exchange list.
+    server_kex = None
+
     def setUp(self):
         self.work = Path(tempfile.mkdtemp(prefix="flip-ssh-test.", dir="/tmp"))
         self.addCleanup(shutil.rmtree, self.work)
@@ -129,7 +145,7 @@ AllowUsers {getpass.getuser()}
 LogLevel VERBOSE
 Subsystem sftp {sftp}
 ForceCommand {force}
-""")
+""" + (f"KexAlgorithms {self.server_kex}\n" if self.server_kex else ""))
         self.server_log = (self.work / "sshd.log").open("w")
         self.addCleanup(self.server_log.close)
         self.server = subprocess.Popen(
@@ -159,15 +175,18 @@ from pathlib import Path
 kind = Path(sys.argv[0]).name
 args = [arg.replace('deploy@127.0.0.1', {getpass.getuser()!r} + '@127.0.0.1') for arg in sys.argv[1:]]
 client = {{'ssh': {self.ssh!r}, 'scp': {self.scp!r}}}[kind]
+if args[:1] == ['-Q']:
+    os.execv(client, [client, *args])
 status = subprocess.run([client, '-o', 'Port={self.port}', '-o', 'HostKeyAlias=127.0.0.1', *args]).returncode
 control = next((arg.split('=', 1)[1] for arg in args if arg.startswith('ControlPath=')), None)
+kex = next((arg.split('=', 1)[1] for arg in args if arg.startswith('-oKexAlgorithms=')), None)
 pid = None
 if control:
     check = subprocess.run([{self.ssh!r}, '-F', 'none', '-S', control, '-O', 'check', 'unused'], capture_output=True, text=True)
     match = re.search(r'pid=(\\d+)', check.stderr)
     pid = int(match[1]) if match else None
 with open({str(self.work / 'clients.jsonl')!r}, 'a') as log:
-    log.write(json.dumps({{'kind': kind, 'control': control, 'pid': pid}}) + '\\n')
+    log.write(json.dumps({{'kind': kind, 'control': control, 'pid': pid, 'kex': kex}}) + '\\n')
 sys.exit(status)
 """
         for name in ["ssh", "scp"]:
@@ -184,6 +203,25 @@ sys.exit(status)
                         DEPLOY_SSH_KEY=(self.work / "identity").read_text(),
                         DEPLOY_HOST_KEY=" ".join((self.work / "host.pub").read_text().split()[:2]),
                         COMMIT="d" * 40, GITHUB_RUN_ID="417", GITHUB_RUN_ATTEMPT="1")
+
+    def preflight(self, *args):
+        return subprocess.run(["bash", str(REPO / "deploy/ssh-kex-preflight.sh"), *args],
+                              cwd=self.work, env=self.env, capture_output=True, text=True, timeout=20)
+
+    def operator_args(self, host_key):
+        """An operator's own connection: their identity and known_hosts. The
+        ssh adapter supplies the port and host key alias."""
+        known_hosts = self.work / "operator_known_hosts"
+        known_hosts.write_text(f"127.0.0.1 {host_key}\n")
+        return ["-F", "none", "-i", str(self.work / "identity"), "-o", "BatchMode=yes",
+                "-o", f"UserKnownHostsFile={known_hosts}", "-o", "StrictHostKeyChecking=yes",
+                f"{getpass.getuser()}@127.0.0.1"]
+
+    def host_key(self):
+        return " ".join((self.work / "host.pub").read_text().split()[:2])
+
+    def wrong_host_key(self):
+        return " ".join((self.work / "identity.pub").read_text().split()[:2])
 
     def stop_server(self):
         self.server.terminate()
@@ -238,6 +276,9 @@ sys.exit(status)
         self.assertIn("scp", [call["kind"] for call in self.client_calls()])
         self.check_local_cleanup()
 
+
+
+class DeploySSHTest(SSHHostCase):
     def test_healthy_attempt_uses_one_authenticated_transport(self):
         self.check_result(self.run_attempt(), transports=1, status=0)
 
@@ -298,6 +339,79 @@ sys.exit(status)
         self.assertFalse((self.case / "upload").exists())
         self.assertIn("Permission denied", (self.work / "output").read_text())
         self.check_local_cleanup()
+
+    def test_required_kex_deploys_over_a_hybrid_exchange(self):
+        self.env["DEPLOY_SSH_KEX"] = "required"
+        self.check_result(self.run_attempt(), transports=1, status=0)
+        offers = {call["kex"] for call in self.client_calls()}
+        # Every ssh and scp call, upload included, offered only hybrids.
+        self.assertEqual(offers, {",".join(HYBRID_KEX)})
+
+    def test_required_kex_still_rejects_unpinned_host_key(self):
+        self.env.update(DEPLOY_SSH_KEX="required", DEPLOY_HOST_KEY=self.wrong_host_key())
+        process = self.run_attempt()
+        self.assertNotEqual(process.wait(timeout=20), 0)
+        self.assertFalse((self.case / "upload").exists())
+        self.assertIn("Host key verification failed", (self.work / "output").read_text())
+        self.check_local_cleanup()
+
+    def test_unknown_kex_policy_fails_before_connecting(self):
+        self.env["DEPLOY_SSH_KEX"] = "hybrid"
+        process = self.run_attempt()
+        self.assertNotEqual(process.wait(timeout=20), 0)
+        self.assertIn("DEPLOY_SSH_KEX must be preferred or required", (self.work / "output").read_text())
+        self.assertEqual(self.client_calls(), [])
+
+    def test_preflight_confirms_hybrid_deploy_connection(self):
+        result = self.preflight()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(f"ok   deploy@127.0.0.1 negotiated hybrid key exchange {HYBRID_KEX[0]}", result.stdout)
+        self.assertEqual([call["kex"] for call in self.client_calls()], [",".join(HYBRID_KEX)])
+
+    def test_preflight_confirms_hybrid_operator_connection(self):
+        result = self.preflight(*self.operator_args(self.host_key()))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(f"negotiated hybrid key exchange {HYBRID_KEX[0]}", result.stdout)
+
+    def test_preflight_rejects_unpinned_host_key(self):
+        self.env["DEPLOY_HOST_KEY"] = self.wrong_host_key()
+        result = self.preflight()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("did not present the pinned host key", result.stdout)
+        self.assertNotIn("Accepted publickey", (self.work / "sshd.log").read_text())
+
+    def test_preflight_rejects_unpinned_operator_host_key(self):
+        result = self.preflight(*self.operator_args(self.wrong_host_key()))
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("did not present the pinned host key", result.stdout)
+
+
+class ClassicalOnlyHostTest(SSHHostCase):
+    server_kex = CLASSICAL_KEX
+
+    def test_preferred_kex_still_deploys(self):
+        self.check_result(self.run_attempt(), transports=1, status=0)
+
+    def test_required_kex_fails_before_upload(self):
+        self.env["DEPLOY_SSH_KEX"] = "required"
+        process = self.run_attempt()
+        self.assertNotEqual(process.wait(timeout=20), 0)
+        self.assertFalse((self.case / "upload").exists())
+        self.assertIn("no matching key exchange method found", (self.work / "output").read_text())
+        self.assertNotIn("Accepted publickey", (self.work / "sshd.log").read_text())
+        self.check_local_cleanup()
+
+    def test_preflight_explains_classical_only_host(self):
+        result = self.preflight()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn(f"deploy@127.0.0.1 offers no hybrid key exchange; its offer: {CLASSICAL_KEX}", result.stdout)
+        self.assertIn("Keep DEPLOY_SSH_KEX=preferred", result.stdout)
+        self.assertIn("sshd -T | grep kexalgorithms", result.stdout)
+
+    def test_preflight_explains_classical_only_operator_host(self):
+        result = self.preflight(*self.operator_args(self.host_key()))
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("offers no hybrid key exchange", result.stdout)
 
 
 if __name__ == "__main__":
