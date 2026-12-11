@@ -221,7 +221,8 @@ interrupt service.
 - Add required settings to `/etc/flip/web.env` or `/etc/caddy/caddy.env` before
   deploying the release that needs them.
 - Install the Caddy version pinned in `deploy/validate-caddy.sh` before
-  deploying a changed pin. Run that script before merging Caddyfile changes.
+  deploying a changed pin ([Changing the Caddy pin](#changing-the-caddy-pin)).
+  Run that script before merging Caddyfile changes.
 - After a deploy changes `caddy.service`, restart Caddy manually; systemd's
   daemon reload does not apply changes to a running service.
 - A manual `systemctl restart flip-web` fails no request either, and
@@ -229,6 +230,79 @@ interrupt service.
   interrupts nothing until its last generation is two intervals old, and runs
   a cycle at once. Require `/health` to recover before declaring maintenance
   done.
+
+### Changing the Caddy pin
+
+A deploy refuses a release whose pin differs from the installed Caddy and
+leaves the host unchanged, and merging deploys. So the host runs the new
+Caddy, with the current Caddyfile, before the pin change merges:
+
+1. On the host, as root, check out the pull request's head commit and fetch
+   the pinned release; `--bin` verifies it against the pinned SHA-512.
+2. Validate the installed Caddyfile with the new binary, the way a deploy
+   does, then install it and restart. A reload keeps the old binary running;
+   the restart interrupts service for a few seconds.
+
+   ```sh
+   new="$(deploy/validate-caddy.sh --bin)"
+   scratch="$(mktemp -d)"
+   (set -a; . /etc/caddy/caddy.env; set +a
+     FLIP_ACCESS_LOG="$scratch/access.log" HOME="$scratch" XDG_DATA_HOME="$scratch" XDG_CONFIG_HOME="$scratch" \
+       "$new" validate --config /etc/caddy/Caddyfile --adapter caddyfile)
+   rm -rf "$scratch"
+   cp -p /usr/local/bin/caddy /usr/local/bin/caddy.previous
+   install -m 755 "$new" /usr/local/bin/caddy
+   systemctl restart caddy.service
+   /usr/local/bin/caddy version
+   curl -fsS --retry 10 --retry-all-errors --retry-delay 2 --max-time 10 https://HOST/health
+   ```
+
+3. Merge. The deploy validates the release's Caddyfile with the installed
+   binary and reloads Caddy if the Caddyfile changed.
+
+If the health check fails, put `/usr/local/bin/caddy.previous` back and
+restart Caddy before merging anything. A pin change that merged first fails
+its deploy before the backup; install the new Caddy as above and run the
+Deploy workflow again from `main`.
+
+### Replacing the public certificate
+
+The Caddyfile requests a P-384 leaf (`key_type`). Caddy keeps serving a
+certificate already in its storage until renewal, whatever its key type, so a
+P-256 certificate issued before the change stays until it is replaced. After
+the deploy that changed `key_type` (check with step 1), move the stored
+certificate aside and restart Caddy, which then obtains a P-384 one. HTTPS
+fails until the CA issues it, usually seconds. A reload is not enough: the
+running process keeps the old certificate in memory.
+
+1. See the served leaf's key:
+
+   ```sh
+   echo | openssl s_client -connect HOST:443 -servername HOST 2>/dev/null |
+     openssl x509 -noout -text | grep -E 'Public Key Algorithm|NIST CURVE'
+   ```
+
+2. Replace it. Storage is the caddy user's `~/.local/share/caddy`; the
+   directory under `certificates/` names the issuer.
+
+   ```sh
+   certs=/var/lib/caddy/.local/share/caddy/certificates
+   ls -d "$certs"/*/HOST
+   aside="/var/lib/caddy/replaced-$(date +%Y%m%d%H%M%S)"
+   install -d -o caddy -g caddy -m 700 "$aside"
+   for dir in "$certs"/*/HOST; do mv "$dir" "$aside/$(basename "$(dirname "$dir")")"; done
+   systemctl restart caddy.service
+   curl -fsS --retry 10 --retry-all-errors --retry-delay 3 --max-time 10 https://HOST/health
+   ```
+
+3. Repeat step 1: it must show `NIST CURVE: P-384`. Delete `$aside` once the
+   new certificate serves.
+
+If issuance fails (`journalctl -u caddy.service` names the ACME error), stop
+Caddy, move each saved directory back to `$certs/ISSUER/HOST` and start it;
+the old certificate then serves until the cause is fixed. Each replacement
+counts against the CA's duplicate-certificate rate limit (Let's Encrypt allows
+five a week), so do not repeat it in a loop.
 
 ## Failed deploys
 
