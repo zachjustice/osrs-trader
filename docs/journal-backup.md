@@ -156,7 +156,26 @@ recipient listed. This is for a new identity of the same kind as the old one;
 moving from classical to hybrid has its own steps in
 [Move a classical installation to hybrid](#move-a-classical-installation-to-hybrid).
 
-1. Create the new identity as in section 1 and store it the same way.
+1. Create and store a new identity of the **same kind** as the old one. For
+   a classical installation, do **not** pass `-pq`:
+
+   ```sh
+   umask 077
+   go tool age-keygen -o flip-backup-identity.txt
+   ```
+
+   For a hybrid installation, pass `-pq`:
+
+   ```sh
+   umask 077
+   go tool age-keygen -pq -o flip-backup-identity.txt
+   ```
+
+   Derive its public recipient with `go tool age-keygen -y
+   flip-backup-identity.txt`, then store and make the offline recovery copy of
+   the identity as in section 1. Do not add a hybrid recipient to a classical
+   recipients file, or a classical recipient to a hybrid one: use the cutover
+   below to change kinds.
 2. Add its public key to the recipients file **below** the old one. Every new
    backup now opens with either identity.
 3. Once you have confirmed a new backup opens with the new identity
@@ -218,30 +237,51 @@ throwaway keys and a fake bucket.
    mv -f backup-recipients.txt.new backup-recipients.txt          # the switch
    recipient_kinds backup-recipients.txt                          # expect 2: hybrid
    ```
-4. **Publish a backup now** rather than waiting for the timer, and note the
-   hourly key it names:
+4. **Publish and wait for a new backup now** rather than waiting for the
+   timer. Stop the timer while any run that started before the switch drains;
+   then start and wait for one new run. The trap restores the timer if any
+   command fails. `InvocationID` limits the log to that new run, so its hourly
+   publication cannot be confused with a classical artifact from the run that
+   was already active.
 
    ```sh
-   systemctl start flip-backup.service
-   journalctl -u flip-backup.service -n 3 --no-pager -o cat
+   (
+     set -e
+     systemctl stop flip-backup.timer
+     trap 'systemctl start flip-backup.timer' EXIT
+     while systemctl is-active --quiet flip-backup.service; do sleep 1; done
+     systemctl start --wait flip-backup.service
+     run_id="$(systemctl show --value -p InvocationID flip-backup.service)"
+     test -n "$run_id"
+     run_log="$(journalctl -u flip-backup.service _SYSTEMD_INVOCATION_ID="$run_id" --no-pager -o cat)"
+     printf '%s\n' "$run_log"
+     hourly_key="$(printf '%s\n' "$run_log" | sed -n 's/^published \(hourly\/[^[:space:]]*\.tar\.gz\.age\)$/\1/p')"
+     test "$(printf '%s\n' "$hourly_key" | awk 'NF { count++ } END { print count + 0 }')" -eq 1
+     printf 'New hourly artifact: %s\n' "$hourly_key"
+     systemctl start flip-backup.timer
+     trap - EXIT
+   )
    ```
 
-   It prints `published hourly/flip-journal-….tar.gz.age`. If it is the day's
-   first run it also publishes the daily; otherwise it says the daily was
-   already published, and that daily is still classical.
+   The final `New hourly artifact:` line is the key to copy to the trusted
+   machine for step 5. If it is the day's first run, the displayed entries
+   also name a daily artifact; do not use that daily key, because it may have
+   been published before the switch and still be classical.
 5. **Verify the new off-host artifact on the trusted machine**, downloading
-   the hourly artifact step 4 named with the read credential. Do not use the
-   daily artifact from [First backup](#first-backup): it may have been
-   published before the switch and still be encrypted to the old recipient.
+   the hourly key selected from the new run's step 4 log with the read
+   credential. Do not use the daily artifact from [First
+   backup](#first-backup): it may have been published before the switch and
+   still be encrypted to the old recipient.
 
    ```sh
    (
      set -e
      umask 077
+     hourly_key='hourly/flip-journal-…tar.gz.age' # exact “New hourly artifact” key from step 4
      workdir="$(mktemp -d)"
      trap 'rm -rf "$workdir"' EXIT
      cd "$workdir"
-     aws s3 cp s3://BUCKET/hourly/flip-journal-NEW-HOURLY-ARTIFACT.tar.gz.age next.age --profile flip-backup-read
+     aws s3 cp "s3://BUCKET/$hourly_key" next.age --profile flip-backup-read
      pbpaste > new-identity.txt   # after copying the new AGE-SECRET-KEY-PQ-1… line
      test "$(stat -f '%Lp' new-identity.txt)" = 600
      /path/to/checkout/bin/flip accounts restore-check --backup next.age --identity new-identity.txt --destination journal.db
