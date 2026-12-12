@@ -1,8 +1,15 @@
 import { useQuery } from '@tanstack/react-query'
-import { useCallback, useRef, useState } from 'react'
+import { useCallback, useReducer, useRef, useState } from 'react'
 import { ApiError, safeMessage } from '../../infrastructure/api'
 import { forgetPluginContext } from '../../infrastructure/navigation'
 import type { AccountSession } from '../../infrastructure/session'
+import {
+  increaseNotice,
+  initialIncrease,
+  isReviewing,
+  nextAttempt,
+  reduceIncrease,
+} from './increase'
 
 type Capacity = 1 | 3 | 5 | 7
 type BillingInterval = 'monthly' | 'annual'
@@ -1176,7 +1183,15 @@ function IncreasePacks({
       ? initialCharacters
       : (options[0] ?? 7),
   )
-  const [review, setReview] = useState(false)
+  const [state, dispatch] = useReducer(
+    reduceIncrease,
+    crypto.randomUUID(),
+    initialIncrease,
+  )
+  const review = isReviewing(state.phase)
+  const pending = state.phase.kind === 'submitting'
+  const failure = state.phase.kind === 'error' ? state.phase.message : ''
+  const notice = increaseNotice(state, billingNotice)
   const renewalCancelled = future?.renew === false
   const renewalCapacity = future?.capacity ?? characters
   const renewalInterval = future?.interval ?? interval
@@ -1184,9 +1199,6 @@ function IncreasePacks({
     ...session.billingPreviewOptions(renewalCapacity, renewalInterval),
     enabled: !renewalCancelled,
   })
-  const [pending, setPending] = useState(false)
-  const [failure, setFailure] = useState('')
-  const [result, setResult] = useState('')
   // The Characters arrive after the plan, so the link's Character is chosen
   // once it is listed, until the Account holder picks another.
   const [chosenTarget, setTargetCharacterId] = useState<string | null>(null)
@@ -1195,11 +1207,8 @@ function IncreasePacks({
     (targets.some((target) => target.id === initialTargetCharacterId)
       ? (initialTargetCharacterId ?? '')
       : '')
+  // The synchronous duplicate-submit guard; `state` updates only on render.
   const submitting = useRef(false)
-  const key = useRef(crypto.randomUUID())
-  const submittedDate = useRef<number | null>(null)
-  const failedAfterPending =
-    billingNotice === 'payment_failed' && result.startsWith('Payment pending.')
   const quote = useQuery({
     ...session.increasePreviewOptions(characters),
     enabled: pendingIncrease === '',
@@ -1215,7 +1224,7 @@ function IncreasePacks({
     )
       return
     if (!review) {
-      setReview(true)
+      dispatch({ type: 'review' })
       return
     }
     if (
@@ -1223,57 +1232,45 @@ function IncreasePacks({
       (!recurring.data || recurring.isError || recurring.isFetching)
     )
       return
-    if (failedAfterPending) {
-      key.current = crypto.randomUUID()
-      submittedDate.current = null
-    }
-    submittedDate.current ??= quote.data.proration_date
+    const attempt = nextAttempt(
+      state.attempt,
+      quote.data.proration_date,
+      billingNotice,
+      crypto.randomUUID(),
+    )
     submitting.current = true
-    setPending(true)
-    setFailure('')
-    setResult('')
+    dispatch({ type: 'submit', attempt })
     session
       .increaseCapacity({
         characters,
-        mutationKey: key.current,
-        prorationDate: submittedDate.current,
+        mutationKey: attempt.key,
+        prorationDate: attempt.prorationDate,
         ...(targetCharacterId ? { targetCharacterId } : {}),
       })
       .then(
         (response) => {
           submitting.current = false
-          setPending(false)
-          if (response.status !== 'pending') {
-            key.current = crypto.randomUUID()
-            submittedDate.current = null
-          }
-          if (response.status === 'completed') {
-            setReview(false)
+          dispatch({
+            type: 'responded',
+            status: response.status,
+            key: crypto.randomUUID(),
+          })
+          if (response.status === 'completed')
             onCompleted(response.resulting_capacity)
-          }
-          setResult(
-            response.status === 'completed'
-              ? 'Payment confirmed. Your additional Character slots are ready.'
-              : response.status === 'failed'
-                ? 'Payment failed. Your current Character slots remain available. Try again.'
-                : 'Payment pending. Your current Character slots remain available while Stripe confirms the invoice.',
-          )
-          setReview(false)
           onChanged()
         },
         (error: unknown) => {
           submitting.current = false
-          setPending(false)
-          setFailure(safeMessage(error))
-          if (
+          const refused =
             error instanceof ApiError &&
             error.status === 422 &&
             error.code === 'invalid_increase'
-          ) {
-            key.current = crypto.randomUUID()
-            submittedDate.current = null
-            quote.refetch().catch(() => {})
-          }
+          dispatch({
+            type: 'rejected',
+            message: safeMessage(error),
+            ...(refused ? { key: crypto.randomUUID() } : {}),
+          })
+          if (refused) quote.refetch().catch(() => {})
         },
       )
   }
@@ -1295,9 +1292,7 @@ function IncreasePacks({
                 checked={characters === value}
                 onChange={() => {
                   setCharacters(value)
-                  key.current = crypto.randomUUID()
-                  submittedDate.current = null
-                  setFailure('')
+                  dispatch({ type: 'change', key: crypto.randomUUID() })
                 }}
               />
               {value} Characters
@@ -1313,8 +1308,7 @@ function IncreasePacks({
             disabled={pendingIncrease !== ''}
             onChange={(event) => {
               setTargetCharacterId(event.target.value)
-              key.current = crypto.randomUUID()
-              submittedDate.current = null
+              dispatch({ type: 'change', key: crypto.randomUUID() })
             }}
           >
             <option value="">Leave new slots available</option>
@@ -1380,12 +1374,7 @@ function IncreasePacks({
           </button>
         </Notice>
       ) : null}
-      {result && !failedAfterPending ? (
-        <Notice tone={result.startsWith('Payment failed.') ? 'error' : 'info'}>
-          {result}
-        </Notice>
-      ) : null}
-      {failure && !review ? <Notice tone="error">{failure}</Notice> : null}
+      {notice ? <Notice tone={notice.tone}>{notice.text}</Notice> : null}
       <Button
         type="submit"
         disabled={
@@ -1401,7 +1390,7 @@ function IncreasePacks({
         <Dialog
           title="Review increase"
           pending={pending}
-          onClose={() => setReview(false)}
+          onClose={() => dispatch({ type: 'close' })}
         >
           {quote.isError ? (
             <Notice tone="error">

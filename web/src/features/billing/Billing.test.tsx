@@ -650,7 +650,9 @@ for (const scenario of [
   })
 }
 
-it('rotates the mutation key after a failed invoice in the same mounted form and keeps it for uncertain retries', async () => {
+// Notices are found by role so the outcome is shown from the server's status
+// and billing notice, never from message wording.
+it('shows a pending increase that later fails and retries it with a new mutation key in the same mounted form, keeping the key for uncertain retries', async () => {
   let failed = false
   const keys: string[] = []
   const paid = getFixture(billingFixtures, 'paid_unopened')
@@ -674,12 +676,6 @@ it('rotates the mutation key after a failed invoice in the same mounted form and
         .parse(JSON.parse(body))
       keys.push(input.mutation_key)
       expect(input.proration_date).toBe(1790000000)
-      if (keys.length === 1) {
-        failed = true
-        return Promise.resolve(
-          response(getFixture(billingIncreaseFixtures, 'increase_pending')),
-        )
-      }
       if (keys.length === 2) return Promise.reject(new Error('connection lost'))
       return Promise.resolve(
         response(getFixture(billingIncreaseFixtures, 'increase_pending')),
@@ -695,23 +691,22 @@ it('rotates the mutation key after a failed invoice in the same mounted form and
   await screen.findByText(
     'Prorated increase after credits: $1.00 for the rest of this monthly period.',
   )
+  const form = screen.getByRole('form', { name: 'Add Character packs' })
+  expect(screen.queryByRole('alert')).toBeNull()
   await submitIncrease(button)
-  expect(
-    await screen.findByText(
-      'Payment failed. Your current slots remain available. Try again.',
-    ),
-  ).toBeTruthy()
-  expect(
-    screen.queryByText(
-      /Payment pending. Your current Character slots remain available/,
-    ),
-  ).toBeNull()
+  expect(await within(form).findByRole('status')).toBeTruthy()
+  expect(screen.queryByRole('alert')).toBeNull()
+  expect(screen.queryByRole('dialog')).toBeNull()
+  failed = true
+  await act(async () => {
+    await session.queryClient.invalidateQueries()
+  })
+  expect(await screen.findByRole('alert')).toBeTruthy()
+  expect(within(form).queryByRole('status')).toBeNull()
+  expect(form.isConnected).toBe(true)
   await submitIncrease(button)
-  expect(
-    await screen.findByText(
-      'Flip could not be reached. Check your connection and try again.',
-    ),
-  ).toBeTruthy()
+  const review = screen.getByRole('dialog', { name: 'Review increase' })
+  expect(await within(review).findByRole('alert')).toBeTruthy()
   await submitIncrease(button)
   expect(keys).toHaveLength(3)
   expect(keys[1]).not.toBe(keys[0])
