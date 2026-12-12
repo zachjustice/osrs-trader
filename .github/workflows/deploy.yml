@@ -96,8 +96,6 @@ jobs:
         uses: actions/setup-node@v5
         with:
           node-version: '22'
-          cache: npm
-          cache-dependency-path: web/package-lock.json
 
       - name: Build flip for the host
         if: steps.plan.outputs.skip != 'true'

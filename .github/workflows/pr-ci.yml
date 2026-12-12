@@ -113,12 +113,12 @@ jobs:
       - name: Set up Gradle for compiled-server Plugin integration
         uses: gradle/actions/setup-gradle@v4
 
+      # No remote npm cache, as with Go: the runners share a warm ~/.npm, and
+      # restoring the archive costs more than npm ci saves.
       - name: Set up Node for compiled-server page tests
         uses: actions/setup-node@v5
         with:
           node-version: '22'
-          cache: npm
-          cache-dependency-path: web/package-lock.json
 
       - name: Build frontend assets used by flip web
         working-directory: web
@@ -184,7 +184,8 @@ jobs:
         working-directory: e2e
         env:
           FLIP_BIN: ${{ github.workspace }}/bin/flip
-        run: go test -parallel 4 ./...
+        # One package, so -parallel alone sets how many tests share the runner.
+        run: go test -parallel 8 ./...
 
   web:
     needs: changes
@@ -200,8 +201,6 @@ jobs:
         uses: actions/setup-node@v5
         with:
           node-version: '22'
-          cache: npm
-          cache-dependency-path: web/package-lock.json
 
       - name: Install dependencies
         run: npm ci
