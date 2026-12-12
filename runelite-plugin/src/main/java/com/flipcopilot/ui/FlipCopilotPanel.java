@@ -545,7 +545,7 @@ public class FlipCopilotPanel extends PluginPanel
 
 	public void showConfirmationNeeded()
 	{
-		showMessage("Confirm Character", "Use Confirm on website in the Connection card, then log in again.");
+		showMessage("Confirm Character", "Use Confirm on website in the Connection card, then return to RuneLite. Use Check character if this does not change.");
 	}
 
 	public void showInactiveCharacter()

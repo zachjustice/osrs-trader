@@ -346,20 +346,25 @@ public class ConnectionCardTest
 			detection("character-detection-response-confirmation.json"));
 		assertEquals("Not linked", confirmation.character);
 		assertTrue(confirmation.body, confirmation.body.contains("Confirm this character on the website"));
-		assertEquals("the website action comes first and the session control stays",
-			List.of(Action.CONFIRM_CHARACTER, Action.LOG_OUT), confirmation.actions);
+		assertTrue("the card says how the confirmation reaches it: " + confirmation.body,
+			confirmation.body.contains("return to RuneLite"));
+		assertEquals("the website action comes first, then the check, and the session control stays",
+			List.of(Action.CONFIRM_CHARACTER, Action.CHECK_CHARACTER, Action.LOG_OUT), confirmation.actions);
 
 		Content inactive = ConnectionCard.describe(connected, detection("character-detection-response-inactive.json"));
 		assertEquals("Unnamed character", inactive.character);
 		assertTrue(inactive.body, inactive.body.contains("Your one character slot is in use."));
-		assertEquals("the remedy comes first and the session control stays",
-			List.of(Action.UPGRADE, Action.MANAGE_CHARACTERS, Action.LOG_OUT), inactive.actions);
+		assertTrue("Primary is not an assignment: " + inactive.body,
+			inactive.body.contains("Making it your Primary character does not assign it."));
+		assertEquals("the remedy comes first, then the check, and the session control stays",
+			List.of(Action.UPGRADE, Action.MANAGE_CHARACTERS, Action.CHECK_CHARACTER, Action.LOG_OUT), inactive.actions);
 
 		Content cooldown = ConnectionCard.describe(connected, detection("character-detection-response-cooldown.json"));
 		assertEquals("Alt Operator", cooldown.character);
 		assertTrue("the note names the deadline: " + cooldown.body,
 			cooldown.body.contains("This slot can be reassigned on " + AccessGuide.DATE.format(Instant.ofEpochMilli(1_789_865_000_000L))));
-		assertEquals(List.of(Action.UPGRADE, Action.MANAGE_CHARACTERS, Action.LOG_OUT), cooldown.actions);
+		assertEquals(List.of(Action.UPGRADE, Action.MANAGE_CHARACTERS, Action.CHECK_CHARACTER, Action.LOG_OUT),
+			cooldown.actions);
 
 		CharacterDetection assigned = detection("character-detection-response.json");
 		Content usable = ConnectionCard.describe(connected, assigned);
@@ -381,7 +386,7 @@ public class ConnectionCardTest
 					card.showAccess(access("inactive", "no_capacity", null, notice, 3));
 					card.setSize(205, card.getPreferredSize().height);
 					layoutTree(card);
-					assertEquals(3, buttons(card).size());
+					assertEquals(4, buttons(card).size());
 					for (javax.swing.JButton button : buttons(card))
 					{
 						Rectangle bounds = SwingUtilities.convertRectangle(button.getParent(), button.getBounds(), card);
@@ -449,10 +454,10 @@ public class ConnectionCardTest
 			if (access.inactive())
 			{
 				want = c[2] == Action.FIX_PAYMENT
-					? List.of(Action.FIX_PAYMENT, Action.MANAGE_CHARACTERS, Action.LOG_OUT)
+					? List.of(Action.FIX_PAYMENT, Action.MANAGE_CHARACTERS, Action.CHECK_CHARACTER, Action.LOG_OUT)
 					: c[2] == Action.UPGRADE
-						? List.of(Action.UPGRADE, Action.MANAGE_CHARACTERS, Action.LOG_OUT)
-						: List.of(Action.MANAGE_CHARACTERS, Action.LOG_OUT);
+						? List.of(Action.UPGRADE, Action.MANAGE_CHARACTERS, Action.CHECK_CHARACTER, Action.LOG_OUT)
+						: List.of(Action.MANAGE_CHARACTERS, Action.CHECK_CHARACTER, Action.LOG_OUT);
 			}
 			else
 			{
@@ -481,6 +486,37 @@ public class ConnectionCardTest
 		assertEquals(List.of(AccessGuide.Remedy.FIX_PAYMENT, AccessGuide.Remedy.UPGRADE), opened);
 		card.showAccess(access("free", null, null, null, 1));
 		assertFalse("usable access offers no remedy", buttonLabels(card).contains("Upgrade"));
+	}
+
+	/**
+	 * The card asks again for the logged-in Character while it needs a
+	 * website change, and drops the question once the answer is usable.
+	 */
+	@Test
+	public void checkCharacterAsksAgainUntilTheCharacterIsUsable() throws Exception
+	{
+		SessionView connected = SessionViews.bound(Phase.CONNECTED, "Op", AccountStatus.ACTIVE, DEVICE, null);
+		ConnectionCard card = new ConnectionCard();
+		int[] refreshed = {0};
+		card.setActions(new RecordingActions()
+		{
+			@Override
+			public void refreshCharacter()
+			{
+				refreshed[0]++;
+			}
+		});
+		card.show(connected);
+		card.showCharacter(detection("character-detection-response-confirmation.json"));
+		press(card, "Check character");
+		card.showCharacter(detection("character-detection-response-inactive.json"));
+		press(card, "Check character");
+		assertEquals(2, refreshed[0]);
+
+		card.showCharacter(detection("character-detection-response.json"));
+		assertFalse("usable access needs no check", buttonLabels(card).contains("Check character"));
+		card.showAccess(access("inactive", "unassigned", null, null, 3));
+		assertTrue("a later answer that ends access offers it again", buttonLabels(card).contains("Check character"));
 	}
 
 	/** An answer about another Character than the one the card names is not shown on it. */
@@ -542,6 +578,7 @@ public class ConnectionCardTest
 		@Override public void startOver() { }
 		@Override public void openWebsite(String path) { }
 		@Override public void openRemedy(AccessGuide.Remedy remedy) { }
+		@Override public void refreshCharacter() { }
 	}
 
 	private static List<javax.swing.JButton> buttons(java.awt.Container container)

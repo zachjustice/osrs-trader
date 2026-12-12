@@ -1127,7 +1127,7 @@ it('chooses the Primary character and releases a Character, each after its previ
     }),
   )
   expect((await screen.findByRole('status')).textContent).toBe(
-    'Unnamed character is your Primary character.',
+    'Unnamed character is your Primary character and is still Inactive.',
   )
   expect(sentBody(view.fetcher, '/api/me/primary-character')).toBe(
     '{"character_id":"character-alt"}',

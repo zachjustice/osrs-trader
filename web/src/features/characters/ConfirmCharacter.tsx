@@ -133,8 +133,8 @@ function Confirmation({
         </Notice>
         <p className="page-intro">
           {active
-            ? 'It can receive recommendations. In RuneLite, log in to it again to start.'
-            : `${slots(connection)}, so it has no Character slot and cannot receive recommendations yet. Its trades are still recorded.`}
+            ? 'It can receive recommendations. Return to RuneLite: the flip panel checks again when its window is active.'
+            : `${slots(connection)}, so it has no Character slot and cannot receive recommendations yet. Its trades are still recorded. Return to RuneLite to see this in the flip panel.`}
         </p>
         <div className="page-actions">
           <ActionLink href="/account#characters">

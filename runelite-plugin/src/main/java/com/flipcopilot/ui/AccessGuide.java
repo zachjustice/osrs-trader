@@ -100,6 +100,9 @@ public final class AccessGuide
 				: " Your last Account payment did not go through. Fix it on the website.";
 			remedies = List.of(Remedy.FIX_PAYMENT, Remedy.MANAGE);
 		}
+		// The website's Primary choice only says which Character keeps free
+		// access if paid access ends; operators read it as access itself.
+		body += " Making it your Primary character does not assign it.";
 		return new AccessGuide(title, body, remedies);
 	}
 

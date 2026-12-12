@@ -58,6 +58,7 @@ import net.runelite.api.GrandExchangeOffer;
 import net.runelite.api.GrandExchangeOfferState;
 import net.runelite.api.Player;
 import net.runelite.api.WorldType;
+import net.runelite.api.events.FocusChanged;
 import net.runelite.api.events.GameStateChanged;
 import net.runelite.api.events.GrandExchangeOfferChanged;
 import net.runelite.client.callback.ClientThread;
@@ -574,6 +575,126 @@ public class CharacterDetectionLoginTest
 		assertTrue(card().toString(), card().stream().anyMatch(text -> text.contains("This slot can be reassigned on")));
 	}
 
+	/**
+	 * The reported sequence (#363): the main Character, then a second one the
+	 * Account has not linked, confirmed and made Primary on the website. Each
+	 * website change reaches the card when RuneLite regains focus, with no
+	 * new login or restart, and Primary alone never reads as access.
+	 */
+	@Test
+	public void websiteChangesForASecondCharacterShowOnReturnWithoutARestart() throws Exception
+	{
+		connect();
+		logIn();
+		tick();
+		awaitCard(() -> card().contains("Zezima"));
+
+		fire(GameState.LOGIN_SCREEN);
+		accountHash.set(HASH + 1);
+		name.set("Alt");
+		h.server.script(DETECT, new Reply(200, fixture("character-detection-response-confirmation.json")));
+		logIn();
+		set("goldKnown", true);
+		set("currentGoldCount", 1_000_000L);
+		tick();
+		awaitCard(() -> card().contains("Not linked") && buttons().contains("Check character"));
+		assertEquals("Confirm Character", sidebarTitle());
+		h.server.script(DETECT, new Reply(200, fixture("character-detection-response-confirmation.json")));
+		focus(true);
+		h.untilRequested(DETECT, 3);
+		settleFor(Duration.ofMillis(100));
+		assertEquals("a page that still needs the website asks once per return", 3, h.server.requests(DETECT).size());
+		assertTrue(card().toString(), card().contains("Not linked"));
+
+		// Confirmed on the website: linked, but the main Character holds the only slot.
+		press("Confirm on website");
+		h.server.script(DETECT, new Reply(200, fixture("character-detection-response-inactive.json")));
+		focus(false);
+		focus(true);
+		h.untilRequested(DETECT, 4);
+		awaitCard(() -> card().contains("Unnamed character"));
+		assertEquals("Upgrade to use this character", sidebarTitle());
+
+		// Made Primary on the website: still no slot, and the card says so.
+		h.server.script(DETECT, new Reply(200, fixture("character-detection-response-inactive.json")
+			.replace("\"is_primary\": false", "\"is_primary\": true")));
+		press("Check character");
+		h.untilRequested(DETECT, 5);
+		settleFor(Duration.ofMillis(100));
+		assertEquals("Upgrade to use this character", sidebarTitle());
+		assertTrue(card().toString(), card().stream()
+			.anyMatch(text -> text.contains("Making it your Primary character does not assign it.")));
+
+		// Assigned the free slot on the website: advice returns on the next return.
+		h.server.byDefault(DETECT, new Reply(200, assignedAlt()));
+		focus(true);
+		h.untilRequested(DETECT, 6);
+		awaitCard(() -> !buttons().contains("Check character") && "Nothing worth a slot".equals(sidebarTitle()));
+		assertTrue(tracker.isRecording());
+
+		focus(false);
+		focus(true);
+		settleFor(Duration.ofMillis(100));
+		assertEquals("usable access asks nothing on return", 6, h.server.requests(DETECT).size());
+	}
+
+	@Test
+	public void activeCharacterRetriesWebsiteRefreshOnNextReturnAfterFailure() throws Exception
+	{
+		connect();
+		logIn();
+		tick();
+		awaitCard(() -> card().contains("Zezima"));
+		Method open = FlipCopilotPlugin.class.getDeclaredMethod("openOnServer", PluginSession.class, String.class);
+		open.setAccessible(true);
+		SwingUtilities.invokeAndWait(() -> {
+			try { open.invoke(plugin, h.session, "/account"); }
+			catch (ReflectiveOperationException e) { throw new AssertionError(e); }
+		});
+		h.server.script(DETECT, new Reply(400, "{}"));
+		focus(true);
+		h.untilRequested(DETECT, 2);
+		settleFor(Duration.ofMillis(200));
+		assertTrue(card().toString(), card().contains("Zezima"));
+		h.server.script(DETECT, new Reply(200, fixture("character-detection-response-inactive.json")));
+		focus(false);
+		focus(true);
+		h.untilRequested(DETECT, 3);
+		awaitCard(() -> card().contains("Unnamed character"));
+	}
+
+	@Test
+	public void aLateRefreshForThePreviousCharacterNeverReturnsAfterASwitch() throws Exception
+	{
+		h.server.script(DETECT, new Reply(200, fixture("character-detection-response-inactive.json")));
+		connect();
+		logIn();
+		tick();
+		awaitCard(() -> card().contains("Unnamed character"));
+
+		Reply held = new Reply(200, fixture("character-detection-response-inactive.json"));
+		held.hold = new CountDownLatch(1);
+		h.server.script(DETECT, held);
+		try
+		{
+			focus(true);
+			h.untilRequested(DETECT, 2);
+			fire(GameState.LOGIN_SCREEN);
+			accountHash.set(HASH + 1);
+			h.server.script(DETECT, new Reply(200, fixture("character-detection-response-confirmation.json")));
+			logIn();
+			tick();
+			awaitCard(() -> card().contains("Not linked"));
+		}
+		finally
+		{
+			held.hold.countDown();
+		}
+		settleFor(Duration.ofMillis(300));
+		assertTrue(card().toString(), card().contains("Not linked"));
+		assertEquals("Confirm Character", sidebarTitle());
+	}
+
 	@Test
 	public void theConfirmationWebsiteActionOpensThatCharactersConfirmationOnTheConnectedOrigin() throws Exception
 	{
@@ -686,6 +807,28 @@ public class CharacterDetectionLoginTest
 		call("refreshClientGeState");
 		call("detectCharacterIfPending");
 		flushEdt();
+	}
+
+	/** RuneLite's window gains or loses focus, as when the operator returns from the Browser. */
+	private void focus(boolean focused) throws Exception
+	{
+		FocusChanged event = new FocusChanged();
+		event.setFocused(focused);
+		plugin.onFocusChanged(event);
+		flushEdt();
+	}
+
+	/** The inactive fixture's Character once the website assigns it the free slot and makes it Primary. */
+	private static String assignedAlt() throws IOException
+	{
+		return fixture("character-detection-response-inactive.json")
+			.replace("\"outcome\": \"inactive\"", "\"outcome\": \"assigned\"")
+			.replace("\"is_primary\": false", "\"is_primary\": true")
+			.replace("\"access\": \"no_capacity\"", "\"access\": \"active\"")
+			.replace("\"slot_kind\": null", "\"slot_kind\": \"free\"")
+			.replace("\"state\": \"inactive\"", "\"state\": \"free\"")
+			.replace("\"reason\": \"no_capacity\"", "\"reason\": null")
+			.replace("\"website_path\": \"/account\"", "\"website_path\": null");
 	}
 
 	private void fire(GameState state) throws Exception
