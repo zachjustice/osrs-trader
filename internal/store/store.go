@@ -91,9 +91,6 @@ END;
 CREATE TRIGGER IF NOT EXISTS five_minute_delete_unrolls AFTER DELETE ON five_minute BEGIN
     DELETE FROM hourly_rolled WHERE hour = OLD.ts - OLD.ts % 3600;
 END;
-
-DROP TABLE IF EXISTS collected_windows;
-DROP TABLE IF EXISTS suggestions;
 `
 
 // Store is the connection and schema owner for market.db.
@@ -130,7 +127,30 @@ func Open(dbPath string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("store: apply schema to %s: %w", dbPath, err)
 	}
+	if err := dropRetiredTables(db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("store: drop retired tables from %s: %w", dbPath, err)
+	}
 	return &Store{DBPath: dbPath, db: db}, nil
+}
+
+// dropRetiredTables drops the pre-port collected_windows and suggestions
+// tables. journal.db has a live suggestions table with a user_id column, so a
+// db_path pointed at the journal by mistake keeps it rather than losing every
+// Suggestion; only the ownerless market.db shape is dropped.
+func dropRetiredTables(db *sql.DB) error {
+	if _, err := db.Exec(`DROP TABLE IF EXISTS collected_windows`); err != nil {
+		return err
+	}
+	var owned int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('suggestions') WHERE name = 'user_id'`).Scan(&owned); err != nil {
+		return err
+	}
+	if owned > 0 {
+		return nil
+	}
+	_, err := db.Exec(`DROP TABLE IF EXISTS suggestions`)
+	return err
 }
 
 // OpenExistingReadOnly opens an existing market.db for reading only: it
@@ -949,10 +969,8 @@ func (s *Store) ScanBucketVolumes(startTS, endTS int64, fn func(BucketVolume) er
 
 // -- Derived coverage --------------------------------------------------
 //
-// No collected_windows bookkeeping: a window is "covered" iff at least
-// minRows rows exist for its ts in five_minute. This counts only windows
-// that actually have data, excluding the phantom row_count=0 windows an
-// old collected_windows-based count used to include.
+// A window is "covered" iff at least minRows rows exist for its ts in
+// five_minute, so only windows that actually have data count.
 
 func (s *Store) presentWindows(startTS, endTS int64, minRows int) (map[int64]struct{}, error) {
 	rows, err := s.db.Query(

@@ -9,7 +9,7 @@ import (
 	"testing"
 )
 
-// Abbreviated shapes of the pre-port tables; only their names matter to Open.
+// Abbreviated shapes of the pre-port tables.
 const retiredTablesFixture = `
 CREATE TABLE collected_windows (
     ts          INTEGER PRIMARY KEY,
@@ -28,13 +28,28 @@ CREATE TABLE suggestions (
 INSERT INTO suggestions VALUES (4000, 2, 'Cannonball', 90, 100);
 `
 
+// An owned suggestions table, as journal.db has.
+const journalSuggestionsFixture = `
+CREATE TABLE suggestions (
+    user_id   TEXT NOT NULL,
+    item_id   INTEGER NOT NULL,
+    buy_price INTEGER NOT NULL
+);
+INSERT INTO suggestions VALUES ('u1', 2, 90);
+`
+
+// TestOpenDropsRetiredTables reopens a market.db written by the current
+// schema plus whatever tables an older or misconfigured file carried, and
+// holds Open to dropping only the pre-port tables without touching market rows.
 func TestOpenDropsRetiredTables(t *testing.T) {
 	for _, tc := range []struct {
-		name    string
-		retired bool
+		name     string
+		extra    string
+		wantKept []string
 	}{
-		{"with retired tables", true},
-		{"without retired tables", false},
+		{name: "with retired tables", extra: retiredTablesFixture},
+		{name: "without retired tables"},
+		{name: "owned suggestions table", extra: journalSuggestionsFixture, wantKept: []string{"suggestions"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "market.db")
@@ -53,12 +68,14 @@ func TestOpenDropsRetiredTables(t *testing.T) {
 			if _, err := s.HourlyMetrics(3600, 3*3600-1, nil, 0.5); err != nil {
 				t.Fatalf("HourlyMetrics: %v", err)
 			}
-			if tc.retired {
-				if _, err := s.db.Exec(retiredTablesFixture); err != nil {
-					t.Fatalf("create retired tables: %v", err)
-				}
+			if _, err := s.db.Exec(tc.extra); err != nil {
+				t.Fatalf("create extra tables: %v", err)
 			}
-			before := dumpMarketTables(t, s.db)
+			before := dumpRows(t, s.db, map[string]string{
+				"five_minute":   "ts, item_id",
+				"hourly":        "hour, item_id",
+				"hourly_rolled": "hour",
+			})
 			if len(before["hourly"]) == 0 || len(before["hourly_rolled"]) == 0 {
 				t.Fatalf("fixture did not roll up any hours: %v", before)
 			}
@@ -70,44 +87,43 @@ func TestOpenDropsRetiredTables(t *testing.T) {
 			}
 			defer s.Close()
 
-			var leftover []string
-			rows, err := s.db.Query(`SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('collected_windows', 'suggestions')`)
-			if err != nil {
-				t.Fatalf("list tables: %v", err)
-			}
-			defer rows.Close()
-			for rows.Next() {
-				var name string
-				if err := rows.Scan(&name); err != nil {
-					t.Fatalf("scan table name: %v", err)
+			left := dumpRows(t, s.db, map[string]string{"sqlite_master": "name"})["sqlite_master"]
+			var got []string
+			for _, row := range left {
+				// sqlite_master rows are type|name|tbl_name|rootpage|sql.
+				if f := strings.Split(row, "|"); f[0] == "table" && (f[1] == "collected_windows" || f[1] == "suggestions") {
+					got = append(got, f[1])
 				}
-				leftover = append(leftover, name)
 			}
-			if len(leftover) > 0 {
-				t.Errorf("retired tables survived Open: %v", leftover)
+			if !reflect.DeepEqual(got, tc.wantKept) {
+				t.Errorf("retired-named tables after Open = %v, want %v", got, tc.wantKept)
 			}
-			if after := dumpMarketTables(t, s.db); !reflect.DeepEqual(after, before) {
+			after := dumpRows(t, s.db, map[string]string{
+				"five_minute":   "ts, item_id",
+				"hourly":        "hour, item_id",
+				"hourly_rolled": "hour",
+			})
+			if !reflect.DeepEqual(after, before) {
 				t.Errorf("market rows changed across Open\nbefore: %v\n after: %v", before, after)
 			}
 		})
 	}
 }
 
-// dumpMarketTables renders every row of the kept tables as text, in key order.
-func dumpMarketTables(t *testing.T, db *sql.DB) map[string][]string {
+// dumpRows renders every row of each table, ordered by the given columns, as
+// "|"-joined text.
+func dumpRows(t *testing.T, db *sql.DB, orderBy map[string]string) map[string][]string {
 	t.Helper()
-	queries := map[string]string{
-		"five_minute":   `SELECT ts, item_id, avg_high_price, avg_low_price, high_price_volume, low_price_volume FROM five_minute ORDER BY ts, item_id`,
-		"hourly":        `SELECT hour, item_id, ask_vwap, bid_vwap, ask_q, bid_q, ask_volume, bid_volume FROM hourly ORDER BY hour, item_id`,
-		"hourly_rolled": `SELECT hour, bid_quantile FROM hourly_rolled ORDER BY hour`,
-	}
 	out := map[string][]string{}
-	for table, q := range queries {
-		rows, err := db.Query(q)
+	for table, order := range orderBy {
+		rows, err := db.Query(fmt.Sprintf(`SELECT * FROM %s ORDER BY %s`, table, order))
 		if err != nil {
 			t.Fatalf("dump %s: %v", table, err)
 		}
-		cols, _ := rows.Columns()
+		cols, err := rows.Columns()
+		if err != nil {
+			t.Fatalf("columns of %s: %v", table, err)
+		}
 		for rows.Next() {
 			vals := make([]any, len(cols))
 			ptrs := make([]any, len(cols))
