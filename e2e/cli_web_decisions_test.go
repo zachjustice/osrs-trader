@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -303,49 +304,54 @@ func TestWebDecisionsAuthorization(t *testing.T) {
 
 func TestWebDecisionsAreLimitedTo60PerMinutePerAccount(t *testing.T) {
 	t.Parallel()
+	const burst = 60
 	f := newDecisionsFixture(t)
 	token := issuePluginBearer(t, f.proc, recEmailA, "decisions:write")
+	csrf := e2eCSRFToken(t, f.a, f.proc.BaseURL)
 	item := f.recA.Items[0]
 	started := time.Now()
-	for i := 0; i < 60; i++ {
+	for i := 0; i < burst; i++ {
 		status, raw, _ := postDecisionPlugin(t, f, token, decisionPayload(fmt.Sprintf("e2e-rate-%d", i), f.recA.RecommendationID, item, "skip"))
 		wantRecordedE2E(t, status, raw, true)
 	}
-	// Each elapsed second can refill a token. Keep trying until both
-	// credentials hit the limit, allowing for requests the refill admits.
-	// The Browser makes fewer than 60 attempts, so a separate bucket for it
-	// could not run out.
-	admitted := 60
-	checkLimit := func(status int, raw string, header http.Header) bool {
-		t.Helper()
-		if status == http.StatusTooManyRequests {
-			if header.Get("Retry-After") == "" {
-				t.Fatalf("429 without Retry-After: %s", raw)
+	// Each elapsed second can refill a token, so the Account may admit more
+	// than the burst. Each credential stops short of a burst of its own, so a
+	// separate Browser bucket could not run out.
+	const attempts = burst - 1
+	admitted := burst
+	credentials := []struct {
+		name    string
+		post    func(body string) (int, string, http.Header)
+		limited bool
+	}{
+		{name: "Plugin", post: func(body string) (int, string, http.Header) { return postDecisionPlugin(t, f, token, body) }},
+		{name: "Browser", post: func(body string) (int, string, http.Header) { return postDecisionBrowser(t, f, f.a, body, csrf) }},
+	}
+	for i := 0; i < attempts; i++ {
+		for j := range credentials {
+			c := &credentials[j]
+			if c.limited {
+				continue
 			}
-			return true
-		}
-		wantRecordedE2E(t, status, raw, true)
-		admitted++
-		return false
-	}
-	csrf := e2eCSRFToken(t, f.a, f.proc.BaseURL)
-	var pluginLimited, browserLimited bool
-	for i := 0; i < 30 && !(pluginLimited && browserLimited); i++ {
-		if !pluginLimited {
-			body := decisionPayload(fmt.Sprintf("e2e-rate-plugin-%d", i), f.recA.RecommendationID, item, "skip")
-			pluginLimited = checkLimit(postDecisionPlugin(t, f, token, body))
-		}
-		if !browserLimited {
-			body := decisionPayload(fmt.Sprintf("e2e-rate-browser-%d", i), f.recA.RecommendationID, item, "skip")
-			browserLimited = checkLimit(postDecisionBrowser(t, f, f.a, body, csrf))
+			status, raw, header := c.post(decisionPayload(fmt.Sprintf("e2e-rate-%s-%d", c.name, i), f.recA.RecommendationID, item, "skip"))
+			if status != http.StatusTooManyRequests {
+				wantRecordedE2E(t, status, raw, true)
+				admitted++
+				continue
+			}
+			if after, err := strconv.Atoi(header.Get("Retry-After")); err != nil || after < 1 {
+				t.Errorf("%s Retry-After = %q, want whole seconds", c.name, header.Get("Retry-After"))
+			}
+			c.limited = true
 		}
 	}
-	if !pluginLimited || !browserLimited {
-		t.Fatalf("shared Account limit was not reached by both credentials: Plugin limited=%t, Browser limited=%t", pluginLimited, browserLimited)
-	}
-	// The Account starts with 60 tokens and earns at most one per second.
 	elapsed := time.Since(started)
-	if maximum := 60 + int(elapsed/time.Second); admitted > maximum {
+	for _, c := range credentials {
+		if !c.limited {
+			t.Fatalf("%s was never refused; the Account admitted %d decisions in %s", c.name, admitted, elapsed)
+		}
+	}
+	if maximum := burst + int(elapsed/time.Second); admitted > maximum {
 		t.Errorf("admitted %d decisions in %s, want at most %d", admitted, elapsed, maximum)
 	}
 	// Another Account has its own allowance.
