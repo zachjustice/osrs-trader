@@ -79,7 +79,23 @@ type account struct {
 	mu      sync.Mutex
 	lastRec *recommended
 	offer   string
+	// slots is the Offer the Account's Character holds in each GE Slot.
+	slots [geSlots]*held
+	// A slot change holds its slot until the server answers, so two buys
+	// cannot arrive out of order and leave an older Offer occupying it.
+	slotChanges [geSlots]sync.Mutex
 }
+
+// geSlots is a member Character's GE Slots.
+const geSlots = 8
+
+// held is an Offer in a slot and a state on its side, which its departure
+// must carry.
+type held struct{ uuid, state string }
+
+// departedSeq is every departure's offer_seq: an Offer departs once, and
+// its other Observations count up from 0.
+const departedSeq = 1 << 40
 
 // sourceAddresses returns one loopback source address per Account when the
 // host routes 127.0.0.0/8 (Linux does by default), else 127.0.0.1 for all.
@@ -386,17 +402,87 @@ func (a *account) seedHistory() error {
 	}
 	now := time.Now().UnixMilli()
 	buy, sell := a.id("seed-buy"), a.id("seed-sell")
-	batch := observationBatch(a.id("seed"), []map[string]any{parent(buy, true, 5, 0, now-2000), parent(sell, false, 7, 1, now-1000)},
+	observations := append(a.occupy(0, held{buy, "BOUGHT"}, now-2000), a.occupy(1, held{sell, "SOLD"}, now-1000)...)
+	observations = append(observations,
 		observation(buy+"-filled", buy, 0, now-2000, 100, "BOUGHT", "terminal"),
 		observation(sell+"-filled", sell, 0, now-1000, 100, "SOLD", "terminal"))
+	batch := observationBatch(a.id("seed"), []map[string]any{parent(buy, true, 5, 0, now-2000), parent(sell, false, 7, 1, now-1000)}, observations...)
 	_, err := a.pluginSetup(http.MethodPost, a.path("/offer-observations"), batch)
 	return err
 }
 
+// reconcile reads which Offers the server believes hold each slot and
+// departs all but the newest, as a Plugin does on game login. Production's
+// reused Test Accounts carry Offers earlier harness versions stacked.
+func (a *account) reconcile() error {
+	r, err := a.setupCall(func() (*http.Request, *http.Client, error) {
+		req, err := a.pluginRequest(http.MethodGet, a.path("/slots"), "")
+		return req, a.plugin, err
+	}, http.StatusOK)
+	if err != nil {
+		return err
+	}
+	var occupancy struct {
+		Slots []struct {
+			Slot   int `json:"slot"`
+			Offers []struct {
+				UUID  string `json:"uuid"`
+				State string `json:"state"`
+			} `json:"offers"`
+		} `json:"slots"`
+	}
+	if err := json.Unmarshal(r.body, &occupancy); err != nil {
+		return fmt.Errorf("GET /slots = %s", r.body)
+	}
+	now := time.Now().UnixMilli()
+	var departures []map[string]any
+	for _, s := range occupancy.Slots {
+		if s.Slot < 0 || s.Slot >= geSlots || len(s.Offers) == 0 {
+			continue
+		}
+		for _, o := range s.Offers[:len(s.Offers)-1] {
+			departures = append(departures, a.departure(held{o.UUID, o.State}, now))
+		}
+		newest := s.Offers[len(s.Offers)-1]
+		a.slots[s.Slot] = &held{newest.UUID, newest.State}
+	}
+	// A batch takes at most 5,000 Observations.
+	for len(departures) > 0 {
+		chunk := departures[:min(len(departures), 1000)]
+		departures = departures[len(chunk):]
+		if _, err := a.pluginSetup(http.MethodPost, a.path("/offer-observations"), observationBatch(a.id(fmt.Sprintf("reconcile-%d", a.seq.Add(1))), nil, chunk...)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// occupy records o as slot's Offer and returns the departure of the Offer
+// it replaces: a player collects or cancels a slot's Offer before placing
+// another there.
+func (a *account) occupy(slot int, o held, at int64) []map[string]any {
+	a.mu.Lock()
+	prev := a.slots[slot]
+	a.slots[slot] = &o
+	a.mu.Unlock()
+	if prev == nil {
+		return nil
+	}
+	return []map[string]any{a.departure(*prev, at)}
+}
+
+func (a *account) departure(o held, at int64) map[string]any {
+	return map[string]any{
+		"event_id": a.id(fmt.Sprintf("departed-%d", a.seq.Add(1))), "offer_uuid": o.uuid, "offer_seq": departedSeq,
+		"observed_at_ms": at, "state": o.state, "kind": "departed",
+	}
+}
+
 // age gives the Account the Offer history runs earlier load runs leave on
 // production's reused Test Accounts, a day apart before now: per run, 22
-// buys placed by slot changes, a posted Observation each and a fill on every
-// other one. A fresh Test Account hides any cost that grows with history.
+// buys placed by slot changes, each departing its slot's previous Offer, a
+// posted Observation each and a fill on every other one. A fresh Test
+// Account hides any cost that grows with history.
 func (a *account) age(runs int) error {
 	for r := range runs {
 		start := time.Now().Add(-time.Duration(runs-r) * 24 * time.Hour).UnixMilli()
@@ -406,8 +492,9 @@ func (a *account) age(runs int) error {
 			at := start + int64(n)*150_000
 			offers = append(offers, map[string]any{
 				"uuid": uuid, "origin": "posted", "item_id": boughtItem, "item_name": "Water rune", "is_buy": true, "price": 10,
-				"qty_filled": 0, "qty_total": 100, "slot": n % 8, "state": "BUYING", "posted_at_ms": at, "completed_at_ms": nil,
+				"qty_filled": 0, "qty_total": 100, "slot": n % geSlots, "state": "BUYING", "posted_at_ms": at, "completed_at_ms": nil,
 			})
+			observations = append(observations, a.occupy(n%geSlots, held{uuid, "BUYING"}, at)...)
 			observations = append(observations, observation(uuid+"-posted", uuid, 0, at, 0, "BUYING", "posted"))
 			if n%2 == 0 {
 				observations = append(observations, observation(uuid+"-fill", uuid, 1, at+300_000, int64(n), "BUYING", "fill_change"))
@@ -458,8 +545,17 @@ func (a *account) id(name string) string { return "load-" + a.runID + "-" + name
 
 // request builds the Plugin request one planned event sends. What it
 // actually sent is returned as its kind: a Decision with no advice yet to
-// decide on asks for advice instead.
-func (a *account) request(e event) (*http.Request, kind, error) {
+// decide on asks for advice instead. settle takes the response's status, 0
+// when none came.
+func (a *account) request(e event) (req *http.Request, k kind, settle func(status int), err error) {
+	req, k, settle, err = a.build(e)
+	if settle == nil {
+		settle = func(int) {}
+	}
+	return req, k, settle, err
+}
+
+func (a *account) build(e event) (*http.Request, kind, func(int), error) {
 	n := a.seq.Add(1)
 	k := e.Kind
 	if k == kindDecision {
@@ -475,7 +571,7 @@ func (a *account) request(e event) (*http.Request, kind, error) {
 				"action": []string{"accept", "skip"}[n%2], "buy": item["buy"], "sell": item["sell"], "qty": item["qty"], "net_unit": item["net_unit"],
 			})
 			req, err := a.pluginRequest(http.MethodPost, a.path("/decisions"), string(body))
-			return req, k, err
+			return req, k, nil, err
 		}
 	}
 	switch k {
@@ -484,33 +580,53 @@ func (a *account) request(e event) (*http.Request, kind, error) {
 		if err == nil {
 			req.Header.Set("Idempotency-Key", newUUID())
 		}
-		return req, k, err
+		return req, k, nil, err
 	case kindQuote:
 		req, err := a.pluginRequest(http.MethodGet, a.path(quotePath(a.quotePool[e.Item%len(a.quotePool)])), "")
-		return req, k, err
+		return req, k, nil, err
 	case kindLastBuy:
 		req, err := a.pluginRequest(http.MethodGet, a.path(fmt.Sprintf("/last-buy/%d", boughtItem)), "")
-		return req, k, err
+		return req, k, nil, err
 	case kindSlots:
 		req, err := a.pluginRequest(http.MethodGet, a.path("/slots"), "")
-		return req, k, err
+		return req, k, nil, err
 	case kindTaxConfig:
 		req, err := http.NewRequest(http.MethodGet, a.base+"/api/tax-config", nil)
-		return req, k, err
+		return req, k, nil, err
 	case kindSlotChange:
-		// A new buy placed in the next slot.
+		// A new buy placed in the next slot, departing the Offer it held. An
+		// upload that failed wrote nothing, so the slot keeps that Offer.
 		uuid := a.id(fmt.Sprintf("offer-%d", n))
 		item := a.quotePool[int(n)%len(a.quotePool)]
+		slot := int(n % geSlots)
+		a.slotChanges[slot].Lock()
 		now := time.Now().UnixMilli()
 		a.mu.Lock()
+		prev, prevOffer := a.slots[slot], a.offer
 		a.offer = uuid
 		a.mu.Unlock()
+		observations := append(a.occupy(slot, held{uuid, "BUYING"}, now),
+			observation(a.id(fmt.Sprintf("slot-%d-posted", n)), uuid, 0, now, 0, "BUYING", "posted"))
 		body := observationBatch(a.id(fmt.Sprintf("slot-%d", n)), []map[string]any{{
 			"uuid": uuid, "origin": "posted", "item_id": item, "item_name": "Item", "is_buy": true, "price": 10,
-			"qty_filled": 0, "qty_total": 100, "slot": n % 8, "state": "BUYING", "posted_at_ms": now, "completed_at_ms": nil,
-		}}, observation(a.id(fmt.Sprintf("slot-%d-posted", n)), uuid, 0, now, 0, "BUYING", "posted"))
+			"qty_filled": 0, "qty_total": 100, "slot": slot, "state": "BUYING", "posted_at_ms": now, "completed_at_ms": nil,
+		}}, observations...)
+		settle := func(status int) {
+			defer a.slotChanges[slot].Unlock()
+			if status == http.StatusOK {
+				return
+			}
+			a.mu.Lock()
+			if a.slots[slot] != nil && a.slots[slot].uuid == uuid {
+				a.slots[slot] = prev
+			}
+			if a.offer == uuid {
+				a.offer = prevOffer
+			}
+			a.mu.Unlock()
+		}
 		req, err := a.pluginRequest(http.MethodPost, a.path("/offer-observations"), body)
-		return req, k, err
+		return req, k, settle, err
 	case kindEvidence:
 		// Each delivery sends a progress Observation for the newest buy, or
 		// an empty batch when the Character has placed none yet.
@@ -522,9 +638,9 @@ func (a *account) request(e event) (*http.Request, kind, error) {
 			obs = append(obs, observation(a.id(fmt.Sprintf("evidence-%d", n)), offer, n, time.Now().UnixMilli(), n%100, "BUYING", "fill_change"))
 		}
 		req, err := a.pluginRequest(http.MethodPost, a.path("/offer-observations"), observationBatch(a.id(fmt.Sprintf("evidence-%d", n)), nil, obs...))
-		return req, k, err
+		return req, k, nil, err
 	}
-	return nil, k, fmt.Errorf("unplanned kind %s", k)
+	return nil, k, nil, fmt.Errorf("unplanned kind %s", k)
 }
 
 // remember keeps the newest advice with an item, for the next Decision.

@@ -56,6 +56,42 @@ func BenchmarkPluginRequests(b *testing.B) {
 	}
 }
 
+// TestBenchHistoryHoldsOneOfferPerSlot: the benchmark's history places its
+// buys as a player does, so /slots finds at most one Offer in each slot, and
+// every buy stays in history.
+func TestBenchHistoryHoldsOneOfferPerSlot(t *testing.T) {
+	f := newRecFixture(t)
+	f.unlimit()
+	token := issuePluginBearer(t, f.s, f.a, "")
+	f.ageHistory(t, token, 3)
+
+	rr := httptest.NewRecorder()
+	f.s.SecureHandler().ServeHTTP(rr, pluginRequest(http.MethodGet, bearerChar(token, "/slots"), nil, token))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("slots = %d: %s", rr.Code, rr.Body)
+	}
+	var got slotsResponse
+	if err := json.Unmarshal(rr.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range got.Slots {
+		if len(s.Offers) > 1 {
+			t.Errorf("slot %d holds %d Offers", s.Slot, len(s.Offers))
+		}
+	}
+	owner, err := openJournal(t, f.s.journalPath).ForUser(recOwnerA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	offers, err := mustTestPortfolio(t, owner).Offers().AllOffers()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(offers) != 3*22 {
+		t.Errorf("history holds %d Offers, want %d", len(offers), 3*22)
+	}
+}
+
 // benchHistoryRuns is how many earlier load runs' history the benchmark's
 // Character carries, the same as the perf host's -age (e2e/README.md).
 const benchHistoryRuns = 10
@@ -79,9 +115,11 @@ func (f *recFixture) unlimit() {
 // ageHistory uploads, through the Plugin's evidence route, the history runs
 // earlier load runs leave on a reused Test Account (e2e/tools/load's -age):
 // per run, a day apart, 22 buys placed by slot changes, a posted Observation
-// each and a fill on every other one.
+// each and a fill on every other one. Each buy departs its slot's previous
+// Offer, as a player collects or cancels it first.
 func (f *recFixture) ageHistory(tb testing.TB, token string, runs int) {
 	tb.Helper()
+	var slots [8]string
 	for r := range runs {
 		start := time.Now().Add(-time.Duration(runs-r) * 24 * time.Hour).UnixMilli()
 		var offers, observations []map[string]any
@@ -92,6 +130,11 @@ func (f *recFixture) ageHistory(tb testing.TB, token string, runs int) {
 				"uuid": id, "origin": "posted", "item_id": benchHistoryItem, "item_name": "Water rune", "is_buy": true, "price": 10,
 				"qty_filled": 0, "qty_total": 100, "slot": n % 8, "state": "BUYING", "posted_at_ms": at, "completed_at_ms": nil,
 			})
+			if prev := slots[n%8]; prev != "" {
+				observations = append(observations, map[string]any{"event_id": uuid.NewString(), "offer_uuid": prev, "offer_seq": 2,
+					"observed_at_ms": at, "state": "BUYING", "kind": "departed"})
+			}
+			slots[n%8] = id
 			observations = append(observations, map[string]any{"event_id": uuid.NewString(), "offer_uuid": id, "offer_seq": 0,
 				"observed_at_ms": at, "qty_filled": 0, "state": "BUYING", "kind": "posted"})
 			if n%2 == 0 {
