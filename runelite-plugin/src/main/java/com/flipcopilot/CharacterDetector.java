@@ -87,6 +87,8 @@ public final class CharacterDetector
 	private boolean answered;
 	private int attempts;
 	@Nullable
+	private Runnable refreshSuccess;
+	@Nullable
 	private Scheduler.Cancellable retry;
 
 	public CharacterDetector(FlipApiClient api, PluginSession session, Executor ui, Scheduler scheduler,
@@ -123,6 +125,12 @@ public final class CharacterDetector
 	 */
 	public void refresh()
 	{
+		refresh(() -> {});
+	}
+
+	/** Calls success on the UI executor after the current refresh is answered. */
+	public void refresh(Runnable success)
+	{
 		synchronized (lock)
 		{
 			if (observed == null)
@@ -130,6 +138,7 @@ public final class CharacterDetector
 				return;
 			}
 			reset();
+			refreshSuccess = success;
 			send();
 		}
 	}
@@ -241,6 +250,11 @@ public final class CharacterDetector
 				// A refresh found the link gone; nothing may stay scoped to it.
 				api.clearDetectedCharacter();
 			}
+			if (refreshSuccess != null)
+			{
+				ui.execute(refreshSuccess);
+				refreshSuccess = null;
+			}
 			show(detection);
 		}
 	}
@@ -343,6 +357,7 @@ public final class CharacterDetector
 	private void reset()
 	{
 		epoch++;
+		refreshSuccess = null;
 		inFlight = false;
 		answered = false;
 		attempts = 0;

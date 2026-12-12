@@ -639,6 +639,31 @@ public class CharacterDetectionLoginTest
 	}
 
 	@Test
+	public void activeCharacterRetriesWebsiteRefreshOnNextReturnAfterFailure() throws Exception
+	{
+		connect();
+		logIn();
+		tick();
+		awaitCard(() -> card().contains("Zezima"));
+		Method open = FlipCopilotPlugin.class.getDeclaredMethod("openOnServer", PluginSession.class, String.class);
+		open.setAccessible(true);
+		SwingUtilities.invokeAndWait(() -> {
+			try { open.invoke(plugin, h.session, "/account"); }
+			catch (ReflectiveOperationException e) { throw new AssertionError(e); }
+		});
+		h.server.script(DETECT, new Reply(400, "{}"));
+		focus(true);
+		h.untilRequested(DETECT, 2);
+		settleFor(Duration.ofMillis(200));
+		assertTrue(card().toString(), card().contains("Zezima"));
+		h.server.script(DETECT, new Reply(200, fixture("character-detection-response-inactive.json")));
+		focus(false);
+		focus(true);
+		h.untilRequested(DETECT, 3);
+		awaitCard(() -> card().contains("Unnamed character"));
+	}
+
+	@Test
 	public void aLateRefreshForThePreviousCharacterNeverReturnsAfterASwitch() throws Exception
 	{
 		h.server.script(DETECT, new Reply(200, fixture("character-detection-response-inactive.json")));

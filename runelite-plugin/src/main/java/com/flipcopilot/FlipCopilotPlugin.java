@@ -322,6 +322,7 @@ public class FlipCopilotPlugin extends Plugin
 	// asked about: the operator may have changed its link or access there.
 	// EDT-only.
 	private boolean websiteVisited;
+	private long websiteVisitGeneration;
 	private SessionSlotReader slotReader;
 	// A validated login (or the plugin starting in the game) whose Character
 	// is not reported yet, and the ticks it has waited for a name. Client
@@ -917,10 +918,15 @@ public class FlipCopilotPlugin extends Plugin
 	/** Asks the server again for the logged-in Character's link and access. EDT-only. */
 	private void refreshCharacter()
 	{
-		websiteVisited = false;
 		if (characterDetector != null)
 		{
-			characterDetector.refresh();
+			long visit = websiteVisitGeneration;
+			characterDetector.refresh(() -> {
+				if (websiteVisitGeneration == visit)
+				{
+					websiteVisited = false;
+				}
+			});
 		}
 	}
 
@@ -993,6 +999,7 @@ public class FlipCopilotPlugin extends Plugin
 		{
 			browserLauncher.open(url.toString());
 			websiteVisited = true;
+			websiteVisitGeneration++;
 		}
 		catch (RuntimeException e)
 		{
