@@ -10,7 +10,6 @@ import (
 
 	"github.com/zachjustice/osrs-trader/internal/config"
 	"github.com/zachjustice/osrs-trader/internal/estimators"
-	"github.com/zachjustice/osrs-trader/internal/preferences"
 	"github.com/zachjustice/osrs-trader/internal/store"
 )
 
@@ -49,18 +48,15 @@ func TestMinProfitFloorEndpoints(t *testing.T) {
 	const limit = 1000
 	cp := q.CycleProfit(limit)
 	floorAt := int64(math.Floor(cp)) // the largest floor cp still reaches
-	prefs := preferences.FallbackTemplate()
+	prefs := config.Default()
 
 	prefs.MinProfitPerSlot = floorAt
-	p, err := PersonalProfile(prefs)
-	if err != nil {
-		t.Fatal(err)
-	}
+	p := ConfigProfile(&prefs)
 	if c := MinProfitCheck(q, limit, p); !c.Passed || c.Name != CheckMinProfit {
 		t.Errorf("floor %d at cycle profit %v: got %+v, want a passing min_profit", floorAt, cp, c)
 	}
 	prefs.MinProfitPerSlot = floorAt + 1
-	p, _ = PersonalProfile(prefs)
+	p = ConfigProfile(&prefs)
 	if c := MinProfitCheck(q, limit, p); c.Passed {
 		t.Errorf("floor %d above cycle profit %v: got %+v, want a failing min_profit", floorAt+1, cp, c)
 	}
@@ -94,12 +90,9 @@ func TestMembersCheck(t *testing.T) {
 }
 
 func TestBlacklistCheck(t *testing.T) {
-	prefs := preferences.FallbackTemplate()
+	prefs := config.Default()
 	prefs.BlacklistIDs = []int64{554, 13652}
-	p, err := PersonalProfile(prefs)
-	if err != nil {
-		t.Fatal(err)
-	}
+	p := ConfigProfile(&prefs)
 	for id, want := range map[int64]bool{554: false, 13652: false, 555: true} {
 		c := BlacklistCheck(id, p)
 		if c.Name != CheckBlacklist || c.Passed != want {
@@ -129,11 +122,8 @@ func multiMeasurement(high, low int) PrefilterMeasurement {
 }
 
 func TestMinNetMarginRecountsPersistence(t *testing.T) {
-	prefs := preferences.FallbackTemplate() // min_net_margin 0.01
-	personal, err := PersonalProfile(prefs)
-	if err != nil {
-		t.Fatal(err)
-	}
+	prefs := config.Default() // min_net_margin 0.01
+	personal := ConfigProfile(&prefs)
 	global := GlobalAdmissionProfile()
 
 	// 12 of 24 hours clear 1%: exactly the pass fraction, admitted.
@@ -231,33 +221,15 @@ func marginRows(high, low int) []store.HourlyMetric {
 
 // --- profiles ----------------------------------------------------------
 
-func TestPersonalProfileRefusesIncoherentPreferences(t *testing.T) {
-	for name, mutate := range map[string]func(*preferences.Preferences){
-		"negative margin":   func(p *preferences.Preferences) { p.MinNetMargin = -0.01 },
-		"negative profit":   func(p *preferences.Preferences) { p.MinProfitPerSlot = -1 },
-		"nil blacklist":     func(p *preferences.Preferences) { p.BlacklistIDs = nil },
-		"non-positive item": func(p *preferences.Preferences) { p.BlacklistIDs = []int64{0} },
-	} {
-		p := preferences.FallbackTemplate()
-		mutate(&p)
-		if _, err := PersonalProfile(p); err == nil {
-			t.Errorf("%s: PersonalProfile accepted an incoherent value", name)
-		}
-	}
-}
-
 // TestPersonalProfileOnlyNarrows: an item a personal profile admits is
 // admitted by the global profile, on every admission check, so a snapshot
 // measured globally never lacks an item an Account would see.
 func TestPersonalProfileOnlyNarrows(t *testing.T) {
-	prefs := preferences.FallbackTemplate()
+	prefs := config.Default()
 	prefs.Members = false
 	prefs.BlacklistIDs = []int64{3}
 	prefs.MinNetMargin = 0.2
-	personal, err := PersonalProfile(prefs)
-	if err != nil {
-		t.Fatal(err)
-	}
+	personal := ConfigProfile(&prefs)
 	mapping, oneHour, hourly := marginMarket(40)
 	for _, m := range MeasurePrefilter(mapping, oneHour, hourly) {
 		for i, c := range AdmissionChecks(m, personal) {
@@ -266,24 +238,6 @@ func TestPersonalProfileOnlyNarrows(t *testing.T) {
 				t.Errorf("item %d: %s passes personally but not globally", m.ID, c.Name)
 			}
 		}
-	}
-}
-
-func TestConfigProfileIsTheTemplateProfile(t *testing.T) {
-	cfg := config.Default()
-	cfg.Members = false
-	cfg.BlacklistIDs = []int64{5, 5, 9}
-	cfg.MinNetMargin = 0.02
-	tmpl, err := preferences.Template(&cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	personal, err := PersonalProfile(tmpl)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !reflect.DeepEqual(ConfigProfile(&cfg), personal) {
-		t.Errorf("ConfigProfile %+v differs from the profile of its own template %+v", ConfigProfile(&cfg), personal)
 	}
 }
 
@@ -329,22 +283,19 @@ func TestAdmitPrefilterMatchesPrefilterAcrossTruncation(t *testing.T) {
 		t.Fatalf("global measurement kept %d items; the case must exceed MaxPrefilterItems", len(measured))
 	}
 
-	for name, mutate := range map[string]func(*preferences.Preferences){
-		"default preferences": func(*preferences.Preferences) {},
-		"f2p, blacklist, 2% margin": func(p *preferences.Preferences) {
+	for name, mutate := range map[string]func(*config.Config){
+		"operator defaults": func(*config.Config) {},
+		"f2p, blacklist, 2% margin": func(p *config.Config) {
 			p.Members = false
 			p.BlacklistIDs = []int64{2, 4, 8, 16, 32}
 			p.MinNetMargin = 0.02
 		},
-		"global floors": func(p *preferences.Preferences) { p.MinNetMargin = 0 },
+		"global floors": func(p *config.Config) { p.MinNetMargin = 0 },
 	} {
 		t.Run(name, func(t *testing.T) {
-			prefs := preferences.FallbackTemplate()
+			prefs := config.Default()
 			mutate(&prefs)
-			personal, err := PersonalProfile(prefs)
-			if err != nil {
-				t.Fatal(err)
-			}
+			personal := ConfigProfile(&prefs)
 			cfg := &config.Config{Members: prefs.Members, BlacklistIDs: prefs.BlacklistIDs, MinNetMargin: prefs.MinNetMargin}
 			want, _ := PrefilterFromMetrics(mapping, oneHour, cfg, hourly, nil)
 			got := AdmitPrefilter(measured, personal)
@@ -356,7 +307,8 @@ func TestAdmitPrefilterMatchesPrefilterAcrossTruncation(t *testing.T) {
 
 	// Not vacuous: the default floor really does reorder and re-admit.
 	global := AdmitPrefilter(measured, GlobalAdmissionProfile())
-	personal, _ := PersonalProfile(preferences.FallbackTemplate())
+	cfg := config.Default()
+	personal := ConfigProfile(&cfg)
 	if reflect.DeepEqual(idsOf(global), idsOf(AdmitPrefilter(measured, personal))) {
 		t.Error("the margin floor changed nothing; the case does not exercise the recount")
 	}
@@ -371,30 +323,24 @@ func TestMarginAdmissionIsSharedByProfilesAtOneFloor(t *testing.T) {
 	measured := MeasurePrefilter(mapping, oneHour, hourly)
 	const floor = 0.02
 	shared := AdmitAtMargin(measured, floor)
-	unfiltered := preferences.FallbackTemplate()
+	unfiltered := config.Default()
 	unfiltered.Members, unfiltered.BlacklistIDs, unfiltered.MinNetMargin = true, []int64{}, floor
-	openProfile, err := PersonalProfile(unfiltered)
-	if err != nil {
-		t.Fatal(err)
-	}
+	openProfile := ConfigProfile(&unfiltered)
 	var topIDs []int64
 	for _, item := range shared.Admit(openProfile)[:50] {
 		topIDs = append(topIDs, item.ID)
 	}
-	for name, mutate := range map[string]func(*preferences.Preferences){
-		"members":                 func(*preferences.Preferences) {},
-		"free-to-play":            func(p *preferences.Preferences) { p.Members = false },
-		"top 50 blacklisted":      func(p *preferences.Preferences) { p.BlacklistIDs = topIDs },
-		"f2p and top blacklisted": func(p *preferences.Preferences) { p.Members = false; p.BlacklistIDs = topIDs },
+	for name, mutate := range map[string]func(*config.Config){
+		"members":                 func(*config.Config) {},
+		"free-to-play":            func(p *config.Config) { p.Members = false },
+		"top 50 blacklisted":      func(p *config.Config) { p.BlacklistIDs = topIDs },
+		"f2p and top blacklisted": func(p *config.Config) { p.Members = false; p.BlacklistIDs = topIDs },
 	} {
 		t.Run(name, func(t *testing.T) {
-			prefs := preferences.FallbackTemplate()
+			prefs := config.Default()
 			prefs.MinNetMargin = floor
 			mutate(&prefs)
-			personal, err := PersonalProfile(prefs)
-			if err != nil {
-				t.Fatal(err)
-			}
+			personal := ConfigProfile(&prefs)
 			cfg := &config.Config{Members: prefs.Members, BlacklistIDs: prefs.BlacklistIDs, MinNetMargin: prefs.MinNetMargin}
 			want, _ := PrefilterFromMetrics(mapping, oneHour, cfg, hourly, nil)
 			if got := shared.Admit(personal); !reflect.DeepEqual(got, want) {
@@ -433,10 +379,8 @@ func BenchmarkAdmitPrefilter(b *testing.B) {
 		hourly[id] = rows
 	}
 	measured := MeasurePrefilter(mapping, nil, hourly)
-	personal, err := PersonalProfile(preferences.FallbackTemplate())
-	if err != nil {
-		b.Fatal(err)
-	}
+	defaultsCfg := config.Default()
+	personal := ConfigProfile(&defaultsCfg)
 	b.ResetTimer()
 	for b.Loop() {
 		AdmitPrefilter(measured, personal)
@@ -445,7 +389,7 @@ func BenchmarkAdmitPrefilter(b *testing.B) {
 
 // TestAdmitPrefilterMatchesFrozenFixtures runs every prefilter_full.json
 // case both ways: the Prefilter under the case's configuration, and the
-// case's preferences applied to the global measurement.
+// case's profile applied to the global measurement.
 func TestAdmitPrefilterMatchesFrozenFixtures(t *testing.T) {
 	var cases []prefilterFullFixtureCase
 	loadFixture(t, "prefilter_full.json", &cases)
@@ -471,17 +415,14 @@ func TestAdmitPrefilterMatchesFrozenFixtures(t *testing.T) {
 					hourly[m.ID] = rows
 				}
 			}
-			prefs := preferences.FallbackTemplate()
+			prefs := config.Default()
 			if c.Input.Members != nil {
 				prefs.Members = *c.Input.Members
 			}
-			if c.Input.BlacklistIDs != nil {
-				prefs.BlacklistIDs = c.Input.BlacklistIDs
-			}
-			personal, err := PersonalProfile(prefs)
-			if err != nil {
-				t.Fatal(err)
-			}
+			// A case without a blacklist was frozen under none, not under
+			// Default()'s.
+			prefs.BlacklistIDs = c.Input.BlacklistIDs
+			personal := ConfigProfile(&prefs)
 			cfg := &config.Config{Members: prefs.Members, BlacklistIDs: prefs.BlacklistIDs, MinNetMargin: prefs.MinNetMargin}
 
 			want, _ := PrefilterFromMetrics(mapping, oneHour, cfg, hourly, nil)
@@ -524,11 +465,8 @@ func TestApplyProfileMatchesEvaluateOnFrozenFixtures(t *testing.T) {
 			cfg = c.toConfig()
 			profile := ConfigProfile(cfg)
 			if defaults {
-				prefs := preferences.FallbackTemplate()
-				var err error
-				if profile, err = PersonalProfile(prefs); err != nil {
-					t.Fatal(err)
-				}
+				prefs := config.Default()
+				profile = ConfigProfile(&prefs)
 				cfg.Members, cfg.BlacklistIDs = prefs.Members, prefs.BlacklistIDs
 				cfg.MinProfitPerSlot, cfg.MinNetMargin = prefs.MinProfitPerSlot, prefs.MinNetMargin
 			}
@@ -573,7 +511,7 @@ func TestApplyProfileMatchesEvaluateOnFrozenFixtures(t *testing.T) {
 // TestApplyPersonalProfilePutsAdmissionChecksFirst pins the single-item
 // read's check table: the Prefilter's own three admission checks, in its
 // order, ahead of the evaluator's with min_profit re-run -- so Rejected names
-// what an Account's own preferences fail first.
+// the first failed check under a profile.
 func TestApplyPersonalProfilePutsAdmissionChecksFirst(t *testing.T) {
 	ev := Evaluation{
 		Item:   ItemMeta{ID: 7, Limit: 100, Members: true},

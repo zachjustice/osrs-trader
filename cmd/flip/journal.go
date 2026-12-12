@@ -57,7 +57,7 @@ func newJournalUpgradeCmd() *cobra.Command {
 			fmt.Fprintln(os.Stderr, "--display-name is required and must be at most 64 characters")
 			os.Exit(1)
 		}
-		j, err := journal.Open(cfg.JournalPath, journal.WithOperatorConfig(cfg), journal.WithLegacyCharacterMapping(mapping))
+		j, err := journal.Open(cfg.JournalPath, journal.WithLegacyCharacterMapping(mapping))
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)

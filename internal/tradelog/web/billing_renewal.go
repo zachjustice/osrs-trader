@@ -46,6 +46,11 @@ func (s *Server) syncBillingFutureLocked(ctx context.Context, j *journal.UserJou
 		if err != nil {
 			return err
 		}
+		// Stripe refuses changes to an ended Subscription's schedule;
+		// reconciliation observes the cancellation instead.
+		if observed.Ended {
+			return nil
+		}
 		latest, err := j.Billing().RenewalState(ctx)
 		if err != nil {
 			return err

@@ -374,6 +374,9 @@ func (f *Fake) dispatch(r *http.Request) (int, []byte, []Event) {
 		if sub == nil {
 			return notFound("subscription_schedule")
 		}
+		if ended(sub) {
+			return canceledSchedule("release")
+		}
 		out := f.scheduleJSON(sub)
 		sub.scheduleID = ""
 		sub.scheduledQuantity = 0
@@ -382,6 +385,9 @@ func (f *Fake) dispatch(r *http.Request) (int, []byte, []Event) {
 		sub := f.scheduleSubscription(parts[1])
 		if sub == nil {
 			return notFound("subscription_schedule")
+		}
+		if ended(sub) {
+			return canceledSchedule("update")
 		}
 		quantity, err := strconv.ParseInt(form.Get("phases[1][items][0][quantity]"), 10, 64)
 		if err != nil || quantity < 1 {
@@ -1335,10 +1341,24 @@ func (f *Fake) scheduleSubscription(id string) *subscription {
 	return nil
 }
 
+// Ending a Subscription cancels its schedule, which Stripe then refuses to
+// change.
+func ended(sub *subscription) bool {
+	return sub.status == "canceled" || sub.status == "incomplete_expired"
+}
+
+func canceledSchedule(action string) (int, []byte, []Event) {
+	return stripeError(http.StatusBadRequest, "invalid_request_error", "You cannot "+action+" a subscription schedule that is currently in the `canceled` status.")
+}
+
 func (f *Fake) scheduleJSON(sub *subscription) map[string]any {
 	phases := []any{map[string]any{"start_date": sub.periodStart, "end_date": sub.periodEnd, "items": []any{map[string]any{"price": sub.priceID, "quantity": sub.quantity}}}}
 	if sub.scheduledQuantity > 0 {
 		phases = append(phases, map[string]any{"start_date": sub.scheduledAt, "items": []any{map[string]any{"price": sub.scheduledPriceID, "quantity": sub.scheduledQuantity}}})
 	}
-	return map[string]any{"id": sub.scheduleID, "object": "subscription_schedule", "status": "active", "subscription": sub.id, "current_phase": map[string]any{"start_date": sub.periodStart, "end_date": sub.periodEnd}, "phases": phases, "end_behavior": "release"}
+	status := "active"
+	if ended(sub) {
+		status = "canceled"
+	}
+	return map[string]any{"id": sub.scheduleID, "object": "subscription_schedule", "status": status, "subscription": sub.id, "current_phase": map[string]any{"start_date": sub.periodStart, "end_date": sub.periodEnd}, "phases": phases, "end_behavior": "release"}
 }

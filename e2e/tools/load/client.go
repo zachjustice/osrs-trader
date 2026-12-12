@@ -3,7 +3,7 @@ package main
 // client.go is each simulated Account: its Browser, its two Linked devices
 // and the Plugin requests the load profile sends. Each is a Test Account
 // (`flip accounts create-test`); setup goes only through production routes
-// -- sign-in, preferences, loopback PKCE Connect, detection -- with no
+// -- sign-in, loopback PKCE Connect, detection -- with no
 // seeded state.
 //
 // Against a local server each Account speaks from its own loopback source
@@ -250,54 +250,6 @@ func (a *account) login(c credential) error {
 	return nil
 }
 
-// The Personal preferences every Account loads under, on both targets.
-// Production's template defaults to the 30-minute tier with a 50,000 gp
-// floor, which leaves almost no item to advise (#493); 480 is a tier on both
-// targets and the one real Accounts ask at.
-const (
-	loadHorizon          = adviceHorizon
-	loadMinProfitPerSlot = 0
-	loadMinNetMargin     = 0
-)
-
-// loadPreferencesSummary names those preferences for the report.
-var loadPreferencesSummary = fmt.Sprintf("default horizon %d minutes, min_profit_per_slot %d, min_net_margin %d, empty blacklist",
-	loadHorizon, loadMinProfitPerSlot, loadMinNetMargin)
-
-// setPreferences writes the load's preferences over whatever an earlier run
-// or the template left, keeping display and notifications as read. A 409
-// means the version moved since the read, so it rereads and writes again.
-func (a *account) setPreferences() error {
-	const attempts = 5
-	for range attempts {
-		r, err := a.browserJSON(http.MethodGet, "/api/preferences", nil, http.StatusOK)
-		if err != nil {
-			return fmt.Errorf("%s: read preferences: %w", a.email, err)
-		}
-		var read struct {
-			Display       json.RawMessage `json:"display"`
-			Notifications json.RawMessage `json:"notifications"`
-			Version       int64           `json:"version"`
-		}
-		if err := json.Unmarshal(r.body, &read); err != nil || read.Display == nil || read.Notifications == nil || read.Version < 1 {
-			return fmt.Errorf("%s: GET /api/preferences = %s", a.email, r.body)
-		}
-		r, err = a.browserJSON(http.MethodPut, "/api/preferences", map[string]any{
-			"default_horizon_minutes": loadHorizon, "blacklist_ids": []int64{},
-			"min_profit_per_slot": loadMinProfitPerSlot, "min_net_margin": loadMinNetMargin,
-			"display": read.Display, "notifications": read.Notifications, "version": read.Version,
-		}, http.StatusOK)
-		if r.status == http.StatusConflict {
-			continue
-		}
-		if err != nil {
-			return fmt.Errorf("%s: set preferences: %w", a.email, err)
-		}
-		return nil
-	}
-	return fmt.Errorf("%s: PUT /api/preferences = 409 after %d reads", a.email, attempts)
-}
-
 // signOutEverywhere ends every Browser and Plugin session the run opened, so
 // reruns against the same Test Accounts never reach the session cap.
 func (a *account) signOutEverywhere() error {
@@ -441,6 +393,37 @@ func (a *account) seedHistory() error {
 	return err
 }
 
+// age gives the Account the Offer history runs earlier load runs leave on
+// production's reused Test Accounts, a day apart before now: per run, 22
+// buys placed by slot changes, a posted Observation each and a fill on every
+// other one. A fresh Test Account hides any cost that grows with history.
+func (a *account) age(runs int) error {
+	for r := range runs {
+		start := time.Now().Add(-time.Duration(runs-r) * 24 * time.Hour).UnixMilli()
+		var offers, observations []map[string]any
+		for n := range agedOffersPerRun {
+			uuid := a.id(fmt.Sprintf("age-%d-offer-%d", r, n))
+			at := start + int64(n)*150_000
+			offers = append(offers, map[string]any{
+				"uuid": uuid, "origin": "posted", "item_id": boughtItem, "item_name": "Water rune", "is_buy": true, "price": 10,
+				"qty_filled": 0, "qty_total": 100, "slot": n % 8, "state": "BUYING", "posted_at_ms": at, "completed_at_ms": nil,
+			})
+			observations = append(observations, observation(uuid+"-posted", uuid, 0, at, 0, "BUYING", "posted"))
+			if n%2 == 0 {
+				observations = append(observations, observation(uuid+"-fill", uuid, 1, at+300_000, int64(n), "BUYING", "fill_change"))
+			}
+		}
+		batch := observationBatch(a.id(fmt.Sprintf("age-%d", r)), offers, observations...)
+		if _, err := a.pluginSetup(http.MethodPost, a.path("/offer-observations"), batch); err != nil {
+			return fmt.Errorf("age run %d: %w", r, err)
+		}
+	}
+	return nil
+}
+
+// agedOffersPerRun is how many Offers one earlier load run leaves.
+const agedOffersPerRun = 22
+
 func (a *account) pluginSetup(method, path, body string) (response, error) {
 	return a.setupCall(func() (*http.Request, *http.Client, error) {
 		req, err := a.pluginRequest(method, path, body)
@@ -529,8 +512,8 @@ func (a *account) request(e event) (*http.Request, kind, error) {
 		req, err := a.pluginRequest(http.MethodPost, a.path("/offer-observations"), body)
 		return req, k, err
 	case kindEvidence:
-		// The five-minute pass: a progress Observation for the newest buy,
-		// or an empty batch when the Character has placed none yet.
+		// Each delivery sends a progress Observation for the newest buy, or
+		// an empty batch when the Character has placed none yet.
 		a.mu.Lock()
 		offer := a.offer
 		a.mu.Unlock()

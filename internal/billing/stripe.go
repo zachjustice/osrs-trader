@@ -439,16 +439,21 @@ func (c *Client) RenewalState(ctx context.Context, subscriptionID string) (bool,
 
 // FutureState is the provider's next-period configuration. A schedule owns
 // the price transition; cancellation remains the Subscription's end flag.
+// Ended reports a terminal Subscription, which has no future to change.
 type FutureState struct {
 	Renew    bool
 	Interval Interval
 	Quantity int64
+	Ended    bool
 }
 
 func (c *Client) FutureState(ctx context.Context, subscriptionID string) (FutureState, error) {
 	sub, err := c.sc.V1Subscriptions.Retrieve(ctx, subscriptionID, nil)
 	if err != nil {
 		return FutureState{}, fmt.Errorf("billing: read future: %w", err)
+	}
+	if ended(string(sub.Status)) {
+		return FutureState{Ended: true}, nil
 	}
 	if sub.Items == nil || len(sub.Items.Data) != 1 || sub.Items.Data[0].Price == nil {
 		return FutureState{}, errors.New("billing: subscription has no single priced item")

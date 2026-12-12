@@ -199,7 +199,7 @@ const (
 	// a separate stratum from SemanticsScheduledRecommendation even though
 	// both read one scoring model, because the rows answer a different
 	// question: a served Recommendation is one Account's request, filtered
-	// by its Personal preferences and sized to the gold and Slots it sent,
+	// by operator filters and sized to the gold and Slots it sent,
 	// and many such requests can share one Market Snapshot -- so its rows
 	// grade on their own and are deduplicated into exposures
 	// (internal/grade). Its created_at_ms is the request time and its
@@ -239,15 +239,14 @@ type Recommendation struct {
 	GitSHA             string
 	Semantics          int64
 	Config             map[string]any
-	// RequestKey/RequestHash/ResponseJSON/PreferencesVersion are the
-	// idempotency and preferences fields the shared recommendation contract
+	// RequestKey/RequestHash/ResponseJSON are the
+	// idempotency fields the shared recommendation contract
 	// reserves. They are
 	// created with the table so that the workflow which needs them adds
 	// behavior, not another schema version; CLI recommendations leave all four nil.
-	RequestKey         *string
-	RequestHash        *string
-	ResponseJSON       *string
-	PreferencesVersion *int64
+	RequestKey   *string
+	RequestHash  *string
+	ResponseJSON *string
 }
 
 // RecommendationRecord is the recommendation-level half of one RecordRecommendation call: everything about a
@@ -263,7 +262,6 @@ type RecommendationRecord struct {
 	RequestKey         *string
 	RequestHash        *string
 	ResponseJSON       *string
-	PreferencesVersion *int64
 }
 
 // Suggestion is one `suggestions` row. Pointer fields are the nullable
@@ -306,7 +304,7 @@ var suggestionColumns = []string{
 var recommendationColumns = []string{
 	"recommendation_id", "user_id", "created_at_ms", "score_generated_at_ms", "source",
 	"git_sha", "semantics", "config_json", "request_key", "request_hash",
-	"response_json", "preferences_version",
+	"response_json",
 }
 
 // RecordRecommendation writes one recommendation and exactly its suggestions as one atomic
@@ -644,11 +642,11 @@ func (u *Portfolio) insertRecommendation(ctx context.Context, conn *sql.Conn, re
 	res, err := conn.ExecContext(ctx,
 		`INSERT INTO recommendations (user_id, character_id, created_at_ms, score_generated_at_ms, source,
 		                   git_sha, semantics, config_json, request_key, request_hash,
-		                   response_json, preferences_version)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		                   response_json)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		string(u.userID), u.characterID, rec.CreatedAtMs, rec.ScoreGeneratedAtMs, rec.Source,
 		rec.GitSHA, rec.Semantics, cfgJSON, rec.RequestKey, rec.RequestHash,
-		rec.ResponseJSON, rec.PreferencesVersion,
+		rec.ResponseJSON,
 	)
 	if err != nil {
 		return 0, fmt.Errorf("journal: insert recommendation: %w", err)
@@ -745,7 +743,7 @@ func scanRecommendation(scan func(...any) error) (Recommendation, error) {
 	if err := scan(
 		&r.RecommendationID, &userID, &r.CreatedAtMs, &r.ScoreGeneratedAtMs, &r.Source,
 		&r.GitSHA, &r.Semantics, &cfgJSON, &r.RequestKey, &r.RequestHash,
-		&r.ResponseJSON, &r.PreferencesVersion,
+		&r.ResponseJSON,
 	); err != nil {
 		return Recommendation{}, err
 	}

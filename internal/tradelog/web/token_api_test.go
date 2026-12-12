@@ -44,7 +44,7 @@ func tokenForm(code, redirectURI, verifier string) url.Values {
 // postToken submits body as a form-encoded token request from an
 // unauthenticated client, exactly as the Plugin's own HTTP client would: no
 // cookie jar, no CSRF token, no Authorization header.
-func postToken(t *testing.T, s *Server, body string, headers map[string]string) *httptest.ResponseRecorder {
+func postToken(t testing.TB, s *Server, body string, headers map[string]string) *httptest.ResponseRecorder {
 	t.Helper()
 	req := httptest.NewRequest(http.MethodPost, "/api/auth/token", strings.NewReader(body))
 	req.Host = "example.com"

@@ -15,7 +15,7 @@ import (
 // paid Subscription, two Characters with Portfolio evidence, Free tier usage,
 // Linked devices with live Browser and Plugin credentials, a refresh
 // recovery result, an approved Plugin code, a pending Account action,
-// preferences and security events.
+// and security events.
 func populatedAccount(t *testing.T, j *Journal, userID string) {
 	t.Helper()
 	paidTestAccount(t, j, userID)
@@ -23,8 +23,6 @@ func populatedAccount(t *testing.T, j *Journal, userID string) {
 	seedCharacter(t, j, userID, alt)
 	stmts := []string{
 		`INSERT INTO password_credentials(user_id,password_hash,changed_at_ms) VALUES(?1,'hash-'||?1,1)`,
-		`INSERT INTO user_preferences(user_id,version,default_horizon_minutes,members,blacklist_ids_json,min_profit_per_slot,min_net_margin,display_json,notifications_json,updated_at_ms)
-			VALUES(?1,1,480,1,'[]',0,0,'{}','{}',1)`,
 		`INSERT INTO plugin_devices(device_id,user_id,name,created_at_ms) VALUES(?1||'-dev',?1,'laptop',1)`,
 		`UPDATE characters SET display_name='Name '||?1 WHERE character_id=?1||'-main'`,
 		`INSERT INTO character_connections(handle_digest,user_id,account_hash,membership,created_at_ms,expires_at_ms) VALUES(?1||'-handle',?1,77,'unknown',1,2)`,
@@ -378,8 +376,7 @@ func TestCheckRestoredCopyRequiresIntegrityForeignKeysAndCurrentSchema(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, stmt := range []string{`PRAGMA foreign_keys=OFF`, `INSERT INTO user_preferences(user_id,version,default_horizon_minutes,members,blacklist_ids_json,min_profit_per_slot,min_net_margin,display_json,notifications_json,updated_at_ms)
-		VALUES('nobody',1,480,1,'[]',0,0,'{}','{}',1)`, `PRAGMA foreign_keys=ON`} {
+	for _, stmt := range []string{`PRAGMA foreign_keys=OFF`, `INSERT INTO account_actions(action_id,user_id,token_hash,purpose,created_at_ms,expires_at_ms) VALUES('orphan','nobody','orphan-hash','reset_password',1,2)`, `PRAGMA foreign_keys=ON`} {
 		if _, err := conn.ExecContext(t.Context(), stmt); err != nil {
 			t.Fatal(err)
 		}

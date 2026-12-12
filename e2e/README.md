@@ -117,7 +117,8 @@ It calls the real Wiki API and is never run in CI. A new capture moves
 `meta.json`'s `captured_at`. Tests pin the old value (`marketFixtureNow` and
 literal `1787273002`s) along with numbers derived from the old corpus, so
 expect to update them. The item list, with the reason for each item, is at the
-top of `tools/capture/main.go`.
+top of `tools/capture/main.go`. `-from-cache` builds a production-scale corpus
+instead (see [In a container shaped like the host](#in-a-container-shaped-like-the-host)).
 
 ## Manual QA launcher
 
@@ -146,6 +147,7 @@ loses the return context. The pending Plugin authorization survives.
   stderr, so keep it. The fields are a contract pinned by
   `tools/qa/report_test.go`; see `environment` in `describe.go` and the
   events in `report.go`.
+- The `ready` event includes `web_pid` and `scorer_pid` for local memory sampling.
 - A failed start never prints `ready`. Wait for the first line **or** for the
   process to exit, or the script hangs.
 - Stop with SIGTERM, because a background job from a non-interactive shell
@@ -167,10 +169,14 @@ stays out of the automated suite because its numbers depend on the host. Each
 simulated Account is a Test Account
 ([docs/account-administration.md §6](../docs/account-administration.md#6-test-accounts)).
 A failed gate exits nonzero, and `NOT MEASURED` needs operator review. Record
-the report verbatim in the release rehearsal. The harness overwrites each
-Account's Personal preferences with the same load preferences (the report
-names them), so both targets load the same operating point whatever an
-earlier run left.
+the report verbatim in the release rehearsal. The harness sends the same
+trade horizon with every advice request and uses each target’s operator filters.
+
+The representative profile staggers Account interactions and Plugin polls,
+then tops up traffic to at least 10 requests per second. Each Account starts
+its evidence uploads at a different offset and adds 0–30 seconds of jitter
+to the five-minute interval after each upload, following RuneLite's ordinary
+delivery cadence.
 
 Latency is gated per endpoint over every soak request: someone waiting cannot
 tell whether a scheduler cycle, a backup or a `flip collect` run is under way. Recommendations get a 500 ms p95 budget
@@ -233,10 +239,11 @@ for n in $(seq 2 26); do sudo ifconfig lo0 -alias 127.0.0.$n; done
 
 The e2e corpus has 52 items. `-wiki DIR` serves a larger corpus in
 `testdata/wiki`'s layout. `-market-db FILE` seeds eight days of that file's
-`five_minute` history, shifted to now. Capture the corpus at the history's last
-row so the two stay aligned. To approximate the host's one vCPU and memory
-limit, wrap the binary, which runs both processes. `tools/qa` looks for
-`<bin>/../web/dist`, so the wrapper's directory must sit beside `bin/`:
+`five_minute` history, shifted to now. Build the corpus from the same
+machine's Wiki cache (`tools/capture -from-cache`, below) so the two stay
+aligned. To approximate the host's one vCPU and memory limit, wrap the binary,
+which runs both processes. `tools/qa` looks for `<bin>/../web/dist`, so the
+wrapper's directory must sit beside `bin/`:
 
 ```sh
 # from the repository root
@@ -248,8 +255,9 @@ go run ./tools/load -bin "$PWD/../onecpu/flip" \
   -wiki /path/to/corpus -market-db /path/to/market.db -out load-scale.md
 ```
 
-Remove `onecpu/` afterward. On a fast multi-core Mac the wrapper does not
-reproduce memory pressure because nothing swaps. Use the VM below.
+Remove `onecpu/` afterward. On a fast multi-core Mac the wrapper reproduces
+neither production's CPU speed nor its memory pressure, since nothing swaps.
+Use the container below.
 
 - The first cycle against a seeded `market.db` builds the hourly rollup for
   all 168 hours, so its Prefilter stage is several times slower than later
@@ -261,43 +269,81 @@ reproduce memory pressure because nothing swaps. Use the VM below.
   `deploy/systemd/flip-backup.service`'s `nice`/`ionice` priority and refuses
   unit settings it cannot reproduce.
 
-#### In a VM shaped like the host
+#### In a container shaped like the host
 
-The operator's Mac keeps one: the Lima VM `flip464`, with one vCPU, 960 MiB of
-memory, a 2 GiB swap file and Go under `/usr/local/go` (`limactl list`). Its
-workspace `~/vm464` is mounted at the same path inside the VM and holds:
+`tools/perfhost` runs the harness in a Docker container shaped like the
+droplet. Only `flip web` and the scorer run inside its `host` cgroup: CPU 0
+throttled to production's speed, 720 MiB of memory, 2 GiB of swap, and the
+units' CPU weights and `GOMEMLIMIT`s. The harness and its fake Wiki run on the
+other CPUs. Each Test Account starts with 10 earlier runs' Offer history
+(`-age`), as production's reused Test Accounts do, and the deployment serves
+production's four tiers (`tools/perfhost/operator-config.yaml`).
 
-- `lima.yaml`: recreate the VM with `limactl create --name=flip464 ~/vm464/lima.yaml`.
-- `go.tgz`: the Linux Go that provisioning extracts. It must be at least the
-  root `go.mod`'s version, because `env.sh` sets `GOTOOLCHAIN=local`.
-- `env.sh`: puts Go on `PATH`, resolves modules offline from the mounted host
-  cache, and keeps `TMPDIR` on disk rather than tmpfs.
-- `corpus/`: a 4674-item corpus captured at the last row of `data/market.db`.
-  `corpusgen/` rebuilds one from the repository's `.cache`.
-
-`/var/tmp/market.db` on the VM's own disk is a copy of the collector's
-`data/market.db`, because SQLite cannot open `-market-db` from a read-only
-mount. Refresh it along with the corpus.
-
-From the repository root, snapshot the commit, build it for Linux and run it:
+Set it up once, from the main checkout:
 
 ```sh
-W=$HOME/vm464
-S=$W/src-$(git rev-parse --short HEAD)
-mkdir -p $S/bin $S/linuxbin $S/onecpu && git archive HEAD | tar -x -C $S
-(cd $S && GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o bin/flip ./cmd/flip)
-(cd $S/e2e && go mod download && GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o ../linuxbin/load ./tools/load)
-(cd $S/web && npm ci && npm run build && rm -rf node_modules)
-printf '#!/bin/sh\nGOMAXPROCS=1 GOMEMLIMIT=430MiB exec %s/bin/flip "$@"\n' $S > $S/onecpu/flip && chmod +x $S/onecpu/flip
-limactl start flip464
-limactl shell flip464 -- bash -c ". $W/env.sh && cd $S/e2e && ../linuxbin/load \
-  -bin $S/onecpu/flip -wiki $W/corpus -market-db /var/tmp/market.db -out $S.md > $S.log 2>&1"
-limactl stop flip464
+brew install colima docker
+colima start --cpu 4 --memory 6 --disk 40 --vm-type vz
+colima ssh -- sudo sh -c 'fallocate -l 4G /swapfile && chmod 600 /swapfile && mkswap /swapfile && swapon /swapfile'
+(cd e2e && go run ./tools/capture -from-cache ../.cache -out ../data/perf-wiki)
+e2e/tools/perfhost/calibrate.sh
 ```
 
-`go mod download` fills the mounted cache for the harness's
-`go build ./tools/qa` inside the VM. The run takes about 45 minutes, so start
-the `limactl shell` line in the background. The report lands at `$S.md`.
+- The swap file doesn't survive `colima stop`, so rerun the `swapon` line
+  after a restart. `cg.sh` refuses to start without swap.
+- The corpus holds every item the last local scoring run fetched into
+  `.cache`. Rebuild it whenever `data/market.db` is refreshed.
+- `calibrate.sh` prints the `HOST_CPU_MAX` that matches production on this
+  machine. The default, 17 % of an Apple M4 core, put the endpoints' p95s
+  within about 25 % of production's 2026-11-06 run. The scorer's stage times
+  put production's vCPU at about 22 %; the lower limit stands in for Caddy,
+  which shares production's vCPU and isn't modelled.
+- Under a fractional CPU limit alone, macOS moves the vCPU to an efficiency
+  core and the same work costs about 3x the CPU. `cg.sh` keeps the vCPU busy
+  with an idle-priority spinner.
+
+Then measure `main` and the change one after the other, in the same session:
+
+```sh
+caffeinate -i e2e/tools/perfhost/run.sh main
+caffeinate -i e2e/tools/perfhost/run.sh .   # this checkout, uncommitted changes included
+```
+
+Each run takes about 45 minutes. It writes `~/flip-perf/<name>/`:
+
+- `report.md`: the harness's report.
+- `cpu.pprof`: `flip web`'s CPU over the soak (`go tool pprof -top`).
+- `samples.txt` and `sar.txt`: the cgroups' memory and CPU every 10 s.
+- `server.log`: the slow-request lines, among others.
+- `load.log` and `build.txt`: what ran.
+
+The harness, `tools/perfhost` and the pprof hook come from the checkout
+`run.sh` runs from, so every revision sees the same load. Extra arguments go to
+the harness, for example `-soak 15m`. `-smoke` checks only the plumbing: its
+20 s scheduler interval is shorter than a production-scale cycle at
+production's speed, so its advice requests fail with 503.
+
+Repeat runs of one build differ by about ±10 %, so compare only runs from the
+same session. Keep the Mac awake and on power, since a sleep spoils the run.
+Anything else busy on the Mac slows the vCPU too. CI on the self-hosted runner
+(`.github/workflows/pr-ci.yml`) once made a run's p95s ten times worse. So
+`run.sh` first times the calibration workload, and refuses to start when
+production's speed would need a limit 25 % off `HOST_CPU_MAX`. A CI job can
+still start mid-run, so pause the runner while measuring.
+
+#### Iterating on one endpoint
+
+`BenchmarkPluginRequests` in `internal/tradelog/web` times each Plugin request
+through the whole handler, for a Character with the same 10 runs of history.
+It takes seconds and needs no Docker. Use it to find and check a fix, then
+confirm the budget in the container:
+
+```sh
+go test -run '^$' -bench PluginRequests -count 6 ./internal/tradelog/web > new.txt
+go run golang.org/x/perf/cmd/benchstat@latest old.txt new.txt
+```
+
+Add an endpoint as another case in its table.
 
 ### Against the production host
 

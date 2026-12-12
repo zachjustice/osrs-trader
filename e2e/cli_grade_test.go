@@ -1,7 +1,6 @@
 package e2e
 
 import (
-	"database/sql"
 	"encoding/json"
 	"fmt"
 	"path/filepath"
@@ -675,43 +674,10 @@ func TestGradeCurrentJournalOpensWithoutBackupOrNotice(t *testing.T) {
 	}
 }
 
-// The --user validation open must carry the resolved template: it is the
-// first journal opener when grade runs against an older operator journal.
-func TestGradeUpgradesV14WithConfiguredPreferences(t *testing.T) {
-	t.Parallel()
-	w := harness.NewWorkdir(t)
-	members := false
-	minProfit := int64(7654)
-	w.WriteConfig(t, harness.Config{Members: &members, MinProfitPerSlot: &minProfit, BlacklistIDs: []int{4151}})
-	db := harness.OpenJournalDBAtVersion(t, w.JournalPath(), 14)
-	harness.SeedUsersRows(t, db, []harness.User{{
-		UserID: harness.DefaultOwnerID, Email: "owner@example.com", DisplayName: "Owner",
-		Status: "active", Role: "user", CreatedAtMs: 1, UpdatedAtMs: 1,
-	}})
-	if err := db.Close(); err != nil {
-		t.Fatal(err)
-	}
-	res := w.RunRaw(t, "", float64(gradeNow), "grade", "--user", harness.DefaultOwnerID)
-	if res.ExitCode == 0 || !contains(res.Stderr, "no Characters yet") {
-		t.Fatalf("grade after an empty legacy upgrade = %+v, want a Character selection refusal", res)
-	}
-	got := harness.OpenJournalDBAsIs(t, w.JournalPath())
-	var profit int64
-	var blacklist string
-	if err := got.QueryRow(`SELECT min_profit_per_slot, blacklist_ids_json FROM user_preferences WHERE user_id = ?`, harness.DefaultOwnerID).Scan(&profit, &blacklist); err != nil {
-		t.Fatal(err)
-	}
-	if profit != minProfit || blacklist != `[4151]` {
-		t.Fatalf("migrated preferences: min_profit_per_slot=%d blacklist_ids=%s, want %d and [4151]", profit, blacklist, minProfit)
-	}
-}
-
 // TestOlderJournalIsUpgradedOnOpenWithBackupAndStderrNotice drives the real
 // binary against a v13 journal: it must write a checked backup beside it,
 // upgrade it to the current schema, say so on stderr only, keep (and backfill)
-// its rows, and give every existing Account exactly one version-1 Personal
-// preferences row copied from the operator's configuration. Opening it again
-// changes nothing.
+// its rows. Opening it again changes nothing.
 func TestOlderJournalIsUpgradedOnOpenWithBackupAndStderrNotice(t *testing.T) {
 	t.Parallel()
 	w := harness.NewWorkdir(t)
@@ -756,42 +722,14 @@ func TestOlderJournalIsUpgradedOnOpenWithBackupAndStderrNotice(t *testing.T) {
 	if err := got.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != wantVersion {
 		t.Errorf("user_version = %d (%v), want %d", version, err, wantVersion)
 	}
+	var accounts int
+	if err := got.QueryRow(`SELECT count(*) FROM users`).Scan(&accounts); err != nil || accounts != 2 {
+		t.Errorf("upgraded Accounts = %d (%v), want 2", accounts, err)
+	}
 	var characters int
 	if err := got.QueryRow(`SELECT count(*) FROM characters`).Scan(&characters); err != nil || characters != 0 {
 		t.Errorf("unpopulated upgrade linked %d Characters (%v)", characters, err)
 	}
-	assertUpgradedPreferences := func(when string) {
-		t.Helper()
-		rows, err := got.Query(`SELECT u.user_id, p.version, p.members, p.min_profit_per_slot, p.blacklist_ids_json, p.display_json, p.notifications_json
-			FROM users u LEFT JOIN user_preferences p ON p.user_id = u.user_id ORDER BY u.user_id`)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer rows.Close()
-		n := 0
-		for rows.Next() {
-			n++
-			var id string
-			var version, members, minProfit sql.NullInt64
-			var blacklist, display, notifications sql.NullString
-			if err := rows.Scan(&id, &version, &members, &minProfit, &blacklist, &display, &notifications); err != nil {
-				t.Fatal(err)
-			}
-			if version.Int64 != 1 || members.Int64 != 0 || minProfit.Int64 != 4321 || blacklist.String != "[13190]" ||
-				display.String != `{"theme":"system","timezone":"UTC"}` || notifications.String != `{"fills":true,"sound":false}` {
-				t.Errorf("%s: %s preferences = v%v members=%v min_profit=%v blacklist=%v display=%v notifications=%v, want the configuration's version-1 row",
-					when, id, version, members, minProfit, blacklist, display, notifications)
-			}
-		}
-		if err := rows.Err(); err != nil {
-			t.Fatal(err)
-		}
-		var total int
-		if err := got.QueryRow(`SELECT count(*) FROM user_preferences`).Scan(&total); err != nil || n != 2 || total != 2 {
-			t.Errorf("%s: %d Accounts, %d preference rows (%v), want exactly one each for 2", when, n, total, err)
-		}
-	}
-	assertUpgradedPreferences("after the upgrade")
 	old := harness.OpenJournalDBAsIs(t, backups[0])
 	if err := old.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 13 {
 		t.Errorf("backup user_version = %d (%v), want 13", version, err)
@@ -808,7 +746,7 @@ func TestOlderJournalIsUpgradedOnOpenWithBackupAndStderrNotice(t *testing.T) {
 	if all, _ := filepath.Glob(w.JournalPath() + ".v*-pre-v*"); len(all) != 1 {
 		t.Errorf("backups after reopening = %v, want only the first", all)
 	}
-	assertUpgradedPreferences("after reopening")
+
 }
 
 func TestGradeJournalTooOldFails(t *testing.T) {

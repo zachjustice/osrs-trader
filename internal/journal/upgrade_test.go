@@ -474,6 +474,7 @@ var upgradeFixtures = map[int]func(t *testing.T, db *sql.DB){
 	34: seedV34Rows,
 	35: seedV35Rows,
 	36: seedV36Rows,
+	37: seedV37Rows,
 }
 
 // seedV13Rows is the base rows plus an adopted Offer, which v13 could store
@@ -956,13 +957,17 @@ func upgradeProblems(t *testing.T, spec schemaSpec) (problems []string) {
 	if from == 19 {
 		oldColumns["plugin_sessions"] = slices.DeleteFunc(oldColumns["plugin_sessions"], func(c string) bool { return c == "client_id" })
 	}
+	if from == 36 {
+		delete(oldColumns, "user_preferences")
+		oldColumns["recommendations"] = slices.DeleteFunc(oldColumns["recommendations"], func(c string) bool { return c == "preferences_version" })
+	}
 	before := rowDigest(t, db, oldColumns, nil)
 	beforeSeq := autoincrementCounters(t, db, renames)
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
 
-	j, err := openWith(path, spec, WithPreferencesTemplate(template(999)))
+	j, err := openWith(path, spec)
 	if err != nil {
 		t.Fatalf("open the v%d journal: %v", from, err)
 	}
@@ -1259,7 +1264,7 @@ func TestUpgradeV13ToV14BackfillsAdoptedOffersAndEnforcesTheNewChecks(t *testing
 	seedV13Rows(t, db)
 	db.Close()
 
-	j, err := openWith(path, specThrough(21), WithPreferencesTemplate(template(999)))
+	j, err := openWith(path, specThrough(21))
 	if err != nil {
 		t.Fatalf("upgrade v13 journal: %v", err)
 	}
@@ -1315,6 +1320,14 @@ func seedV35Rows(t *testing.T, db *sql.DB) {
 }
 
 func seedV36Rows(t *testing.T, db *sql.DB) {
+	t.Helper()
+	seedV37Rows(t, db)
+	if _, err := db.Exec(`INSERT INTO user_preferences VALUES ('u-test', 1, 30, 1, '[]', 0, 0, '{}', '{}', 1)`); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func seedV37Rows(t *testing.T, db *sql.DB) {
 	t.Helper()
 	seedV35Rows(t, db)
 	if _, err := db.Exec(`INSERT INTO users (user_id, email, email_key, display_name, status, role, email_verified_at_ms, created_at_ms, updated_at_ms, live_mode)

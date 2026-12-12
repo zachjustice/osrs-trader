@@ -8,7 +8,6 @@ package web
 // compiled process are pinned in e2e/cli_web_history_test.go.
 
 import (
-	"encoding/json"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -62,20 +61,6 @@ type snapshotRead struct {
 		Profit        int64  `json:"profit"`
 	} `json:"flips"`
 	NextCursor *string `json:"next_cursor"`
-}
-
-// seedDisplayZone gives owner the saved display timezone History reads.
-func seedDisplayZone(t *testing.T, s *Server, owner auth.UserID, zone string) {
-	t.Helper()
-	seedCharacter(t, s.journalPath, owner)
-	display, _ := json.Marshal(map[string]string{"theme": "dark", "timezone": zone})
-	if _, err := openJournalFile(t, s.journalPath).Exec(`INSERT INTO user_preferences
-		(user_id, version, default_horizon_minutes, members, blacklist_ids_json,
-		 min_profit_per_slot, min_net_margin, display_json, notifications_json, updated_at_ms)
-		VALUES (?, 1, 240, 0, '[]', 0, 0, ?, '{"fills":false,"sound":false}', 1)
-		ON CONFLICT(user_id) DO UPDATE SET display_json = excluded.display_json`, string(owner), string(display)); err != nil {
-		t.Fatalf("seed display zone: %v", err)
-	}
 }
 
 func freezeNow(t *testing.T, ms int64) {
@@ -144,10 +129,10 @@ func checkChartAgrees(t *testing.T, label string, got snapshotRead) {
 	}
 }
 
-func TestHistorySnapshotRangesResolveInTheAccountZoneAtReadTime(t *testing.T) {
+func TestHistorySnapshotRangesResolveInTheRequestedZoneAtReadTime(t *testing.T) {
 	s := newTestServer(t, nil, nil)
 	auckland := zone(t, "Pacific/Auckland")
-	seedDisplayZone(t, s, testOwnerID, "Pacific/Auckland")
+	seedCharacter(t, s.journalPath, testOwnerID)
 	now := wall(auckland, 2026, 10, 14, 10, 0)
 	var offers []journal.OfferRecord
 	for name, at := range map[string]int64{
@@ -186,7 +171,7 @@ func TestHistorySnapshotRangesResolveInTheAccountZoneAtReadTime(t *testing.T) {
 		// Inclusive dates across the 23-hour 2026-09-27 spring-forward day.
 		{"?range=custom&start_date=2026-09-01&end_date=2026-09-30", wall(auckland, 2026, 9, 1, 0, 0), wall(auckland, 2026, 10, 1, 0, 0), "calendar_day", []string{"custom-first", "custom-dst-day", "at-30d-start"}, []string{"custom-after"}},
 	} {
-		got := readSnapshot(t, s, testOwnerID, tc.query)
+		got := readSnapshot(t, s, testOwnerID, historyZoneQuery(tc.query, "Pacific/Auckland"))
 		if got.StartMs == nil || *got.StartMs != tc.start || got.EndMs != tc.end || got.Timezone != "Pacific/Auckland" || got.BucketInterval != tc.interval || got.GeneratedAtMs != now {
 			t.Errorf("%q applied %v..%d %s %s at %d, want %d..%d %s", tc.query, got.StartMs, got.EndMs, got.Timezone, got.BucketInterval, got.GeneratedAtMs, tc.start, tc.end, tc.interval)
 		}
@@ -203,14 +188,14 @@ func TestHistorySnapshotRangesResolveInTheAccountZoneAtReadTime(t *testing.T) {
 		}
 		checkChartAgrees(t, tc.query, got)
 	}
-	if got := readSnapshot(t, s, testOwnerID, "?range=24h"); len(got.Buckets) != 24 {
+	if got := readSnapshot(t, s, testOwnerID, historyZoneQuery("?range=24h", "Pacific/Auckland")); len(got.Buckets) != 24 {
 		t.Errorf("trailing 24 hours on the hour has %d hourly buckets, want 24", len(got.Buckets))
 	}
-	if got := readSnapshot(t, s, testOwnerID, "?range=custom&start_date=2026-09-27&end_date=2026-09-27"); len(got.Buckets) != 1 || got.EndMs-*got.StartMs != 23*3600*1000 {
+	if got := readSnapshot(t, s, testOwnerID, historyZoneQuery("?range=custom&start_date=2026-09-27&end_date=2026-09-27", "Pacific/Auckland")); len(got.Buckets) != 1 || got.EndMs-*got.StartMs != 23*3600*1000 {
 		t.Errorf("spring-forward day = %d buckets over %d ms, want one 23-hour bucket", len(got.Buckets), got.EndMs-*got.StartMs)
 	}
 
-	all := readSnapshot(t, s, testOwnerID, "?range=all")
+	all := readSnapshot(t, s, testOwnerID, historyZoneQuery("?range=all", "Pacific/Auckland"))
 	if all.StartMs != nil || all.EndMs != now || all.Summary.FlipCount != 9 {
 		t.Errorf("all = %v..%d with %d Flips, want no lower bound, end at read time, 9 Flips", all.StartMs, all.EndMs, all.Summary.FlipCount)
 	}
@@ -218,11 +203,11 @@ func TestHistorySnapshotRangesResolveInTheAccountZoneAtReadTime(t *testing.T) {
 
 	// The relative presets move with the Account's calendar, not a cache.
 	freezeNow(t, wall(auckland, 2026, 10, 15, 0, 0)-1)
-	if got := readSnapshot(t, s, testOwnerID, "?range=7d"); *got.StartMs != wall(auckland, 2026, 10, 8, 0, 0) {
+	if got := readSnapshot(t, s, testOwnerID, historyZoneQuery("?range=7d", "Pacific/Auckland")); *got.StartMs != wall(auckland, 2026, 10, 8, 0, 0) {
 		t.Errorf("one millisecond before local midnight starts at %d", *got.StartMs)
 	}
 	freezeNow(t, wall(auckland, 2026, 10, 15, 0, 0))
-	if got := readSnapshot(t, s, testOwnerID, "?range=7d"); *got.StartMs != wall(auckland, 2026, 10, 9, 0, 0) || got.EndMs != wall(auckland, 2026, 10, 16, 0, 0) {
+	if got := readSnapshot(t, s, testOwnerID, historyZoneQuery("?range=7d", "Pacific/Auckland")); *got.StartMs != wall(auckland, 2026, 10, 9, 0, 0) || got.EndMs != wall(auckland, 2026, 10, 16, 0, 0) {
 		t.Errorf("after local midnight the seven days are %d..%d", *got.StartMs, got.EndMs)
 	}
 }
@@ -230,10 +215,10 @@ func TestHistorySnapshotRangesResolveInTheAccountZoneAtReadTime(t *testing.T) {
 func TestHistorySnapshotCustomDatesFollowSkippedMidnight(t *testing.T) {
 	s := newTestServer(t, nil, nil)
 	saoPaulo := zone(t, "America/Sao_Paulo")
-	seedDisplayZone(t, s, testOwnerID, "America/Sao_Paulo")
+	seedCharacter(t, s.journalPath, testOwnerID)
 	freezeNow(t, wall(saoPaulo, 2018, 11, 10, 12, 0))
 	// 2018-11-04 began at 01:00 in Sao Paulo; there was no local midnight.
-	got := readSnapshot(t, s, testOwnerID, "?range=custom&start_date=2018-11-04&end_date=2018-11-04")
+	got := readSnapshot(t, s, testOwnerID, historyZoneQuery("?range=custom&start_date=2018-11-04&end_date=2018-11-04", "America/Sao_Paulo"))
 	if want := time.Date(2018, 11, 4, 3, 0, 0, 0, time.UTC).UnixMilli(); *got.StartMs != want || got.EndMs != time.Date(2018, 11, 5, 2, 0, 0, 0, time.UTC).UnixMilli() {
 		t.Errorf("skipped-midnight day = %d..%d, want %d..", *got.StartMs, got.EndMs, want)
 	}
@@ -242,8 +227,8 @@ func TestHistorySnapshotCustomDatesFollowSkippedMidnight(t *testing.T) {
 func TestHistorySnapshotFiltersOwnedItemsAfterMatching(t *testing.T) {
 	s := newTestServer(t, nil, nil)
 	loc := zone(t, "America/New_York")
-	seedDisplayZone(t, s, testOwnerID, "America/New_York")
-	seedDisplayZone(t, s, secondOwnerID, "America/New_York")
+	seedCharacter(t, s.journalPath, testOwnerID)
+	seedCharacter(t, s.journalPath, secondOwnerID)
 	now := wall(loc, 2026, 10, 14, 12, 0)
 	seedOffers(t, s,
 		// Bought weeks before the selected range; its cost still prices the sell.
@@ -261,7 +246,7 @@ func TestHistorySnapshotFiltersOwnedItemsAfterMatching(t *testing.T) {
 	)
 	freezeNow(t, now)
 
-	full := readSnapshot(t, s, testOwnerID, "")
+	full := readSnapshot(t, s, testOwnerID, historyZoneQuery("", "America/New_York"))
 	if len(full.Items) != 3 || full.Items[0].ItemName != "Fire rune" || full.Items[1].ItemName != "Lobster" || full.Items[2].ItemName != "Nature rune" {
 		t.Fatalf("owned historical items = %+v, want all three by name", full.Items)
 	}
@@ -278,7 +263,7 @@ func TestHistorySnapshotFiltersOwnedItemsAfterMatching(t *testing.T) {
 		{"?query=lobster", nil, 0},
 		{"?range=all&query=lobster", []string{"lobster-sell"}, 18},
 	} {
-		got := readSnapshot(t, s, testOwnerID, tc.query)
+		got := readSnapshot(t, s, testOwnerID, historyZoneQuery(tc.query, "America/New_York"))
 		var sells []string
 		for _, f := range got.Flips {
 			sells = append(sells, f.SellUUID)
@@ -291,23 +276,23 @@ func TestHistorySnapshotFiltersOwnedItemsAfterMatching(t *testing.T) {
 		}
 		checkChartAgrees(t, tc.query, got)
 	}
-	fire := readSnapshot(t, s, testOwnerID, "?item_id=554")
+	fire := readSnapshot(t, s, testOwnerID, historyZoneQuery("?item_id=554", "America/New_York"))
 	if fire.Flips[0].BuyCost != 1000 || fire.Filters.ItemID == nil || *fire.Filters.ItemID != 554 {
 		t.Errorf("Fire rune Flip = %+v filters %+v, want the earlier buy's exact 1000 cost", fire.Flips, fire.Filters)
 	}
-	nature := readSnapshot(t, s, testOwnerID, "?query=nature")
+	nature := readSnapshot(t, s, testOwnerID, historyZoneQuery("?query=nature", "America/New_York"))
 	if nature.Completeness.UnmatchedBuyCount != 1 || nature.Filters.Query == nil || *nature.Filters.Query != "nature" {
 		t.Errorf("Nature evidence = %+v filters %+v, want the spare buy only", nature.Completeness, nature.Filters)
 	}
-	if got := readSnapshot(t, s, testOwnerID, "?query=fire"); got.Completeness.UnmatchedBuyCount != 0 {
+	if got := readSnapshot(t, s, testOwnerID, historyZoneQuery("?query=fire", "America/New_York")); got.Completeness.UnmatchedBuyCount != 0 {
 		t.Errorf("Fire evidence counts another item's unmatched buy: %+v", got.Completeness)
 	}
 
-	other := readSnapshot(t, s, secondOwnerID, "?query=rune")
+	other := readSnapshot(t, s, secondOwnerID, historyZoneQuery("?query=rune", "America/New_York"))
 	if len(other.Items) != 1 || other.Items[0].ItemName != "Shark" || other.Summary.FlipCount != 0 {
 		t.Errorf("second Account sees %+v and %d Flips, want only its own Shark", other.Items, other.Summary.FlipCount)
 	}
-	if got := readSnapshot(t, s, secondOwnerID, "?item_id=554"); got.Summary.FlipCount != 0 {
+	if got := readSnapshot(t, s, secondOwnerID, historyZoneQuery("?item_id=554", "America/New_York")); got.Summary.FlipCount != 0 {
 		t.Errorf("second Account selected another Portfolio's item: %+v", got.Flips)
 	}
 }
@@ -315,7 +300,7 @@ func TestHistorySnapshotFiltersOwnedItemsAfterMatching(t *testing.T) {
 func TestHistorySnapshotAllTimeChartStaysBounded(t *testing.T) {
 	s := newTestServer(t, nil, nil)
 	loc := zone(t, "Europe/London")
-	seedDisplayZone(t, s, testOwnerID, "Europe/London")
+	seedCharacter(t, s.journalPath, testOwnerID)
 	now := wall(loc, 2026, 10, 14, 12, 0)
 	var offers []journal.OfferRecord
 	var want int64
@@ -329,7 +314,7 @@ func TestHistorySnapshotAllTimeChartStaysBounded(t *testing.T) {
 	}
 	seedOffers(t, s, offers...)
 	freezeNow(t, now)
-	all := readSnapshot(t, s, testOwnerID, "?range=all")
+	all := readSnapshot(t, s, testOwnerID, historyZoneQuery("?range=all", "Europe/London"))
 	for _, f := range all.Flips {
 		want += f.Profit
 	}
@@ -346,7 +331,7 @@ func TestHistorySnapshotAllTimeChartStaysBounded(t *testing.T) {
 		{"?range=custom&start_date=2026-07-14&end_date=2026-10-13", "calendar_day"},
 		{"?range=custom&start_date=2026-07-13&end_date=2026-10-13", "calendar_week"},
 	} {
-		got := readSnapshot(t, s, testOwnerID, tc.query)
+		got := readSnapshot(t, s, testOwnerID, historyZoneQuery(tc.query, "Europe/London"))
 		if got.BucketInterval != tc.interval {
 			t.Errorf("%q interval = %s, want %s", tc.query, got.BucketInterval, tc.interval)
 		}
@@ -356,7 +341,7 @@ func TestHistorySnapshotAllTimeChartStaysBounded(t *testing.T) {
 
 func TestHistorySnapshotGrammar(t *testing.T) {
 	s := newTestServer(t, nil, nil)
-	seedDisplayZone(t, s, testOwnerID, "UTC")
+	seedCharacter(t, s.journalPath, testOwnerID)
 	freezeNow(t, time.Date(2026, 10, 14, 12, 0, 0, 0, time.UTC).UnixMilli())
 	for _, query := range []string{
 		"", "range=24h", "range=7d", "range=30d", "range=all",
@@ -394,7 +379,7 @@ func TestHistorySnapshotGrammar(t *testing.T) {
 
 func TestHistorySnapshotCursorsBindSelectionAndReadTime(t *testing.T) {
 	s := newTestServer(t, nil, nil)
-	seedDisplayZone(t, s, testOwnerID, "UTC")
+	seedCharacter(t, s.journalPath, testOwnerID)
 	now := time.Date(2026, 10, 14, 12, 0, 0, 0, time.UTC).UnixMilli()
 	var offers []journal.OfferRecord
 	for i := 0; i < 25; i++ {
@@ -427,11 +412,9 @@ func TestHistorySnapshotCursorsBindSelectionAndReadTime(t *testing.T) {
 			t.Errorf("cursor under changed selection %q = %d: %s", changed, rr.Code, rr.Body.String())
 		}
 	}
-	seedDisplayZone(t, s, testOwnerID, "Asia/Tokyo")
-	if rr := historyGet(t, s, charPath(testOwnerID, "/history?range=24h&query=coal")+cursor, testOwnerID); rr.Code != http.StatusConflict {
+	if rr := historyGet(t, s, charPath(testOwnerID, "/history?range=24h&query=coal&tz=Asia/Tokyo")+cursor, testOwnerID); rr.Code != http.StatusConflict {
 		t.Errorf("cursor after a timezone change = %d, want 409", rr.Code)
 	}
-	seedDisplayZone(t, s, testOwnerID, "UTC")
 	seedOffers(t, s, flipPair("late", 7, "Coal", now-7200*1000, now-60*1000, 100, 90)...)
 	if rr := historyGet(t, s, charPath(testOwnerID, "/history?range=24h&query=coal")+cursor, testOwnerID); rr.Code != http.StatusConflict {
 		t.Errorf("cursor after an upload = %d, want 409", rr.Code)
@@ -441,4 +424,11 @@ func TestHistorySnapshotCursorsBindSelectionAndReadTime(t *testing.T) {
 	if rr := historyGet(t, s, charPath(testOwnerID, "/history?range=24h&query=coal&cursor=")+url.QueryEscape(*future), testOwnerID); rr.Code != http.StatusConflict {
 		t.Errorf("cursor read after the clock = %d, want 409", rr.Code)
 	}
+}
+
+func historyZoneQuery(query, zone string) string {
+	if query == "" {
+		return "?tz=" + url.QueryEscape(zone)
+	}
+	return query + "&tz=" + url.QueryEscape(zone)
 }

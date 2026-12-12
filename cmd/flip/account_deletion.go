@@ -140,7 +140,7 @@ func formatMs(ms int64) string {
 
 func deleteAccount(ctx context.Context, out io.Writer, cfg *config.Config, ledger *deletionledger.Ledger, userID auth.UserID, c billingCanceler) error {
 	journalPath := cfg.JournalPath
-	j, err := journal.Open(journalPath, journal.WithOperatorConfig(cfg))
+	j, err := journal.Open(journalPath)
 	if err != nil {
 		return err
 	}
@@ -383,7 +383,7 @@ func newDeletionLedgerApplyCmd() *cobra.Command {
 		if err != nil {
 			return fmt.Errorf("cannot verify Stripe Customers for restore: %w; do not promote this copy", err)
 		}
-		j, err := journal.Open(restoredPath, journal.WithOperatorConfig(cfg))
+		j, err := journal.Open(restoredPath)
 		if err != nil {
 			return err
 		}

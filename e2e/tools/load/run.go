@@ -38,6 +38,11 @@ type runOptions struct {
 	// (market.go). Empty selects the e2e corpus and an empty market.db.
 	WikiCorpus string
 	MarketDB   string
+	// ConfigFile replaces deployConfig, and Age is how many earlier load
+	// runs' history each Test Account gets before the load (account.age).
+	// Both serve only a local run.
+	ConfigFile string
+	Age        int
 
 	Warmup, Soak   time.Duration
 	Representative shape
@@ -71,7 +76,7 @@ func openTarget(opts runOptions, log io.Writer) (target, error) {
 	}
 	return startDeployment(deployOptions{
 		Root: opts.Root, FlipBin: opts.FlipBin, TickSeconds: opts.TickSeconds,
-		WikiCorpus: opts.WikiCorpus, MarketDB: opts.MarketDB, Keep: opts.Keep, Log: log,
+		WikiCorpus: opts.WikiCorpus, MarketDB: opts.MarketDB, ConfigFile: opts.ConfigFile, Keep: opts.Keep, Log: log,
 	})
 }
 
@@ -140,16 +145,16 @@ func rehearseOn(ctx context.Context, tg target, opts runOptions) (*runOutput, er
 	}
 	defer signOut(accounts, log)
 	memory.setStep(setupSignIn)
-	fmt.Fprintf(log, "signing in %d Test Accounts, each with two Linked devices and the load's preferences\n", len(accounts))
+	fmt.Fprintf(log, "signing in %d Test Accounts, each with two Linked devices\n", len(accounts))
 	// The per-address sign-in and authorize budgets pace setup, not this.
 	if err := parallel(accounts, 4, func(a *account) error {
 		for _, step := range []func() error{
 			func() error { return a.login(creds[a.idx]) },
-			a.setPreferences,
 			func() error { return a.connect(0) },
 			func() error { return a.connect(1) },
 			a.detect,
 			a.seedHistory,
+			func() error { return a.age(opts.Age) },
 		} {
 			if err := step(); err != nil {
 				return fmt.Errorf("Account %d: %w", a.idx, err)
@@ -222,13 +227,12 @@ func rehearseOn(ctx context.Context, tg target, opts runOptions) (*runOutput, er
 	t0 := memory.beginLoad()
 	r.LoadStarted = t0.UTC()
 	r.HostClockOffset = hostClockOffset
-	wallPhase := time.Duration(t0.UnixNano())
 	addPhase := func(p phase, length time.Duration, s shape) {
 		if length <= 0 {
 			return
 		}
 		r.Phases[p] = interval{From: at, To: at + length}
-		schedule = append(schedule, plan(s, at, at+length, wallPhase)...)
+		schedule = append(schedule, plan(s, at, at+length)...)
 		at += length
 	}
 	warm := opts.Representative

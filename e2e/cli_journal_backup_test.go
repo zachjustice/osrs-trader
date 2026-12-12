@@ -47,11 +47,11 @@ func backupLedger(t *testing.T) string {
 }
 
 // ageKeygen writes a throwaway identity file and returns it with its public
-// recipient.
-func ageKeygen(t *testing.T, dir, name string) (identity, recipient string) {
+// recipient. flags go to age-keygen, e.g. -pq for a hybrid identity.
+func ageKeygen(t *testing.T, dir, name string, flags ...string) (identity, recipient string) {
 	t.Helper()
 	identity = filepath.Join(dir, name)
-	if out, err := exec.Command(harness.AgeTool(t, "age-keygen"), "-o", identity).CombinedOutput(); err != nil {
+	if out, err := exec.Command(harness.AgeTool(t, "age-keygen"), append(flags, "-o", identity)...).CombinedOutput(); err != nil {
 		t.Fatalf("age-keygen: %v\n%s", err, out)
 	}
 	out, err := exec.Command(harness.AgeTool(t, "age-keygen"), "-y", identity).Output()

@@ -401,7 +401,7 @@ public class FlipCopilotPlugin extends Plugin
 	// same one-writer-many-readers reason as statsWindow above. QuoteCache
 	// reads the same value through `config` instead, which is why the picker
 	// writes config BEFORE anything re-fetches.
-	private volatile TradeHorizonTier tradeHorizonTier = TradeHorizonTier.M30;
+	private volatile TradeHorizonTier tradeHorizonTier = TradeHorizonTier.M480;
 	private volatile long sessionStartMs;
 
 	// Previous GameState distinguishes a new login from a resumed game context
@@ -698,10 +698,8 @@ public class FlipCopilotPlugin extends Plugin
 		return configManager.getConfig(FlipCopilotConfig.class);
 	}
 
-	@Override
-	protected void startUp()
+	private void initializeSidebar()
 	{
-		sessionStartMs = System.currentTimeMillis();
 		// RuneLite stores an enum by name and falls back to the interface's
 		// default when the stored name no longer resolves, so a range dropped
 		// in a later build cannot break startup. The null check is only for
@@ -712,12 +710,19 @@ public class FlipCopilotPlugin extends Plugin
 		// later build resolves back to the interface default rather than
 		// breaking startup.
 		TradeHorizonTier savedTier = config.tradeHorizonTier();
-		tradeHorizonTier = savedTier != null ? savedTier : TradeHorizonTier.M30;
+		tradeHorizonTier = savedTier != null ? savedTier : TradeHorizonTier.M480;
 		panel = new FlipCopilotPanel(this::skip, this::refresh, this::selectStatsWindow,
 			this::selectTradeHorizonTier, this::onPanelOpened, itemManager, taxConfigCache, offerTracker::heldBuyPrice);
 		panel.setHotkeys(hotkeyLabel(config.skipHotkey()), hotkeyLabel(config.fillHotkey()));
 		panel.setStatsRange(statsWindow);
 		panel.setTier(tradeHorizonTier);
+	}
+
+	@Override
+	protected void startUp()
+	{
+		sessionStartMs = System.currentTimeMillis();
+		initializeSidebar();
 		offerTracker.configureAuthenticated(authenticatedEvidenceRoot());
 		startPluginSession();
 		clientThread.invokeLater(this::readCurrentInventory);

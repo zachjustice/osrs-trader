@@ -668,7 +668,7 @@ func copyFixture(t *testing.T, src string) string {
 // "no suggestions" rather than as "wrong owner".
 func fixtureOwner(t *testing.T, journalPath string, cfg *config.Config) journal.PortfolioOwner {
 	t.Helper()
-	j, err := journal.Open(journalPath, journal.WithOperatorConfig(cfg))
+	j, err := journal.Open(journalPath)
 	if err != nil {
 		t.Fatalf("open fixture journal: %v", err)
 	}
@@ -1038,7 +1038,7 @@ func TestGradeAllIsolatesOverlappingAccounts(t *testing.T) {
 
 // pathsConfig is a resolved default configuration pointing at the test's own
 // journal and market cache. Opening the journal takes the whole operator
-// configuration (it is the Personal preferences template), so a test cannot
+// configuration, so a test cannot
 // hand over a bare struct with only its paths set.
 func pathsConfig(journalPath, dbPath string) *config.Config {
 	cfg := config.Default()

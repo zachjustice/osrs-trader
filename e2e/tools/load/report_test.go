@@ -7,6 +7,29 @@ import (
 	"time"
 )
 
+func TestWriteReportSummarizesRepresentativeWorkload(t *testing.T) {
+	var got bytes.Buffer
+	writeReport(&got, &runOutput{Options: defaultOptions()})
+
+	_, run, _ := strings.Cut(got.String(), "### Run\n")
+	run, _, _ = strings.Cut(run, "\n### ")
+	_, summary, _ := strings.Cut(run, "- Representative: ")
+	summary, _, _ = strings.Cut(summary, "\n")
+	for _, want := range []string{
+		"10 requests/s sustained; loads 8 cold Quotes then refreshes every 1m0s",
+		"evidence on staggered Account timers every 5m0s plus 0–30s jitter",
+	} {
+		if !strings.Contains(summary, want) {
+			t.Errorf("representative summary = %q, want %q", summary, want)
+		}
+	}
+	for _, obsolete := range []string{"burst", "UTC boundaries"} {
+		if strings.Contains(summary, obsolete) {
+			t.Errorf("representative summary still mentions %q: %s", obsolete, summary)
+		}
+	}
+}
+
 func TestWriteReportRendersRequestLatencyBreakdownAndSlowestWindow(t *testing.T) {
 	r := baseline()
 	r.LoadStarted = time.Date(2026, 10, 27, 14, 0, 0, 0, time.UTC)
@@ -259,16 +282,6 @@ func TestWriteReportShowsP95ForUnmeasuredEndpoint(t *testing.T) {
 	var got bytes.Buffer
 	writeReport(&got, &runOutput{Results: r, Report: evaluate(r)})
 	want := "| p95 latency, soak, GET /api/tax-config | <= 250 ms | 10.0 ms over 19 requests | NOT MEASURED |"
-	if !strings.Contains(got.String(), want) {
-		t.Errorf("report does not contain %q:\n%s", want, got.String())
-	}
-}
-
-func TestWriteReportNamesThePreferencesTheLoadRanUnder(t *testing.T) {
-	r := baseline()
-	var got bytes.Buffer
-	writeReport(&got, &runOutput{Results: r, Report: evaluate(r)})
-	want := "- Personal preferences, set on every Account before the load: default horizon 480 minutes, min_profit_per_slot 0, min_net_margin 0, empty blacklist\n"
 	if !strings.Contains(got.String(), want) {
 		t.Errorf("report does not contain %q:\n%s", want, got.String())
 	}

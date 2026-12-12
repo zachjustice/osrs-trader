@@ -44,7 +44,6 @@ import (
 	"time"
 
 	"github.com/zachjustice/osrs-trader/internal/journal"
-	"github.com/zachjustice/osrs-trader/internal/preferences"
 	"github.com/zachjustice/osrs-trader/internal/tradelog/matching"
 )
 
@@ -79,7 +78,7 @@ type historyParams struct {
 // start_ms, end_ms and the route's extra parameters, each at most once; each
 // bound a canonical decimal integer from 0 to 9007199254740991; start_ms <=
 // end_ms when both are present; a nonempty item; and, when the route takes
-// tz, one IANA zone name (preferences.LoadTimezone: not "Local", not an
+// tz, one IANA zone name (loadHistoryTimezone: not "Local", not an
 // offset).
 func parseHistoryQuery(r *http.Request, route string, params historyParams) (historyQuery, string, bool) {
 	var q historyQuery
@@ -110,7 +109,7 @@ func parseHistoryQuery(r *http.Request, route string, params historyParams) (his
 		if !present {
 			return q, unsupported, false
 		}
-		loc, err := preferences.LoadTimezone(values[0])
+		loc, err := loadHistoryTimezone(values[0])
 		if err != nil {
 			return q, "tz must be an IANA time zone name such as America/New_York (not an offset, and not Local).", false
 		}

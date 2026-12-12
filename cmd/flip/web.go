@@ -20,7 +20,6 @@ import (
 	"github.com/zachjustice/osrs-trader/internal/errorreport"
 	"github.com/zachjustice/osrs-trader/internal/journal"
 	"github.com/zachjustice/osrs-trader/internal/mail"
-	"github.com/zachjustice/osrs-trader/internal/preferences"
 	tlweb "github.com/zachjustice/osrs-trader/internal/tradelog/web"
 )
 
@@ -62,7 +61,7 @@ func newWebCmd() *cobra.Command {
 			"login, identity, logout, session listing and revocation) plus the signed-in " +
 			"Account's own profile and email-address change, and its offer ledger: its " +
 			"offers, its last buy prices, and its " +
-			"flip-classification overrides, its Personal preferences and Recommendations, " +
+			"flip-classification overrides, its Recommendations, " +
 			"protected page shells, and administrator-only Swagger. Recommendations are derived " +
 			"from the market generations flip scorer publishes into FLIP_GENERATION_DIR " +
 			"(default " + defaultGenerationDir + "); flip web loads the newest at startup and " +
@@ -118,17 +117,18 @@ func runWeb(cmd *cobra.Command) error {
 		return err
 	}
 
-	// The resolved operator configuration supplies the trade-horizon tiers
-	// GET /api/preferences offers and the generations are scored at, and the Personal
-	// preferences template new Accounts copy. A configuration that cannot
-	// seed a valid record fails closed here, before any port is bound,
-	// rather than at the first registration.
+	// The market scorer builds Snapshots for the configured tiers.
 	cfg, err := resolveConfigOnly("")
 	if err != nil {
 		return err
 	}
-	if _, err := preferences.Template(cfg); err != nil {
-		return err
+
+	// Live filters must narrow the shared admission profile.
+	if !(cfg.MinNetMargin >= 0 && cfg.MinNetMargin <= 1) {
+		return fmt.Errorf("min_net_margin must be between 0 and 1")
+	}
+	if cfg.MinProfitPerSlot < 0 {
+		return fmt.Errorf("min_profit_per_slot must be nonnegative")
 	}
 
 	sha := gitSHA()
@@ -163,6 +163,9 @@ func runWeb(cmd *cobra.Command) error {
 		log.Printf("flip web: open journal: %v", err)
 	}
 
+	// Go's default groups give Caddy's upstream hop hybrid X25519MLKEM768
+	// key agreement (docs/deployment.md, The loopback certificate); setting
+	// CurvePreferences would drop it.
 	httpServer := &http.Server{
 		Addr:         secCfg.Addr,
 		Handler:      srv.SecureHandler(),

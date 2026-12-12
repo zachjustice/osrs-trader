@@ -3,10 +3,11 @@ package main
 import (
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -81,53 +82,57 @@ func TestRepositoryBackupUnitYieldsToFlipWeb(t *testing.T) {
 	}
 }
 
-// TestLocalMemoryReadsBothProcesses: locally the sampler reads flip web's
-// and the scorer's processes; this test process stands in for both.
 func TestLocalMemoryReadsBothProcesses(t *testing.T) {
-	got, err := (&deployment{ServerPID: os.Getpid(), ScorerPID: os.Getpid()}).memory()
+	web := processMemory{KiB: 120, SwapKiB: 10}
+	scorer := processMemory{KiB: 80, SwapKiB: 5}
+	d := deployment{
+		ServerPID: 101,
+		ScorerPID: 102,
+		readProcess: func(pid int) (processMemory, error) {
+			switch pid {
+			case 101:
+				return web, nil
+			case 102:
+				return scorer, nil
+			default:
+				t.Fatalf("unexpected process ID %d", pid)
+				return processMemory{}, nil
+			}
+		},
+	}
+	got, err := d.memory()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Web.KiB <= 0 || got.Scorer.KiB <= 0 || got.KiB != got.Web.KiB+got.Scorer.KiB {
-		t.Errorf("memory = %+v, want the sum of two positive readings", got)
+	if got.Web != web || got.Scorer != scorer || got.KiB != 200 || got.SwapKiB != 15 {
+		t.Errorf("memory = %+v, want web %v and scorer %v with 200 KiB resident and 15 KiB swapped", got, web, scorer)
 	}
 }
 
-// TestLocalMemoryFailsWithoutBothProcesses: a scorer that was never found
-// or has exited fails the sample rather than leaving flip web's alone.
 func TestLocalMemoryFailsWithoutBothProcesses(t *testing.T) {
-	exited := exec.Command("true")
-	if err := exited.Run(); err != nil {
-		t.Fatal(err)
+	d := deployment{ServerPID: 101}
+	if got, err := d.memory(); err == nil {
+		t.Errorf("memory = %+v, want an error for the missing scorer process ID", got)
 	}
-	for name, d := range map[string]*deployment{
-		"never found": {ServerPID: os.Getpid()},
-		"exited":      {ServerPID: os.Getpid(), ScorerPID: exited.Process.Pid},
-	} {
-		if got, err := d.memory(); err == nil {
-			t.Errorf("%s: memory = %+v, want an error", name, got)
+
+	d.ScorerPID = 102
+	d.readProcess = func(pid int) (processMemory, error) {
+		if pid == 101 {
+			return processMemory{KiB: 120}, nil
 		}
+		return processMemory{}, os.ErrNotExist
+	}
+	if got, err := d.memory(); !errors.Is(err, os.ErrNotExist) || !strings.Contains(err.Error(), "flip scorer") {
+		t.Errorf("memory = %+v, %v, want an error for the exited scorer", got, err)
 	}
 }
 
-// TestChildPIDTellsSubcommandsApart: the QA launcher runs one binary as
-// both `web` and `scorer`, so each is found by its subcommand.
-func TestChildPIDTellsSubcommandsApart(t *testing.T) {
-	var pids []int
-	for _, arg := range []string{"30", "31"} {
-		cmd := exec.Command("sleep", arg)
-		if err := cmd.Start(); err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
-		pids = append(pids, cmd.Process.Pid)
+func TestReadProcessReadsCurrentProcessMemory(t *testing.T) {
+	got, err := readProcess(os.Getpid())
+	if runtime.GOOS == "darwin" && errors.Is(err, syscall.EPERM) {
+		t.Skipf("sandbox blocks ps: %v", err)
 	}
-	for i, arg := range []string{"30", "31"} {
-		if got, err := childPID(os.Getpid(), "sleep", arg); err != nil || got != pids[i] {
-			t.Errorf("childPID(sleep %s) = %d, %v, want %d", arg, got, err, pids[i])
-		}
-	}
-	if _, err := childPID(os.Getpid(), "sleep", "32"); err == nil {
-		t.Error("childPID found a subcommand nothing runs")
+	if err != nil || got.KiB <= 0 {
+		t.Fatalf("current process memory = %+v, %v, want positive resident memory", got, err)
 	}
 }

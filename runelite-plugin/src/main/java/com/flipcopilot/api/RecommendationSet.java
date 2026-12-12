@@ -84,10 +84,6 @@ public class RecommendationSet
 	@Nullable
 	private Integer horizonMinutes;
 
-	@SerializedName("preferences_version")
-	@Nullable
-	private Long preferencesVersion;
-
 	@Nullable
 	private List<ShortlistItem> items;
 
@@ -107,7 +103,7 @@ public class RecommendationSet
 	boolean isComplete()
 	{
 		if (userId == null || recommendationId == null || recommendationId < 1 || scoreGeneratedAtMs == null
-			|| requestedAtMs == null || horizonMinutes == null || preferencesVersion == null
+			|| requestedAtMs == null || horizonMinutes == null
 			|| items == null || remainingGold == null || remainingSlots == null || openOffers == null)
 		{
 			return false;
@@ -146,11 +142,6 @@ public class RecommendationSet
 	public int getHorizonMinutes()
 	{
 		return horizonMinutes;
-	}
-
-	public long getPreferencesVersion()
-	{
-		return preferencesVersion;
 	}
 
 	public List<ShortlistItem> getItems()

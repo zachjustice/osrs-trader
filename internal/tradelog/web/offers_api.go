@@ -403,7 +403,7 @@ func (s *Server) ownedJournal(w http.ResponseWriter, r *http.Request, failureDet
 // caller: it resolves the owned Account via ownedJournal, then the Character
 // the path names inside that Account, and returns the Account together with
 // that Character's Portfolio. Handlers keep the Account for UserID(),
-// rate-limit keys and Preferences(), and read trading records only through
+// rate-limit keys, and read trading records only through
 // the Portfolio, so how a Portfolio is built from the request changes here and
 // nowhere else.
 //

@@ -188,6 +188,6 @@ public interface FlipCopilotConfig extends Config
 	)
 	default TradeHorizonTier tradeHorizonTier()
 	{
-		return TradeHorizonTier.M30;
+		return TradeHorizonTier.M480;
 	}
 }

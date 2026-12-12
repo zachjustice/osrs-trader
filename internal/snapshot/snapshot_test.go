@@ -3,6 +3,7 @@ package snapshot
 import (
 	"fmt"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -11,7 +12,6 @@ import (
 	"github.com/zachjustice/osrs-trader/internal/config"
 	"github.com/zachjustice/osrs-trader/internal/estimators"
 	"github.com/zachjustice/osrs-trader/internal/evaluate"
-	"github.com/zachjustice/osrs-trader/internal/preferences"
 	"github.com/zachjustice/osrs-trader/internal/series"
 )
 
@@ -108,14 +108,11 @@ func containsID(evs []evaluate.Evaluation, id int64) bool {
 	return false
 }
 
-func personal(t *testing.T, edit func(*preferences.Preferences)) evaluate.Profile {
+func personal(t *testing.T, edit func(*config.Config)) evaluate.Profile {
 	t.Helper()
-	p := preferences.FallbackTemplate()
+	p := config.Default()
 	edit(&p)
-	profile, err := evaluate.PersonalProfile(p)
-	if err != nil {
-		t.Fatalf("PersonalProfile: %v", err)
-	}
+	profile := evaluate.ConfigProfile(&p)
 	return profile
 }
 
@@ -292,7 +289,7 @@ func TestGlobalAdmissionKeepsWhatPersonalProfilesExclude(t *testing.T) {
 		t.Error("default profile dropped the free-to-play item")
 	}
 
-	floor := personal(t, func(p *preferences.Preferences) { p.MinProfitPerSlot = preferences.MaxMinProfitPerSlot })
+	floor := personal(t, func(p *config.Config) { p.MinProfitPerSlot = 2_147_483_647 })
 	for _, ev := range snap.ForProfile(floor) {
 		if ev.Rejected() == nil || *ev.Rejected() != evaluate.CheckMinProfit {
 			t.Errorf("item %d under an unreachable profit floor: rejected %v", ev.Item.ID, ev.Rejected())
@@ -303,8 +300,47 @@ func TestGlobalAdmissionKeepsWhatPersonalProfilesExclude(t *testing.T) {
 	}
 }
 
+// TestDefaultBlacklistStaysInTheSharedSnapshot pins that config.Default()'s
+// blacklist filters only the profile that carries it: the Snapshot scored
+// from the defaults keeps a blacklisted item, so a profile with an empty
+// blacklist can still be offered it.
+func TestDefaultBlacklistStaysInTheSharedSnapshot(t *testing.T) {
+	cfg := config.Default()
+	bond := int64(13190) // Old school bond
+	if !slices.Contains(cfg.BlacklistIDs, bond) {
+		t.Fatalf("config.Default() does not blacklist item %d", bond)
+	}
+
+	in := Inputs{
+		Now:          1_700_000_000,
+		Measurements: []evaluate.PrefilterMeasurement{measurement(bond, false, 1000, 1250)},
+		Series:       map[int64]Series{bond: {}},
+		Latest:       map[int64]evaluate.Latest{bond: evaluate.LatestMissing()},
+	}
+	// The scorer verdicts the blacklist of the configuration it is handed,
+	// so a blacklist that reached the shared pass would reject the item for
+	// everyone.
+	scorer := func(item evaluate.ItemMeta, _, _ series.MarketSeries, _ *evaluate.Latest, got *config.Config, _ float64) evaluate.Evaluation {
+		ev := evaluation(item.ID, item.Members, 200)
+		ev.Checks = append(ev.Checks, evaluate.BlacklistCheck(item.ID, evaluate.ConfigProfile(got)))
+		return ev
+	}
+	snap, err := Score(in, &cfg, cfg.DefaultTradeHorizonMinutes, scorer)
+	if err != nil {
+		t.Fatalf("Score: %v", err)
+	}
+
+	if got := snap.Recommend(live(evaluate.ConfigProfile(&cfg), 1_000_000_000, 8)); len(got) != 0 {
+		t.Errorf("default profile was offered %v, want nothing", pickIDs(got))
+	}
+	empty := personal(t, func(p *config.Config) { p.BlacklistIDs = nil })
+	if got := pickIDs(snap.Recommend(live(empty, 1_000_000_000, 8))); !reflect.DeepEqual(got, []int64{bond}) {
+		t.Errorf("empty-blacklist profile was offered %v, want [%d]", got, bond)
+	}
+}
+
 // accountWords are the substrings no field reachable from a Snapshot may
-// be named with: owners, preferences, Portfolio and Offer state belong to
+// be named with: owners, Portfolio and Offer state belong to
 // an Account, and a Snapshot is shared by every Account.
 var accountWords = []string{
 	"user", "owner", "account", "principal", "preference", "profile", "gold", "slot",
@@ -312,7 +348,7 @@ var accountWords = []string{
 }
 
 // accountPackages are the packages whose types carry Account data.
-var accountPackages = []string{"/internal/auth", "/internal/journal", "/internal/preferences", "/internal/accounts"}
+var accountPackages = []string{"/internal/auth", "/internal/journal", "/internal/accounts"}
 
 // TestForProfileReusesAdmissionsOnlyWithinAFloor asks one Snapshot for
 // more margin floors than it retains, each with profiles that differ in
@@ -324,9 +360,9 @@ func TestForProfileReusesAdmissionsOnlyWithinAFloor(t *testing.T) {
 	for i := range maxRetainedAdmissions + 3 {
 		margin := float64(i) / 100
 		profiles = append(profiles,
-			personal(t, func(p *preferences.Preferences) { p.MinNetMargin = margin }),
-			personal(t, func(p *preferences.Preferences) { p.MinNetMargin = margin; p.Members = false }),
-			personal(t, func(p *preferences.Preferences) {
+			personal(t, func(p *config.Config) { p.MinNetMargin = margin }),
+			personal(t, func(p *config.Config) { p.MinNetMargin = margin; p.Members = false }),
+			personal(t, func(p *config.Config) {
 				p.MinNetMargin = margin
 				p.BlacklistIDs = []int64{blacklisted, freeItem}
 			}),
@@ -402,11 +438,11 @@ func TestSnapshotUnchangedByConcurrentConflictingOverlays(t *testing.T) {
 
 	profiles := []evaluate.Profile{
 		evaluate.GlobalAdmissionProfile(),
-		personal(t, func(p *preferences.Preferences) { p.Members = false }),
-		personal(t, func(p *preferences.Preferences) { p.BlacklistIDs = []int64{blacklisted, freeItem} }),
-		personal(t, func(p *preferences.Preferences) { p.MinNetMargin = 0.1 }),
-		personal(t, func(p *preferences.Preferences) { p.MinProfitPerSlot = preferences.MaxMinProfitPerSlot }),
-		personal(t, func(p *preferences.Preferences) { p.Members = true; p.MinProfitPerSlot = 0 }),
+		personal(t, func(p *config.Config) { p.Members = false }),
+		personal(t, func(p *config.Config) { p.BlacklistIDs = []int64{blacklisted, freeItem} }),
+		personal(t, func(p *config.Config) { p.MinNetMargin = 0.1 }),
+		personal(t, func(p *config.Config) { p.MinProfitPerSlot = 2_147_483_647 }),
+		personal(t, func(p *config.Config) { p.Members = true; p.MinProfitPerSlot = 0 }),
 	}
 	cfg := config.Default()
 

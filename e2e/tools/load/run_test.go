@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/x509"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -15,7 +16,7 @@ import (
 	"time"
 )
 
-// fakeSetupHost answers just enough of the sign-in, preferences, linking,
+// fakeSetupHost answers just enough of the sign-in, linking,
 // detection and seeding routes for setup to finish, and counts sign-outs
 // everywhere.
 func fakeSetupHost(t *testing.T) (srv *httptest.Server, signOuts *atomic.Int64) {
@@ -28,8 +29,6 @@ func fakeSetupHost(t *testing.T) (srv *httptest.Server, signOuts *atomic.Int64) 
 		case "/api/auth/login":
 		case "/api/me":
 			fmt.Fprint(w, `{"user":{"user_id":"u"}}`)
-		case "/api/preferences":
-			fmt.Fprint(w, `{"display":{"theme":"system","timezone":"UTC"},"notifications":{"fills":false,"sound":false},"version":1}`)
 		case "/api/auth/authorize":
 			// The state doubles as the request id, so approval can echo it.
 			fmt.Fprintf(w, `{"request_id":%q}`, r.URL.Query().Get("state"))
@@ -103,6 +102,79 @@ func TestAnInterruptedRunStillSignsEveryAccountOut(t *testing.T) {
 	}
 	if got := signOuts.Load(); got != 2 {
 		t.Errorf("signed out %d Accounts, want 2", got)
+	}
+}
+
+// TestAgeUploadsEachEarlierRunBeforeTheLoad: -age gives each Test Account
+// one evidence batch per earlier run, oldest first and a day apart, all
+// dated before the run began.
+func TestAgeUploadsEachEarlierRunBeforeTheLoad(t *testing.T) {
+	setup, _ := fakeSetupHost(t)
+	var mu sync.Mutex
+	var batches []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/characters/c/offer-observations" {
+			mu.Lock()
+			batches = append(batches, readBody(r))
+			mu.Unlock()
+			return
+		}
+		setup.Config.Handler.ServeHTTP(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	opts := defaultOptions()
+	opts.Accounts, opts.Age, opts.Log = 1, 3, io.Discard
+	began := time.Now().UnixMilli()
+	_, _ = rehearseOn(ctx, fakeTarget{srv.URL}, opts)
+
+	var firstPosted []int64
+	for _, b := range batches {
+		var batch struct {
+			BatchID string `json:"batch_id"`
+			Offers  []struct {
+				PostedAtMs int64 `json:"posted_at_ms"`
+			} `json:"offers"`
+			Observations []json.RawMessage `json:"observations"`
+		}
+		if err := json.Unmarshal([]byte(b), &batch); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(batch.BatchID, "-age-") {
+			continue
+		}
+		if len(batch.Offers) != 22 || len(batch.Observations) != 33 {
+			t.Errorf("batch %s: %d Offers and %d Observations, want 22 and 33", batch.BatchID, len(batch.Offers), len(batch.Observations))
+		}
+		for _, o := range batch.Offers {
+			if o.PostedAtMs >= began {
+				t.Errorf("batch %s posts an Offer at %d, not before the run began at %d", batch.BatchID, o.PostedAtMs, began)
+			}
+		}
+		firstPosted = append(firstPosted, batch.Offers[0].PostedAtMs)
+	}
+	if len(firstPosted) != 3 {
+		t.Fatalf("%d aged batches, want 3", len(firstPosted))
+	}
+	for i := 1; i < len(firstPosted); i++ {
+		if gap := time.Duration(firstPosted[i]-firstPosted[i-1]) * time.Millisecond; gap.Round(time.Hour) != 24*time.Hour {
+			t.Errorf("run %d starts %s after run %d, want a day", i, gap, i-1)
+		}
+	}
+}
+
+func TestLocalOnlyOptionsRefuseARemoteRun(t *testing.T) {
+	for name, set := range map[string]func(*runOptions){
+		"-age":    func(o *runOptions) { o.Age = 1 },
+		"-config": func(o *runOptions) { o.ConfigFile = "config.yaml" },
+	} {
+		o := defaultOptions()
+		o.RemoteURL, o.Root = "https://flip.example", t.TempDir()
+		set(&o)
+		if err := o.validate(); err == nil || !strings.Contains(err.Error(), name) {
+			t.Errorf("%s with -url: validate = %v, want it refused", name, err)
+		}
 	}
 }
 

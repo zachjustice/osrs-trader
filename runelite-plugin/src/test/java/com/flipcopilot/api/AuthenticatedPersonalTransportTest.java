@@ -229,7 +229,6 @@ public class AuthenticatedPersonalTransportTest
 		assertEquals(1_787_273_002_000L, set.getScoreGeneratedAtMs());
 		assertEquals(1_787_273_010_123L, set.getRequestedAtMs());
 		assertEquals(240, set.getHorizonMinutes());
-		assertEquals(3, set.getPreferencesVersion());
 		assertEquals(904_000, set.getRemainingGold());
 		assertEquals(1, set.getRemainingSlots());
 		assertEquals(4, set.getOpenOffers());
@@ -437,7 +436,7 @@ public class AuthenticatedPersonalTransportTest
 		JsonElement good = new JsonParser().parse(fixture("recommendation-response.json"));
 		List<String> invalid = new ArrayList<>();
 		for (String member : new String[] {"user_id", "recommendation_id", "score_generated_at_ms", "requested_at_ms",
-			"horizon_minutes", "preferences_version", "items", "remaining_gold", "remaining_slots", "open_offers"})
+			"horizon_minutes", "items", "remaining_gold", "remaining_slots", "open_offers"})
 		{
 			com.google.gson.JsonObject copy = good.getAsJsonObject().deepCopy();
 			copy.remove(member);
@@ -456,7 +455,7 @@ public class AuthenticatedPersonalTransportTest
 		nonArrayItems.addProperty("items", "not an array");
 		invalid.add(nonArrayItems.toString());
 		for (String member : new String[] {"recommendation_id", "score_generated_at_ms", "requested_at_ms",
-			"horizon_minutes", "preferences_version", "remaining_gold", "remaining_slots", "open_offers"})
+			"horizon_minutes", "remaining_gold", "remaining_slots", "open_offers"})
 		{
 			com.google.gson.JsonObject copy = good.getAsJsonObject().deepCopy();
 			copy.addProperty(member, "not a number");

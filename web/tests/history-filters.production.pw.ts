@@ -10,13 +10,9 @@ import {
 } from './qa'
 import { chartPoint } from './chart-point'
 
-// The browser runs in Honolulu while the Account saves Kolkata, so every
-// calendar boundary on the page must be Kolkata's: local midnight there is
-// 08:30 the previous day in the browser.
-test.use({ timezoneId: 'Pacific/Honolulu' })
-
 const password = 'history filter journey password'
 const zone = 'Asia/Kolkata'
+test.use({ timezoneId: zone })
 const day = 86_400_000
 const kolkataDate = (ms: number) =>
   new Intl.DateTimeFormat('en-CA', { timeZone: zone }).format(ms)
@@ -52,20 +48,13 @@ async function noViolations(page: Page) {
   ).toEqual([])
 }
 
-test('History filters dates in the Account calendar and searches only owned items', async ({
+test('History filters dates in the browser calendar and searches only owned items', async ({
   page,
   request,
 }, testInfo) => {
   test.setTimeout(180_000)
   const email = `history-filters-${testInfo.project.name}@example.com`
   await registerVerified(page, email, password)
-  await nav(page).getByRole('link', { name: 'Account' }).click()
-  await page.locator('#timezone summary').click()
-  await page.locator('#timezone').getByLabel('Display timezone').fill(zone)
-  await page.getByRole('button', { name: 'Save timezone' }).click()
-  await expect(page.getByRole('status')).toContainText(
-    'Display timezone saved.',
-  )
 
   // Signed profits after GE tax: Fire 47, -21 and 18 against one earlier
   // buy; Cannonball 18; Nature 94; Law 46 over a year ago.
@@ -97,7 +86,9 @@ test('History filters dates in the Account calendar and searches only owned item
   })
   const today = kolkataDate(now)
   const seven = history.parse(
-    await (await page.request.get(historyPath)).json(),
+    await (
+      await page.request.get(historyPath + '?tz=' + encodeURIComponent(zone))
+    ).json(),
   )
   expect(seven).toMatchObject({
     timezone: zone,
@@ -106,11 +97,14 @@ test('History filters dates in the Account calendar and searches only owned item
     summary: { profit: 44, flip_count: 3 },
   })
 
-  await nav(page).getByRole('link', { name: 'Analytics' }).click()
+  await page.goto('/history')
   await expect(range(page, '7 days')).toHaveAttribute('aria-pressed', 'true')
   await expectProfit(page, '+44')
-  const applied = page.getByText(/ · Asia\/Kolkata$/)
-  await expect(applied).toContainText(zone)
+  const browserZone = await page.evaluate(
+    () => Intl.DateTimeFormat().resolvedOptions().timeZone,
+  )
+  const applied = page.getByText(/ · Asia\/(Kolkata|Calcutta)$/)
+  await expect(applied).toContainText(browserZone)
   await expect(applied).toContainText('12:00 AM up to')
   await expect(activeFilters(page)).toHaveCount(0)
 
@@ -219,7 +213,7 @@ test('History filters dates in the Account calendar and searches only owned item
   const custom = history.parse(
     await (
       await page.request.get(
-        `${historyPath}?range=custom&start_date=${olderDate}&end_date=${olderDate}`,
+        `${historyPath}?tz=${encodeURIComponent(zone)}&range=custom&start_date=${olderDate}&end_date=${olderDate}`,
       )
     ).json(),
   )
@@ -237,7 +231,7 @@ test('History filters dates in the Account calendar and searches only owned item
   await through.fill(olderDate)
   await expectProfit(page, '+18')
   await expect(applied).toContainText('12:00 AM up to')
-  await expect(applied).toContainText(zone)
+  await expect(applied).toContainText(browserZone)
   await from.fill(kolkataDate(now - 19 * day))
   await expect(
     page.getByText('The start date must be on or before the end date.'),

@@ -9,8 +9,8 @@ import { Notice } from '../../ui/Notice'
 import { Page } from '../../ui/Page'
 import { characterActions } from './characterActions'
 import type { CharacterAction } from './characterActions'
+import { localTime } from './localTime'
 
-type Preferences = Awaited<ReturnType<AccountSession['updateDisplayTimezone']>>
 type AccountIdentity = ReturnType<AccountSession['getSnapshot']>
 type ManagedSession = Awaited<
   ReturnType<
@@ -115,17 +115,13 @@ function InlineSection({
   )
 }
 
-function timestamp(ms: number | null, timezone?: string) {
+function timestamp(ms: number | null) {
   if (ms === null) return 'Not yet used'
-  return new Intl.DateTimeFormat(undefined, {
-    dateStyle: 'medium',
-    timeStyle: 'short',
-    timeZone: timezone,
-  }).format(new Date(ms))
+  return localTime(ms)
 }
 
-function accessIdentifier(createdAt: number, id: string, timezone?: string) {
-  return `created ${timestamp(createdAt, timezone)}, ID ending ${id.slice(-6)}`
+function accessIdentifier(createdAt: number, id: string) {
+  return `created ${timestamp(createdAt)}, ID ending ${id.slice(-6)}`
 }
 
 type Revocation = {
@@ -220,14 +216,10 @@ function ReadFailure({
 function BrowserSessions({
   session,
   hash,
-  timezone,
-  pendingAccount,
   onSignedOut,
 }: {
   session: AccountSession
   hash: string
-  timezone: string | undefined
-  pendingAccount: boolean
   onSignedOut: () => void
 }) {
   const [manuallyOpen, setManuallyOpen] = useState(false)
@@ -238,11 +230,6 @@ function BrowserSessions({
   const restoreFocus = useRef<string | null>(null)
   const open = manuallyOpen || hash === 'sessions'
   const sessions = useQuery({ ...session.sessionsOptions(), enabled: open })
-  const timezoneNote = timezone
-    ? `Times shown in ${timezone}.`
-    : pendingAccount
-      ? 'Times shown in your browser timezone until your email is verified.'
-      : 'Times shown in your browser timezone.'
   function retry() {
     sessions.refetch().catch(() => {})
   }
@@ -270,7 +257,7 @@ function BrowserSessions({
         : 'Plugin session'
     const target =
       value.kind === 'plugin' ? `${value.label} Plugin session` : label
-    const identifier = accessIdentifier(value.created_at_ms, value.id, timezone)
+    const identifier = accessIdentifier(value.created_at_ms, value.id)
     restoreFocus.current = null
     setFailure('')
     setSuccess('')
@@ -310,7 +297,6 @@ function BrowserSessions({
               retry={retry}
             />
           )}
-          <p className="field-help">{timezoneNote}</p>
           {success ? (
             <Notice tone="success" focusOnMount>
               {success}
@@ -334,7 +320,6 @@ function BrowserSessions({
                 const identifier = accessIdentifier(
                   value.created_at_ms,
                   value.id,
-                  timezone,
                 )
                 return (
                   <li key={value.id} className="access-item">
@@ -349,7 +334,7 @@ function BrowserSessions({
                             value.last_seen_at_ms ?? value.created_at_ms,
                           ).toISOString()}
                         >
-                          {timestamp(value.last_seen_at_ms, timezone)}
+                          {timestamp(value.last_seen_at_ms)}
                         </time>
                       </p>
                     </div>
@@ -489,13 +474,9 @@ function SignOutEverywhere({
 function LinkedDevices({
   session,
   hash,
-  timezone,
-  pendingAccount,
 }: {
   session: AccountSession
   hash: string
-  timezone: string | undefined
-  pendingAccount: boolean
 }) {
   const [manuallyOpen, setManuallyOpen] = useState(false)
   const [selected, setSelected] = useState<Revocation | null>(null)
@@ -505,11 +486,6 @@ function LinkedDevices({
   const restoreFocus = useRef<string | null>(null)
   const open = manuallyOpen || hash === 'devices'
   const devices = useQuery({ ...session.devicesOptions(), enabled: open })
-  const timezoneNote = timezone
-    ? `Times shown in ${timezone}.`
-    : pendingAccount
-      ? 'Times shown in your browser timezone until your email is verified.'
-      : 'Times shown in your browser timezone.'
   function retry() {
     devices.refetch().catch(() => {})
   }
@@ -530,7 +506,7 @@ function LinkedDevices({
     )
   }
   function choose(value: LinkedDevice, trigger: HTMLButtonElement) {
-    const identifier = accessIdentifier(value.created_at_ms, value.id, timezone)
+    const identifier = accessIdentifier(value.created_at_ms, value.id)
     restoreFocus.current = null
     setFailure('')
     setSuccess('')
@@ -566,7 +542,6 @@ function LinkedDevices({
               retry={retry}
             />
           )}
-          <p className="field-help">{timezoneNote}</p>
           {success ? (
             <Notice tone="success" focusOnMount>
               {success}
@@ -581,12 +556,7 @@ function LinkedDevices({
                   <div>
                     <h3>{value.name}</h3>
                     <p className="field-help">
-                      Device{' '}
-                      {accessIdentifier(
-                        value.created_at_ms,
-                        value.id,
-                        timezone,
-                      )}
+                      Device {accessIdentifier(value.created_at_ms, value.id)}
                     </p>
                     <p className="field-help">
                       Last used{' '}
@@ -595,7 +565,7 @@ function LinkedDevices({
                           value.last_seen_at_ms ?? value.created_at_ms,
                         ).toISOString()}
                       >
-                        {timestamp(value.last_seen_at_ms, timezone)}
+                        {timestamp(value.last_seen_at_ms)}
                       </time>
                       {value.revoked_at_ms !== null && (
                         <>
@@ -605,7 +575,7 @@ function LinkedDevices({
                               value.revoked_at_ms,
                             ).toISOString()}
                           >
-                            {timestamp(value.revoked_at_ms, timezone)}
+                            {timestamp(value.revoked_at_ms)}
                           </time>
                         </>
                       )}
@@ -636,11 +606,7 @@ function LinkedDevices({
                       onClick={(event) => choose(value, event.currentTarget)}
                     >
                       Disconnect {value.name},{' '}
-                      {accessIdentifier(
-                        value.created_at_ms,
-                        value.id,
-                        timezone,
-                      )}
+                      {accessIdentifier(value.created_at_ms, value.id)}
                     </Button>
                   ) : null}
                 </li>
@@ -665,13 +631,7 @@ const membershipLabels: Record<AccountCharacter['membership'], string> = {
   unknown: 'Unknown',
 }
 
-function CharacterMembership({
-  character,
-  timezone,
-}: {
-  character: AccountCharacter
-  timezone: string | undefined
-}) {
+function CharacterMembership({ character }: { character: AccountCharacter }) {
   const observedAt = character.membership_observed_at_ms
   return (
     <p className="field-help">
@@ -682,7 +642,7 @@ function CharacterMembership({
         <>
           , observed{' '}
           <time dateTime={new Date(observedAt).toISOString()}>
-            {timestamp(observedAt, timezone)}
+            {timestamp(observedAt)}
           </time>
         </>
       )}
@@ -736,13 +696,7 @@ function allowanceText(billing: Billing) {
 
 // The Account's one allowance, shared by its Characters. Characters and the
 // billing destination both show it from the same read.
-function FreeAllowance({
-  session,
-  timezone,
-}: {
-  session: AccountSession
-  timezone: string | undefined
-}) {
+function FreeAllowance({ session }: { session: AccountSession }) {
   const billing = useQuery(session.billingOptions())
   function retry() {
     billing.refetch().catch(() => {})
@@ -775,7 +729,7 @@ function FreeAllowance({
             {' '}
             Resets{' '}
             <time dateTime={new Date(text.resetsAt).toISOString()}>
-              {timestamp(text.resetsAt, timezone)}
+              {timestamp(text.resetsAt)}
             </time>
             .
           </>
@@ -787,12 +741,10 @@ function FreeAllowance({
 
 function Characters({
   session,
-  timezone,
   verified,
   pendingAccount,
 }: {
   session: AccountSession
-  timezone: string | undefined
   verified: boolean
   pendingAccount: boolean
 }) {
@@ -876,9 +828,6 @@ function Characters({
       },
     )
   }
-  const timezoneNote = timezone
-    ? `Times shown in ${timezone}.`
-    : 'Times shown in your browser timezone.'
   function retry() {
     characters.refetch().catch(() => {})
   }
@@ -901,7 +850,7 @@ function Characters({
         </p>
       ) : characters.data ? (
         <>
-          <FreeAllowance session={session} timezone={timezone} />
+          <FreeAllowance session={session} />
           {characters.isError && (
             <ReadFailure
               label="Characters"
@@ -922,8 +871,7 @@ function Characters({
               <p className="field-help">
                 {characters.data.slots_assigned} of{' '}
                 {characters.data.slot_capacity} Character{' '}
-                {characters.data.slot_capacity === 1 ? 'slot' : 'slots'} in use.{' '}
-                {timezoneNote}
+                {characters.data.slot_capacity === 1 ? 'slot' : 'slots'} in use.
               </p>
               {success ? (
                 <Notice tone="success" focusOnMount>
@@ -939,10 +887,7 @@ function Characters({
                         {value.is_primary ? ' (Primary)' : ''}
                       </h3>
                       <p>{characterStatus(value)}</p>
-                      <CharacterMembership
-                        character={value}
-                        timezone={timezone}
-                      />
+                      <CharacterMembership character={value} />
                       {value.reassignment_deadline_ms !== null && (
                         <p className="field-help">
                           {value.access === 'active'
@@ -953,10 +898,7 @@ function Characters({
                               value.reassignment_deadline_ms,
                             ).toISOString()}
                           >
-                            {timestamp(
-                              value.reassignment_deadline_ms,
-                              timezone,
-                            )}
+                            {timestamp(value.reassignment_deadline_ms)}
                           </time>
                         </p>
                       )}
@@ -965,7 +907,7 @@ function Characters({
                         <time
                           dateTime={new Date(value.linked_at_ms).toISOString()}
                         >
-                          {timestamp(value.linked_at_ms, timezone)}
+                          {timestamp(value.linked_at_ms)}
                         </time>
                       </p>
                     </div>
@@ -1232,67 +1174,6 @@ function PasswordForm({ session }: { session: AccountSession }) {
   )
 }
 
-function TimezoneForm({
-  session,
-  preferences,
-}: {
-  session: AccountSession
-  preferences: Preferences
-}) {
-  const [draft, setDraft] = useState({
-    version: preferences.version,
-    timezone: preferences.display.timezone,
-  })
-  const timezone =
-    draft.version === preferences.version
-      ? draft.timezone
-      : preferences.display.timezone
-  const [success, setSuccess] = useState('')
-  const { formRef, pending, failure, attempt, submit, fail } = useSubmission()
-  return (
-    <form
-      ref={formRef}
-      className="account-form"
-      aria-label="Account timezone update form"
-      noValidate
-      onSubmit={(event) => {
-        event.preventDefault()
-        setSuccess('')
-        if (!timezone.trim()) {
-          fail('Enter an IANA timezone, such as America/New_York.')
-          return
-        }
-        submit(async (signal) => {
-          await session.updateDisplayTimezone(preferences, timezone, signal)
-          setSuccess('Display timezone saved.')
-        })
-      }}
-    >
-      <Failure failure={failure} attempt={attempt} />
-      {success && <Notice tone="success">{success}</Notice>}
-      <Field
-        label="Display timezone"
-        name="timezone"
-        autoComplete="off"
-        help="Use an IANA timezone, such as America/New_York. Personal timestamps use this timezone."
-        value={timezone}
-        onChange={(event) => {
-          setDraft({
-            version: preferences.version,
-            timezone: event.target.value,
-          })
-          setSuccess('')
-        }}
-        readOnly={pending}
-        required
-      />
-      <Button type="submit" pending={pending}>
-        {pending ? 'Saving…' : 'Save timezone'}
-      </Button>
-    </form>
-  )
-}
-
 function ResendVerification({
   session,
   email,
@@ -1337,22 +1218,16 @@ export function Account({
   hash?: string
   onSignedOut?: () => void
 }) {
-  const preferences = useQuery({
-    ...session.preferencesOptions(),
-    enabled: identity.status === 'verified',
-  })
   const user = identity.user
   if (!user) return null
   return (
     <Page title="Account" eyebrow="YOUR FLIP ACCOUNT">
-      <p className="page-intro">
-        Manage your identity, access, and how personal timestamps are displayed.
-      </p>
+      <p className="page-intro">Manage your identity and access.</p>
       {identity.status === 'pending' && (
         <>
           <Notice>
-            Verify your email to open Analytics and set a display timezone. You
-            can still update your name, email address and password here.
+            Verify your email to open Analytics. You can still update your name,
+            email address and password here.
           </Notice>
           <ResendVerification session={session} email={user.email} />
         </>
@@ -1360,7 +1235,6 @@ export function Account({
       <div className="account-sections">
         <Characters
           session={session}
-          timezone={preferences.data?.display.timezone}
           verified={identity.status === 'verified'}
           pendingAccount={identity.status === 'pending'}
         />
@@ -1373,60 +1247,12 @@ export function Account({
         <InlineSection id="password" title="Password">
           <PasswordForm session={session} />
         </InlineSection>
-        <InlineSection id="timezone" title="Display timezone">
-          {identity.status !== 'verified' ? (
-            <p className="field-help">
-              Verify your email before changing the timezone used for personal
-              timestamps.
-            </p>
-          ) : preferences.isPending ? (
-            <p role="status">Loading display timezone…</p>
-          ) : preferences.data ? (
-            <>
-              {preferences.isError && (
-                <Notice tone="error">
-                  Display timezone could not be refreshed.{' '}
-                  {safeMessage(preferences.error)} Last received{' '}
-                  {new Date(preferences.dataUpdatedAt).toLocaleTimeString()}.{' '}
-                  <Button
-                    variant="secondary"
-                    onClick={() => {
-                      preferences.refetch().catch(() => {})
-                    }}
-                  >
-                    Retry
-                  </Button>
-                </Notice>
-              )}
-              <TimezoneForm session={session} preferences={preferences.data} />
-            </>
-          ) : preferences.isError ? (
-            <Notice tone="error">
-              {safeMessage(preferences.error)}{' '}
-              <Button
-                variant="secondary"
-                onClick={() => {
-                  preferences.refetch().catch(() => {})
-                }}
-              >
-                Retry
-              </Button>
-            </Notice>
-          ) : null}
-        </InlineSection>
         <BrowserSessions
           session={session}
           hash={hash}
-          timezone={preferences.data?.display.timezone}
-          pendingAccount={identity.status === 'pending'}
           onSignedOut={onSignedOut}
         />
-        <LinkedDevices
-          session={session}
-          hash={hash}
-          timezone={preferences.data?.display.timezone}
-          pendingAccount={identity.status === 'pending'}
-        />
+        <LinkedDevices session={session} hash={hash} />
         <section
           id="billing"
           className="account-section"
@@ -1434,10 +1260,7 @@ export function Account({
         >
           <h2 id="billing-title">Plan and billing</h2>
           {identity.status === 'verified' ? (
-            <FreeAllowance
-              session={session}
-              timezone={preferences.data?.display.timezone}
-            />
+            <FreeAllowance session={session} />
           ) : (
             <p className="field-help">
               Verify your email to see your plan and allowance.
@@ -1448,12 +1271,6 @@ export function Account({
               Manage billing
             </a>
           </div>
-        </section>
-        <section id="trading-controls" className="account-section">
-          <h2 id="trading-controls-title">Trading controls</h2>
-          <p className="field-help">
-            Trading controls belong in the RuneLite Plugin.
-          </p>
         </section>
         <section
           id="account-requests"
