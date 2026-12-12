@@ -327,3 +327,20 @@ func TestRelayRefusesReportsAfterClose(t *testing.T) {
 		t.Error("Submit kept a report after Close")
 	}
 }
+
+// The readiness probe dials the DSN's host, on 443 unless it names a port.
+func TestTLSProbeTarget(t *testing.T) {
+	for dsn, want := range map[string]string{
+		"https://0123456789abcdef@o1.ingest.de.sentry.io/4501": "o1.ingest.de.sentry.io:443",
+		"https://0123456789abcdef@127.0.0.1:8443/relay/12":     "127.0.0.1:8443",
+	} {
+		cfg, _, err := LoadOptionalConfig(env(map[string]string{envDSN: dsn, envEnvironment: "qa"}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		target := cfg.TLSProbeTarget()
+		if target.Addr != want || target.ServerName != strings.Split(want, ":")[0] {
+			t.Errorf("%s: target = %q for %q, want %q", dsn, target.Addr, target.ServerName, want)
+		}
+	}
+}

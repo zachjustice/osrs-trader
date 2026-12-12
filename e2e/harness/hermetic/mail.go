@@ -114,6 +114,7 @@ type MailServer struct {
 
 	mu       sync.Mutex
 	messages []Message
+	auths    int
 	closed   bool
 }
 
@@ -186,6 +187,14 @@ func (s *MailServer) Messages() []Message {
 	out := make([]Message, len(s.messages))
 	copy(out, s.messages)
 	return out
+}
+
+// AuthAttempts counts AUTH commands received, accepted or not, so a test can
+// show a client never presented the credential.
+func (s *MailServer) AuthAttempts() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.auths
 }
 
 // Addr is the loopback "host:port" the server is listening on. It is derived
@@ -294,6 +303,9 @@ func (s *MailServer) serve(conn net.Conn) {
 			writer = bufio.NewWriter(conn)
 			secure = true
 		case "AUTH":
+			s.mu.Lock()
+			s.auths++
+			s.mu.Unlock()
 			// Only the encrypted, credential-checked path succeeds: a
 			// client that skipped STARTTLS or sent the wrong password must
 			// not be able to deliver anything here.

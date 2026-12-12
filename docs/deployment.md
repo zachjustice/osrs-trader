@@ -368,6 +368,161 @@ operator-controlled Account:
 Any other failure after a passing verifier is not the certificate's; check
 `journalctl -u flip-web.service`.
 
+### Post-quantum readiness of client connections
+
+The verifier covers the connection browsers and RuneLite make to Caddy. This
+section covers the other side: the providers `flip web` and journal backup
+connect to, and the JVM RuneLite runs on. Key agreement can be hybrid now;
+certificates and signatures stay classical until the
+[certificate gate](#post-quantum-certificate-gate) passes.
+
+| Connection | Client and TLS settings | Owner | Verification |
+| --- | --- | --- | --- |
+| RuneLite → Caddy | RuneLite's OkHttp over JSSE on the JRE RuneLite bundles; the Plugin cannot choose groups | RuneLite (bundled JRE); the Plugin reports what it gets | [RuneLite key exchange](#runelite-key-exchange) |
+| Stripe API | `internal/billing`: stripe-go, Go's default TLS settings, system roots, `api.stripe.com:443` | `internal/billing`; the maintainer's Stripe account | `flip tls-readiness`, `stripe` row |
+| SMTP relay | `internal/mail`: go-mail, mandatory STARTTLS on `FLIP_MAIL_SMTP_PORT` (never implicit TLS), TLS 1.2 minimum, system roots plus `FLIP_MAIL_SMTP_CA_FILE` | `internal/mail`; the maintainer's mail provider account | `flip tls-readiness`, `smtp` row |
+| Backup storage | `internal/artifactstore`, from `flip journal backup`: Go's default TLS settings, system roots, `FLIP_BACKUP_S3_ENDPOINT` | `internal/artifactstore`; the maintainer's bucket account ([journal backup](journal-backup.md)) | `flip tls-readiness`, `backup-storage` row |
+| Error relay | `internal/errorreport`: TLS 1.2 minimum, system roots plus `FLIP_ERROR_REPORTING_CA_FILE`, the DSN's host | `internal/errorreport`; the maintainer's Sentry EU project ([ADR 0014](adr/0014-relay-browser-failures-to-sentry-eu.md)) | `flip tls-readiness`, `error-relay` row |
+
+Every Go client keeps Go's default groups, which offer `X25519MLKEM768`
+first, so a provider negotiates a hybrid group as soon as it supports one.
+Nothing in `flip` has to change for that. A classical result means the
+provider does not support a hybrid group yet. It is not a fault.
+
+#### Provider TLS readiness
+
+Run this on the host with the same environment the services use. Each probe
+makes one handshake with the provider's TLS settings and then closes. It sends
+no HTTP request, and over SMTP only `EHLO`, `STARTTLS`, `EHLO` and `QUIT`, so
+no Account credential or provider secret leaves the host:
+
+```sh
+(set -a; . /etc/flip/web.env; . /etc/flip/backup.env; set +a
+ runuser -u flip -- /opt/flip/bin/flip tls-readiness)
+```
+
+```
+CONNECTION      ADDRESS                     MODE           PROTOCOL  GROUP           RESULT
+stripe          api.stripe.com:443          HTTPS          TLS 1.3   X25519MLKEM768  hybrid, trusted
+smtp            smtp.example.com:587        SMTP STARTTLS  TLS 1.3   X25519          classical, trusted
+backup-storage  ACCOUNT.r2...:443           HTTPS          TLS 1.3   X25519MLKEM768  hybrid, trusted
+error-relay     o1.ingest.de.sentry.io:443  HTTPS          TLS 1.3   X25519MLKEM768  hybrid, trusted
+```
+
+A provider whose variables are unset reads `not configured`. The command
+exits non-zero for any of these failures and lists each one on stderr:
+
+| Result | Meaning | Fix |
+| --- | --- | --- |
+| `FAIL negotiation` | No handshake: nothing listens, the provider refuses the client's TLS versions or groups, or the relay offers no STARTTLS | Check the host and port; the mail transport would fail the same way |
+| `FAIL trust` | The handshake completed, and the group is still shown, but the client's roots do not trust the chain for that name | Check the hostname and the `*_CA_FILE` setting |
+| `FAIL configuration` | The service would refuse these variables at startup | Fix the named variable |
+| `FAIL classical` | Only with `--require-hybrid`: the provider negotiated a classical group | Wait for the provider, or keep it out of the gate |
+
+`--require-hybrid` turns a classical group into a failure, for the
+certificate gate. `--timeout` bounds each handshake (10 seconds by default).
+
+#### RuneLite key exchange
+
+`TestRuneLiteOkHttpKeyExchange` (`e2e/runelite_tls_keyexchange_test.go`) starts
+two local servers and runs the Plugin's Gradle test JVM as an OkHttp client
+against both. One server prefers `X25519MLKEM768`, the other offers only
+classical groups. The test records the runtime version and the group each
+server chose, and checks the ClientHello: a runtime that offers the hybrid
+group must negotiate it, and a runtime that does not must fall back to a
+classical group. A Go client gets the hybrid group from the same server, so a
+classical result shows the limit of the runtime. The default e2e run uses
+CI's JDK 11. To check the JRE that RuneLite ships, point the test at it:
+
+```sh
+cd e2e
+FLIP_TLS_PROBE_JAVA_HOME=/Applications/RuneLite.app/Contents/Resources/jre \
+FLIP_TLS_PROBE_EXPECT=classical \
+  go test -run TestRuneLiteOkHttpKeyExchange -v .
+```
+
+The `-v` log line names the runtime, its vendor, OkHttp's version and both
+groups. `FLIP_TLS_PROBE_EXPECT=hybrid` asserts that the runtime negotiates the
+hybrid group. [Identify the JRE](local-https-runelite.md#identify-runelites-process-and-actual-jvm-home-operator-step)
+of the install you care about first; launcher installs differ. Recorded on
+2026-12-11 (macOS arm64, OkHttp 3.14.9):
+
+| Runtime | Hybrid server | Result |
+| --- | --- | --- |
+| Temurin 17.0.18+8, bundled in RuneLite.app | `X25519` | classical fallback |
+| OpenJDK 11.0.32 (CI's major version) | `X25519` | classical fallback |
+| OpenJDK 26.0.2 | `X25519` | classical fallback |
+| Temurin 27.0.1.1+4 | `X25519MLKEM768` | hybrid |
+
+JSSE offers the hybrid group by default from JDK 27. RuneLite connections stay
+classical until RuneLite bundles JDK 27 or later. That needs no change in the
+Plugin and no change on the server.
+
+To observe the same path in a real client, use a disposable RuneLite session.
+No sign-in or Plugin connection is needed, because RuneLite's own startup
+requests show the runtime's ClientHello:
+
+1. Quit every RuneLite window.
+2. Start RuneLite from a terminal with JSSE's handshake log. Do not use
+   `ssl:record` or `ssl:data`: they print application data.
+
+   ```sh
+   JAVA_TOOL_OPTIONS=-Djavax.net.debug=ssl:handshake \
+     /Applications/RuneLite.app/Contents/MacOS/RuneLite > ~/runelite-tls.log 2>&1
+   ```
+
+3. Wait for the login screen, then quit RuneLite.
+4. Read the log. `Picked up JAVA_TOOL_OPTIONS` shows that the JVM applied the
+   flag. The ClientHello's `supported_groups` lists what the runtime offers,
+   and each ServerHello's `server_share` names the group the server chose:
+
+   ```sh
+   grep -m1 'Picked up JAVA_TOOL_OPTIONS' ~/runelite-tls.log
+   grep -A1 '"supported_groups' ~/runelite-tls.log | head -2
+   grep -A1 '"server_share' ~/runelite-tls.log | grep 'named group' | sort | uniq -c
+   ```
+
+   `X25519MLKEM768` is hybrid. `x25519`, `secp256r1` and the other groups are
+   classical. To see the handshake with `flip`, set the Plugin's Server address
+   before step 3 and press Connect. You do not need to approve.
+5. Delete `~/runelite-tls.log`. Record the runtime version, taken from the
+   [JRE check](local-https-runelite.md#identify-runelites-process-and-actual-jvm-home-operator-step)
+   (`"$JRE/bin/java" -version`).
+
+#### Post-quantum certificate gate
+
+Hybrid key agreement protects recorded traffic. Post-quantum certificates
+(ML-DSA, and Let's Encrypt's Merkle Tree Certificates, planned through an ACME
+profile for early February 2027:
+[rollout plans](https://letsencrypt.org/2026/12/03/crypto-algorithms.html))
+also change authentication, and a client that cannot verify the new chain
+cannot connect at all. Keep the ECDSA P-384 leaf until every condition below
+holds. Record each result with its date in the change that switches the
+certificate:
+
+1. **CA.** The CA issues the post-quantum certificate through an ACME
+   profile in production, not only in staging.
+2. **Caddy.** The pinned Caddy release requests that profile, serves the
+   chain, and still negotiates `X25519MLKEM768`. Validate it with the
+   [pin change](#changing-the-caddy-pin) procedure.
+3. **Fallback.** Caddy can still serve the classical P-384 chain to a client
+   that does not offer the new signature algorithms. Without that fallback,
+   every check below must pass for every client.
+4. **Supported clients.** With a staging certificate and `--ca-file`,
+   `flip verify-https` passes against a staging host after the verifier learns
+   the new leaf type. Browser sign-in passes on current Chrome, Firefox and
+   Safari. RuneLite linking passes on the JRE that the current RuneLite
+   release bundles: run
+   [RuneLite key exchange](#runelite-key-exchange) and the
+   [smoke test](#verifying-the-public-certificate), because JSSE must verify
+   the new signature, not only negotiate the group.
+5. **Providers.** `flip tls-readiness` passes. Providers are clients of their
+   own CAs, not of this certificate, so they do not block the gate. Their
+   `--require-hybrid` result goes in the same record.
+
+If any condition fails, keep the classical certificate. Repeat the check when
+the CA, Caddy or RuneLite's bundled JRE changes.
+
 ## Failed deploys
 
 [Decision table and repairs](deployment-recovery.md#failed-deploys): backup

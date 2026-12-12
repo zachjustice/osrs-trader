@@ -17,6 +17,39 @@ func stripeEnv(key string) func(string) string {
 	return func(name string) string { return env[name] }
 }
 
+func TestTLSProbeTargetUsesTheValidatedAPIBase(t *testing.T) {
+	cfg := Config{SecretKey: "sk_test_flip"}
+	for _, tc := range []struct {
+		name       string
+		apiBase    string
+		wantAddr   string
+		wantServer string
+		wantTLS    bool
+		wantErr    bool
+	}{
+		{"Stripe default", "", "api.stripe.com:443", "api.stripe.com", true, false},
+		{"HTTPS loopback override", "https://localhost:8443/v1", "localhost:8443", "localhost", true, false},
+		{"HTTP loopback override", "http://127.0.0.1:12111", "", "", false, false},
+		{"remote override", "https://stripe.invalid", "", "", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			target, tlsEnabled, err := TLSProbeTarget(cfg, tc.apiBase)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("TLSProbeTarget(%q) error = %v, want error=%v", tc.apiBase, err, tc.wantErr)
+			}
+			if tc.wantErr {
+				return
+			}
+			if tlsEnabled != tc.wantTLS {
+				t.Fatalf("TLSProbeTarget(%q) TLS = %v, want %v", tc.apiBase, tlsEnabled, tc.wantTLS)
+			}
+			if target.Addr != tc.wantAddr || target.ServerName != tc.wantServer {
+				t.Errorf("TLSProbeTarget(%q) = %+v, want address %q and server name %q", tc.apiBase, target, tc.wantAddr, tc.wantServer)
+			}
+		})
+	}
+}
+
 func TestLoadOptionalConfigMatchesKeyModeToLoopback(t *testing.T) {
 	for _, tc := range []struct {
 		key      string

@@ -45,6 +45,7 @@ func main() {
 		newAccountsCmd(),
 		newJournalCmd(),
 		newVerifyHTTPSCmd(),
+		newTLSReadinessCmd(),
 	)
 
 	if err := root.Execute(); err != nil {

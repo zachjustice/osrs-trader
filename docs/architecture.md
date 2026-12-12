@@ -21,7 +21,8 @@ cmd/flip ── composes everything; owns the wiki fetch pipeline (fetchStage, m
    │
    └─ primitives, no database handle:
       auth, accounts, access, mail, errorreport, taxes, config,
-      ratelimit, deletionledger, tradelog/flipcopilot, httpsverify
+      ratelimit, deletionledger, tradelog/flipcopilot, httpsverify,
+      tlsprobe
 ```
 
 - `snapshot` never imports `journal`, so a Market Snapshot cannot hold Account
