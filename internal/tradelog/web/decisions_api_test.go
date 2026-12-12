@@ -13,8 +13,12 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
+	"golang.org/x/time/rate"
+
+	"github.com/zachjustice/osrs-trader/internal/ratelimit"
 )
 
 // decisionFixture is a recFixture whose Account A already holds one served
@@ -350,6 +354,11 @@ func TestDecisionsAuthorizationBrowserCSRFAndPluginScopes(t *testing.T) {
 
 func TestDecisionsAreLimitedTo60PerMinutePerAccount(t *testing.T) {
 	f := newDecisionFixture(t)
+	// The bucket refills a token a second, so a slow runner could earn a 61st
+	// mid-test; the test is about the shared burst, not the rate.
+	slowRefill := decisionLimiterConfig
+	slowRefill.Rate = rate.Every(time.Hour)
+	f.s.limits.decisions = ratelimit.NewRegistry(slowRefill)
 	write := issuePluginBearer(t, f.s, f.a, "decisions:write")
 	for i := 0; i < 60; i++ {
 		// Alternate credentials: the allowance is the Account's, not a session's.
