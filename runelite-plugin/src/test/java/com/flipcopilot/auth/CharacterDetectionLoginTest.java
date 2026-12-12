@@ -7,6 +7,7 @@ import static org.junit.Assert.assertTrue;
 
 import com.flipcopilot.FlipCopilotConfig;
 import com.flipcopilot.FlipCopilotPlugin;
+import com.flipcopilot.GameSession;
 import com.flipcopilot.api.ActiveOffer;
 import com.flipcopilot.api.DecisionSubmission;
 import com.flipcopilot.api.FlipApiClient;
@@ -199,7 +200,7 @@ public class CharacterDetectionLoginTest
 		connect();
 		assertEquals("Identifying Character", sidebarTitle());
 		logIn();
-		set("goldKnown", true);
+		readGold();
 		set("currentGoldCount", 1_000_000L);
 		tick();
 		h.untilRequested(DETECT, 1);
@@ -594,7 +595,7 @@ public class CharacterDetectionLoginTest
 		name.set("Alt");
 		h.server.script(DETECT, new Reply(200, fixture("character-detection-response-confirmation.json")));
 		logIn();
-		set("goldKnown", true);
+		readGold();
 		set("currentGoldCount", 1_000_000L);
 		tick();
 		awaitCard(() -> card().contains("Not linked") && buttons().contains("Check character"));
@@ -1079,6 +1080,15 @@ public class CharacterDetectionLoginTest
 		Method m = FlipCopilotPlugin.class.getDeclaredMethod(method);
 		m.setAccessible(true);
 		m.invoke(plugin);
+	}
+
+	/** The game's first inventory read: the coins are known. */
+	@SuppressWarnings("unchecked")
+	private void readGold() throws Exception
+	{
+		Field field = FlipCopilotPlugin.class.getDeclaredField("gameSession");
+		field.setAccessible(true);
+		((AtomicReference<GameSession>) field.get(plugin)).updateAndGet(GameSession::goldRead);
 	}
 
 	private void set(String name, Object value) throws Exception

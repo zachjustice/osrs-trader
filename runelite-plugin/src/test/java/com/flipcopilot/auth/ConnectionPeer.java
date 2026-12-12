@@ -1,6 +1,7 @@
 package com.flipcopilot.auth;
 
 import com.flipcopilot.FlipCopilotPlugin;
+import com.flipcopilot.GameSession;
 import com.flipcopilot.api.FlipApiClient;
 import com.flipcopilot.fill.GeSearchSuggestion;
 import com.flipcopilot.highlight.LastBuyPriceCache;
@@ -22,6 +23,7 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.atomic.AtomicReference;
 import javax.swing.SwingUtilities;
 import net.runelite.api.Client;
 import net.runelite.api.GameState;
@@ -187,7 +189,11 @@ public final class ConnectionPeer
 		set(plugin, "pluginSession", session);
 		set(plugin, "sessionPhase", SessionView.Phase.CONNECTED);
 		set(plugin, "lastGameState", GameState.LOGGED_IN);
-		set(plugin, "gameSessionValidated", true);
+		Field gameSession = FlipCopilotPlugin.class.getDeclaredField("gameSession");
+		gameSession.setAccessible(true);
+		@SuppressWarnings("unchecked")
+		AtomicReference<GameSession> current = (AtomicReference<GameSession>) gameSession.get(plugin);
+		current.set(GameSession.initial().login().accountRead(1L).membershipRead(14).validate());
 		set(plugin, "apiClient", new FlipApiClient(null, new Gson()));
 		set(plugin, "offerTracker", new OfferTracker(client, null));
 		set(plugin, "panel", new FlipCopilotPanel(() -> { }, window -> { }, tier -> { }));

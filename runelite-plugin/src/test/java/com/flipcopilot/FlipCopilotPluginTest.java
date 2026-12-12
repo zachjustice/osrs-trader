@@ -319,12 +319,12 @@ public class FlipCopilotPluginTest
 		Method read = FlipCopilotPlugin.class.getDeclaredMethod("readCurrentInventory");
 		read.setAccessible(true);
 		read.invoke(plugin);
-		assertFalse((Boolean) getField(plugin, "goldKnown"));
+		assertFalse(gameSession(plugin).goldKnown());
 		inventory.set((ItemContainer) java.lang.reflect.Proxy.newProxyInstance(getClass().getClassLoader(),
 			new Class<?>[] {ItemContainer.class}, (proxy, method, args) ->
 				"count".equals(method.getName()) ? 123 : null));
 		read.invoke(plugin);
-		assertTrue((Boolean) getField(plugin, "goldKnown"));
+		assertTrue(gameSession(plugin).goldKnown());
 		assertEquals(123L, getField(plugin, "currentGoldCount"));
 	}
 
@@ -691,6 +691,12 @@ public class FlipCopilotPluginTest
 		Field field = target.getClass().getDeclaredField(name);
 		field.setAccessible(true);
 		return field.get(target);
+	}
+
+	@SuppressWarnings("unchecked")
+	private static GameSession gameSession(FlipCopilotPlugin plugin) throws Exception
+	{
+		return ((AtomicReference<GameSession>) getField(plugin, "gameSession")).get();
 	}
 
 	private static void setField(Object target, String name, Object value) throws Exception
