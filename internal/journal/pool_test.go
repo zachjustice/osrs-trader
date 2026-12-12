@@ -44,3 +44,20 @@ func TestJournalKeepsConcurrentConnectionsForReuse(t *testing.T) {
 			stats.OpenConnections, stats.Idle, opened)
 	}
 }
+
+// The journal opens its connections through the statement cache. Nothing it
+// returns shows a kept statement, so the connection's type is the only sign.
+func TestJournalConnectionsKeepPreparedStatements(t *testing.T) {
+	j := newTestJournal(t)
+	conn, err := j.db.Conn(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	_ = conn.Raw(func(dc any) error {
+		if _, ok := dc.(*cachingConn); !ok {
+			t.Errorf("journal connection is %T, want one that keeps prepared statements", dc)
+		}
+		return nil
+	})
+}

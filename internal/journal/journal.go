@@ -76,6 +76,9 @@
 //   - Every connection enforces foreign keys (SQLite's PRAGMA foreign_keys is
 //     per-connection and defaults OFF), so a row naming a missing or
 //     foreign-owned Recommendation is rejected.
+//   - Every connection keeps its recently used prepared statements, keyed by
+//     SQL text and closed with it (stmt_cache.go). Bind values as arguments:
+//     SQL that varies per call is prepared every time and evicts the kept ones.
 //   - Portfolio indexes start with (user_id, character_id), as do partial
 //     Observation sequence keys; Security-event indexes are Account-wide.
 //   - A journal NEWER than the binary, or non-empty with no version, fails
@@ -105,7 +108,7 @@ import (
 	"path/filepath"
 	"time"
 
-	_ "modernc.org/sqlite"
+	"modernc.org/sqlite"
 )
 
 // DefaultJournalPath is where the operator ledger lives: journal.db
@@ -1003,10 +1006,11 @@ func openWith(journalPath string, spec schemaSpec, opts ...Option) (*Journal, er
 	// returns SQLITE_BUSY on the first contended write instead of waiting.
 	dsn := journalPath + "?_foreign_keys=on&_journal_mode=WAL&_busy_timeout=5000"
 
-	db, err := sql.Open("sqlite", dsn)
+	connector, err := sqlite.NewConnector(dsn)
 	if err != nil {
 		return nil, fmt.Errorf("journal: open %s: %w", journalPath, err)
 	}
+	db := sql.OpenDB(newStmtCacheConnector(connector, stmtCacheCapacity))
 	db.SetMaxIdleConns(journalIdleConns)
 
 	j := &Journal{JournalPath: journalPath, db: db,
