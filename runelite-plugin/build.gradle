@@ -40,6 +40,13 @@ test {
 		events 'failed'
 		exceptionFormat 'full'
 	}
+	// The TLS key exchange e2e test (docs/deployment.md, RuneLite key
+	// exchange) can fork the tests under another runtime, such as the one a
+	// RuneLite release bundles, while Gradle itself stays on JDK 11.
+	def probeJavaHome = System.getenv('FLIP_TLS_PROBE_JAVA_HOME')
+	if (probeJavaHome) {
+		executable = "${probeJavaHome}/bin/java"
+	}
 }
 
 // Launches a full RuneLite client with FlipCopilotPlugin loaded, for manual

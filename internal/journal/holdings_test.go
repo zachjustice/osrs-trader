@@ -1,6 +1,7 @@
 package journal
 
 import (
+	"context"
 	"database/sql"
 	"maps"
 	"testing"
@@ -9,17 +10,23 @@ import (
 // holdingsFixture seeds raw Offer and observation rows for one Account, so
 // each case states exactly the evidence HoldingQuantities reads.
 type holdingsFixture struct {
-	t *testing.T
-	j *Journal
-	u *UserJournal
+	t     *testing.T
+	j     *Journal
+	u     *UserJournal
+	owner string
 }
 
 func newHoldingsFixture(t *testing.T) *holdingsFixture {
 	t.Helper()
-	j := newTestJournal(t)
-	u := newTestAccount(t, j, "operator")
+	return holdingsFixtureFor(t, newTestJournal(t), "operator")
+}
+
+// holdingsFixtureFor is owner's main Character in j.
+func holdingsFixtureFor(t *testing.T, j *Journal, owner string) *holdingsFixture {
+	t.Helper()
+	u := newTestAccount(t, j, owner)
 	portfolioOf(t, u)
-	return &holdingsFixture{t: t, j: j, u: u}
+	return &holdingsFixture{t: t, j: j, u: u, owner: owner}
 }
 
 // heldOffer is one ge_offers row; completedAt 0 means not completed, and a
@@ -46,8 +53,8 @@ func (f *holdingsFixture) offers(rows ...heldOffer) {
 		duplicateOf := sql.NullString{String: o.duplicateOf, Valid: o.duplicateOf != ""}
 		if _, err := f.j.db.Exec(`INSERT INTO ge_offers (user_id, character_id, uuid, item_id, item_name, is_buy, price,
 			qty_filled, qty_total, state, posted_at_ms, completed_at_ms, imported_at_ms, pairing, duplicate_of)
-			VALUES ('operator', 'operator-main', ?, 561, 'Nature rune', ?, 100, ?, 100, ?, ?, ?, 1, ?, ?)`,
-			o.uuid, o.isBuy, o.filled, o.state, o.postedAt, completed, pairing, duplicateOf); err != nil {
+			VALUES (?, ?, ?, 561, 'Nature rune', ?, 100, ?, 100, ?, ?, ?, 1, ?, ?)`,
+			f.owner, mainCharacter(f.owner), o.uuid, o.isBuy, o.filled, o.state, o.postedAt, completed, pairing, duplicateOf); err != nil {
 			f.t.Fatalf("seed Offer %s: %v", o.uuid, err)
 		}
 	}
@@ -60,12 +67,14 @@ func (f *holdingsFixture) observe(eventID, uuid string, seq, observedAt, filled 
 	reason := sql.NullString{String: unresolved, Valid: unresolved != ""}
 	if _, err := f.j.db.Exec(`INSERT INTO ge_offer_observations
 		(user_id, character_id, event_id, offer_uuid, offer_seq, observed_at_ms, qty_filled, state, kind, unresolved_reason, received_at_ms)
-		VALUES ('operator', 'operator-main', ?, ?, ?, ?, ?, 'BUYING', ?, ?, ?)`,
-		eventID, uuid, seq, observedAt, filled, kind, reason, observedAt+1); err != nil {
+		VALUES (?, ?, ?, ?, ?, ?, ?, 'BUYING', ?, ?, ?)`,
+		f.owner, mainCharacter(f.owner), eventID, uuid, seq, observedAt, filled, kind, reason, observedAt+1); err != nil {
 		f.t.Fatalf("seed observation %s: %v", eventID, err)
 	}
 }
 
+// want checks HoldingQuantities and the PersonalHistory advice reads, which
+// may answer from an earlier read of the same Character.
 func (f *holdingsFixture) want(want map[int64]int64) {
 	f.t.Helper()
 	got, err := portfolioOf(f.t, f.u).Offers().HoldingQuantities()
@@ -74,6 +83,13 @@ func (f *holdingsFixture) want(want map[int64]int64) {
 	}
 	if !maps.Equal(got, want) {
 		f.t.Fatalf("HoldingQuantities = %v, want %v", got, want)
+	}
+	history, err := portfolioOf(f.t, f.u).Offers().PersonalHistory(context.Background(), 0)
+	if err != nil {
+		f.t.Fatalf("PersonalHistory: %v", err)
+	}
+	if !maps.Equal(history.Held, want) {
+		f.t.Fatalf("PersonalHistory.Held = %v, want %v", history.Held, want)
 	}
 }
 

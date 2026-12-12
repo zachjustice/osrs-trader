@@ -4,13 +4,17 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/stripe/stripe-go/v86"
 	"github.com/stripe/stripe-go/v86/webhook"
+
+	"github.com/zachjustice/osrs-trader/internal/tlsprobe"
 )
 
 // Client is the Stripe API as the app uses it, through the official SDK.
@@ -51,6 +55,45 @@ func NewClient(cfg Config, apiBase string) *Client {
 	backend := stripe.GetBackendWithConfig(stripe.APIBackend, config)
 	backends := &stripe.Backends{API: backend, Connect: backend, Uploads: backend, MeterEvents: backend}
 	return &Client{sc: stripe.NewClient(cfg.SecretKey, stripe.WithBackends(backends)), cfg: cfg}
+}
+
+// ValidateAPIBase accepts the local fake endpoint NewClient can use in a
+// test-key deployment. Stripe's API base is otherwise fixed, so permitting a
+// non-loopback endpoint here could send test credentials to an arbitrary host.
+func ValidateAPIBase(cfg Config, apiBase string) error {
+	if apiBase == "" {
+		return nil
+	}
+	u, err := url.Parse(apiBase)
+	if err != nil || (u.Hostname() != "127.0.0.1" && u.Hostname() != "localhost") ||
+		(u.Scheme != "http" && u.Scheme != "https") || !strings.HasPrefix(cfg.SecretKey, "sk_test") {
+		return fmt.Errorf("FLIP_STRIPE_API_BASE is only available with a test key and a loopback fake")
+	}
+	return nil
+}
+
+// TLSProbeTarget is the API connection NewClient makes: the configured local
+// fake endpoint when one is validated, otherwise stripe-go's API host. The
+// bool reports whether that connection uses TLS. The probe only handshakes, so
+// the secret key is never sent.
+func TLSProbeTarget(cfg Config, apiBase string) (target tlsprobe.Target, tlsEnabled bool, err error) {
+	if err := ValidateAPIBase(cfg, apiBase); err != nil {
+		return tlsprobe.Target{}, false, err
+	}
+	if apiBase == "" {
+		host := strings.TrimPrefix(stripe.APIURL, "https://")
+		return tlsprobe.Target{Name: "stripe", Addr: net.JoinHostPort(host, "443"), ServerName: host, Mode: tlsprobe.HTTPS}, true, nil
+	}
+	u, _ := url.Parse(apiBase) // ValidateAPIBase parsed and accepted it above.
+	if u.Scheme == "http" {
+		return tlsprobe.Target{}, false, nil
+	}
+	port := u.Port()
+	if port == "" {
+		port = "443"
+	}
+	host := u.Hostname()
+	return tlsprobe.Target{Name: "stripe", Addr: net.JoinHostPort(host, port), ServerName: host, Mode: tlsprobe.HTTPS}, true, nil
 }
 
 // Prices is the configured pair.
@@ -439,16 +482,21 @@ func (c *Client) RenewalState(ctx context.Context, subscriptionID string) (bool,
 
 // FutureState is the provider's next-period configuration. A schedule owns
 // the price transition; cancellation remains the Subscription's end flag.
+// Ended reports a terminal Subscription, which has no future to change.
 type FutureState struct {
 	Renew    bool
 	Interval Interval
 	Quantity int64
+	Ended    bool
 }
 
 func (c *Client) FutureState(ctx context.Context, subscriptionID string) (FutureState, error) {
 	sub, err := c.sc.V1Subscriptions.Retrieve(ctx, subscriptionID, nil)
 	if err != nil {
 		return FutureState{}, fmt.Errorf("billing: read future: %w", err)
+	}
+	if ended(string(sub.Status)) {
+		return FutureState{Ended: true}, nil
 	}
 	if sub.Items == nil || len(sub.Items.Data) != 1 || sub.Items.Data[0].Price == nil {
 		return FutureState{}, errors.New("billing: subscription has no single priced item")

@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log"
 	"net/http"
-	"net/url"
 	"os"
 	"os/signal"
 	"strconv"
@@ -163,6 +162,9 @@ func runWeb(cmd *cobra.Command) error {
 		log.Printf("flip web: open journal: %v", err)
 	}
 
+	// Go's default groups give Caddy's upstream hop hybrid X25519MLKEM768
+	// key agreement (docs/deployment.md, The loopback certificate); setting
+	// CurvePreferences would drop it.
 	httpServer := &http.Server{
 		Addr:         secCfg.Addr,
 		Handler:      srv.SecureHandler(),
@@ -237,12 +239,8 @@ func loadBillingClient(origin string) (*billing.Client, error) {
 		return nil, err
 	}
 	apiBase := os.Getenv("FLIP_STRIPE_API_BASE")
-	if apiBase != "" {
-		u, err := url.Parse(apiBase)
-		if err != nil || (u.Hostname() != "127.0.0.1" && u.Hostname() != "localhost") ||
-			(u.Scheme != "http" && u.Scheme != "https") || len(billingCfg.SecretKey) < 7 || billingCfg.SecretKey[:7] != "sk_test" {
-			return nil, fmt.Errorf("FLIP_STRIPE_API_BASE is only available with a test key and a loopback fake")
-		}
+	if err := billing.ValidateAPIBase(billingCfg, apiBase); err != nil {
+		return nil, err
 	}
 	return billing.NewClient(billingCfg, apiBase), nil
 }

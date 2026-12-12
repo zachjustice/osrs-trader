@@ -47,8 +47,8 @@ the smallest mechanism that holds for one operator and one journal.
   commits. That is
   SQLite's documented table-rebuild procedure: with keys on, dropping a parent
   table cascades into its children, and deferring the check does not stop that.
-- **Accepted costs.** Except for the mapping-required version 22 case, every command that opens the journal upgrades it,
-  including read-only research commands: a separate entry point would
+- **Accepted costs.** Except for the mapping-required version 22 case and `data-summary`, every command that opens the journal upgrades it,
+  including other read-only research commands: a separate entry point would
   reintroduce the "binary newer than journal" state this design avoids. The
   backup is taken before the transaction, because `VACUUM INTO` cannot run
   inside one, so openers racing on an old journal can each leave a backup
@@ -74,3 +74,7 @@ the smallest mechanism that holds for one operator and one journal.
   rows, opens it so the steps run, and compares structure (through SQLite
   pragmas, not stored SQL text) and rows against a fresh journal. It skips
   while the step list is empty.
+
+`data-summary` is an exception: it reads an archived, self-contained backup immutably
+and requires the schema version supported by its binary. Upgrade a working copy
+before archiving and hashing it, so the report identifies the exact research input.

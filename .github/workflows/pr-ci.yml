@@ -76,12 +76,16 @@ jobs:
               - 'ticket-afk.test.sh'
               - 'deploy/deploy-release.sh'
               - 'deploy/deploy-release.test.sh'
+              - 'deploy/pin-upgrade.test.sh'
               - 'deploy/shipped-changes.sh'
               - 'deploy/shipped-changes.test.sh'
               - 'deploy/deploy-workflow.test.sh'
               - 'deploy/deploy-workflow-ssh.test.py'
+              - 'deploy/ssh-policy.sh'
+              - 'deploy/ssh-kex-preflight.sh'
               - 'e2e/tools/load/production/**'
               - '.github/workflows/deploy.yml'
+              - '.github/workflows/ssh-preflight.yml'
               - '.github/workflows/pr-ci.yml'
 
   go:
@@ -282,6 +286,7 @@ jobs:
       - name: Production deploy script tests
         run: |
           bash deploy/deploy-release.test.sh
+          bash deploy/pin-upgrade.test.sh
           bash deploy/shipped-changes.test.sh
           bash deploy/deploy-workflow.test.sh
           python3 deploy/deploy-workflow-ssh.test.py

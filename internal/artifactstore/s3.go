@@ -10,10 +10,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"regexp"
 	"time"
+
+	"github.com/zachjustice/osrs-trader/internal/tlsprobe"
 )
 
 // S3 publishes to an S3-compatible bucket with path-style requests, which
@@ -25,6 +28,26 @@ type S3 struct {
 
 // requestTimeout bounds one PUT; a journal artifact is megabytes.
 const requestTimeout = 5 * time.Minute
+
+// TLSProbeTarget is the provider connection as S3 makes it: the endpoint's
+// host with Go's default TLS configuration and the system roots. ok is false
+// for a plain-http loopback endpoint, which has no TLS to probe. The probe
+// only handshakes, so no request is signed and no credential is sent.
+func (c Config) TLSProbeTarget() (target tlsprobe.Target, ok bool) {
+	if c.endpoint.Scheme != "https" {
+		return tlsprobe.Target{}, false
+	}
+	port := c.endpoint.Port()
+	if port == "" {
+		port = "443"
+	}
+	return tlsprobe.Target{
+		Name:       "backup-storage",
+		Addr:       net.JoinHostPort(c.endpoint.Hostname(), port),
+		ServerName: c.endpoint.Hostname(),
+		Mode:       tlsprobe.HTTPS,
+	}, true
+}
 
 // NewS3 returns the host's create-only view of the configured bucket.
 func NewS3(cfg Config) *S3 {

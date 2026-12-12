@@ -128,7 +128,7 @@ check_disconnect() {
   export STATE_COUNT="$work/state-count"
   export REMOVALS="$work/removals"
   rm -f "$STATE_COUNT" "$REMOVALS"
-  bash "$work/deploy-step.sh" > "$work/output" 2>&1 && {
+  (cd "$repo" && bash "$work/deploy-step.sh") > "$work/output" 2>&1 && {
     printf 'FAIL %s: disconnected deploy unexpectedly succeeded\n' "$name"
     exit 1
   }

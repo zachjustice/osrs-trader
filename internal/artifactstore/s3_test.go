@@ -333,3 +333,26 @@ func TestLoadConfigFailsClosedNamingTheSettingNotItsValue(t *testing.T) {
 		}
 	}
 }
+
+// The readiness probe dials the endpoint's host, on 443 unless the endpoint
+// names a port, and skips a loopback http endpoint that has no TLS.
+func TestTLSProbeTarget(t *testing.T) {
+	for endpoint, want := range map[string]string{
+		"https://acct.r2.cloudflarestorage.com/": "acct.r2.cloudflarestorage.com:443",
+		"https://127.0.0.1:9443":                 "127.0.0.1:9443",
+		"http://127.0.0.1:9000":                  "",
+	} {
+		env := testEnv(endpoint)
+		cfg, err := LoadConfig(func(k string) string { return env[k] })
+		if err != nil {
+			t.Fatal(err)
+		}
+		target, ok := cfg.TLSProbeTarget()
+		if ok != (want != "") || target.Addr != want {
+			t.Errorf("%s: target %q (ok %v), want %q", endpoint, target.Addr, ok, want)
+		}
+		if ok && target.ServerName != strings.Split(want, ":")[0] {
+			t.Errorf("%s: ServerName = %q", endpoint, target.ServerName)
+		}
+	}
+}

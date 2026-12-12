@@ -22,6 +22,66 @@ improved 1.9 → 1.3; grade calibration gap 31pts → (pending next cycles).
 
 ---
 
+## 2026-12-10 — SHIPPED: default operating point 30 → 480, profit floor 50,000 → 5,000, default blacklist (#497)
+
+Trigger: a deployment without a `config.yaml` (production) served empty advice
+at its defaults. Production's Test Accounts ran at the 30-minute tier, a
+50,000 gp `min_profit_per_slot` and no blacklist, and none of their 13,605
+Recommendations from 2026-10-27 to 2026-10-31 had an item (#493). Over the 7
+days before #497, real Accounts asked only at the 480 tier: 102 of 105 served
+Recommendations had items. `min_profit` compares one buy-limit cycle's expected
+profit with the floor, and the 30-minute tier's shrunk fill probabilities
+rarely reach 50,000 gp.
+
+Change: `config.Default()` only; no estimator, gate or tier list changed.
+
+- `default_trade_horizon_minutes` 30 → 480, so the derived buy and sell
+  windows are 4 h each.
+- `min_profit_per_slot` 50,000 → 5,000.
+- `min_net_margin` stays 0.01.
+- `blacklist_ids` empty → 314 (Feather), 554 (Fire rune), 555 (Water rune),
+  556 (Air rune), 557 (Earth rune), 558 (Mind rune), 13190 (Old school bond)
+  and 27616 (Ancient essence): the non-improvable 1-gp-queue items of the
+  2026-09-09 entry, plus Mind rune and Old school bond.
+- A `config.yaml` that names no `trade_horizon_minutes` now keeps the default
+  tier instead of falling back to the shortest tier, which would otherwise
+  have kept such configs, and an absent one, at 30.
+- The RuneLite plugin's default tier is `M480` too.
+
+`snapshot.MarketConfig` still clears the blacklist and floors before a shared
+Market Snapshot is scored, so the blacklist filters only the live profile.
+
+Evidence: offline replay of the local `market.db` over the 24 h to 2026-10-25
+21:40 UTC, `flip backtest --source db --universe prefilter --top-n 200
+--start-ts 1792878000 --trace --json`, 100M gold, 8 slots, members, 1% margin
+floor, no blacklist. Cycles with at least one pick outside the new blacklist:
+
+| Tier | Cycles | Floor 0 | 5,000 | 10,000 | 20,000 | 50,000 (old) |
+|---|---|---|---|---|---|---|
+| 30 | 95 | 94 | 85 | 57 | 26 | 1 |
+| 60 | 46 | 46 | 46 | 46 | 46 | 29 |
+| 240 | 10 | 10 | 10 | 10 | 10 | 10 |
+| 480 | 4 | 4 | 4 | 4 | 4 | 3 |
+
+- At 240 and 480, floors up to 20,000 leave the picks unchanged. The floor
+  binds only at a short tier.
+- Old school bond was picked at every tier. Without the blacklist it made the
+  30-minute default look like 21 non-empty cycles of 95.
+- Realized buy/sell touch was 95%/85% at 480 and 63%/61% at 30.
+- The 240 and 480 rows rest on 10 and 4 cycles. Production's 102 of 105
+  non-empty Recommendations at 480 agree with them.
+
+Validation: `go test ./internal/... ./cmd/...`, `go vet ./...`, the e2e suite
+and the plugin's `./gradlew build` pass. Frozen fixtures did not move: the one
+Prefilter fixture test that inherited `config.Default()`'s blacklist now uses
+its case's own blacklist, under which it was frozen.
+
+Watch: since #594 removed Personal preferences, these values apply to every
+Account on a deployment without a `config.yaml`, not only new ones. Plugin
+users who never picked a tier move from 30 to 480 when they update.
+
+---
+
 ## 2026-09-11 — NOT SHIPPED: horizon matrix flips direction, third span pending
 
 Trigger: rerun the independent buy/sell horizon matrix

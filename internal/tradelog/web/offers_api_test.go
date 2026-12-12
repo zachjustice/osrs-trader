@@ -148,7 +148,7 @@ func TestLedgerSuccessesRefreshIdleExpiryWithoutExtendingAbsoluteDeadline(t *tes
 	}
 }
 
-func loginAs(t *testing.T, s *Server, email string) *authClient {
+func loginAs(t testing.TB, s *Server, email string) *authClient {
 	t.Helper()
 	c := newAuthClient(t, s)
 	if rr := c.postCSRF("/api/auth/login", loginBody(email, authTestPassword)); rr.Code != http.StatusOK {

@@ -1,0 +1,12 @@
+# The operator config the perf host serves: production's four tiers (the
+# config defaults), with the harness's members and no floors, so every Test
+# Account gets advice.
+trade_horizon_minutes:
+  - 30
+  - 60
+  - 240
+  - 480
+default_trade_horizon_minutes: 480
+members: true
+min_profit_per_slot: 0
+min_net_margin: 0

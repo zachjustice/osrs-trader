@@ -79,6 +79,7 @@ import net.runelite.api.Player;
 import net.runelite.api.WorldType;
 import net.runelite.api.VarPlayer;
 import net.runelite.api.events.ClientTick;
+import net.runelite.api.events.FocusChanged;
 import net.runelite.api.events.GameStateChanged;
 import net.runelite.api.events.GameTick;
 import net.runelite.api.events.GrandExchangeOfferChanged;
@@ -317,6 +318,11 @@ public class FlipCopilotPlugin extends Plugin
 	// Opens the website pages the connection card offers, such as a
 	// Character's confirmation page.
 	private BrowserLauncher browserLauncher = BrowserLauncher.RUNELITE;
+	// A website page opened from this window since the Character was last
+	// asked about: the operator may have changed its link or access there.
+	// EDT-only.
+	private boolean websiteVisited;
+	private long websiteVisitGeneration;
 	private SessionSlotReader slotReader;
 	// A validated login (or the plugin starting in the game) whose Character
 	// is not reported yet, and the ticks it has waited for a name. Client
@@ -401,7 +407,7 @@ public class FlipCopilotPlugin extends Plugin
 	// same one-writer-many-readers reason as statsWindow above. QuoteCache
 	// reads the same value through `config` instead, which is why the picker
 	// writes config BEFORE anything re-fetches.
-	private volatile TradeHorizonTier tradeHorizonTier = TradeHorizonTier.M30;
+	private volatile TradeHorizonTier tradeHorizonTier = TradeHorizonTier.M480;
 	private volatile long sessionStartMs;
 
 	// Previous GameState distinguishes a new login from a resumed game context
@@ -710,7 +716,7 @@ public class FlipCopilotPlugin extends Plugin
 		// later build resolves back to the interface default rather than
 		// breaking startup.
 		TradeHorizonTier savedTier = config.tradeHorizonTier();
-		tradeHorizonTier = savedTier != null ? savedTier : TradeHorizonTier.M30;
+		tradeHorizonTier = savedTier != null ? savedTier : TradeHorizonTier.M480;
 		panel = new FlipCopilotPanel(this::skip, this::refresh, this::selectStatsWindow,
 			this::selectTradeHorizonTier, this::onPanelOpened, itemManager, taxConfigCache, offerTracker::heldBuyPrice);
 		panel.setHotkeys(hotkeyLabel(config.skipHotkey()), hotkeyLabel(config.fillHotkey()));
@@ -867,7 +873,61 @@ public class FlipCopilotPlugin extends Plugin
 			{
 				FlipCopilotPlugin.this.openRemedy(session, remedy);
 			}
+
+			@Override
+			public void refreshCharacter()
+			{
+				FlipCopilotPlugin.this.refreshCharacter();
+			}
 		});
+	}
+
+	/**
+	 * RuneLite regained focus, as when the operator returns from the Browser.
+	 * The game never learns of a website confirmation, assignment or payment,
+	 * and detection answers each login once, so without this the card kept
+	 * the old answer until the next login or a restart (#363).
+	 */
+	@Subscribe
+	public void onFocusChanged(FocusChanged event)
+	{
+		if (event.isFocused())
+		{
+			SwingUtilities.invokeLater(this::refreshOnReturn);
+		}
+	}
+
+	/**
+	 * Asks again for the logged-in Character when a website page was opened
+	 * from here, or the card still waits on a website change (confirmation,
+	 * or an inactive Character's assignment), which may have been made from
+	 * another Browser. A usable Character is not asked on every focus. EDT-only.
+	 */
+	private void refreshOnReturn()
+	{
+		CharacterDetection detection = shownDetection;
+		CharacterAccess access = currentAccess;
+		boolean waiting = detection != null && (CharacterDetection.CONFIRMATION_NEEDED.equals(detection.outcome())
+			|| access != null && access.inactive());
+		if (websiteVisited || waiting)
+		{
+			refreshCharacter();
+		}
+	}
+
+	/** Asks the server again for the logged-in Character's link and access. EDT-only. */
+	private void refreshCharacter()
+	{
+		if (characterDetector != null)
+		{
+			long visit = websiteVisitGeneration;
+			characterDetector.refresh(() -> {
+				if (websiteVisitGeneration == visit)
+				{
+					websiteVisited = false;
+				}
+			});
+		}
 	}
 
 	/** Where an Account holder assigns and switches Characters when detection named no page. */
@@ -938,6 +998,8 @@ public class FlipCopilotPlugin extends Plugin
 		try
 		{
 			browserLauncher.open(url.toString());
+			websiteVisited = true;
+			websiteVisitGeneration++;
 		}
 		catch (RuntimeException e)
 		{
@@ -1220,6 +1282,9 @@ public class FlipCopilotPlugin extends Plugin
 				if (panel != null)
 				{
 					panel.showCharacter(detection);
+					// A refresh answer is newer than any advice reply already in
+					// flight, which may predate a website assignment.
+					appliedAccessRevision = accessRevision.incrementAndGet();
 					currentAccess = null;
 					applyAccess(detection == null || detection.character() == null ? null
 						: detection.character().currentAccess());

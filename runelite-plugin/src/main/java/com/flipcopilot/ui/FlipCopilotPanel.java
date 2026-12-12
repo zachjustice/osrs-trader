@@ -545,7 +545,7 @@ public class FlipCopilotPanel extends PluginPanel
 
 	public void showConfirmationNeeded()
 	{
-		showMessage("Confirm Character", "Use Confirm on website in the Connection card, then log in again.");
+		showMessage("Confirm Character", "Use Confirm on website in the Connection card, then return to RuneLite. Use Check character if this does not change.");
 	}
 
 	public void showInactiveCharacter()
@@ -1240,11 +1240,11 @@ public class FlipCopilotPanel extends PluginPanel
 		fillHint.setFont(PanelTheme.SMALL);
 		fillHint.setForeground(PanelTheme.DIM);
 
-		stylePicker(tierPicker, TradeHorizonTier.M30.help());
+		stylePicker(tierPicker, TradeHorizonTier.M480.help());
 		// The plugin calls setTier() with the remembered tier straight after
 		// construction; this only keeps the control from opening on whichever
 		// tier happens to be first in the enum before that lands.
-		tierPicker.setSelectedItem(TradeHorizonTier.M30);
+		tierPicker.setSelectedItem(TradeHorizonTier.M480);
 		tierPicker.addActionListener(e -> {
 			if (settingTier)
 			{

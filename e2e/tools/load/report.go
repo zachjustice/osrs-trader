@@ -37,6 +37,12 @@ func writeReport(w io.Writer, out *runOutput) {
 		addrs = "every Account from 127.0.0.1"
 	}
 	p("- %d active Test Accounts with Paid access, two Linked devices each, one active; %s; set up through production routes in %s\n", o.Accounts, addrs, out.SetupTook.Round(time.Second))
+	if o.Age > 0 {
+		p("- Each Test Account started with %d earlier load runs' Offer history (%d Offers)\n", o.Age, o.Age*agedOffersPerRun)
+	}
+	if o.ConfigFile != "" {
+		p("- Operator config from %s\n", o.ConfigFile)
+	}
 	p("- Trade horizon used by load requests: %d minutes\n", adviceHorizon)
 	pool := "outside the Market Snapshot"
 	if !out.OnDemandPool {
@@ -44,8 +50,8 @@ func writeReport(w io.Writer, out *runOutput) {
 	}
 	p("- Scheduler interval %ds; Quote pool %d items %s; %d admitted items mark full pipelines\n", o.TickSeconds, out.QuotePool, pool, r.PipelineMarkers)
 	s := o.Representative
-	p("- Representative: one interaction per Account every %s (%s); %d requests/s sustained; %d-request bursts every %s; %d-item cold Quote burst then refreshes every %s; tax config every %s, evidence every %s on UTC boundaries, idle Recommendations every %s\n",
-		s.InteractionEvery, kindsList(interactionMix), s.RatePerSecond, s.BurstSize, s.BurstEvery, s.QuoteItems, s.QuoteTTL, s.TaxConfigEvery, s.EvidenceEvery, s.IdleRecommendEvery)
+	p("- Representative: one interaction per Account every %s (%s); %d requests/s sustained; loads %d cold Quotes then refreshes every %s; tax config every %s, evidence on staggered Account timers every %s plus 0–%s jitter, idle Recommendations every %s\n",
+		s.InteractionEvery, kindsList(interactionMix), s.RatePerSecond, s.QuoteItems, s.QuoteTTL, s.TaxConfigEvery, s.EvidenceEvery, evidenceJitter, s.IdleRecommendEvery)
 	p("- Phases:")
 	for _, ph := range phaseOrder {
 		if iv, ok := r.Phases[ph]; ok {

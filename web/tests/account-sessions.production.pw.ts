@@ -269,8 +269,19 @@ test('Account manages named Browser and RuneLite access in the compiled HTTPS de
     await expect(page.locator('#sessions summary')).toBeFocused()
     await fits(page)
 
-    pendingContext = await browser.newContext({ ignoreHTTPSErrors: true })
+    // UTC+14 puts the local date ahead of UTC for most of each day, and the
+    // Account has never saved a display timezone.
+    pendingContext = await browser.newContext({
+      ignoreHTTPSErrors: true,
+      locale: 'en-US',
+      timezoneId: 'Pacific/Kiritimati',
+    })
     const pending = await pendingContext.newPage()
+    const preferenceReads: string[] = []
+    pending.on('request', (request) => {
+      if (new URL(request.url()).pathname === '/api/preferences')
+        preferenceReads.push(request.url())
+    })
     await pending.goto('/register')
     await pending.getByLabel('Display name').fill('Pending Session Operator')
     await pending.getByLabel('Email address').fill(pendingEmail)
@@ -289,14 +300,24 @@ test('Account manages named Browser and RuneLite access in the compiled HTTPS de
       'open',
       '',
     )
-    await expect(pending.locator('#sessions')).toContainText(
-      'Times shown in your browser timezone.',
-    )
     await expect(
       pending
         .locator('#sessions')
         .getByRole('heading', { name: 'This browser' }),
     ).toBeVisible()
+    const lastUsed = pending.locator('#sessions time').first()
+    const lastUsedAt = await lastUsed.getAttribute('datetime')
+    expect(lastUsedAt).toBeTruthy()
+    const kiritimati = new Intl.DateTimeFormat('en-US', {
+      dateStyle: 'medium',
+      timeStyle: 'short',
+      timeZone: 'Pacific/Kiritimati',
+    }).format(new Date(lastUsedAt ?? ''))
+    expect((await lastUsed.textContent())?.replace(/\s/g, ' ')).toBe(
+      kiritimati.replace(/\s/g, ' '),
+    )
+    await expect(pending.locator('main')).not.toContainText('Times shown')
+    expect(preferenceReads).toEqual([])
     await expect(
       pending
         .locator('#sessions')

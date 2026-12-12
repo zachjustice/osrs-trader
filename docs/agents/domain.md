@@ -2,18 +2,6 @@
 
 How to use this repo's domain documentation when exploring the codebase.
 
-## OSRS and RuneLite constraints
-
-An OSRS account can be signed in on only one device at a time. Players must log
-out before switching between mobile and desktop; the login screens usually make
-the switch take at least 30 seconds. Only the RuneLite desktop client supports
-plugins.
-
-The game sets Grand Exchange Slots: free-to-play Characters have 3, and member
-Characters have 8 even on free-to-play worlds. World type restricts eligible
-items, not a member Character's Slots. `flip` reads game state to plan advice;
-it cannot change GE Slots.
-
 ## Before exploring, read these
 
 - **`CONTEXT-MAP.md`**: it identifies the context that owns the work. Read

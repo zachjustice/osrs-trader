@@ -453,7 +453,7 @@ it('distinguishes duplicate access rows, restores keyboard focus after cancellat
   )
 })
 
-it('labels browser-zone timestamps for a pending Account', async () => {
+it('shows a pending Account browser-zone timestamps without reading preferences', async () => {
   vi.stubEnv('TZ', 'America/New_York')
   const fetcher = vi.fn<typeof fetch>((path) => {
     if (path === '/api/me')
@@ -486,7 +486,6 @@ it('labels browser-zone timestamps for a pending Account', async () => {
       </QueryClientProvider>
     </SessionProvider>,
   )
-  await screen.findByText('Times shown in your browser timezone.')
   const browserRows = within(
     await screen.findByRole('list', { name: 'Browser and Plugin sessions' }),
   ).getAllByRole('listitem')
@@ -503,7 +502,12 @@ it('labels browser-zone timestamps for a pending Account', async () => {
     'Device created Jan 15, 2027, 4:00 AM, ID ending laptop',
   )
   expect(pendingDevice.textContent).toContain('Last used Not yet used')
-  expect(fetcher).not.toHaveBeenCalledWith(expect.anything())
+  expect(fetcher).not.toHaveBeenCalledWith('/api/preferences')
+  expect(fetcher).not.toHaveBeenCalledWith(
+    '/api/preferences',
+    expect.anything(),
+  )
+  expect(document.body.textContent).not.toContain('Times shown')
 })
 
 it('clears submitted passwords and superseded success notices without discarding other form values', async () => {
@@ -736,6 +740,52 @@ it('shows a slot reassignment deadline only when the Character has one', async (
   const [first, second] = within(list).getAllByRole('listitem')
   expect(first?.textContent).toContain('Its slot can be reassigned after')
   expect(second?.textContent).not.toContain('can be reassigned')
+})
+
+it('shows Character times in the browser zone across a date boundary and a daylight-saving change', async () => {
+  vi.stubEnv('TZ', 'America/New_York')
+  const listed = getFixture(charactersFixtures, 'listed')
+  const body = z
+    .looseObject({ characters: z.array(z.record(z.string(), z.unknown())) })
+    .parse(listed.body)
+  const characters = body.characters.map((value, index) =>
+    index === 0
+      ? {
+          ...value,
+          // 03:30Z is still the previous evening in New York.
+          reassignment_deadline_ms: Date.parse('2027-01-16T03:30:00Z'),
+          // One minute before and at the March 2027 spring-forward instant.
+          linked_at_ms: Date.parse('2027-03-14T06:59:00Z'),
+          membership_observed_at_ms: Date.parse('2027-03-14T07:00:00Z'),
+        }
+      : value,
+  )
+  const view = renderCharacters(() =>
+    response({ ...listed, body: { ...body, characters } }),
+  )
+  await view.show()
+
+  const list = await screen.findByRole('list', { name: 'Characters' })
+  const [first] = within(list).getAllByRole('listitem')
+  if (!first) throw new Error('Expected a Character.')
+  expect(first.textContent).toContain(
+    'Its slot can be reassigned after Jan 15, 2027, 10:30 PM',
+  )
+  expect(first.textContent).toContain('Linked Mar 14, 2027, 1:59 AM')
+  expect(first.textContent).toContain('observed Mar 14, 2027, 3:00 AM')
+  const characterSection = screen.getByRole('region', { name: 'Characters' })
+  expect(
+    (
+      await within(characterSection).findByText(
+        /Free tier: 1 of 10 acted-on ideas used\. Resets/,
+      )
+    ).textContent,
+  ).toContain('Resets Aug 21, 2026, 8:43 PM.')
+  expect(characterSection.textContent).not.toContain('Times shown')
+  expect(view.fetcher).not.toHaveBeenCalledWith(
+    '/api/preferences',
+    expect.anything(),
+  )
 })
 
 it.each(['no_capacity', 'cooldown'] as const)(
@@ -1077,7 +1127,7 @@ it('chooses the Primary character and releases a Character, each after its previ
     }),
   )
   expect((await screen.findByRole('status')).textContent).toBe(
-    'Unnamed character is your Primary character.',
+    'Unnamed character is your Primary character and is still Inactive.',
   )
   expect(sentBody(view.fetcher, '/api/me/primary-character')).toBe(
     '{"character_id":"character-alt"}',

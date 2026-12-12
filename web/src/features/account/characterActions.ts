@@ -1,4 +1,5 @@
 import type { AccountSession } from '../../infrastructure/session'
+import { localTime } from './localTime'
 
 type AccountCharacter = Awaited<
   ReturnType<
@@ -104,7 +105,7 @@ export function characterActions(
       const replaced = characters.find(
         (value) => value.character_id === slot.character_id,
       )
-      const end = new Date(nowMs + cooldownMs).toLocaleString()
+      const end = localTime(nowMs + cooldownMs)
       actions.push({
         kind: 'reassign',
         slot_id: slot.slot_id,
@@ -119,6 +120,9 @@ export function characterActions(
   }
   if (!character.is_primary) {
     const primary = characters.find((value) => value.is_primary)
+    // Operators read Primary as access; an Inactive Character stays without
+    // recommendations in RuneLite until it holds a slot.
+    const inactive = character.access !== 'active'
     actions.push({
       kind: 'primary',
       label: `Make ${name} Primary`,
@@ -127,9 +131,15 @@ export function characterActions(
         `${name} becomes your Primary character: the one that keeps free access if paid access ends, ` +
         'and the one Analytics opens on in a new visit.' +
         (primary ? ` ${primary.display_label} stops being Primary.` : '') +
-        ' No Character slot changes, and Analytics you already have open keeps the Character it shows.',
+        ' No Character slot changes, and Analytics you already have open keeps the Character it shows.' +
+        (inactive
+          ? ` ${name} stays Inactive: being Primary does not assign it a Character slot. ` +
+            'To receive recommendations, give it a Character slot.'
+          : ''),
       submit: `Make ${name} Primary`,
-      done: `${name} is your Primary character.`,
+      done: inactive
+        ? `${name} is your Primary character and is still Inactive.`
+        : `${name} is your Primary character.`,
     })
   }
   return actions

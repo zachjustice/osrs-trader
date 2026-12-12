@@ -1,4 +1,4 @@
-import { expect, it } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 import { characterActions } from './characterActions'
 import { charactersSchema } from '../../infrastructure/schemas'
 import {
@@ -15,6 +15,8 @@ const listed = charactersSchema.parse(
 )
 const [main, alt] = listed.characters
 if (!main || !alt) throw new Error('Expected two Characters.')
+
+afterEach(() => vi.unstubAllEnvs())
 
 function kinds(actions: ReturnType<typeof characterActions>) {
   return actions.map((action) => action.kind)
@@ -49,6 +51,32 @@ it('previews a free replacement naming the Character it makes Inactive, with no 
   )
 })
 
+it('says making an Inactive Character Primary does not assign it, and how to get access', () => {
+  const primary = characterActions(listed.characters, alt).find(
+    (action) => action.kind === 'primary',
+  )
+  expect(primary?.effect).toContain(
+    'Unnamed character stays Inactive: being Primary does not assign it a Character slot.',
+  )
+  expect(primary?.effect).toContain(
+    'To receive recommendations, give it a Character slot.',
+  )
+  expect(primary?.done).toContain('still Inactive')
+
+  const active = {
+    ...alt,
+    access: 'active' as const,
+    slot_kind: 'purchased' as const,
+  }
+  const activePrimary = characterActions([main, active], active).find(
+    (action) => action.kind === 'primary',
+  )
+  expect(activePrimary?.effect).not.toContain('Inactive')
+  expect(activePrimary?.done).toBe(
+    'Unnamed character is your Primary character.',
+  )
+})
+
 it('offers an open slot to a released Character, and a free replacement only while another Character holds the free slot', () => {
   const released = { ...main, access: 'unassigned' as const, slot_kind: null }
   const purchased = {
@@ -76,7 +104,8 @@ it('offers an open slot to a released Character, and a free replacement only whi
   ).toContain('its purchased slot opens')
 })
 
-it('names the purchased slot and previews the first switch deadline', () => {
+it('names the purchased slot and previews the first switch deadline in the browser zone', () => {
+  vi.stubEnv('TZ', 'Pacific/Honolulu')
   const connection = characterConnectionSchema.parse(
     getFixture(characterConnectionFixtures, 'pending-paid').body,
   )
@@ -105,8 +134,9 @@ it('names the purchased slot and previews the first switch deadline', () => {
     slot_id: 'paid-slot',
     replaces: alt.character_id,
   })
+  // The cooldown ends at 08:00Z, still the previous evening in Honolulu.
   expect(paidAction?.effect).toContain(
-    'A 30-day cooldown starts when you confirm and ends about',
+    'A 30-day cooldown starts when you confirm and ends about Feb 13, 2027, 10:00 PM if you confirm now.',
   )
   expect(paidAction?.effect).toContain('Unnamed character becomes Inactive')
   expect(

@@ -393,6 +393,37 @@ func (a *account) seedHistory() error {
 	return err
 }
 
+// age gives the Account the Offer history runs earlier load runs leave on
+// production's reused Test Accounts, a day apart before now: per run, 22
+// buys placed by slot changes, a posted Observation each and a fill on every
+// other one. A fresh Test Account hides any cost that grows with history.
+func (a *account) age(runs int) error {
+	for r := range runs {
+		start := time.Now().Add(-time.Duration(runs-r) * 24 * time.Hour).UnixMilli()
+		var offers, observations []map[string]any
+		for n := range agedOffersPerRun {
+			uuid := a.id(fmt.Sprintf("age-%d-offer-%d", r, n))
+			at := start + int64(n)*150_000
+			offers = append(offers, map[string]any{
+				"uuid": uuid, "origin": "posted", "item_id": boughtItem, "item_name": "Water rune", "is_buy": true, "price": 10,
+				"qty_filled": 0, "qty_total": 100, "slot": n % 8, "state": "BUYING", "posted_at_ms": at, "completed_at_ms": nil,
+			})
+			observations = append(observations, observation(uuid+"-posted", uuid, 0, at, 0, "BUYING", "posted"))
+			if n%2 == 0 {
+				observations = append(observations, observation(uuid+"-fill", uuid, 1, at+300_000, int64(n), "BUYING", "fill_change"))
+			}
+		}
+		batch := observationBatch(a.id(fmt.Sprintf("age-%d", r)), offers, observations...)
+		if _, err := a.pluginSetup(http.MethodPost, a.path("/offer-observations"), batch); err != nil {
+			return fmt.Errorf("age run %d: %w", r, err)
+		}
+	}
+	return nil
+}
+
+// agedOffersPerRun is how many Offers one earlier load run leaves.
+const agedOffersPerRun = 22
+
 func (a *account) pluginSetup(method, path, body string) (response, error) {
 	return a.setupCall(func() (*http.Request, *http.Client, error) {
 		req, err := a.pluginRequest(method, path, body)
@@ -481,8 +512,8 @@ func (a *account) request(e event) (*http.Request, kind, error) {
 		req, err := a.pluginRequest(http.MethodPost, a.path("/offer-observations"), body)
 		return req, k, err
 	case kindEvidence:
-		// The five-minute pass: a progress Observation for the newest buy,
-		// or an empty batch when the Character has placed none yet.
+		// Each delivery sends a progress Observation for the newest buy, or
+		// an empty batch when the Character has placed none yet.
 		a.mu.Lock()
 		offer := a.offer
 		a.mu.Unlock()

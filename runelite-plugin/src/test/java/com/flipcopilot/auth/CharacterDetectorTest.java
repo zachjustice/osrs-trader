@@ -277,6 +277,93 @@ public class CharacterDetectorTest
 	}
 
 	@Test
+	public void aRefreshShowsAWebsiteConfirmationWithoutAnotherLoginOrClearingTheCard() throws Exception
+	{
+		h.server.script(DETECT, new Reply(200, fixture("character-detection-response-confirmation.json")));
+		connect();
+		detector.observe(new CharacterDetectionRequest(HASH, "Zezima", CharacterDetectionRequest.MEMBER));
+		awaitShown(c -> c != NONE && CharacterDetection.CONFIRMATION_NEEDED.equals(c.outcome()));
+		assertNull(api.detectedCharacter());
+		views();
+		h.settle();
+		assertEquals("an answered observation is not asked again on its own", 1, h.server.requests(DETECT).size());
+
+		// The operator confirms the Character on the website, then returns.
+		int before = shown.size();
+		detector.refresh();
+		h.untilRequested(DETECT, 2);
+		awaitShown(c -> c != NONE && CharacterDetection.ASSIGNED.equals(c.outcome()));
+		assertEquals(h.server.requests(DETECT).get(0).body, h.server.requests(DETECT).get(1).body);
+		assertEquals(new DetectedCharacter("3d0c8a2e-5b1f-4c7a-9e2d-8f6b4a1c0e93", "account:" + HASH),
+			api.detectedCharacter());
+		assertTrue("a refresh keeps the last answer on the card until the new one: " + shown,
+			shown.subList(before, shown.size()).stream().noneMatch(c -> c == NONE));
+	}
+
+	@Test
+	public void aRefreshShowsAWebsiteAssignmentAndAFailedRefreshKeepsTheLastAnswer() throws Exception
+	{
+		h.server.script(DETECT, new Reply(200, fixture("character-detection-response-inactive.json")));
+		connect();
+		detector.observe(new CharacterDetectionRequest(HASH, "Zezima", CharacterDetectionRequest.MEMBER));
+		awaitShown(c -> c != NONE && CharacterDetection.INACTIVE.equals(c.outcome()));
+		DetectedCharacter linked = api.detectedCharacter();
+		assertTrue("an inactive Character still scopes its Portfolio", linked != null);
+
+		h.server.script(DETECT, new Reply(422, "{\"detail\":\"no\",\"code\":\"unsupported_profile_type\"}"));
+		int before = shown.size();
+		detector.refresh();
+		h.untilRequested(DETECT, 2);
+		settleFor(Duration.ofMillis(300));
+		assertEquals("a refused refresh leaves the card alone", before, shown.size());
+		assertEquals("and keeps the Character scoped", linked, api.detectedCharacter());
+
+		detector.refresh();
+		h.untilRequested(DETECT, 3);
+		awaitShown(c -> c != NONE && CharacterDetection.ASSIGNED.equals(c.outcome()));
+		assertEquals("3d0c8a2e-5b1f-4c7a-9e2d-8f6b4a1c0e93", api.detectedCharacter().characterId());
+	}
+
+	@Test
+	public void aRefreshWithoutAnObservationSendsNothing() throws Exception
+	{
+		connect();
+		detector.refresh();
+		detector.observe(new CharacterDetectionRequest(HASH, "Zezima", CharacterDetectionRequest.MEMBER));
+		awaitShown(c -> c != NONE);
+		detector.logout();
+		detector.refresh();
+		settleFor(Duration.ofMillis(300));
+		assertEquals(1, h.server.requests(DETECT).size());
+		assertEquals(NONE, last());
+	}
+
+	@Test
+	public void aLateRefreshAnswerForThePreviousCharacterIsDroppedAfterASwitch() throws Exception
+	{
+		connect();
+		detector.observe(new CharacterDetectionRequest(HASH, "Zezima", CharacterDetectionRequest.MEMBER));
+		awaitShown(c -> c != NONE);
+
+		CountDownLatch release = new CountDownLatch(1);
+		Reply held = new Reply(200, fixture("character-detection-response.json"));
+		held.hold = release;
+		h.server.script(DETECT, held);
+		detector.refresh();
+		h.untilRequested(DETECT, 2);
+
+		h.server.script(DETECT, new Reply(200, fixture("character-detection-response-confirmation.json")));
+		detector.observe(new CharacterDetectionRequest(2002, "Alt", CharacterDetectionRequest.UNKNOWN));
+		h.untilRequested(DETECT, 3);
+		awaitShown(c -> c != NONE && CharacterDetection.CONFIRMATION_NEEDED.equals(c.outcome()));
+		release.countDown();
+		settleFor(Duration.ofMillis(300));
+		assertEquals("the previous Character's answer never returns: " + shown,
+			CharacterDetection.CONFIRMATION_NEEDED, last().outcome());
+		assertNull("nor scopes Portfolio requests", api.detectedCharacter());
+	}
+
+	@Test
 	public void theRequestNeverPrintsTheAccountHash()
 	{
 		CharacterDetectionRequest request = new CharacterDetectionRequest(HASH, "Zezima", CharacterDetectionRequest.MEMBER);

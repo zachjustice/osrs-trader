@@ -39,10 +39,13 @@ func main() {
 		newGradeCmd(),
 		newCalibrateFillCmd(),
 		newBacktestCmd(),
+		newDataSummaryCmd(),
 		newWebCmd(),
 		newScorerCmd(),
 		newAccountsCmd(),
 		newJournalCmd(),
+		newVerifyHTTPSCmd(),
+		newTLSReadinessCmd(),
 	)
 
 	if err := root.Execute(); err != nil {

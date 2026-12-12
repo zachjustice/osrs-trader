@@ -23,7 +23,11 @@ import (
 //     across Accounts (ownership disputes are out of scope), so two Accounts
 //     may each link the same game identity. display_name is NULL until a name
 //     is observed; observed membership is 'unknown' until the game reports
-//     it, and only then carries its observation time.
+//     it, and only then carries its observation time. offer_revision moves
+//     with every change to the Character's Offers or their Observations,
+//     made by any process: the triggers below bump it, so no write path can
+//     forget to. A read derived from that history can be reused for as long
+//     as the revision stands (Offers.PersonalHistory).
 //   - primary_characters names at most one Primary character per Account.
 //   - character_slots is durable capacity. The free slot is created by the
 //     first link that needs it and never removed, and the partial unique
@@ -53,6 +57,7 @@ CREATE TABLE IF NOT EXISTS characters (
     membership                TEXT NOT NULL CHECK (membership IN ('member', 'f2p', 'unknown')),
     membership_observed_at_ms INTEGER CHECK (membership_observed_at_ms IS NULL OR membership_observed_at_ms >= 0),
     linked_at_ms              INTEGER NOT NULL CHECK (linked_at_ms >= 0),
+    offer_revision            INTEGER NOT NULL DEFAULT 0 CHECK (offer_revision >= 0),
     UNIQUE (user_id, character_id),
     UNIQUE (user_id, account_hash),
     CHECK ((membership = 'unknown') = (membership_observed_at_ms IS NULL))
@@ -93,6 +98,42 @@ CREATE UNIQUE INDEX IF NOT EXISTS character_assignments_one_per_character
 
 CREATE UNIQUE INDEX IF NOT EXISTS character_assignments_one_per_slot
     ON character_assignments (user_id, slot_id) WHERE ended_at_ms IS NULL;
+
+CREATE TRIGGER IF NOT EXISTS ge_offers_insert_revision
+    AFTER INSERT ON ge_offers
+BEGIN
+    UPDATE characters SET offer_revision = offer_revision + 1
+    WHERE user_id = NEW.user_id AND character_id = NEW.character_id;
+END;
+
+CREATE TRIGGER IF NOT EXISTS ge_offers_update_revision
+    AFTER UPDATE ON ge_offers
+BEGIN
+    UPDATE characters SET offer_revision = offer_revision + 1
+    WHERE (user_id = NEW.user_id AND character_id = NEW.character_id)
+       OR (user_id = OLD.user_id AND character_id = OLD.character_id);
+END;
+
+CREATE TRIGGER IF NOT EXISTS ge_offers_delete_revision
+    AFTER DELETE ON ge_offers
+BEGIN
+    UPDATE characters SET offer_revision = offer_revision + 1
+    WHERE user_id = OLD.user_id AND character_id = OLD.character_id;
+END;
+
+CREATE TRIGGER IF NOT EXISTS ge_offer_observations_insert_revision
+    AFTER INSERT ON ge_offer_observations
+BEGIN
+    UPDATE characters SET offer_revision = offer_revision + 1
+    WHERE user_id = NEW.user_id AND character_id = NEW.character_id;
+END;
+
+CREATE TRIGGER IF NOT EXISTS ge_offer_observations_delete_revision
+    AFTER DELETE ON ge_offer_observations
+BEGIN
+    UPDATE characters SET offer_revision = offer_revision + 1
+    WHERE user_id = OLD.user_id AND character_id = OLD.character_id;
+END;
 `
 
 // AccountHash is RuneLite's account hash for one ordinary-game identity: the

@@ -114,7 +114,7 @@ test('an Account holder free-replaces on confirmation, then replaces, chooses th
       'Make Alt Operator Primary',
       'Make Alt Operator Primary',
       'No Character slot changes',
-      'Alt Operator is your Primary character.',
+      'Alt Operator is your Primary character and is still Inactive.',
     )
     await expect(
       page.getByRole('heading', { name: 'Alt Operator (Primary)' }),
