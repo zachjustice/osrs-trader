@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/zachjustice/osrs-trader/e2e/harness"
 )
@@ -305,21 +306,52 @@ func TestWebDecisionsAreLimitedTo60PerMinutePerAccount(t *testing.T) {
 	f := newDecisionsFixture(t)
 	token := issuePluginBearer(t, f.proc, recEmailA, "decisions:write")
 	item := f.recA.Items[0]
+	started := time.Now()
 	for i := 0; i < 60; i++ {
 		status, raw, _ := postDecisionPlugin(t, f, token, decisionPayload(fmt.Sprintf("e2e-rate-%d", i), f.recA.RecommendationID, item, "skip"))
 		wantRecordedE2E(t, status, raw, true)
 	}
-	status, raw, header := postDecisionPlugin(t, f, token, decisionPayload("e2e-rate-over", f.recA.RecommendationID, item, "skip"))
-	if status != http.StatusTooManyRequests || header.Get("Retry-After") == "" {
-		t.Fatalf("request 61 = %d %s (Retry-After %q), want 429 with retry guidance", status, raw, header.Get("Retry-After"))
+	// Each elapsed second can refill a token. Keep trying until both
+	// credentials hit the limit, allowing for requests the refill admits.
+	// The Browser makes fewer than 60 attempts, so a separate bucket for it
+	// could not run out.
+	admitted := 60
+	checkLimit := func(status int, raw string, header http.Header) bool {
+		t.Helper()
+		if status == http.StatusTooManyRequests {
+			if header.Get("Retry-After") == "" {
+				t.Fatalf("429 without Retry-After: %s", raw)
+			}
+			return true
+		}
+		wantRecordedE2E(t, status, raw, true)
+		admitted++
+		return false
 	}
-	// The same Account's Browser shares the allowance; another Account has its own.
-	if status, raw, _ := postDecisionBrowser(t, f, f.a, decisionPayload("e2e-rate-browser", f.recA.RecommendationID, item, "skip"), ""); status != http.StatusTooManyRequests {
-		t.Errorf("Browser of the same Account = %d %s, want 429", status, raw)
+	csrf := e2eCSRFToken(t, f.a, f.proc.BaseURL)
+	var pluginLimited, browserLimited bool
+	for i := 0; i < 30 && !(pluginLimited && browserLimited); i++ {
+		if !pluginLimited {
+			body := decisionPayload(fmt.Sprintf("e2e-rate-plugin-%d", i), f.recA.RecommendationID, item, "skip")
+			pluginLimited = checkLimit(postDecisionPlugin(t, f, token, body))
+		}
+		if !browserLimited {
+			body := decisionPayload(fmt.Sprintf("e2e-rate-browser-%d", i), f.recA.RecommendationID, item, "skip")
+			browserLimited = checkLimit(postDecisionBrowser(t, f, f.a, body, csrf))
+		}
 	}
-	status, raw, _ = postDecisionBrowser(t, f, f.b, decisionPayload("e2e-rate-b", f.recB.RecommendationID, f.recB.Items[0], "skip"), "")
+	if !pluginLimited || !browserLimited {
+		t.Fatalf("shared Account limit was not reached by both credentials: Plugin limited=%t, Browser limited=%t", pluginLimited, browserLimited)
+	}
+	// The Account starts with 60 tokens and earns at most one per second.
+	elapsed := time.Since(started)
+	if maximum := 60 + int(elapsed/time.Second); admitted > maximum {
+		t.Errorf("admitted %d decisions in %s, want at most %d", admitted, elapsed, maximum)
+	}
+	// Another Account has its own allowance.
+	status, raw, _ := postDecisionBrowser(t, f, f.b, decisionPayload("e2e-rate-b", f.recB.RecommendationID, f.recB.Items[0], "skip"), "")
 	wantRecordedE2E(t, status, raw, true)
-	if rows := persistedDecisions(t, f.w); len(rows) != 61 {
-		t.Errorf("persisted %d decisions, want 60 of A's and 1 of B's", len(rows))
+	if rows := persistedDecisions(t, f.w); len(rows) != admitted+1 {
+		t.Errorf("persisted %d decisions, want %d of A's and 1 of B's", len(rows), admitted)
 	}
 }
