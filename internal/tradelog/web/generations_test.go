@@ -26,7 +26,7 @@ type cycler interface {
 // runCycle publishes m's next generation into s's generation directory, as
 // flip scorer does, and has s's loader install it. It returns the cycle's
 // own error: a failed cycle is published and installed like any other.
-func runCycle(t *testing.T, s *Server, m cycler) error {
+func runCycle(t testing.TB, s *Server, m cycler) error {
 	t.Helper()
 	g := publishCycle(t, s.generations.dir, s.cfg.TradeHorizonMinutes, m)
 	if err := s.LoadGeneration(); err != nil {
@@ -36,7 +36,7 @@ func runCycle(t *testing.T, s *Server, m cycler) error {
 }
 
 // publishCycle publishes m's next generation into dir and returns it.
-func publishCycle(t *testing.T, dir string, tiers []int, m cycler) snapshot.Generation {
+func publishCycle(t testing.TB, dir string, tiers []int, m cycler) snapshot.Generation {
 	t.Helper()
 	last, err := snapshot.LastPublished(dir)
 	if err != nil {

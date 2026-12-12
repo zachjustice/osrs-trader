@@ -211,7 +211,7 @@ type recFixture struct {
 }
 
 // newRecFixture serves two tiers with a controlled snapshot clock and two verified Accounts.
-func newRecFixture(t *testing.T) *recFixture {
+func newRecFixture(t testing.TB) *recFixture {
 	t.Helper()
 	cfg := config.Default()
 	cfg.TradeHorizonMinutes = []int{30, 120}
@@ -241,7 +241,7 @@ func newRecFixture(t *testing.T) *recFixture {
 		a: loginAs(t, s, recEmailA), b: loginAs(t, s, recEmailB)}
 }
 
-func (f *recFixture) tick(t *testing.T) {
+func (f *recFixture) tick(t testing.TB) {
 	t.Helper()
 	if err := runCycle(t, f.s, f.market); err != nil {
 		t.Fatalf("runCycle: %v", err)
@@ -410,7 +410,7 @@ func TestRecommendationsServeEachAccountOnlyItsOwnInputs(t *testing.T) {
 // for concurrent use, so concurrent callers serialize here.
 var csrfMu sync.Mutex
 
-func csrfFor(t *testing.T, c *authClient) string {
+func csrfFor(t testing.TB, c *authClient) string {
 	t.Helper()
 	csrfMu.Lock()
 	defer csrfMu.Unlock()

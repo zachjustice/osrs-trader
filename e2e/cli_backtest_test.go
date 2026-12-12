@@ -549,20 +549,13 @@ func TestBacktestAPISourceReplays(t *testing.T) {
 // TestBacktestPlainInvocationUsesShippedDefault covers the command AGENTS.md
 // actually documents: plain `flip backtest`, with no config file and no
 // --horizon override. Omitting WriteConfig is what exercises
-// internal/config.Default rather than any tier a test authored --
-// Default's 30-minute tier (see config.go's tierWindows) prices a 0.25h buy
-// window and a 0.25h sell window, so together with
-// evaluate.LookbackHours(24h) a cycle needs only ~24.5h of 5m history --
-// comfortably inside the fixture's ~30.3h span (see
-// TestBacktestAPISourceReplays). Assertions are deliberately structural
-// (cycle count, timestamp ordering, a max window inside the replay
-// boundary) rather than pinned values: docs/model.md notes a short tier can be
-// data-starved, so a trade-shaped oracle here would confuse valid model
-// output with command availability, which is the only thing this test is
-// about. That is why MaxWindowTS is only required to be nonzero when
-// HasBuyTouch says some cycle actually chose a candidate -- at the shipped
-// 30-minute tier this fixture selects nothing, which is a legitimate model
-// outcome and must not read as the command being broken.
+// internal/config.Default rather than any tier a test authored. Default's
+// 480-minute tier prices a 4h buy window and a 4h sell window, so with
+// evaluate.LookbackHours(24h) a cycle needs 32h of 5m history -- more than
+// the fixture's ~30.6h span (see TestBacktestAPISourceReplays, which picks
+// a shorter tier for that reason). The history-span gate therefore answers,
+// and the span it asks for is the oracle that the shipped tier, not the
+// shortest configured one, priced the run.
 func TestBacktestPlainInvocationUsesShippedDefault(t *testing.T) {
 	t.Parallel()
 	w := harness.NewWorkdir(t)
@@ -570,69 +563,8 @@ func TestBacktestPlainInvocationUsesShippedDefault(t *testing.T) {
 
 	res := w.MustRun(t, fw.BaseURL(), marketFixtureNow, "backtest", "--source", "api", "--json")
 
-	if strings.Contains(strings.ToLower(res.Stdout), "not enough history to backtest") {
-		t.Fatalf("shipped default failed the history-span gate against the fixture, contradicting the ~24.5h vs ~30.3h arithmetic:\n%s", res.Stdout)
-	}
-
-	var got backtestJSONResult
-	if err := json.Unmarshal([]byte(res.Stdout), &got); err != nil {
-		t.Fatalf("backtest --json under the shipped default: invalid JSON: %v\n%s", err, res.Stdout)
-	}
-	if got.Cycles <= 0 {
-		t.Errorf("Cycles: got %d, want > 0", got.Cycles)
-	}
-	if got.EndTS < got.StartTS {
-		t.Errorf("end_ts=%d precedes start_ts=%d", got.EndTS, got.StartTS)
-	}
-	// universe_size is the live oracle here. Every trade-shaped field below
-	// is inert at the shipped tier (nothing is selected), so without this a
-	// regression that shrank the api panel to one item -- or built no panel
-	// at all -- would still pass. 5 is a deterministic fact of the frozen
-	// testdata/wiki fixture at marketFixtureNow, not a strategy claim: the api
-	// universe is evaluate.Prefilter over the /1h snapshot, which does not
-	// read the horizon tier, so changing the shipped default cannot move
-	// it. If a deliberate prefilter change does, re-baseline this number.
-	const wantUniverseSize = 5
-	if got.UniverseSize != wantUniverseSize {
-		t.Errorf("universe_size: got %d, want %d (the fixture's prefilter panel)",
-			got.UniverseSize, wantUniverseSize)
-	}
-	// NOTE: do not bound MaxWindowTS by EndTS. EndTS is the LAST CYCLE
-	// START of the decision grid (see backtest.Result), not a data cap, and
-	// a chosen candidate's event window runs horizon + sell_window PAST its
-	// own cycle -- the db replay reports MaxWindowTS 14,700s beyond end_ts
-	// perfectly legitimately. Such a check passes here only because the
-	// shipped tier selects nothing and MaxWindowTS stays 0, and would start
-	// failing the moment a fixture item cleared the gates, i.e. exactly
-	// when this test began doing its job.
-	// MaxWindowTS and HasBuyTouch must agree in both directions: each is
-	// set exactly when some cycle chose a candidate.
-	if got.MaxWindowTS != 0 {
-		if got.MaxWindowTS < got.StartTS {
-			t.Errorf("MaxWindowTS=%d precedes the first cycle start %d", got.MaxWindowTS, got.StartTS)
-		}
-		if !got.HasBuyTouch {
-			t.Errorf("MaxWindowTS=%d names a bucket some window reached, so a candidate was chosen -- HasBuyTouch must be set", got.MaxWindowTS)
-		}
-	} else if got.HasBuyTouch {
-		t.Errorf("HasBuyTouch is set, so some candidate was chosen -- MaxWindowTS must name the bucket its window reached, got 0")
-	}
-	// The persistent portfolio can end a replay with offers still live and
-	// inventory it never sold. ADR-0010 requires that to be reported
-	// rather than silently scored, so when the key is present it must
-	// actually say something: a boundary with nothing outstanding is a bug
-	// (the field would have been omitted), and no count may be negative.
-	if b := got.Boundary; b != nil {
-		if b.OpenBuys < 0 || b.OpenSells < 0 || b.InventoryUnits < 0 ||
-			b.ReservedGP < 0 || b.InventoryCostGP < 0 || b.FreeCashGP < 0 {
-			t.Errorf("boundary has a negative resource: %+v", b)
-		}
-		if b.OpenBuys == 0 && b.OpenSells == 0 && b.InventoryUnits == 0 && b.UncollectedGP == 0 {
-			t.Errorf("boundary reported with nothing outstanding: %+v", b)
-		}
-		if b.TS < got.EndTS {
-			t.Errorf("boundary ts=%d precedes the last decision at %d", b.TS, got.EndTS)
-		}
+	if !strings.Contains(res.Stdout, "need >= 32.0h (lookback + horizon + sell_window)") {
+		t.Errorf("plain backtest did not price the shipped 480-minute tier (24h + 4h + 4h):\n%s", res.Stdout)
 	}
 }
 

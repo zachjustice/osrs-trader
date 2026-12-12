@@ -158,16 +158,27 @@ func Default() Config {
 		AvailableGold:    50_000_000,
 		NSlots:           8,
 		Members:          true,
-		MinProfitPerSlot: 50_000,
+		MinProfitPerSlot: 5_000,
 		MinNetMargin:     0.01,
 		ShortlistSize:    10,
-		BlacklistIDs:     nil,
-		Holdings:         nil,
+		// Items whose buy and sell queues sit 1 gp apart, so no offer can
+		// improve on the queue (tuning/CHANGELOG.md, #497).
+		BlacklistIDs: []int64{
+			314,   // Feather
+			554,   // Fire rune
+			555,   // Water rune
+			556,   // Air rune
+			557,   // Earth rune
+			558,   // Mind rune
+			13190, // Old school bond
+			27616, // Ancient essence
+		},
+		Holdings: nil,
 
 		TradeHorizonMinutes:        []int{30, 60, 240, 480},
-		DefaultTradeHorizonMinutes: 30,
-		HorizonHours:               0.25,
-		SellWindowHours:            0.25,
+		DefaultTradeHorizonMinutes: 480,
+		HorizonHours:               4,
+		SellWindowHours:            4,
 
 		UserAgent:   "flip-research/1.0 - contact: claude@zachjustice.dev",
 		DBPath:      "data/market.db",
@@ -317,7 +328,12 @@ func LoadConfig(path string, overrides Overrides) (*Config, error) {
 	// Whether the operator NAMED a default tier, as opposed to inheriting
 	// Default()'s -- an inherited one is meaningless against a custom tier
 	// list, so normalizeTiers falls back to the shortest configured tier.
+	// A config that names no tier list keeps Default()'s list, and so its
+	// default tier too.
 	_, defaultTierNamed := raw["default_trade_horizon_minutes"]
+	if _, tiersNamed := raw["trade_horizon_minutes"]; !tiersNamed {
+		defaultTierNamed = true
+	}
 	if err := normalizeTiers(&cfg, defaultTierNamed); err != nil {
 		return nil, err
 	}

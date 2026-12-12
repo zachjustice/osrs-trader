@@ -191,7 +191,7 @@ fix ([schema recovery](deployment-recovery.md#restore-after-a-schema-upgrade)).
    ```sh
    umask 077
    mkdir -p ~/flip-restore
-   pbpaste > ~/flip-restore/identity.txt   # after copying the AGE-SECRET-KEY-1… line
+   pbpaste > ~/flip-restore/identity.txt   # after copying the AGE-SECRET-KEY-PQ-1… (or, for a classical identity, AGE-SECRET-KEY-1…) line
    ```
 
 3. **Run the check** into a path that does not exist yet. restore-check asks

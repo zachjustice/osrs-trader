@@ -38,13 +38,15 @@ func main() {
 	flag.BoolVar(&smoke, "smoke", false, "a reduced-duration run with 3 Accounts and a 20 s scheduler interval, to prove the harness works end to end")
 	flag.IntVar(&opts.Accounts, "accounts", opts.Accounts, "active Accounts")
 	flag.DurationVar(&opts.Warmup, "warmup", opts.Warmup, "representative warm-up before the soak")
-	flag.DurationVar(&opts.Soak, "soak", opts.Soak, "representative soak after warm-up")
+	flag.DurationVar(&opts.Soak, "soak", opts.Soak, "representative soak after warm-up (must be positive)")
 	flag.IntVar(&opts.TickSeconds, "tick-seconds", opts.TickSeconds, "scheduler interval (FLIP_MARKET_TICK_SECONDS); with -url, must match the host's")
 	flag.StringVar(&opts.RemoteURL, "url", "", "load this running host instead of a local deployment, e.g. https://flip.zachjustice.dev")
 	flag.StringVar(&opts.SSH, "ssh", "", "with -url: root SSH destination for host-side measures and Test Account provisioning")
 	flag.StringVar(&opts.AccountsFile, "accounts-file", "", "with -url: flip accounts create-test output to sign in with, instead of provisioning over -ssh")
 	flag.StringVar(&opts.WikiCorpus, "wiki", "", "local run: serve this Wiki corpus (testdata/wiki's layout) instead of the e2e one")
 	flag.StringVar(&opts.MarketDB, "market-db", "", "local run: seed market.db with this one's last "+marketSeedWindow.String()+" of history, shifted to now")
+	flag.StringVar(&opts.ConfigFile, "config", "", "local run: serve this operator config.yaml instead of the harness's two tiers and no floors")
+	flag.IntVar(&opts.Age, "age", 0, "local run: give each Test Account this many earlier load runs' Offer history first, as production's reused Test Accounts carry")
 	flag.StringVar(&opts.FlipBin, "bin", "", "prebuilt flip binary (default: $FLIP_BIN, else tools/qa builds <root>/bin/flip)")
 	flag.StringVar(&opts.Root, "root", "", "repository root (default: walk up from the working directory)")
 	flag.StringVar(&outPath, "out", "", "also write the report to this file")
@@ -106,10 +108,8 @@ func applySmoke(o *runOptions, set map[string]bool) {
 		}
 	}
 	s := &o.Representative
-	s.BurstEvery = 20 * time.Second
 	s.EvidenceEvery = 30 * time.Second
 	s.IdleRecommendEvery = time.Minute
-	s.BurstSize = 2 * o.Accounts
 	o.HealthEvery, o.MemoryEvery = time.Second, 2*time.Second
 }
 
@@ -123,11 +123,17 @@ func (o *runOptions) validate() error {
 	if o.Accounts < 1 || o.TickSeconds < 1 {
 		return fmt.Errorf("-accounts and -tick-seconds must be positive")
 	}
+	if o.Soak <= 0 {
+		return fmt.Errorf("-soak must be positive")
+	}
 	if o.RemoteURL == "" && (o.SSH != "" || o.AccountsFile != "") {
 		return fmt.Errorf("-ssh and -accounts-file need -url")
 	}
-	if o.RemoteURL != "" && (o.WikiCorpus != "" || o.MarketDB != "") {
-		return fmt.Errorf("-wiki and -market-db serve only a local run")
+	if o.RemoteURL != "" && (o.WikiCorpus != "" || o.MarketDB != "" || o.ConfigFile != "" || o.Age != 0) {
+		return fmt.Errorf("-wiki, -market-db, -config and -age serve only a local run")
+	}
+	if o.Age < 0 {
+		return fmt.Errorf("-age must not be negative")
 	}
 	o.Representative.Accounts = o.Accounts
 	if o.Root == "" {

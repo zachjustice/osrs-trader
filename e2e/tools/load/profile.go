@@ -1,11 +1,11 @@
 package main
 
 // profile.go turns a traffic shape into a fixed list of timed requests. The
-// plan is open-loop and a pure function of the shape, the window and the
-// wall-clock phase, so two runs on the same hardware send the same traffic
-// whatever the server's latency does to them.
+// plan is open-loop and a pure function of the shape and window, so two
+// runs send the same traffic whatever the server's latency does to them.
 
 import (
+	"math/rand/v2"
 	"sort"
 	"time"
 )
@@ -33,7 +33,6 @@ const (
 	sourceTaxConfig     source = "tax-config-poll"
 	sourceEvidence      source = "evidence-delivery"
 	sourceIdleRecommend source = "idle-recommendation-poll"
-	sourceBurst         source = "burst"
 	sourceTopUp         source = "top-up"
 )
 
@@ -59,30 +58,27 @@ type shape struct {
 	InteractionEvery time.Duration
 	// RatePerSecond is the floor the plan tops every second up to.
 	RatePerSecond int
-	// BurstSize requests are sent at one instant every BurstEvery.
-	BurstSize  int
-	BurstEvery time.Duration
 	// QuoteItems are the Plugin's on-screen items, each refreshed once per
 	// QuoteTTL (PersonalQuotes.TTL_MS). ColdQuotes sends them all at once
 	// first, as a Plugin with an empty cache does.
 	QuoteItems int
 	QuoteTTL   time.Duration
 	ColdQuotes bool
-	// The Plugin's background cadences: the tax-config poll, evidence
-	// delivery on every UTC boundary, and the idle Recommendation poll
+	// The Plugin's background polls and minimum evidence delivery interval
 	// (FlipCopilotPlugin, EvidenceDelivery).
 	TaxConfigEvery     time.Duration
 	EvidenceEvery      time.Duration
 	IdleRecommendEvery time.Duration
 }
 
+// EvidenceDelivery adds fresh jitter after each ordinary pass.
+const evidenceJitter = 30 * time.Second
+
 func representativeShape() shape {
 	return shape{
 		Accounts:           25,
 		InteractionEvery:   30 * time.Second,
 		RatePerSecond:      10,
-		BurstSize:          50,
-		BurstEvery:         time.Minute,
 		QuoteItems:         8,
 		QuoteTTL:           60 * time.Second,
 		ColdQuotes:         true,
@@ -93,9 +89,7 @@ func representativeShape() shape {
 }
 
 // plan returns every request s sends in [from, to), ordered by time.
-// wallPhase is the wall-clock time at offset zero, so evidence lands on real
-// UTC boundaries; only its remainder modulo EvidenceEvery matters.
-func plan(s shape, from, to time.Duration, wallPhase time.Duration) []event {
+func plan(s shape, from, to time.Duration) []event {
 	var out []event
 	add := func(e event) {
 		if e.At >= from && e.At < to {
@@ -140,34 +134,21 @@ func plan(s shape, from, to time.Duration, wallPhase time.Duration) []event {
 		}
 		periodic(a, s.TaxConfigEvery, sourceTaxConfig, kindTaxConfig)
 		periodic(a, s.IdleRecommendEvery, sourceIdleRecommend, kindRecommend)
-	}
-	if s.EvidenceEvery > 0 {
-		first := from + (s.EvidenceEvery-(wallPhase+from)%s.EvidenceEvery)%s.EvidenceEvery
-		for n, at := 0, first; at < to; n, at = n+1, at+s.EvidenceEvery {
-			for a := 0; a < s.Accounts; a++ {
+		if s.EvidenceEvery > 0 {
+			// Replay from the Account's start so its jittered timer keeps
+			// running across phases and the same profile is reproducible.
+			rng := rand.New(rand.NewPCG(0, uint64(a)))
+			at := stagger(a, s.EvidenceEvery)
+			for n := 0; at < to; n++ {
 				add(event{At: at, Account: a, Kind: kindEvidence, Source: sourceEvidence, Seq: n})
-			}
-		}
-	}
-	if s.BurstSize > 0 && s.BurstEvery > 0 && s.Accounts > 0 {
-		for n, at := 0, from+s.BurstEvery/2; at < to; n, at = n+1, at+s.BurstEvery {
-			for i := 0; i < s.BurstSize; i++ {
-				// A synchronized refresh: every Account asks for advice and
-				// re-reads its last buy at the same instant.
-				k := kindRecommend
-				if (i/s.Accounts)%2 == 1 {
-					k = kindLastBuy
-				}
-				add(event{At: at, Account: i % s.Accounts, Kind: k, Source: sourceBurst, Seq: n})
+				at += s.EvidenceEvery + time.Duration(rng.Int64N(int64(evidenceJitter)+1))
 			}
 		}
 	}
 	if s.RatePerSecond > 0 && s.Accounts > 0 {
 		perSecond := map[time.Duration]int{}
 		for _, e := range out {
-			if e.Source != sourceBurst {
-				perSecond[e.At.Truncate(time.Second)]++
-			}
+			perSecond[e.At.Truncate(time.Second)]++
 		}
 		next := 0
 		for sec := from.Truncate(time.Second); sec < to; sec += time.Second {

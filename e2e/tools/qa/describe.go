@@ -33,6 +33,8 @@ type environment struct {
 	Dir           string `json:"dir"`
 	JournalPath   string `json:"journal_path"`
 	FlipBin       string `json:"flip_bin"`
+	WebPID        int    `json:"web_pid"`
+	ScorerPID     int    `json:"scorer_pid"`
 	WebDist       string `json:"web_dist"`
 	MailAddr      string `json:"mail_addr"`
 	// DirRemovedOnExit is false under -keep and for a caller-named -dir.
@@ -60,6 +62,8 @@ func (s *session) environment() environment {
 		Dir:              s.Dir,
 		JournalPath:      s.JournalPath,
 		FlipBin:          s.FlipBin,
+		WebPID:           s.proc.PID(),
+		ScorerPID:        s.scorer.PID(),
 		WebDist:          s.WebDist,
 		MailAddr:         s.Mail.Addr(),
 		DirRemovedOnExit: s.removeDir,

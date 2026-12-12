@@ -1,9 +1,11 @@
 package web
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -426,5 +428,47 @@ func TestRenewalCanBeCanceledAndResumedWithoutLosingPaidPeriod(t *testing.T) {
 	var retired int
 	if err := db.QueryRow(`SELECT count(*) FROM character_slots WHERE user_id=? AND kind='purchased' AND retired_at_ms IS NOT NULL`, testOwnerID).Scan(&retired); err != nil || retired != 5 {
 		t.Fatalf("retired slots: %d %v", retired, err)
+	}
+}
+
+// A Subscription cancelled from the Stripe Dashboard mid-period takes its
+// schedule with it; reconciliation must fall back to the Free tier instead
+// of trying to correct the cancelled schedule.
+func TestSubscriptionCancelledOutsideFlipFallsBackToFree(t *testing.T) {
+	for _, via := range []string{"sweep", "webhook"} {
+		t.Run(via, func(t *testing.T) {
+			f := newGraceFixture(t)
+			var logs bytes.Buffer
+			f.s.logger = log.New(&logs, "", 0)
+			preview := f.post("/api/billing/renewal/preview", `{"interval":"annual"}`)
+			var quote renewalPreview
+			if preview.Code != http.StatusOK || json.Unmarshal(preview.Body.Bytes(), &quote) != nil {
+				t.Fatalf("preview: %d %s", preview.Code, preview.Body.String())
+			}
+			if set := f.post("/api/billing/renewal", fmt.Sprintf(`{"interval":"annual","revision":%d,"mutation_key":"annual-before-cancel"}`, quote.Revision)); set.Code != http.StatusOK {
+				t.Fatalf("schedule: %d %s", set.Code, set.Body.String())
+			}
+			if got := billingOfRaw(t, f.s); got.Future == nil || got.Future.Interval != billing.Annual {
+				t.Fatalf("scheduled future: %+v", got)
+			}
+			if err := f.fake.Cancel(f.subscription); err != nil {
+				t.Fatal(err)
+			}
+			if via == "sweep" {
+				f.s.reconcileAllBilling(t.Context())
+			} else {
+				events := f.fake.Events()
+				deliverEvent(t, f.s, events[len(events)-1])
+			}
+			if logs.Len() != 0 {
+				t.Fatalf("reconciliation logged: %s", logs.String())
+			}
+			if got := billingOfRaw(t, f.s); got.Plan != "free" || got.Capacity != 0 {
+				t.Fatalf("plan after cancellation: %+v", got)
+			}
+			if c := f.characters(t)[f.main]; slotKindOf(c) != "free" {
+				t.Fatalf("Primary after cancellation: %+v", c)
+			}
+		})
 	}
 }

@@ -464,7 +464,7 @@ public class AccessStatesTest
 	private static String served(String state, String notice) throws IOException
 	{
 		JsonObject body = new JsonParser().parse(fixture("recommendation-response.json")).getAsJsonObject();
-		body.addProperty("horizon_minutes", TradeHorizonTier.M30.minutes());
+		body.addProperty("horizon_minutes", TradeHorizonTier.M480.minutes());
 		body.getAsJsonObject("access_decision").addProperty("state", state);
 		body.add("billing_notice", new JsonParser().parse(notice));
 		body.add("allowance", com.google.gson.JsonNull.INSTANCE);
@@ -640,7 +640,7 @@ public class AccessStatesTest
 					switch (method.getName())
 					{
 						case "serverOrigin": return h.origin();
-						case "tradeHorizonTier": return TradeHorizonTier.M30;
+						case "tradeHorizonTier": return TradeHorizonTier.M480;
 						default: return defaultFor(method.getReturnType());
 					}
 				});
@@ -768,7 +768,7 @@ public class AccessStatesTest
 			SwingUtilities.invokeAndWait(() -> {
 				try
 				{
-					out[0] = m.invoke(plugin, itemId, TradeHorizonTier.M30.minutes());
+					out[0] = m.invoke(plugin, itemId, TradeHorizonTier.M480.minutes());
 				}
 				catch (ReflectiveOperationException e)
 				{
