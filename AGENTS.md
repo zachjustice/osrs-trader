@@ -69,6 +69,9 @@ cd e2e && FLIP_BIN=$PWD/../bin/flip go test ./...
 - As of Dec 10 2026, this project is a side-project with 1 user, the maintainer, and no
   production traffic. Hard cut overs, testing in prod, load tests in prod are
   currently acceptable. (UPDATE THIS BULLET AFTER LAUNCH)
+- No implicit state machines: when a feature has more than two modes,
+  model it as one explicit state value (discriminated union or reducer)
+  with named transitions, instead of several booleans spread across files.
 
 ## Workflow
 
