@@ -43,6 +43,10 @@ holds only commands, rules that span files, and gotchas.
   after Character detection has named this login's Character and recording has
   opened that Character's partition. Route every new advice or Portfolio read
   through it, so nothing goes out under an unverified Character.
+- **Game-session state is one `GameSession` value.** Login, validation,
+  unsupported mode, the Character check, membership and coins change only
+  through its pure transitions, published by `updateAndGet`. Add a state or
+  transition there, not a flag on the plugin.
 - **A reply applies only under the binding it was sent for**: its session
   generation (or epoch) and `PluginSession.isCurrent`. A new reset (tier
   change, binding change, logout) must bump the generation. Replies already in

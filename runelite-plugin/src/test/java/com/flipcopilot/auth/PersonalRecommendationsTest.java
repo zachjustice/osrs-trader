@@ -9,6 +9,7 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import com.flipcopilot.FlipCopilotPlugin;
+import com.flipcopilot.GameSession;
 import com.flipcopilot.LiveContext;
 import com.flipcopilot.PersonalRecommendations;
 import com.flipcopilot.offers.OfferTracker;
@@ -36,6 +37,7 @@ import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BiConsumer;
 import java.util.function.BooleanSupplier;
@@ -789,6 +791,7 @@ public class PersonalRecommendationsTest
 	 * snapshot nor what advice says, so it sends nothing.
 	 */
 	@Test
+	@SuppressWarnings("unchecked")
 	public void offerTransitionsRefreshOncePerTickAndPartialFillsNever() throws Exception
 	{
 		AtomicInteger polls = new AtomicInteger();
@@ -808,8 +811,11 @@ public class PersonalRecommendationsTest
 		tracker.connected(h.origin(), "u-1", SessionHarness.DEVICE_A);
 		tracker.characterLogin(SessionHarness.CHARACTER);
 		setPluginField(plugin, "offerTracker", tracker);
-		setPluginField(plugin, "characterUnchecked", false);
-		setPluginField(plugin, "loginEstablished", true);
+		// A member login on account 1234, read and checked, with its coins.
+		GameSession read = GameSession.initial().login().accountRead(1234L).membershipRead(14).goldRead().validate();
+		Field gameSession = FlipCopilotPlugin.class.getDeclaredField("gameSession");
+		gameSession.setAccessible(true);
+		((AtomicReference<GameSession>) gameSession.get(plugin)).set(read.characterSettled(read.check(), true));
 		counting.setDetectedCharacter(SessionHarness.CHARACTER);
 		setPluginField(plugin, "apiClient", counting);
 		setPluginField(plugin, "personal", new PersonalRecommendations(counting, h.session, Runnable::run,
@@ -824,7 +830,6 @@ public class PersonalRecommendationsTest
 				@Override public void onUnavailable() { }
 				@Override public void onDecisionRefused(DecisionSubmission decision, TransportException why) { }
 			}));
-		setPluginField(plugin, "goldKnown", true);
 		GrandExchangeOffer[] slots = new GrandExchangeOffer[8];
 		Arrays.fill(slots, geOffer(GrandExchangeOfferState.EMPTY, 0, 0));
 		setPluginField(plugin, "client", Proxy.newProxyInstance(getClass().getClassLoader(),

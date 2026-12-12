@@ -8,6 +8,7 @@ import static org.junit.Assert.assertTrue;
 
 import com.flipcopilot.FlipCopilotConfig;
 import com.flipcopilot.FlipCopilotPlugin;
+import com.flipcopilot.GameSession;
 import com.flipcopilot.api.DecisionSubmission;
 import com.flipcopilot.api.DetectedCharacter;
 import com.flipcopilot.api.FlipApiClient;
@@ -313,7 +314,7 @@ public class CharacterChangeTest
 		holdClientChecks = true;
 		connectAccount(1, "Op Alpha", SessionHarness.DEVICE_A);
 		assertFalse(tracker.characterVerified());
-		long queuedGeneration = (Long) get("characterCheckGeneration");
+		long queuedGeneration = gameSession().check();
 		Method onSessionView = FlipCopilotPlugin.class.getDeclaredMethod("onSessionView", SessionView.class);
 		onSessionView.setAccessible(true);
 		SessionView repeated = h.views.get(h.views.size() - 1);
@@ -328,7 +329,7 @@ public class CharacterChangeTest
 			}
 		});
 		assertEquals("the pending check still belongs to this identity", queuedGeneration,
-			((Long) get("characterCheckGeneration")).longValue());
+			gameSession().check());
 		holdClientChecks = false;
 		runClientChecks();
 		flushEdt();
@@ -542,13 +543,52 @@ public class CharacterChangeTest
 			offerArrives(slot, GrandExchangeOfferState.EMPTY, 0);
 		}
 		assertEquals("GE data without fresh coins cannot request advice", 0, count("recommendations"));
-		set("goldKnown", true);
+		readGold();
 		set("currentGoldCount", 1_000_000L);
 		call("refreshClientGeState");
 		flushEdt();
 		assertTrue(tracker.isRecording());
 		assertEquals("the hop reconciles this window again", readsBefore + 1, slotReads);
 		assertTrue("the earlier advice remains retired", generation() > generation);
+	}
+
+	@Test
+	public void noPersonalRequestGoesOutBetweenAHopAndTheNextCharacterCheck() throws Exception
+	{
+		connectAccount(1, "Op Alpha", SessionHarness.DEVICE_A);
+		long checkBeforeHop = gameSession().check();
+		holdClientChecks = true;
+
+		fire(GameState.HOPPING);
+		askForAdvice();
+		call("fetchFlipStats");
+		assertEquals("nothing goes out mid-hop", List.of(), asked);
+
+		fire(GameState.LOADING);
+		fire(GameState.LOGGED_IN);
+		readGold();
+		set("currentGoldCount", 1_000_000L);
+		call("settleMembershipSignal");
+		deliverEmptySlots();
+		call("flushAdviceRefresh");
+		flushEdt();
+		assertEquals(GameSession.State.VALIDATED, gameSession().state());
+		askForAdvice();
+		call("fetchFlipStats");
+		assertEquals("a validated world waits for its Character check", List.of(), asked);
+
+		Method record = FlipCopilotPlugin.class.getDeclaredMethod("recordIfInGame", long.class);
+		record.setAccessible(true);
+		record.invoke(plugin, checkBeforeHop);
+		flushEdt();
+		askForAdvice();
+		assertEquals("a check from before the hop cannot open the gate", List.of(), asked);
+
+		holdClientChecks = false;
+		runClientChecks();
+		flushEdt();
+		assertEquals(GameSession.State.CHARACTER_CHECKED, gameSession().state());
+		assertTrue("the passed check asks for advice", count("recommendations") >= 1);
 	}
 
 	// --- a character change ----------------------------------------------------
@@ -637,7 +677,7 @@ public class CharacterChangeTest
 		api.setDetectedCharacter(CHARACTER_B);
 		Method record = FlipCopilotPlugin.class.getDeclaredMethod("recordIfInGame", long.class);
 		record.setAccessible(true);
-		record.invoke(plugin, (Long) get("characterCheckGeneration"));
+		record.invoke(plugin, gameSession().check());
 		flushEdt();
 
 		assertTrue(tracker.isRecording());
@@ -880,7 +920,7 @@ public class CharacterChangeTest
 		fire(GameState.LOGGING_IN);
 		fire(GameState.LOGGED_IN);
 		// The reads a login completes: the coins, then the Grand Exchange on the next tick.
-		set("goldKnown", true);
+		readGold();
 		set("currentGoldCount", 1_000_000L);
 		call("settleMembershipSignal");
 		call("refreshClientGeState");
@@ -1059,6 +1099,21 @@ public class CharacterChangeTest
 		Field field = target.getClass().getDeclaredField(name);
 		field.setAccessible(true);
 		return field.get(target);
+	}
+
+	/** The game's first inventory read: the coins are known. */
+	@SuppressWarnings("unchecked")
+	private void readGold() throws Exception
+	{
+		Field field = FlipCopilotPlugin.class.getDeclaredField("gameSession");
+		field.setAccessible(true);
+		((AtomicReference<GameSession>) field.get(plugin)).updateAndGet(GameSession::goldRead);
+	}
+
+	@SuppressWarnings("unchecked")
+	private GameSession gameSession() throws Exception
+	{
+		return ((AtomicReference<GameSession>) get("gameSession")).get();
 	}
 
 	private void set(String name, Object value) throws Exception
