@@ -189,8 +189,8 @@ func SeedAccountRow(t *testing.T, db *sql.DB, userID string) {
 	t.Helper()
 	if _, err := db.Exec(
 		`INSERT OR IGNORE INTO users
-		 (user_id, email, email_key, display_name, status, role, created_at_ms, updated_at_ms)
-		 VALUES (?, ?, ?, 'Other operator', 'active', 'user', 1, 1)`,
+		 (user_id, email, email_key, display_name, status, role, email_verified_at_ms, created_at_ms, updated_at_ms)
+		 VALUES (?, ?, ?, 'Other operator', 'active', 'user', 1, 1, 1)`,
 		userID, userID+"@example.com", userID+"@example.com",
 	); err != nil {
 		t.Fatalf("seed account %s: %v", userID, err)
@@ -220,8 +220,8 @@ func ensureDefaultOwner(t *testing.T, db *sql.DB) {
 	t.Helper()
 	if _, err := db.Exec(
 		`INSERT OR IGNORE INTO users
-		 (user_id, email, email_key, display_name, status, role, created_at_ms, updated_at_ms)
-		 VALUES (?, 'owner@example.com', 'owner@example.com', 'Owner', 'active', 'user', 1, 1)`,
+		 (user_id, email, email_key, display_name, status, role, email_verified_at_ms, created_at_ms, updated_at_ms)
+		 VALUES (?, 'owner@example.com', 'owner@example.com', 'Owner', 'active', 'user', 1, 1, 1)`,
 		DefaultOwnerID,
 	); err != nil {
 		t.Fatalf("seed default owner: %v", err)
@@ -843,9 +843,11 @@ func (w *Workdir) SeedUsers(t *testing.T, users []User) {
 
 func SeedUsersRows(t *testing.T, db *sql.DB, users []User) {
 	t.Helper()
+	// The journal refuses an active Account without a verification time, so
+	// an active row is seeded as verified when it was created.
 	stmt, err := db.Prepare(`INSERT INTO users
-		(user_id, email, email_key, display_name, status, role, created_at_ms, updated_at_ms)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+		(user_id, email, email_key, display_name, status, role, email_verified_at_ms, created_at_ms, updated_at_ms)
+		VALUES (?1, ?2, ?3, ?4, ?5, ?6, CASE WHEN ?5 = 'active' THEN ?7 END, ?7, ?8)`)
 	if err != nil {
 		t.Fatalf("prepare users insert: %v", err)
 	}

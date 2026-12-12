@@ -184,8 +184,8 @@ func exec(t *testing.T, path, query string, args ...any) {
 
 func seedAccount(t *testing.T, path string, id auth.UserID, characters ...string) {
 	t.Helper()
-	exec(t, path, `INSERT INTO users (user_id, email, email_key, display_name, status, role, created_at_ms, updated_at_ms)
-		VALUES (?, ?, ?, 'Owner', 'active', 'user', 1, 1)`, string(id), string(id)+"@example.com", string(id)+"@example.com")
+	exec(t, path, `INSERT INTO users (user_id, email, email_key, display_name, status, role, email_verified_at_ms, created_at_ms, updated_at_ms)
+		VALUES (?, ?, ?, 'Owner', 'active', 'user', 1, 1, 1)`, string(id), string(id)+"@example.com", string(id)+"@example.com")
 	for i, c := range characters {
 		exec(t, path, `INSERT INTO characters (character_id, user_id, account_hash, display_name, membership, linked_at_ms)
 			VALUES (?, ?, ?, 'Fixture', 'unknown', 1)`, c, string(id), int64(i+1)+int64(len(string(id))*10))

@@ -89,7 +89,7 @@ func TestFreshSchemaIdentityConstraints(t *testing.T) {
 	nullPrimaryKeys := map[string]string{
 		"users.user_id": `INSERT INTO users
 			(user_id, email, email_key, display_name, status, role, created_at_ms, updated_at_ms)
-			VALUES (NULL, 'null-user@example.com', 'null-user@example.com', 'Name', 'active', 'user', 1, 1)`,
+			VALUES (NULL, 'null-user@example.com', 'null-user@example.com', 'Name', 'pending', 'user', 1, 1)`,
 		"password_credentials.user_id": `INSERT INTO password_credentials
 			(user_id, password_hash, changed_at_ms) VALUES (NULL, 'hash', 1)`,
 		"security_events.event_id": `INSERT INTO security_events
@@ -109,7 +109,7 @@ func TestFreshSchemaIdentityConstraints(t *testing.T) {
 	insertUser := func(userID, emailKey string) error {
 		_, err := j.db.Exec(
 			`INSERT INTO users (user_id, email, email_key, display_name, status, role, created_at_ms, updated_at_ms)
-			 VALUES (?, ?, ?, 'Name', 'active', 'user', 1, 1)`,
+			 VALUES (?, ?, ?, 'Name', 'pending', 'user', 1, 1)`,
 			userID, emailKey, emailKey,
 		)
 		return err
@@ -133,7 +133,7 @@ func TestFreshSchemaIdentityConstraints(t *testing.T) {
 	}
 	if _, err := j.db.Exec(
 		`INSERT INTO users (user_id, email, email_key, display_name, status, role, created_at_ms, updated_at_ms)
-		 VALUES ('bad-role', 'c@d.com', 'c@d.com', 'Name', 'active', 'superuser', 1, 1)`,
+		 VALUES ('bad-role', 'c@d.com', 'c@d.com', 'Name', 'pending', 'superuser', 1, 1)`,
 	); err == nil {
 		t.Fatal("expected an invalid role to violate its CHECK constraint")
 	} else if !strings.Contains(strings.ToUpper(err.Error()), "CHECK") {
@@ -202,6 +202,66 @@ func TestFreshSchemaIdentityConstraints(t *testing.T) {
 // orphan password_credentials insert naming a nonexistent user_id must be
 // rejected even once the connection pool has opened a second physical
 // connection, not just on whichever connection happened to run first.
+// An active Account is a verified one: the journal refuses any write that
+// would leave status active without a verification time, so status alone is
+// the verified gate.
+func TestActiveAccountRequiresEmailVerification(t *testing.T) {
+	insert := `INSERT INTO users (user_id, email, email_key, display_name, status, role, email_verified_at_ms, created_at_ms, updated_at_ms)
+		VALUES (?, ?, ?, 'U', ?, 'user', ?, 1, 1)`
+	refused := map[string]func(*Journal) error{
+		"inserting an active Account without verification": func(j *Journal) error {
+			_, err := j.db.Exec(insert, "u1", "u1@example.com", "u1@example.com", "active", nil)
+			return err
+		},
+		"activating a pending Account without verification": func(j *Journal) error {
+			seedUser(t, j, "u1", "u1@example.com", "U", "pending", "user", 1)
+			_, err := j.db.Exec(`UPDATE users SET status = 'active' WHERE user_id = 'u1'`)
+			return err
+		},
+		"clearing an active Account's verification": func(j *Journal) error {
+			seedUser(t, j, "u1", "u1@example.com", "U", "active", "user", 1)
+			_, err := j.db.Exec(`UPDATE users SET email_verified_at_ms = NULL WHERE user_id = 'u1'`)
+			return err
+		},
+	}
+	for name, write := range refused {
+		t.Run(name, func(t *testing.T) {
+			j := newTestJournal(t)
+			if err := write(j); err == nil || !strings.Contains(err.Error(), "active Account needs email_verified_at_ms") {
+				t.Fatalf("write error = %v, want the trigger's refusal", err)
+			}
+		})
+	}
+
+	allowed := map[string]func(*Journal) error{
+		"inserting a verified active Account": func(j *Journal) error {
+			_, err := j.db.Exec(insert, "u1", "u1@example.com", "u1@example.com", "active", 5)
+			return err
+		},
+		"inserting an unverified pending Account": func(j *Journal) error {
+			_, err := j.db.Exec(insert, "u1", "u1@example.com", "u1@example.com", "pending", nil)
+			return err
+		},
+		"disabling a verified Account and clearing its verification": func(j *Journal) error {
+			seedUser(t, j, "u1", "u1@example.com", "U", "active", "user", 1)
+			_, err := j.db.Exec(`UPDATE users SET status = 'disabled', email_verified_at_ms = NULL WHERE user_id = 'u1'`)
+			return err
+		},
+		"activating a pending Account with verification": func(j *Journal) error {
+			seedUser(t, j, "u1", "u1@example.com", "U", "pending", "user", 1)
+			_, err := j.db.Exec(`UPDATE users SET status = 'active', email_verified_at_ms = 2 WHERE user_id = 'u1'`)
+			return err
+		},
+	}
+	for name, write := range allowed {
+		t.Run(name, func(t *testing.T) {
+			if err := write(newTestJournal(t)); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
 func TestForeignKeysEnforcedAcrossPooledConnectionsForIdentityTables(t *testing.T) {
 	j := newTestJournal(t)
 

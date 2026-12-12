@@ -186,7 +186,7 @@ func (s *Offers) recheckWriter(ctx context.Context, conn *sql.Conn, writer Paren
 		WHERE ps.user_id = ? AND ps.session_id = ? AND ps.device_id = ?
 		  AND ps.revoked_at_ms IS NULL AND ps.expires_at_ms > ?
 		  AND d.revoked_at_ms IS NULL
-		  AND u.status = 'active' AND u.email_verified_at_ms IS NOT NULL`,
+		  AND u.status = 'active'`,
 		s.owner, writer.SessionID, writer.DeviceID, nowMs).Scan(&ok)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrParentWriterRevoked

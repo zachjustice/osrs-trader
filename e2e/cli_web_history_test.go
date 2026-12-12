@@ -756,12 +756,12 @@ func TestWebHistoryRejectsUnauthenticatedAndInvalidInput(t *testing.T) {
 	}
 
 	// Authorization uses CURRENT Account state: C signs in verified, then
-	// loses verification, then is disabled -- each takes effect on the very
+	// returns to pending, then is disabled -- each takes effect on the very
 	// next request of the same session.
 	clientC := historyLogin(t, proc, historyEmailC)
 	historyOK(t, clientC, proc.BaseURL, "/api/flips")
 	db := harness.OpenJournalDB(t, w.JournalPath())
-	if _, err := db.Exec(`UPDATE users SET email_verified_at_ms = NULL WHERE user_id = ?`, historyUserC); err != nil {
+	if _, err := db.Exec(`UPDATE users SET status = 'pending', email_verified_at_ms = NULL WHERE user_id = ?`, historyUserC); err != nil {
 		t.Fatal(err)
 	}
 	for _, route := range routes {

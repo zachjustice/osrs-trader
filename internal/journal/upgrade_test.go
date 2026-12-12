@@ -65,8 +65,8 @@ func currentJournalWithRow(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := j.db.Exec(`INSERT INTO users (user_id, email, email_key, display_name, status, role, created_at_ms, updated_at_ms)
-		VALUES (?, 'a@example.com', 'a@example.com', 'Alice', 'active', 'user', 1, 1)`, aliceID); err != nil {
+	if _, err := j.db.Exec(`INSERT INTO users (user_id, email, email_key, display_name, status, role, email_verified_at_ms, created_at_ms, updated_at_ms)
+		VALUES (?, 'a@example.com', 'a@example.com', 'Alice', 'active', 'user', 1, 1, 1)`, aliceID); err != nil {
 		t.Fatal(err)
 	}
 	if err := j.Close(); err != nil {
@@ -479,6 +479,7 @@ var upgradeFixtures = map[int]func(t *testing.T, db *sql.DB){
 	37: seedV37Rows,
 	38: seedV38Rows,
 	39: seedV38Rows,
+	40: seedV38Rows,
 }
 
 // seedV13Rows is the base rows plus an adopted Offer, which v13 could store
@@ -800,7 +801,7 @@ func TestPluginRecoveryRejectsCrossAccountTokenReferences(t *testing.T) {
 			}
 			defer j.Close()
 			for _, stmt := range []string{
-				`INSERT INTO users (user_id, email, email_key, display_name, status, role, created_at_ms, updated_at_ms) VALUES ('u2', 'b@example.com', 'b@example.com', 'Bob', 'active', 'user', 1, 1)`,
+				`INSERT INTO users (user_id, email, email_key, display_name, status, role, email_verified_at_ms, created_at_ms, updated_at_ms) VALUES ('u2', 'b@example.com', 'b@example.com', 'Bob', 'active', 'user', 1, 1, 1)`,
 				`INSERT INTO plugin_devices (device_id, user_id, name, created_at_ms) VALUES ('d2', 'u2', 'Laptop', 2)`,
 				`INSERT INTO plugin_sessions (session_id, user_id, device_id, scope, created_at_ms, expires_at_ms) VALUES ('s2', 'u2', 'd2', 'trades:read', 30, 31)`,
 				`INSERT INTO plugin_refresh_tokens (token_hash, user_id, session_id, created_at_ms, consumed_at_ms, consumed_request_hash) VALUES ('c2', 'u2', 's2', 30, 31, 'q2'), ('n2', 'u2', 's2', 31, NULL, NULL)`,
@@ -1064,7 +1065,7 @@ func TestUpgradeKeepsUnsentIncreaseForStripeCheck(t *testing.T) {
 	if _, err := db.Exec(`PRAGMA user_version=38`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(`INSERT INTO users(user_id,email,email_key,display_name,status,role,created_at_ms,updated_at_ms) VALUES(?, 'a@example.com','a@example.com','Alice','active','user',1,1)`, aliceID); err != nil {
+	if _, err := db.Exec(`INSERT INTO users(user_id,email,email_key,display_name,status,role,email_verified_at_ms,created_at_ms,updated_at_ms) VALUES(?, 'a@example.com','a@example.com','Alice','active','user',1,1,1)`, aliceID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.Exec(`INSERT INTO billing_accounts(user_id,customer_id,subscription_id,subscription_status,interval,capacity) VALUES(?,'cus_1','sub_1','active','monthly',1)`, aliceID); err != nil {
@@ -1101,6 +1102,49 @@ func TestUpgradeKeepsUnsentIncreaseForStripeCheck(t *testing.T) {
 	}
 	if status != "failed_unsent" {
 		t.Fatalf("upgraded intent status = %s", status)
+	}
+}
+
+// An active Account without a verification time would pass every
+// status-only gate, and the new triggers check only later writes, so the
+// upgrade demotes one to pending and leaves a verified one active.
+func TestUpgradeToV40DemotesAnUnverifiedActiveAccount(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "journal.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(string(readFile(t, goldenPath(39)))); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`PRAGMA user_version=39`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO users(user_id,email,email_key,display_name,status,role,email_verified_at_ms,created_at_ms,updated_at_ms) VALUES
+		('verified','v@example.com','v@example.com','V','active','user',5,1,1),
+		('unverified','u@example.com','u@example.com','U','active','user',NULL,1,1),
+		('disabled','d@example.com','d@example.com','D','disabled','user',NULL,1,1)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	j, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer j.Close()
+	for user, want := range map[string]string{"verified": "active", "unverified": "pending", "disabled": "disabled"} {
+		var status string
+		if err := j.db.QueryRow(`SELECT status FROM users WHERE user_id = ?`, user).Scan(&status); err != nil {
+			t.Fatal(err)
+		}
+		if status != want {
+			t.Errorf("%s status = %s, want %s", user, status, want)
+		}
+	}
+	if _, err := j.db.Exec(`UPDATE users SET email_verified_at_ms = NULL WHERE user_id = 'verified'`); err == nil {
+		t.Fatal("upgraded journal let an active Account lose its verification")
 	}
 }
 

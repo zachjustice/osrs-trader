@@ -195,8 +195,11 @@ func TestPluginCredentialsAuthenticateReloadsCurrentAccountState(t *testing.T) {
 
 func TestPluginCredentialsAuthenticateRefusesPendingUnverifiedAccount(t *testing.T) {
 	j := newTestJournal(t)
-	newTestAccount(t, j, "alice") // active status, but never marked email-verified
+	newTestAccount(t, j, "alice")
 	exchanged := authenticatedSession(t, j, "alice", "device-a")
+	if _, err := j.db.Exec(`UPDATE users SET status = 'pending', email_verified_at_ms = NULL WHERE user_id = 'alice'`); err != nil {
+		t.Fatal(err)
+	}
 
 	if _, err := j.PluginCredentials().Authenticate(context.Background(), string(exchanged.AccessToken), 1_300); !errors.Is(err, ErrInvalidPluginAccessToken) {
 		t.Fatalf("Authenticate for unverified account error = %v, want ErrInvalidPluginAccessToken", err)

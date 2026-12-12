@@ -558,8 +558,8 @@ func TestRunIsolatesOverlappingOfferUUIDAcrossAccounts(t *testing.T) {
 		t.Fatalf("open journal file: %v", err)
 	}
 	if _, err := db.Exec(
-		`INSERT INTO users (user_id, email, email_key, display_name, status, role, created_at_ms, updated_at_ms)
-		 VALUES (?, 'other@example.com', 'other@example.com', 'Other', 'active', 'user', 1, 1)`, string(otherAccount),
+		`INSERT INTO users (user_id, email, email_key, display_name, status, role, email_verified_at_ms, created_at_ms, updated_at_ms)
+		 VALUES (?, 'other@example.com', 'other@example.com', 'Other', 'active', 'user', 1, 1, 1)`, string(otherAccount),
 	); err != nil {
 		t.Fatalf("seed other account: %v", err)
 	}
@@ -1009,8 +1009,8 @@ func seedAccount(t *testing.T, journalPath string, userID auth.UserID) {
 	}
 	defer db.Close()
 	if _, err := db.Exec(
-		`INSERT INTO users (user_id, email, email_key, display_name, status, role, created_at_ms, updated_at_ms)
-		 VALUES (?, 'owner@example.com', 'owner@example.com', 'Owner', 'active', 'user', 1, 1)`, string(userID),
+		`INSERT INTO users (user_id, email, email_key, display_name, status, role, email_verified_at_ms, created_at_ms, updated_at_ms)
+		 VALUES (?, 'owner@example.com', 'owner@example.com', 'Owner', 'active', 'user', 1, 1, 1)`, string(userID),
 	); err != nil {
 		t.Fatalf("seed account: %v", err)
 	}

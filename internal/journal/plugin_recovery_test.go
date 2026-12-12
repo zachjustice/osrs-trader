@@ -203,11 +203,11 @@ func TestRecoveryAfterTheSuccessorWasUsedRevokesTheFamily(t *testing.T) {
 
 func TestRecoveryNeverRevivesAnEndedOrIneligibleFamily(t *testing.T) {
 	for name, change := range map[string]string{
-		"logged out":         `UPDATE plugin_sessions SET revoked_at_ms = 2500`,
-		"revoked device":     `UPDATE plugin_devices SET revoked_at_ms = 2500 WHERE user_id = 'alice'`,
-		"disabled account":   `UPDATE users SET status = 'disabled' WHERE user_id = 'alice'`,
-		"unverified account": `UPDATE users SET email_verified_at_ms = NULL WHERE user_id = 'alice'`,
-		"idle deadline":      `UPDATE plugin_sessions SET expires_at_ms = 2500`,
+		"logged out":       `UPDATE plugin_sessions SET revoked_at_ms = 2500`,
+		"revoked device":   `UPDATE plugin_devices SET revoked_at_ms = 2500 WHERE user_id = 'alice'`,
+		"disabled account": `UPDATE users SET status = 'disabled' WHERE user_id = 'alice'`,
+		"pending account":  `UPDATE users SET status = 'pending', email_verified_at_ms = NULL WHERE user_id = 'alice'`,
+		"idle deadline":    `UPDATE plugin_sessions SET expires_at_ms = 2500`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			j := newTestJournal(t)

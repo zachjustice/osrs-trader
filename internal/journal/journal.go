@@ -115,7 +115,7 @@ const DefaultJournalPath = "data/journal.db"
 // SchemaVersion is the current journal schema. New databases are created at
 // this version and older ones are upgraded to it on open. Every merged schema
 // change bumps it and adds an upgrade step; see upgrade.go.
-const SchemaVersion = 39
+const SchemaVersion = 40
 
 // MaxSafeInteger is the largest integer a JSON number can carry without
 // losing precision in a JavaScript client (2^53 - 1). Database-generated
@@ -156,6 +156,23 @@ CREATE TABLE IF NOT EXISTS users (
     updated_at_ms        INTEGER NOT NULL,
     live_mode            INTEGER NOT NULL DEFAULT 1 CHECK (live_mode IN (0, 1))
 );
+
+-- An active Account is a verified one, so status = 'active' alone is the
+-- verified gate. Triggers rather than a CHECK: adding a CHECK means
+-- rebuilding users, and with it every table that cascades from it.
+CREATE TRIGGER IF NOT EXISTS users_active_insert_verified
+    BEFORE INSERT ON users
+    WHEN NEW.status = 'active' AND NEW.email_verified_at_ms IS NULL
+BEGIN
+    SELECT RAISE(ABORT, 'an active Account needs email_verified_at_ms');
+END;
+
+CREATE TRIGGER IF NOT EXISTS users_active_update_verified
+    BEFORE UPDATE OF status, email_verified_at_ms ON users
+    WHEN NEW.status = 'active' AND NEW.email_verified_at_ms IS NULL
+BEGIN
+    SELECT RAISE(ABORT, 'an active Account needs email_verified_at_ms');
+END;
 
 CREATE TABLE IF NOT EXISTS password_credentials (
     user_id       TEXT NOT NULL PRIMARY KEY REFERENCES users(user_id) ON DELETE CASCADE,

@@ -604,11 +604,12 @@ func isUnknownPageNavigation(r *http.Request) bool {
 	return strings.Contains(r.Header.Get("Accept"), "text/html")
 }
 
-// isVerifiedActive is the "verified active Account" gate: an
-// active, email-verified Account, and nothing else -- pending, disabled and
-// deactivated all fail it, exactly as PolicyVerifiedBrowser requires.
+// isVerifiedActive is the "verified active Account" gate: an active
+// Account, which the journal guarantees is email-verified, and nothing else --
+// pending, disabled and deactivated all fail it, exactly as
+// PolicyVerifiedBrowser requires.
 func isVerifiedActive(u *journal.User) bool {
-	return u.Status == auth.StatusActive && u.EmailVerified
+	return u.Status == auth.StatusActive
 }
 
 // isAuthPath marks the explicit authentication entry points (currently

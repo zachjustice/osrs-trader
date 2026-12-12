@@ -137,6 +137,9 @@ var researchTables = []researchTable{
 		replaced("display_name", "'Research Account'"),
 		// The role would single out the operator.
 		replaced("role", "'user'"),
+		// An active Account must carry a verification time; the creation
+		// time, already exported, stands in so the real one stays out.
+		replaced("email_verified_at_ms", "CASE WHEN s.email_verified_at_ms IS NOT NULL THEN s.created_at_ms END"),
 	}, kept("status", "created_at_ms", "updated_at_ms", "live_mode")...)},
 	{name: "characters", columns: append([]researchColumn{
 		pseudonymous(researchCharacter, "character_id"),
@@ -227,7 +230,6 @@ var researchExcludedTables = []string{
 // response repeats production ids, and offer_revision, a cache key the
 // export's own Offer inserts advance.
 var researchExcludedColumns = map[string][]string{
-	"users":                 {"email_verified_at_ms"},
 	"characters":            {"display_name", "offer_revision"},
 	"plugin_devices":        {"last_seen_at_ms", "revoked_at_ms"},
 	"recommendations":       {"request_key", "request_hash", "response_json"},

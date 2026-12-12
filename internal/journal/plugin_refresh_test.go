@@ -262,10 +262,10 @@ func TestRefreshHonorsTheIdleAndAbsoluteDeadlines(t *testing.T) {
 
 func TestRefreshRechecksCurrentAccountDeviceAndSession(t *testing.T) {
 	for name, change := range map[string]string{
-		"disabled account":   `UPDATE users SET status = 'disabled' WHERE user_id = 'alice'`,
-		"unverified account": `UPDATE users SET email_verified_at_ms = NULL WHERE user_id = 'alice'`,
-		"revoked device":     `UPDATE plugin_devices SET revoked_at_ms = 1500 WHERE user_id = 'alice'`,
-		"revoked session":    `UPDATE plugin_sessions SET revoked_at_ms = 1500`,
+		"disabled account": `UPDATE users SET status = 'disabled' WHERE user_id = 'alice'`,
+		"pending account":  `UPDATE users SET status = 'pending', email_verified_at_ms = NULL WHERE user_id = 'alice'`,
+		"revoked device":   `UPDATE plugin_devices SET revoked_at_ms = 1500 WHERE user_id = 'alice'`,
+		"revoked session":  `UPDATE plugin_sessions SET revoked_at_ms = 1500`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			j := newTestJournal(t)

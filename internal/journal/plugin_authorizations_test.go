@@ -987,7 +987,7 @@ func TestPKCEExchangeRechecksAccountAndLinkedDevice(t *testing.T) {
 		restore string
 	}{
 		{"inactive account", `UPDATE users SET status = 'disabled' WHERE user_id = 'alice'`, `UPDATE users SET status = 'active' WHERE user_id = 'alice'`},
-		{"unverified account", `UPDATE users SET email_verified_at_ms = NULL WHERE user_id = 'alice'`, `UPDATE users SET email_verified_at_ms = 1 WHERE user_id = 'alice'`},
+		{"pending account", `UPDATE users SET status = 'pending', email_verified_at_ms = NULL WHERE user_id = 'alice'`, `UPDATE users SET status = 'active', email_verified_at_ms = 1 WHERE user_id = 'alice'`},
 		{"revoked device", `UPDATE plugin_devices SET revoked_at_ms = 2_500 WHERE user_id = 'alice'`, `UPDATE plugin_devices SET revoked_at_ms = NULL WHERE user_id = 'alice'`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
