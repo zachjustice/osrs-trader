@@ -9,13 +9,15 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/zachjustice/osrs-trader/internal/auth"
 	"github.com/zachjustice/osrs-trader/internal/ratelimit"
 	"golang.org/x/time/rate"
 )
 
 // BenchmarkPluginRequests times each Plugin request through the whole
-// handler, for a Character whose Portfolio carries the Offer history of
-// benchHistoryRuns production load runs. Production reuses its Test
+// handler, for a Character whose Account links benchCharacters Characters and
+// whose Portfolio carries the Offer history of benchHistoryRuns production
+// load runs. Production reuses its Test
 // Accounts, so their history grows with every run, and so does any cost
 // that reads it. Compare a branch with main through benchstat; e2e/README.md
 // covers the production-shaped soak that judges a budget.
@@ -25,6 +27,7 @@ func BenchmarkPluginRequests(b *testing.B) {
 	f := newRecFixture(b)
 	f.tick(b)
 	f.unlimit()
+	f.linkCharacters(b, recOwnerA, benchCharacters)
 	token := issuePluginBearer(b, f.s, f.a, "")
 	f.ageHistory(b, token, benchHistoryRuns)
 
@@ -96,6 +99,10 @@ func TestBenchHistoryHoldsOneOfferPerSlot(t *testing.T) {
 // Character carries, the same as the perf host's -age (e2e/README.md).
 const benchHistoryRuns = 10
 
+// benchCharacters is how many Characters the benchmark's Account links, so
+// any cost that reads every Character of the Account shows.
+const benchCharacters = 4
+
 // benchHistoryItem is outside the fixture's Market Snapshot, so the history
 // costs its reads without changing the advice.
 const benchHistoryItem = 555
@@ -110,6 +117,19 @@ func (f *recFixture) unlimit() {
 	l := f.s.limits
 	l.recommend, l.quotes, l.decisions = lift(recommendationLimiterConfig), lift(quoteLimiterConfig), lift(decisionLimiterConfig)
 	l.uploadDevice, l.uploadAccount = lift(uploadDeviceLimiterConfig), lift(uploadAccountLimiterConfig)
+}
+
+// linkCharacters links inactive Characters to owner's Account until it has n.
+func (f *recFixture) linkCharacters(tb testing.TB, owner auth.UserID, n int) {
+	tb.Helper()
+	db := openJournalFile(tb, f.s.journalPath)
+	for i := 1; i < n; i++ {
+		if _, err := db.Exec(`INSERT INTO characters
+			(character_id, user_id, account_hash, display_name, membership, linked_at_ms)
+			VALUES (?, ?, ?, 'Alt', 'unknown', ?)`, uuid.NewString(), string(owner), 100+i, 1+i); err != nil {
+			tb.Fatal(err)
+		}
+	}
 }
 
 // ageHistory uploads, through the Plugin's evidence route, the history runs

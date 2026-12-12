@@ -211,9 +211,9 @@ type Server struct {
 	// is built for a key the journal found uncommitted, outside its write
 	// lock.
 	recommendationAbsent func()
-	// quoteAfterServe lets tests place an Offer upload after the Quote's
-	// journal transaction commits and before its final access check.
-	quoteAfterServe func()
+	// adviceAfterServe lets tests change the journal after a Quote's or a
+	// Recommendation's transaction commits and before its final access check.
+	adviceAfterServe func()
 
 	mux *http.ServeMux
 }

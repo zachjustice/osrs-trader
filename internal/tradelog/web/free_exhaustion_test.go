@@ -188,10 +188,10 @@ func TestQuoteRejectsAccessChangeBetweenCommitAndResponse(t *testing.T) {
 	setNowMs(t, start)
 	seedUses(t, f.s.journalPath, recOwnerA, characterOf(recOwnerA), start, access.FreeAllowanceLimit-1)
 	token := issuePluginBearer(t, f.s, f.a, "")
-	f.s.quoteAfterServe = func() {
+	f.s.adviceAfterServe = func() {
 		mustUploadAs(t, f.s, token, buyParent("between-quote-and-response", recFree, 0, 0, "BUYING"))
 	}
-	defer func() { f.s.quoteAfterServe = nil }()
+	defer func() { f.s.adviceAfterServe = nil }()
 	rr := getQuote(f.a, recFree, adviceQuery)
 	if rr.Code != http.StatusConflict || decode[errorBody](t, rr.Body.Bytes()).Code != "access_changed" {
 		t.Fatalf("Quote after use ten = %d %s, want 409 access_changed", rr.Code, rr.Body.String())
