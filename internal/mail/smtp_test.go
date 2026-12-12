@@ -3,12 +3,15 @@ package mail
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/zachjustice/osrs-trader/internal/auth"
+	"github.com/zachjustice/osrs-trader/internal/tlsprobe"
 )
 
 func testSMTPConfig(t *testing.T, maxConcurrent int) Config {
@@ -132,5 +135,32 @@ func TestSMTPTransportTimeoutFailureIsSafe(t *testing.T) {
 	err := transport.Send(ctx, validMessage(t))
 	if !errors.Is(err, ErrMailUnavailable) {
 		t.Fatalf("Send after timeout = %v, want ErrMailUnavailable", err)
+	}
+}
+
+// TestTLSProbeTargetMatchesTheTransport pins the readiness probe to the
+// connection a send makes: the configured relay, mandatory STARTTLS on any
+// port, and the TLS configuration carrying FLIP_MAIL_SMTP_CA_FILE's roots.
+func TestTLSProbeTargetMatchesTheTransport(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "ca.pem")
+	if err := os.WriteFile(path, selfSignedCAPEM(t), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, port := range []string{"587", "465"} {
+		env := validMailEnv()
+		env["FLIP_MAIL_SMTP_PORT"] = port
+		env["FLIP_MAIL_SMTP_CA_FILE"] = path
+		cfg, err := LoadConfig(getenvFromMap(env))
+		if err != nil {
+			t.Fatalf("LoadConfig: %v", err)
+		}
+		target := cfg.TLSProbeTarget()
+		if target.Addr != "smtp.example.com:"+port || target.ServerName != "smtp.example.com" || target.Mode != tlsprobe.SMTPStartTLS {
+			t.Errorf("port %s: target = %+v, want smtp.example.com:%s over STARTTLS", port, target, port)
+		}
+		want := smtpTLSConfig(cfg)
+		if target.Config.RootCAs != cfg.rootCAs || target.Config.MinVersion != want.MinVersion || target.Config.ServerName != want.ServerName {
+			t.Errorf("port %s: probe TLS config differs from the transport's", port)
+		}
 	}
 }

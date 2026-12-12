@@ -9,9 +9,13 @@ import (
 	"encoding/json"
 	"io"
 	"log"
+	"net"
 	"net/http"
+	"net/url"
 	"strconv"
 	"time"
+
+	"github.com/zachjustice/osrs-trader/internal/tlsprobe"
 )
 
 const (
@@ -48,10 +52,34 @@ type Relay struct {
 	paused time.Time
 }
 
+// relayTLSConfig keeps Go's default key-exchange groups, which offer the
+// hybrid X25519MLKEM768 first; TLSProbeTarget shares it so the readiness
+// probe offers what a delivery does.
+func relayTLSConfig(cfg Config) *tls.Config {
+	return &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: cfg.rootCAs}
+}
+
+// TLSProbeTarget is the provider connection as the Relay makes it. The probe
+// only handshakes, so no envelope or DSN key is sent.
+func (c Config) TLSProbeTarget() tlsprobe.Target {
+	u, _ := url.Parse(c.endpoint) // built by parseDSN
+	port := u.Port()
+	if port == "" {
+		port = "443"
+	}
+	return tlsprobe.Target{
+		Name:       "error-relay",
+		Addr:       net.JoinHostPort(u.Hostname(), port),
+		ServerName: u.Hostname(),
+		Mode:       tlsprobe.HTTPS,
+		Config:     relayTLSConfig(c),
+	}
+}
+
 // NewRelay starts the sender. Close stops it.
 func NewRelay(cfg Config, site Site, logger *log.Logger) *Relay {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: cfg.rootCAs}
+	transport.TLSClientConfig = relayTLSConfig(cfg)
 	ctx, cancel := context.WithCancel(context.Background())
 	r := &Relay{
 		cfg:  cfg,

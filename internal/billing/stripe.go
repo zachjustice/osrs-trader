@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"strings"
 	"sync"
@@ -11,6 +12,8 @@ import (
 
 	"github.com/stripe/stripe-go/v86"
 	"github.com/stripe/stripe-go/v86/webhook"
+
+	"github.com/zachjustice/osrs-trader/internal/tlsprobe"
 )
 
 // Client is the Stripe API as the app uses it, through the official SDK.
@@ -51,6 +54,15 @@ func NewClient(cfg Config, apiBase string) *Client {
 	backend := stripe.GetBackendWithConfig(stripe.APIBackend, config)
 	backends := &stripe.Backends{API: backend, Connect: backend, Uploads: backend, MeterEvents: backend}
 	return &Client{sc: stripe.NewClient(cfg.SecretKey, stripe.WithBackends(backends)), cfg: cfg}
+}
+
+// TLSProbeTarget is the API connection NewClient makes in production:
+// stripe-go's API host (every backend shares it) over an http.Client with
+// Go's default TLS configuration and the system roots. The probe only
+// handshakes, so the secret key is never sent.
+func TLSProbeTarget() tlsprobe.Target {
+	host := strings.TrimPrefix(stripe.APIURL, "https://")
+	return tlsprobe.Target{Name: "stripe", Addr: net.JoinHostPort(host, "443"), ServerName: host, Mode: tlsprobe.HTTPS}
 }
 
 // Prices is the configured pair.
