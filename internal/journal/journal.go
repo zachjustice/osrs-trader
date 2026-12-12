@@ -1,152 +1,95 @@
 // Package journal owns the irreplaceable operator record: data/journal.db.
 //
-// This is the counterpart to internal/store's re-derivable market cache, and
-// the two packages exist to enforce opposite durability guarantees. Nothing
-// in market.db has an author — every row can be re-fetched from the wiki API
-// given enough time, so that package is free to derive coverage on the fly
-// and never worries about losing a row. journal.db is the opposite: every
-// row here is a record of something an operator's own account did or
-// observed — a Recommendation: the shortlist one Account was shown, an
-// imported GE offer, a manual reclassification of a trade — and none of it
-// can be reconstructed once lost. That distinction, not file layout, is why
-// recommendations/suggestions/ge_offers/flip_overrides live together in one file that
-// is never the target of a "just delete and rebuild" operation. It is also
-// why market data gained no Account owner in this schema: ownership belongs
-// to facts somebody produced, not to a cache anyone may rebuild.
+// Unlike internal/store's rebuildable market cache, every row here records
+// something an operator's account did or observed (a Recommendation shown,
+// an imported GE offer, a manual reclassification) and cannot be
+// reconstructed. That is why these tables share one file that is never
+// deleted and rebuilt, and why market data has no Account owner.
 //
 // # Account ownership and Character Portfolios
 //
-// journal.db is shared by Accounts. Account rows carry user_id, and each
-// Character's trading rows carry both user_id and character_id. Relationships
-// between Portfolio rows use composite foreign keys of Account plus Character,
-// so even hand-written SQL cannot attach one Character's Offer, Suggestion or
-// Decision to another Character's record. Client-chosen Offer UUIDs,
-// Observation event ids, Decision ids and Recommendation request keys may be
-// reused by different Characters of the same Account.
+// Account rows carry user_id; each Character's trading rows carry user_id
+// and character_id, and Portfolio relationships use composite foreign keys
+// of both, so even hand-written SQL cannot attach one Character's Offer,
+// Suggestion or Decision to another's. Client-chosen ids (Offer UUIDs,
+// Observation event ids, Decision ids, Recommendation request keys) may
+// repeat across Characters of one Account.
 //
-// UserJournal is the Account repository: identity edits, Linked devices,
-// Characters and pending Character connections. A
-// pending connection is found by its handle's digest only within the Account
-// that detected it, so a handle from another Account resolves to nothing.
-// A CharacterPortfolio is resolved
-// through that Account repository only for a Character it owns. The returned
-// Portfolio scopes evidence before deriving Holdings, pairing, matching,
-// statistics or Exposures. Portfolio methods accept no owner or Character id.
-// Personal HTTP handlers resolve the path's Character through the Principal's
-// Account; CLI commands resolve --user and --character at the command edge.
+// UserJournal is the Account repository: identity, Linked devices,
+// Characters and pending Character connections (found by handle digest only
+// within the detecting Account). A CharacterPortfolio resolves
+// through it only for an owned Character and scopes evidence before deriving
+// Holdings, pairing, matching, statistics or Exposures; its methods accept no
+// owner or Character id. HTTP handlers resolve the path's Character through
+// the Principal's Account; CLI commands resolve --user and --character at the
+// edge.
 //
-// Both repositories hand out typed, Account-bound repositories and nothing else:
-// neither has a method that returns a connection pool, so the handle you get by
-// NAMING an Account cannot be turned into SQL of the caller's own. Offer,
-// observation, notified-fill, and override SQL lives here behind Offers and
-// Overrides, and
-// no other package holds a *sql.DB over this file; internal/tradelog/flipcopilot
-// parses the Flip Copilot plugin's own files and hands the resulting records to
-// these repositories. Five deliberately unscoped repositories are the
-// exception: Accounts reaches identity data before an Account can be named;
-// Sessions and AccountActions resolve a presented credential to the Account it
-// names; PluginAuthorizations begin without an Account until Browser approval
-// resolves one; and PluginCredentials resolves the Account from a presented
-// credential. They are exposed only as Journal.Accounts, Journal.Sessions,
-// Journal.AccountActions, Journal.PluginAuthorizations, and
-// Journal.PluginCredentials, respectively; each owns its SQL and this package
-// exposes no connection pool at all.
+// Repositories return only typed, Account-bound repositories, never a
+// connection pool, so no other package holds a *sql.DB over this file
+// (internal/tradelog/flipcopilot parses plugin files and hands records here).
+// Five unscoped repositories exist because they run before an Account is
+// known: Journal.Accounts (identity), Journal.Sessions and
+// Journal.AccountActions (resolve a presented credential),
+// Journal.PluginAuthorizations (pending until Browser approval) and
+// Journal.PluginCredentials (resolve a presented credential).
 //
 // HoldingQuantities derives unsold purchases from counted Offers and trusted
-// cumulative evidence, mapping paired UUIDs to one physical Offer. Sales consume
-// only earlier purchases; departure and local omission never erase held stock.
-// Served Recommendation config JSON may carry personal_context metadata. Readers
-// retain unknown JSON members and tolerate its absence on historical rows.
+// cumulative evidence, treating paired UUIDs as one physical Offer. Sales
+// consume only earlier purchases; departure and local omission never erase
+// held stock. Recommendation config JSON may carry personal_context; readers
+// keep unknown members and tolerate its absence.
 //
-// # Recommendation IDs are opaque; time lives in its own columns
+// # Recommendation IDs are opaque
 //
-// recommendations.recommendation_id is a database-generated AUTOINCREMENT integer and carries no
-// time meaning whatsoever. The proof-of-concept schema used a Unix-second
-// run id (the old name for a recommendation id) as identity AND as event time, which silently merged two recommendations made
-// in the same second and forced the recommendation scheduler to offset ids
-// per tier — producing values that were not generation timestamps at all.
-// Instead:
-//
-//   - created_at_ms is the Recommendation's event time (the invocation clock for a
-//     CLI shortlist, the request time for a scheduler one), and is what
-//     ordering, `since` filters, and grading readiness read.
-//   - score_generated_at_ms is the separate, nullable moment the scores
-//     themselves were computed. Unknown stays NULL; it is never inferred
-//     from an id.
-//   - allocation happens inside the same transaction that writes the Recommendation's
-//     suggestions, so an id is never chosen from a clock and never reused.
-//     Ids are constrained to the JSON safe-integer range, because they are
-//     serialized to JavaScript clients that cannot represent int64.
+// recommendation_id is an AUTOINCREMENT integer with no time meaning (the
+// prototype's Unix-second ids merged same-second Recommendations). It is
+// allocated in the transaction that writes the suggestions and kept within
+// the JSON safe-integer range for JavaScript clients. created_at_ms is the
+// event time that ordering, `since` filters and grading read;
+// score_generated_at_ms is when scores were computed, NULL when unknown,
+// never inferred from an id.
 //
 // # Tables
 //
-// The personal tables are recommendations (one row per scored invocation, carrying the
-// git SHA, a semantics version, and the full resolved operator config as
-// JSON), suggestions (that Recommendation's shortlist), decisions (the operator's own
-// accept/skip choices), ge_offers / ge_offer_observations (the imported
-// current GE offer state and the append-only history of what RuneLite
-// observed), flip_overrides and notified_fills (manual flip/not-flip
-// reclassifications and desktop-notification dedup), and plugin_devices.
-// Calibration queries must slice by recommendations.semantics, never by comparing Recommendation
-// timestamps against git history, so that suggestion rows whose column
-// *meaning* changed across a rewrite are never blended with newer ones.
+// recommendations (one per scored invocation, with git SHA, semantics
+// version and resolved config JSON), suggestions, decisions,
+// ge_offers / ge_offer_observations (current offer state and append-only
+// RuneLite history), flip_overrides, notified_fills and plugin_devices.
+// Calibration slices by recommendations.semantics, never by timestamp
+// against git history, so rows whose column meaning changed never blend.
 //
-// plugin_devices is the real parent every `device_id` provenance column points
-// at. PluginAuthorizations binds a Browser-approved PKCE request to one
-// Account and Linked device; PluginCredentials consumes its code and creates
-// a Plugin session with one access-token digest atomically. Local CLI
-// and imported rows have NULL device provenance, which is the honest value —
-// they came from the operator's own filesystem, not from a Linked device.
+// plugin_devices is the parent of every device_id column; local CLI and
+// imported rows have NULL device provenance. PluginAuthorizations binds a
+// Browser-approved PKCE request to one Account and Linked device;
+// PluginCredentials consumes its code and creates a Plugin session with one
+// access-token digest atomically.
 //
-// decisions is the operator's own half of the record: one row per
-// accept/skip choice the RuneLite plugin's panel produced, tied to its
-// same-owner Recommendation like suggestions, plus the buy/sell/qty/net_unit numbers
-// that were actually on screen at the moment of the choice -- not
-// re-derived from suggestions afterward, because the operator's gold/skip
-// state means a served recommendation can size the same
-// item differently than what `suggestions` journaled for that Recommendation
-// (suggestions journals the SCORE, not any one caller's SIZE).
-// offer_uuid starts NULL and is filled in later by backfillDecisionOffer
-// once the accepted offer reaches a GE slot and the Plugin uploads it -- see
-// that function's doc comment for the exact match rule.
+// decisions stores the buy/sell/qty/net_unit actually on screen at each
+// accept/skip, not values re-derived from suggestions, which journal the
+// SCORE rather than any caller's SIZE. offer_uuid is filled later by
+// backfillDecisionOffer (see its doc for the match rule).
 //
 // # Invariants
 //
-// A handful of invariants matter enough to restate here, because getting
-// any one of them wrong corrupts the record silently rather than loudly:
+// These fail silently, not loudly, if broken:
 //
-//   - Foreign keys must actually be enforced on every connection this
-//     package opens. SQLite defaults PRAGMA foreign_keys to OFF, and it is a
-//     per-connection setting, not a per-database one — a suggestions (or
-//     decisions) row naming a Recommendation this database never gained, or naming a
-//     Recommendation owned by a DIFFERENT Account, must be rejected rather than
-//     silently accepted.
-//   - Portfolio indexes start with (user_id, character_id): chronological
-//     Recommendations, Decisions by Recommendation, Offers by item, and
-//     Observations by Offer and sequence. Partial Observation sequence keys
-//     also include Character. Security-event indexes remain Account-wide.
-//   - Opening creates the current schema for an empty journal and upgrades an
-//     older one in place (see "Schema versions and upgrades" below). A journal
-//     NEWER than the binary, and a non-empty one with no version at all, fail
-//     before the connection changes the file.
+//   - Every connection enforces foreign keys (SQLite's PRAGMA foreign_keys is
+//     per-connection and defaults OFF), so a row naming a missing or
+//     foreign-owned Recommendation is rejected.
+//   - Portfolio indexes start with (user_id, character_id), as do partial
+//     Observation sequence keys; Security-event indexes are Account-wide.
+//   - A journal NEWER than the binary, or non-empty with no version, fails
+//     before the file changes.
 //
 // # Schema versions and upgrades
 //
-// Every merged schema change bumps SchemaVersion; a version's schema is never
-// changed in place. Opening a journal stored at an older version runs the
-// ordered upgradeSteps (upgrade.go) from the stored version to SchemaVersion:
-// it first writes a checked VACUUM INTO backup next to the journal
-// (journal.db.v{old}-pre-v{new}-{UTC timestamp}), then runs every missing step
-// and stamps the new user_version inside the same immediate transaction that
-// creates a fresh schema, so any failure rolls the whole upgrade back. One
-// stderr line names the journal, the versions and the backup. Backups are
-// never deleted automatically.
-//
-// testdata/schema_v{N}.sql is a golden, executable dump of a fresh version-N
-// journal. TestSchemaGoldenMatchesFreshJournal fails when the schema changed
-// without a bump, and the upgrade test builds a journal from the previous
-// version's dump to prove the latest step. Process operating practice and the
-// reasoning are in docs/adr/0011-upgrade-journal-on-open.md.
+// Every merged schema change bumps SchemaVersion; a version's schema never
+// changes in place. Opening an older journal writes a checked VACUUM INTO
+// backup (journal.db.v{old}-pre-v{new}-{UTC timestamp}, never deleted
+// automatically), then runs the missing upgradeSteps (upgrade.go) and stamps
+// user_version in one immediate transaction, logging one stderr line.
+// testdata/schema_v{N}.sql goldens catch an unbumped change and seed the
+// upgrade test. See docs/adr/0011-upgrade-journal-on-open.md.
 package journal
 
 import (
