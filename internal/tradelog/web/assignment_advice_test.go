@@ -1,6 +1,7 @@
 package web
 
 import (
+	"database/sql"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -295,5 +296,79 @@ func TestLegacyRecommendationCannotReplayAfterUseTen(t *testing.T) {
 	replay := postRecsKeyed(f.a, key, adviceBody)
 	if replay.Code != http.StatusConflict || decode[errorBody](t, replay.Body.Bytes()).Code != "access_changed" {
 		t.Fatalf("legacy replay after ten uses = %d %s, want 409 access_changed", replay.Code, replay.Body.String())
+	}
+}
+
+// Advice is checked again once it is served: whatever happened to the
+// Character while the request waited decides the response, as the first
+// check would have.
+func TestAdviceRechecksAccessAfterServing(t *testing.T) {
+	type change struct {
+		name  string
+		apply func(t *testing.T, f *recFixture, start int64)
+		want  func(t *testing.T, rr *httptest.ResponseRecorder)
+	}
+	inactive := func(reason access.Reason) func(*testing.T, *httptest.ResponseRecorder) {
+		return func(t *testing.T, rr *httptest.ResponseRecorder) {
+			t.Helper()
+			if rr.Code != http.StatusForbidden || decode[errorBody](t, rr.Body.Bytes()).Code != "character_inactive" {
+				t.Fatalf("= %d %s, want 403 character_inactive", rr.Code, rr.Body.String())
+			}
+			c := decode[characterInactiveBody](t, rr.Body.Bytes()).Character
+			if c == nil || c.CharacterID != characterOf(recOwnerA) || c.AccessDecision.State != access.StateInactive ||
+				c.AccessDecision.Reason == nil || *c.AccessDecision.Reason != reason {
+				t.Errorf("Character = %+v, want this Character inactive with %s", c, reason)
+			}
+		}
+	}
+	coded := func(status int, code string) func(*testing.T, *httptest.ResponseRecorder) {
+		return func(t *testing.T, rr *httptest.ResponseRecorder) {
+			t.Helper()
+			if rr.Code != status || decode[errorBody](t, rr.Body.Bytes()).Code != code {
+				t.Fatalf("= %d %s, want %d %s", rr.Code, rr.Body.String(), status, code)
+			}
+		}
+	}
+	changes := []change{
+		{"released", func(t *testing.T, f *recFixture, _ int64) { endAssignments(t, f, recOwnerA) }, inactive(access.ReasonUnassigned)},
+		{"reassigned", func(t *testing.T, f *recFixture, _ int64) {
+			alt := seedAlternateCharacter(t, f.s.journalPath, recOwnerA)
+			endAssignments(t, f, recOwnerA)
+			if _, err := openJournalFile(t, f.s.journalPath).Exec(`INSERT INTO character_assignments
+				(assignment_id, user_id, slot_id, character_id, assigned_at_ms) VALUES ('reassigned', ?1, 'free:' || ?1, ?2, 3)`,
+				string(recOwnerA), alt); err != nil {
+				t.Fatal(err)
+			}
+		}, inactive(access.ReasonNoCapacity)},
+		{"deleted", func(t *testing.T, f *recFixture, _ int64) {
+			// Deletion bypasses the foreign keys of the Character's history.
+			db, err := sql.Open("sqlite", f.s.journalPath+"?_busy_timeout=5000")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			if _, err := db.Exec(`DELETE FROM characters WHERE character_id = ?`, characterOf(recOwnerA)); err != nil {
+				t.Fatal(err)
+			}
+		}, coded(http.StatusNotFound, "not_found")},
+		{"allowance used up", func(t *testing.T, f *recFixture, start int64) {
+			seedUses(t, f.s.journalPath, recOwnerA, characterOf(recOwnerA), start, access.FreeAllowanceLimit)
+		}, coded(http.StatusConflict, "access_changed")},
+	}
+	routes := map[string]func(f *recFixture) *httptest.ResponseRecorder{
+		"Recommendation": func(f *recFixture) *httptest.ResponseRecorder { return postRecs(f.a, adviceBody) },
+		"Quote":          func(f *recFixture) *httptest.ResponseRecorder { return getQuote(f.a, recFree, adviceQuery) },
+	}
+	for route, send := range routes {
+		for _, c := range changes {
+			t.Run(route+"/"+c.name, func(t *testing.T) {
+				f := newRecFixture(t)
+				f.tick(t)
+				start := time.Now().UnixMilli()
+				setNowMs(t, start)
+				f.s.adviceAfterServe = func() { c.apply(t, f, start) }
+				c.want(t, send(f))
+			})
+		}
 	}
 }

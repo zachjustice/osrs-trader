@@ -413,6 +413,38 @@ func (c *Characters) List(ctx context.Context, nowMs int64) (CharacterList, erro
 		SlotsAssigned: state.assigned(), FreeUsage: state.usage, RenewalGrace: state.grace, Payment: state.payment}, nil
 }
 
+// Find returns one of this Account's Characters as List would show it at
+// nowMs, nil when the Account has none with that id. A renewal grace whose
+// deadline has passed is settled first, as ExpireGrace would, so access
+// never reflects a paid assignment the Account has lost. Unlike List, it
+// reads no other Character.
+func (c *Characters) Find(ctx context.Context, characterID string, nowMs int64) (*Character, error) {
+	tx, err := c.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, fmt.Errorf("journal: find character: %w", err)
+	}
+	defer tx.Rollback()
+	var due bool
+	if err := tx.QueryRowContext(ctx, graceDue, string(c.userID), nowMs).Scan(&due); err != nil {
+		return nil, fmt.Errorf("journal: find character: %w", err)
+	}
+	if !due {
+		return findCharacter(ctx, tx, c.userID, characterID, nowMs)
+	}
+	if err := tx.Rollback(); err != nil {
+		return nil, fmt.Errorf("journal: find character: %w", err)
+	}
+	var found *Character
+	err = withImmediateTx(ctx, c.db, func(ctx context.Context, conn *sql.Conn) error {
+		if _, err := expireGrace(ctx, conn, c.userID, nowMs); err != nil {
+			return fmt.Errorf("journal: expire renewal grace: %w", err)
+		}
+		found, err = findCharacter(ctx, conn, c.userID, characterID, nowMs)
+		return err
+	})
+	return found, err
+}
+
 // Detect resolves a detected identity within this Account, in one immediate
 // transaction:
 //

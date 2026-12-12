@@ -239,8 +239,8 @@ func (s *Server) handleQuote(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	response.Allowance = allowanceOf(usage)
-	if s.quoteAfterServe != nil {
-		s.quoteAfterServe()
+	if s.adviceAfterServe != nil {
+		s.adviceAfterServe()
 	}
 	// The Account may have released or reassigned this Character while the
 	// Quote waited for the journal.

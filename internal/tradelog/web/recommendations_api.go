@@ -345,6 +345,9 @@ func (s *Server) handleRecommendations(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "could not create recommendations")
 		return
 	}
+	if s.adviceAfterServe != nil {
+		s.adviceAfterServe()
+	}
 	// The transaction and any cross-process replay may have waited while the
 	// Account released or reassigned this Character.
 	current, ok := s.adviceDecision(w, r, j, pf)

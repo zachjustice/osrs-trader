@@ -129,13 +129,17 @@ func (b *BillingRepository) Restored(ctx context.Context) (*RestoredPlan, error)
 	return plan, json.Unmarshal([]byte(ids), &plan.CharacterIDs)
 }
 
+// graceDue reports whether an Account's unpaid renewal has passed its grace
+// deadline and still holds paid capacity.
+const graceDue = `SELECT EXISTS(SELECT 1 FROM billing_accounts WHERE user_id=? AND grace_deadline_ms<=? AND grace_expired_at_ms IS NULL AND capacity>0)`
+
 // ExpireGrace falls back to the Free tier once the grace deadline has
 // passed. It needs no Stripe read, so the deadline takes effect while Stripe
 // is still retrying and with no webhook or client connected. It reports
 // whether this call expired the grace.
 func (b *BillingRepository) ExpireGrace(ctx context.Context, nowMs int64) (bool, error) {
 	var due bool
-	if err := b.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM billing_accounts WHERE user_id=? AND grace_deadline_ms<=? AND grace_expired_at_ms IS NULL AND capacity>0)`, b.userID, nowMs).Scan(&due); err != nil || !due {
+	if err := b.db.QueryRowContext(ctx, graceDue, b.userID, nowMs).Scan(&due); err != nil || !due {
 		return false, err
 	}
 	expired := false
@@ -151,7 +155,7 @@ func (b *BillingRepository) ExpireGrace(ctx context.Context, nowMs int64) (bool,
 // the deadline has passed. The row is written once, after the slots.
 func expireGrace(ctx context.Context, conn *sql.Conn, userID auth.UserID, nowMs int64) (bool, error) {
 	var due bool
-	if err := conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM billing_accounts WHERE user_id=? AND grace_deadline_ms<=? AND grace_expired_at_ms IS NULL AND capacity>0)`, userID, nowMs).Scan(&due); err != nil || !due {
+	if err := conn.QueryRowContext(ctx, graceDue, userID, nowMs).Scan(&due); err != nil || !due {
 		return false, err
 	}
 	if err := fallBackWithSnapshot(ctx, conn, userID, nowMs); err != nil {
