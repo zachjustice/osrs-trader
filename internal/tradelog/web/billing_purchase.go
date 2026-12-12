@@ -526,7 +526,7 @@ func (s *Server) reconcileBilling(ctx context.Context, j *journal.UserJournal, e
 	}
 	for _, inc := range increases {
 		if inc.Status == "pending" && inc.InvoiceID == "" {
-			if err := s.replayIncrease(ctx, repo, inc, snapshot.Interval); err != nil {
+			if err := s.replayIncrease(ctx, repo, inc, snapshot.Interval, eventID != ""); err != nil {
 				return err
 			}
 		}

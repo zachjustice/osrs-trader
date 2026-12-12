@@ -206,6 +206,7 @@ type Server struct {
 	// sharing one Account's Idempotency-Key (recommendations_api.go).
 	recommendationKeys requestKeyLocks
 	renewalLocks       requestKeyLocks
+	increaseLocks      requestKeyLocks
 	// recommendationAbsent is a test seam called each time a Recommendation
 	// is built for a key the journal found uncommitted, outside its write
 	// lock.

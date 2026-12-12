@@ -4,7 +4,9 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -158,6 +160,79 @@ func TestPriorPeriodProrationDateExitsWithoutUpdate(t *testing.T) {
 	}
 	if got := countIncreaseUpdates(fake); got != before {
 		t.Fatalf("updates = %d, want %d", got, before)
+	}
+}
+
+func TestConcurrentIncreaseReplayKeepsIntentPendingWhileStripeUpdateRuns(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var pause sync.Once
+	var releaseOnce sync.Once
+	releaseUpdate := func() { releaseOnce.Do(func() { close(release) }) }
+	s, fake, _ := paidIncreaseFixture(t, func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/v1/subscriptions/") {
+				pause.Do(func() { close(started) })
+				<-release
+			}
+			next.ServeHTTP(w, r)
+		})
+	})
+	t.Cleanup(releaseUpdate)
+	created := time.Now().Unix()
+	seedUnsentIncrease(t, s, "concurrent-increase", 3, created*1000, created)
+	owner := ownerOf(t, s.journalPath)
+	first := make(chan error, 1)
+	go func() { first <- s.reconcileBilling(t.Context(), owner, "") }()
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("first increase did not reach Stripe update")
+	}
+	t.Setenv("FLIP_NOW", strconv.FormatInt(created+6*60, 10))
+	second := make(chan error, 1)
+	go func() { second <- s.reconcileBilling(t.Context(), owner, "") }()
+	select {
+	case err := <-second:
+		t.Fatalf("second replay exited while Stripe update was running: %v; status = %s", err, increaseStatus(t, s, "concurrent-increase"))
+	case <-time.After(200 * time.Millisecond):
+	}
+	if got := increaseStatus(t, s, "concurrent-increase"); got != "pending" {
+		t.Fatalf("status during Stripe update = %s", got)
+	}
+	releaseUpdate()
+	if err := <-first; err != nil {
+		t.Fatal(err)
+	}
+	if err := <-second; err != nil {
+		t.Fatal(err)
+	}
+	if got := increaseStatus(t, s, "concurrent-increase"); got != "pending" {
+		t.Fatalf("status after Stripe update = %s", got)
+	}
+	if got := countIncreaseUpdates(fake); got != 1 {
+		t.Fatalf("Stripe updates = %d, want 1", got)
+	}
+}
+
+func TestIncreaseWebhookSkipsBusyReplay(t *testing.T) {
+	s, fake, _ := paidIncreaseFixture(t, nil)
+	seedUnsentIncrease(t, s, "busy-webhook", 3, nowMS(), time.Now().Unix())
+	unlock := s.increaseLocks.lock("busy-webhook")
+	defer unlock()
+	owner := ownerOf(t, s.journalPath)
+	result := make(chan error, 1)
+	go func() { result <- s.reconcileBilling(t.Context(), owner, "evt_busy_increase") }()
+	select {
+	case err := <-result:
+		if err != nil {
+			t.Fatalf("webhook reconciliation: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("webhook waited for a busy increase replay")
+	}
+	if got := countIncreaseUpdates(fake); got != 0 {
+		t.Fatalf("webhook replayed busy increase %d times", got)
 	}
 }
 

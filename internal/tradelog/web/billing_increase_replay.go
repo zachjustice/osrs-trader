@@ -12,7 +12,37 @@ import (
 // idempotency key. The stored proration date remains fixed on every attempt.
 const increaseReplayWindow = 5 * time.Minute
 
-func (s *Server) replayIncrease(ctx context.Context, repo *journal.BillingRepository, inc journal.BillingIncrease, interval billing.Interval) error {
+func (s *Server) replayIncrease(ctx context.Context, repo *journal.BillingRepository, inc journal.BillingIncrease, interval billing.Interval, skipBusy bool) error {
+	var unlock func()
+	if skipBusy {
+		var ok bool
+		unlock, ok = s.increaseLocks.tryLock(inc.ID)
+		if !ok {
+			// Stripe may deliver a webhook before its update response returns.
+			return nil
+		}
+	} else {
+		unlock = s.increaseLocks.lock(inc.ID)
+	}
+	defer unlock()
+
+	// The caller may have read this intent before another replay recorded its
+	// invoice or failed it. Decide what to do only from the state under the lock.
+	increases, err := repo.Increases(ctx)
+	if err != nil {
+		return err
+	}
+	found := false
+	for _, current := range increases {
+		if current.ID == inc.ID {
+			inc = current
+			found = true
+			break
+		}
+	}
+	if !found || inc.Status != "pending" || inc.InvoiceID != "" {
+		return nil
+	}
 	plan, err := billing.ParsePlan(inc.Characters, string(interval))
 	if err != nil {
 		return err

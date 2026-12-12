@@ -170,7 +170,7 @@ func (s *Server) handleIncrease(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if inc.InvoiceID == "" && inc.Status == "pending" {
-		if err := s.replayIncrease(r.Context(), j.Billing(), inc, plan.Interval); err != nil {
+		if err := s.replayIncrease(r.Context(), j.Billing(), inc, plan.Interval, false); err != nil {
 			s.writeBillingFailure(w, err)
 			return
 		}
