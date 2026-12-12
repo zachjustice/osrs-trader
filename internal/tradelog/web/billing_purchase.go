@@ -505,44 +505,56 @@ func (s *Server) handleBillingPortal(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"url": portal})
 }
 
+// reconcileBilling first finishes this Account's own Stripe writes, then
+// mirrors Stripe whatever they returned: a failed write must not hide a
+// cancellation, payment or grace clear that Stripe already reports. The
+// result joins every pre-step failure with the mirror's.
 func (s *Server) reconcileBilling(ctx context.Context, j *journal.UserJournal, eventID string) error {
+	pending := s.sendPendingBilling(ctx, j, eventID)
+	return errors.Join(pending, s.mirrorBilling(ctx, j, eventID))
+}
+
+// sendPendingBilling syncs the future renewal, replays unsent increases and
+// makes sure each pending purchase has a Checkout. Each step runs even after
+// an earlier one fails.
+func (s *Server) sendPendingBilling(ctx context.Context, j *journal.UserJournal, eventID string) error {
 	repo := j.Billing()
-	var syncErr error
+	var errs []error
 	if eventID == "" {
-		syncErr = s.syncBillingFuture(ctx, j)
+		errs = append(errs, s.syncBillingFuture(ctx, j))
 	} else {
-		syncErr = s.trySyncBillingFuture(ctx, j)
-	}
-	if syncErr != nil {
-		return syncErr
+		errs = append(errs, s.trySyncBillingFuture(ctx, j))
 	}
 	snapshot, err := repo.Snapshot(ctx)
 	if err != nil {
-		return err
+		return errors.Join(append(errs, err)...)
 	}
 	increases, err := repo.Increases(ctx)
-	if err != nil {
-		return err
-	}
+	errs = append(errs, err)
 	for _, inc := range increases {
 		if inc.Status == "pending" && inc.InvoiceID == "" {
-			if err := s.replayIncrease(ctx, repo, inc, snapshot.Interval, eventID != ""); err != nil {
-				return err
-			}
+			errs = append(errs, s.replayIncrease(ctx, repo, inc, snapshot.Interval, eventID != ""))
 		}
 	}
 	snapshot, err = repo.Snapshot(ctx)
 	if err != nil {
-		return err
+		return errors.Join(append(errs, err)...)
 	}
 	for _, purchase := range snapshot.Purchases {
 		if purchase.Status == "pending" && purchase.SessionID == "" {
-			if _, err := s.ensureBillingCheckout(ctx, j, purchase); err != nil && !errors.Is(err, journal.ErrBillingPurchaseUnavailable) {
-				return err
+			if _, err := s.ensureBillingCheckout(ctx, j, purchase); !errors.Is(err, journal.ErrBillingPurchaseUnavailable) {
+				errs = append(errs, err)
 			}
 		}
 	}
-	snapshot, err = repo.Snapshot(ctx)
+	return errors.Join(errs...)
+}
+
+// mirrorBilling reads Stripe and applies what it reports. It makes no Stripe
+// writes, so nothing it depends on can be blocked by a failed write.
+func (s *Server) mirrorBilling(ctx context.Context, j *journal.UserJournal, eventID string) error {
+	repo := j.Billing()
+	snapshot, err := repo.Snapshot(ctx)
 	if err != nil {
 		return err
 	}
@@ -554,7 +566,7 @@ func (s *Server) reconcileBilling(ctx context.Context, j *journal.UserJournal, e
 		return err
 	}
 	var invoiceIDs []string
-	increases, err = repo.Increases(ctx)
+	increases, err := repo.Increases(ctx)
 	if err != nil {
 		return err
 	}
@@ -569,11 +581,28 @@ func (s *Server) reconcileBilling(ctx context.Context, j *journal.UserJournal, e
 	}
 	decision := billing.Decide(s.billing.Prices(), observation)
 	decision.Invoices = observation.Invoices
+	// The earliest Subscription is still applied, so a duplicate cannot
+	// hold back its cancellation or payment while an operator resolves it.
+	var duplicates error
 	if len(decision.Duplicates) > 0 {
-		return errors.New("billing: multiple current subscriptions need operator resolution")
+		duplicates = errors.New("billing: multiple current subscriptions need operator resolution")
 	}
 	_, err = repo.ApplyReconciliation(ctx, ticket, decision, eventID, nowMS())
-	return err
+	return errors.Join(duplicates, err)
+}
+
+// onlyPurchaseUnavailable reports whether every joined failure is an Account
+// that has nothing left to reconcile.
+func onlyPurchaseUnavailable(err error) bool {
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		for _, e := range joined.Unwrap() {
+			if !onlyPurchaseUnavailable(e) {
+				return false
+			}
+		}
+		return true
+	}
+	return errors.Is(err, journal.ErrBillingPurchaseUnavailable)
 }
 
 // @Summary Receive signed Stripe events
@@ -624,7 +653,9 @@ func (s *Server) handleStripeWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.reconcileBilling(r.Context(), j, event.ID); err != nil {
-		if errors.Is(err, journal.ErrBillingPurchaseUnavailable) {
+		// A failed pre-step answers non-2xx so Stripe redelivers the event;
+		// the mirror has already applied what Stripe reports.
+		if onlyPurchaseUnavailable(err) {
 			writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 			return
 		}
