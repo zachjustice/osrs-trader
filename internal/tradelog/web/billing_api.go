@@ -148,7 +148,7 @@ func (s *Server) handleBilling(w http.ResponseWriter, r *http.Request) {
 				response.PendingCapacity = increases[i].Characters
 				break
 			}
-			if increases[i].Status == "failed" || increases[i].Status == "completed" {
+			if increases[i].Status == "failed" || increases[i].Status == "failed_unsent" || increases[i].Status == "completed" {
 				break
 			}
 		}

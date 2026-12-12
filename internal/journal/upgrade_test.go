@@ -14,6 +14,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/zachjustice/osrs-trader/internal/auth"
 )
 
 // The upgrade mechanism is exercised with a schemaSpec one version ahead of
@@ -476,6 +478,7 @@ var upgradeFixtures = map[int]func(t *testing.T, db *sql.DB){
 	36: seedV36Rows,
 	37: seedV37Rows,
 	38: seedV38Rows,
+	39: seedV38Rows,
 }
 
 // seedV13Rows is the base rows plus an adopted Offer, which v13 could store
@@ -1046,6 +1049,58 @@ func TestUpgradeFromPreviousGolden(t *testing.T) {
 	}
 	for _, p := range upgradeProblems(t, productionSchema()) {
 		t.Error(p)
+	}
+}
+
+func TestUpgradeKeepsUnsentIncreaseForStripeCheck(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "journal.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(string(readFile(t, goldenPath(38)))); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`PRAGMA user_version=38`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO users(user_id,email,email_key,display_name,status,role,created_at_ms,updated_at_ms) VALUES(?, 'a@example.com','a@example.com','Alice','active','user',1,1)`, aliceID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO billing_accounts(user_id,customer_id,subscription_id,subscription_status,interval,capacity) VALUES(?,'cus_1','sub_1','active','monthly',1)`, aliceID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO billing_increases(increase_id,user_id,mutation_key,characters,subscription_id,status,created_at_ms,proration_date) VALUES('stuck',?,'increase-key',3,'sub_1','pending',100,50)`, aliceID); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	j, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer j.Close()
+	var status string
+	var date int64
+	if err := j.db.QueryRow(`SELECT status,proration_date FROM billing_increases WHERE increase_id='stuck'`).Scan(&status, &date); err != nil {
+		t.Fatal(err)
+	}
+	if status != "pending" || date != 50 {
+		t.Fatalf("upgraded intent = %s, %d", status, date)
+	}
+	account, err := j.ForUser(auth.UserID(aliceID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := account.Billing().FailUnsentIncrease(t.Context(), "stuck"); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.db.QueryRow(`SELECT status FROM billing_increases WHERE increase_id='stuck'`).Scan(&status); err != nil {
+		t.Fatal(err)
+	}
+	if status != "failed_unsent" {
+		t.Fatalf("upgraded intent status = %s", status)
 	}
 }
 

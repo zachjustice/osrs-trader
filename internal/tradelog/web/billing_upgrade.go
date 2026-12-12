@@ -170,12 +170,7 @@ func (s *Server) handleIncrease(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if inc.InvoiceID == "" && inc.Status == "pending" {
-		invoiceID, err := s.billing.Increase(r.Context(), inc.SubscriptionID, inc.ID, plan.Quantity(), inc.ProrationDate)
-		if err != nil {
-			s.writeBillingFailure(w, err)
-			return
-		}
-		if err := j.Billing().SetIncreaseInvoice(r.Context(), inc.ID, invoiceID); err != nil {
+		if err := s.replayIncrease(r.Context(), j.Billing(), inc, plan.Interval); err != nil {
 			s.writeBillingFailure(w, err)
 			return
 		}
@@ -200,5 +195,9 @@ func (s *Server) handleIncrease(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 	}
-	writeJSON(w, http.StatusOK, increaseResponse{IncreaseID: inc.ID, Status: inc.Status, CurrentCapacity: account.Capacity, ResultingCapacity: inc.Characters})
+	status := inc.Status
+	if status == "failed_unsent" {
+		status = "failed"
+	}
+	writeJSON(w, http.StatusOK, increaseResponse{IncreaseID: inc.ID, Status: status, CurrentCapacity: account.Capacity, ResultingCapacity: inc.Characters})
 }

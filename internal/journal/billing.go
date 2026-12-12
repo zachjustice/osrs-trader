@@ -75,7 +75,7 @@ CREATE TABLE billing_increases (
  target_character_id TEXT,
  subscription_id TEXT NOT NULL,
  invoice_id TEXT NOT NULL DEFAULT '',
- status TEXT NOT NULL CHECK(status IN ('pending','completed','failed')),
+ status TEXT NOT NULL CHECK(status IN ('pending','completed','failed','failed_unsent')),
  created_at_ms INTEGER NOT NULL,
  target_superseded INTEGER NOT NULL DEFAULT 0,
  proration_date INTEGER NOT NULL DEFAULT 0,
@@ -456,6 +456,14 @@ func (b *BillingRepository) ApplyReconciliation(ctx context.Context, t Reconcili
 				if _, err := conn.ExecContext(ctx, `UPDATE billing_increases SET status='failed' WHERE user_id=? AND status='pending' AND invoice_id=?`, b.userID, invoiceID); err != nil {
 					return err
 				}
+			}
+		}
+		// If the process crashed after Stripe applied and paid the increase,
+		// its invoice may never have reached the journal. Stripe's paid current
+		// quantity is enough to finish that intent and grant its capacity.
+		if d.Paid && d.Current != nil {
+			if _, err := conn.ExecContext(ctx, `UPDATE billing_increases SET status='completed' WHERE user_id=? AND subscription_id=? AND status='pending' AND invoice_id='' AND characters=?`, b.userID, d.Current.SubscriptionID, billing.CapacityForQuantity(d.Current.Quantity)); err != nil {
+				return err
 			}
 		}
 		if d.Current != nil && !d.Current.PendingUpdate {
