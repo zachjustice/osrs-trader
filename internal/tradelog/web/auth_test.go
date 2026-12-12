@@ -25,7 +25,7 @@ const authTestPassword = "correct horse battery staple 42"
 // row directly (bypassing registration), so login tests can exercise every
 // status/verification combination against a server that never needed to
 // authenticate to create its own fixtures.
-func seedCredential(t *testing.T, journalPath string, userID auth.UserID, email, password, status string, verified bool) {
+func seedCredential(t testing.TB, journalPath string, userID auth.UserID, email, password, status string, verified bool) {
 	t.Helper()
 	hash, err := auth.HashPassword([]byte(password))
 	if err != nil {
@@ -58,7 +58,7 @@ func seedCredential(t *testing.T, journalPath string, userID auth.UserID, email,
 // exactly like net/http/cookiejar would against a real client -- but
 // without pulling e2e's real-TLS-process machinery into a package test.
 type authClient struct {
-	t          *testing.T
+	t          testing.TB
 	s          *Server
 	cookies    map[string]*http.Cookie
 	remoteAddr string
@@ -86,7 +86,7 @@ func (c *authClient) char(suffix string) string {
 // asserts on IP-limiting, so it does not use this default).
 var authClientSeq int32
 
-func newAuthClient(t *testing.T, s *Server) *authClient {
+func newAuthClient(t testing.TB, s *Server) *authClient {
 	n := atomic.AddInt32(&authClientSeq, 1)
 	return &authClient{
 		t: t, s: s, cookies: map[string]*http.Cookie{},

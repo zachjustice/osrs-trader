@@ -47,6 +47,8 @@ type qaEvent struct {
 	Dir         string `json:"dir"`
 	JournalPath string `json:"journal_path"`
 	FlipBin     string `json:"flip_bin"`
+	WebPID      int    `json:"web_pid"`
+	ScorerPID   int    `json:"scorer_pid"`
 }
 
 type deployment struct {
@@ -62,6 +64,7 @@ type deployment struct {
 	Wiki        *shiftedWiki
 	TickSeconds int
 
+	readProcess   func(int) (processMemory, error)
 	qa            *exec.Cmd
 	serverLogPath string
 	exited        chan struct{}
@@ -75,12 +78,13 @@ type deployOptions struct {
 	TickSeconds int
 	WikiCorpus  string
 	MarketDB    string
+	ConfigFile  string
 	Keep        bool
 	Log         io.Writer
 }
 
 func startDeployment(opts deployOptions) (*deployment, error) {
-	d := &deployment{root: opts.Root, TickSeconds: opts.TickSeconds, exited: make(chan struct{})}
+	d := &deployment{root: opts.Root, TickSeconds: opts.TickSeconds, exited: make(chan struct{}), readProcess: readProcess}
 	var err error
 	if d.work, err = os.MkdirTemp("", "flip-load-"); err != nil {
 		return nil, err
@@ -116,7 +120,13 @@ func startDeployment(opts deployOptions) (*deployment, error) {
 			return nil, fmt.Errorf("seed market.db: %w", err)
 		}
 	}
-	if err := os.WriteFile(filepath.Join(deployDir, "config.yaml"), []byte(deployConfig), 0o600); err != nil {
+	config := []byte(deployConfig)
+	if opts.ConfigFile != "" {
+		if config, err = os.ReadFile(opts.ConfigFile); err != nil {
+			return nil, fmt.Errorf("read -config: %w", err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(deployDir, "config.yaml"), config, 0o600); err != nil {
 		return nil, err
 	}
 	args := []string{"-json", "-addr", "127.0.0.1:0", "-dir", deployDir, "-root", opts.Root}
@@ -161,6 +171,7 @@ func startDeployment(opts deployOptions) (*deployment, error) {
 	select {
 	case ev := <-ready:
 		d.BaseURL, d.CertFile, d.Dir, d.JournalPath, d.FlipBin = ev.BaseURL, ev.CertFile, ev.Dir, ev.JournalPath, ev.FlipBin
+		d.ServerPID, d.ScorerPID = ev.WebPID, ev.ScorerPID
 		d.roots = x509.NewCertPool()
 		if !d.roots.AppendCertsFromPEM(mustRead(d.CertFile)) {
 			return nil, fmt.Errorf("%s holds no certificate", d.CertFile)
@@ -170,8 +181,6 @@ func startDeployment(opts deployOptions) (*deployment, error) {
 	case <-time.After(5 * time.Minute):
 		return nil, errors.New("the QA launcher was not ready after 5 minutes")
 	}
-	d.ServerPID, _ = childPID(d.qa.Process.Pid, filepath.Base(d.FlipBin), "web")
-	d.ScorerPID, _ = childPID(d.qa.Process.Pid, filepath.Base(d.FlipBin), "scorer")
 	// Prepared now so a measured backup times the backup alone.
 	if d.kit, err = d.prepareBackup(); err != nil {
 		return nil, fmt.Errorf("prepare the backup: %w", err)
@@ -218,14 +227,14 @@ func (d *deployment) administrator(accounts []*account) (*account, func() error,
 // memory reads flip web and the scorer, both of which the QA launcher must
 // have started.
 func (d *deployment) memory() (rssSample, error) {
-	if d.ServerPID == 0 || d.ScorerPID == 0 {
-		return rssSample{}, errors.New("the flip web or flip scorer process was not found under the QA launcher")
+	if d.ServerPID <= 0 || d.ScorerPID <= 0 {
+		return rssSample{}, errors.New("the QA launcher did not report both flip web and flip scorer process IDs")
 	}
-	web, err := readProcess(d.ServerPID)
+	web, err := d.readProcess(d.ServerPID)
 	if err != nil {
 		return rssSample{}, fmt.Errorf("flip web: %w", err)
 	}
-	scorer, err := readProcess(d.ScorerPID)
+	scorer, err := d.readProcess(d.ScorerPID)
 	if err != nil {
 		return rssSample{}, fmt.Errorf("flip scorer: %w", err)
 	}
@@ -449,28 +458,6 @@ func countBusy(log string) int {
 		}
 	}
 	return n
-}
-
-// childPID finds the process running name's subcommand whose parent is
-// ppid, through ps, which every supported host has. The QA launcher runs
-// `flip scorer` beside `flip web`, so the binary's name alone is ambiguous.
-func childPID(ppid int, name, subcommand string) (int, error) {
-	out, err := exec.Command("ps", "-A", "-o", "pid=,ppid=,args=").Output()
-	if err != nil {
-		return 0, err
-	}
-	for _, line := range strings.Split(string(out), "\n") {
-		f := strings.Fields(line)
-		if len(f) < 4 {
-			continue
-		}
-		pid, _ := strconv.Atoi(f[0])
-		parent, _ := strconv.Atoi(f[1])
-		if parent == ppid && filepath.Base(f[2]) == name && f[3] == subcommand {
-			return pid, nil
-		}
-	}
-	return 0, fmt.Errorf("no %s %s process under %d", name, subcommand, ppid)
 }
 
 // readProcess reads one process's resident and swapped memory from

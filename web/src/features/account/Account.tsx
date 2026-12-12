@@ -9,6 +9,7 @@ import { Notice } from '../../ui/Notice'
 import { Page } from '../../ui/Page'
 import { characterActions } from './characterActions'
 import type { CharacterAction } from './characterActions'
+import { localTime } from './localTime'
 
 type AccountIdentity = ReturnType<AccountSession['getSnapshot']>
 type ManagedSession = Awaited<
@@ -116,10 +117,7 @@ function InlineSection({
 
 function timestamp(ms: number | null) {
   if (ms === null) return 'Not yet used'
-  return new Intl.DateTimeFormat(undefined, {
-    dateStyle: 'medium',
-    timeStyle: 'short',
-  }).format(new Date(ms))
+  return localTime(ms)
 }
 
 function accessIdentifier(createdAt: number, id: string) {
@@ -232,7 +230,6 @@ function BrowserSessions({
   const restoreFocus = useRef<string | null>(null)
   const open = manuallyOpen || hash === 'sessions'
   const sessions = useQuery({ ...session.sessionsOptions(), enabled: open })
-  const timezoneNote = 'Times shown in your browser timezone.'
   function retry() {
     sessions.refetch().catch(() => {})
   }
@@ -300,7 +297,6 @@ function BrowserSessions({
               retry={retry}
             />
           )}
-          <p className="field-help">{timezoneNote}</p>
           {success ? (
             <Notice tone="success" focusOnMount>
               {success}
@@ -490,7 +486,6 @@ function LinkedDevices({
   const restoreFocus = useRef<string | null>(null)
   const open = manuallyOpen || hash === 'devices'
   const devices = useQuery({ ...session.devicesOptions(), enabled: open })
-  const timezoneNote = 'Times shown in your browser timezone.'
   function retry() {
     devices.refetch().catch(() => {})
   }
@@ -547,7 +542,6 @@ function LinkedDevices({
               retry={retry}
             />
           )}
-          <p className="field-help">{timezoneNote}</p>
           {success ? (
             <Notice tone="success" focusOnMount>
               {success}
@@ -834,7 +828,6 @@ function Characters({
       },
     )
   }
-  const timezoneNote = 'Times shown in your browser timezone.'
   function retry() {
     characters.refetch().catch(() => {})
   }
@@ -878,8 +871,7 @@ function Characters({
               <p className="field-help">
                 {characters.data.slots_assigned} of{' '}
                 {characters.data.slot_capacity} Character{' '}
-                {characters.data.slot_capacity === 1 ? 'slot' : 'slots'} in use.{' '}
-                {timezoneNote}
+                {characters.data.slot_capacity === 1 ? 'slot' : 'slots'} in use.
               </p>
               {success ? (
                 <Notice tone="success" focusOnMount>
@@ -1279,12 +1271,6 @@ export function Account({
               Manage billing
             </a>
           </div>
-        </section>
-        <section id="trading-controls" className="account-section">
-          <h2 id="trading-controls-title">Trading controls</h2>
-          <p className="field-help">
-            Trading controls belong in the RuneLite Plugin.
-          </p>
         </section>
         <section
           id="account-requests"

@@ -221,7 +221,8 @@ interrupt service.
 - Add required settings to `/etc/flip/web.env` or `/etc/caddy/caddy.env` before
   deploying the release that needs them.
 - Install the Caddy version pinned in `deploy/validate-caddy.sh` before
-  deploying a changed pin. Run that script before merging Caddyfile changes.
+  deploying a changed pin ([Changing the Caddy pin](#changing-the-caddy-pin)).
+  Run that script before merging Caddyfile changes.
 - After a deploy changes `caddy.service`, restart Caddy manually; systemd's
   daemon reload does not apply changes to a running service.
 - A manual `systemctl restart flip-web` fails no request either, and
@@ -229,6 +230,139 @@ interrupt service.
   interrupts nothing until its last generation is two intervals old, and runs
   a cycle at once. Require `/health` to recover before declaring maintenance
   done.
+
+### Changing the Caddy pin
+
+A deploy refuses a release whose pin differs from the installed Caddy and
+leaves the host unchanged, and merging deploys. So the host runs the new
+Caddy, with the current Caddyfile, before the pin change merges:
+
+1. On the host, as root, check out the pull request's head commit and fetch
+   the pinned release; `--bin` verifies it against the pinned SHA-512.
+2. Validate the installed Caddyfile with the new binary, the way a deploy
+   does, then install it and restart. A reload keeps the old binary running;
+   the restart interrupts service for a few seconds.
+
+   ```sh
+   (
+     set -e
+     caddy="${CADDY_BIN:-/usr/local/bin/caddy}"
+     caddyfile="${CADDYFILE:-/etc/caddy/Caddyfile}"
+     caddyenv="${CADDY_ENV:-/etc/caddy/caddy.env}"
+     new="$(deploy/validate-caddy.sh --bin)"
+     scratch="$(mktemp -d)"
+     trap 'rm -rf "$scratch"' EXIT
+
+     set -a; . "$caddyenv"; set +a
+     FLIP_ACCESS_LOG="$scratch/access.log" HOME="$scratch" XDG_DATA_HOME="$scratch" XDG_CONFIG_HOME="$scratch" \
+       "$new" validate --config "$caddyfile" --adapter caddyfile
+     cp -p "$caddy" "$caddy.previous"
+     install -m 755 "$new" "$caddy"
+     systemctl restart caddy.service
+     "$caddy" version
+     curl -fsS --retry 10 --retry-all-errors --retry-delay 2 --max-time 10 https://HOST/health
+   )
+   ```
+
+3. Merge. The deploy validates the release's Caddyfile with the installed
+   binary and reloads Caddy if the Caddyfile changed.
+
+If the health check fails, put `/usr/local/bin/caddy.previous` back and
+restart Caddy before merging anything. A pin change that merged first fails
+its deploy before the backup; install the new Caddy as above and run the
+Deploy workflow again from `main`.
+
+### Replacing the public certificate
+
+The Caddyfile requests a P-384 leaf (`key_type`). Caddy keeps serving a
+certificate already in its storage until renewal, whatever its key type, so a
+P-256 certificate issued before the change stays until it is replaced. After
+the deploy that changed `key_type` (check with step 1), move the stored
+certificate aside and restart Caddy, which then obtains a P-384 one. HTTPS
+fails until the CA issues it, usually seconds. A reload is not enough: the
+running process keeps the old certificate in memory.
+
+1. See the served leaf's key with the
+   [verifier](#verifying-the-public-certificate); its `leaf` line names it.
+
+2. Replace it. Storage is the caddy user's `~/.local/share/caddy`; the
+   directory under `certificates/` names the issuer.
+
+   ```sh
+   certs=/var/lib/caddy/.local/share/caddy/certificates
+   ls -d "$certs"/*/HOST
+   aside="/var/lib/caddy/replaced-$(date +%Y%m%d%H%M%S)"
+   install -d -o caddy -g caddy -m 700 "$aside"
+   for dir in "$certs"/*/HOST; do mv "$dir" "$aside/$(basename "$(dirname "$dir")")"; done
+   systemctl restart caddy.service
+   curl -fsS --retry 10 --retry-all-errors --retry-delay 3 --max-time 10 https://HOST/health
+   ```
+
+3. [Verify the public certificate](#verifying-the-public-certificate) and
+   smoke-test sign-in and RuneLite linking. Delete `$aside` once the verifier
+   passes.
+
+If issuance fails (`journalctl -u caddy.service` names the ACME error), stop
+Caddy, move each saved directory back to `$certs/ISSUER/HOST` and start it;
+the old certificate then serves until the cause is fixed. Each replacement
+counts against the CA's duplicate-certificate rate limit (Let's Encrypt allows
+five a week), so do not repeat it in a loop.
+
+### Verifying the public certificate
+
+Run this after every certificate replacement or Caddy pin change, from the
+operator's machine (a `go build -o bin/flip ./cmd/flip` checkout) or on the
+host as `/opt/flip/bin/flip`. It makes one TLS 1.3 handshake, sends no
+request and needs no Account credentials. Always name the host: nothing
+defaults it.
+
+```sh
+bin/flip verify-https --host HOST
+```
+
+It prints what was served, then passes only when the chain is trusted for
+`HOST` by the system's roots, the leaf is ECDSA P-384, and key exchange
+negotiated `X25519MLKEM768`:
+
+```
+protocol  TLS 1.3
+group     X25519MLKEM768
+leaf      ECDSA P-384
+...
+chain     trusted for HOST
+OK: HOST serves a trusted ECDSA P-384 leaf over TLS 1.3 with X25519MLKEM768
+```
+
+Any other result exits non-zero and lists every unmet requirement:
+
+| Failure | Meaning | Fix |
+| --- | --- | --- |
+| `leaf key is ECDSA P-256, want ECDSA P-384` | The certificate issued before `key_type` changed still serves | [Replace it](#replacing-the-public-certificate) |
+| `negotiated X25519, want X25519MLKEM768` | Caddy offers no hybrid group: a `curves` option or an old Caddy | Remove `curves`; check `caddy version` against the pin |
+| `certificate is not trusted for HOST` | Wrong name, an unfinished issuance (Caddy's internal CA), or an expired chain | Check the name, then `journalctl -u caddy.service` |
+| `TLS 1.3 handshake with …` | Nothing answers, or the peer refuses TLS 1.3 | Check `systemctl status caddy.service` and the firewall |
+
+`--connect ADDRESS:443` checks one server directly while `HOST` names the
+certificate, and `--ca-file` replaces the system roots, for a staging CA.
+
+A passing verifier proves the handshake, not the clients. Then, with an
+operator-controlled Account:
+
+1. **Browser sign-in.** In a new private window open `https://HOST/login`. The
+   address bar must show no certificate warning. Sign in, open a personal page
+   such as History, then sign out. Chrome's DevTools Security panel should
+   show TLS 1.3, `X25519MLKEM768` and ECDSA.
+2. **RuneLite linking.** With the Plugin's **Server address** set to
+   `https://HOST`, press **Connect**, approve in the browser and confirm the
+   Sidebar reads personal data and a new entry appears under Linked devices
+   (`/account/devices`). Close and reopen RuneLite: it reconnects without
+   approval. Then revoke that Linked device and confirm the Plugin shows
+   **Reconnect required**. RuneLite's JVM trusts the public CA itself, so a
+   failure here, when the browser passes, points at the JVM's trust store
+   ([diagnosis](local-https-runelite.md#6-verify-and-diagnose)).
+
+Any other failure after a passing verifier is not the certificate's; check
+`journalctl -u flip-web.service`.
 
 ## Failed deploys
 
@@ -299,6 +433,19 @@ before starting Caddy.
 4. **The loopback certificate.** On the trusted machine, create a private CA
    and use it to sign the upstream certificate for `localhost`, the name
    Caddy verifies. Keep the CA private key there.
+
+   The hop's key agreement and its authentication are separate. Caddy and
+   `flip web` both offer Go's default TLS 1.3 groups, so the loopback
+   connection's keys come from hybrid `X25519MLKEM768`; neither side may
+   narrow its groups (no `tls_curves` on the transport). Authentication stays
+   classical: the RSA private CA below and the RSA signature `flip web` makes
+   in each handshake. Hybrid key agreement protects recorded traffic from a
+   future quantum attacker; it does not make the upstream's identity
+   quantum-resistant. If Caddy cannot verify that identity (another issuer,
+   or a certificate not valid for `localhost`), it retries the handshake for
+   `lb_try_duration`, 60 s, then answers 502, and logs the `x509` error.
+   `TestCaddyVerifiesFlipWebOverHybridTLS` in `e2e/` checks both properties
+   against the pinned Caddy.
 
    ```sh
    umask 077

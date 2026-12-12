@@ -16,36 +16,51 @@ unreadable, so its storage (section 1) matters as much as the backups.
 
 Do this once, on a trusted machine you control rather than the host. From a
 checkout of this repository, the pinned `age` tools run as `go tool age` and
-`go tool age-keygen`; a packaged `age` release works the same.
+`go tool age-keygen`; a packaged `age` release of v1.3 or later works the same.
+
+New installations use a post-quantum hybrid (ML-KEM-768 + X25519) identity, so
+an artifact recorded today stays unreadable to someone who later gains a
+quantum computer. `-pq` selects it:
 
 ```sh
 umask 077
-go tool age-keygen -o flip-backup-identity.txt   # prints the public key
-go tool age-keygen -y flip-backup-identity.txt   # prints it again, any time
+go tool age-keygen -pq -o flip-backup-identity.txt   # prints the public key
+{ echo "# flip backup, created $(date +%F)"; go tool age-keygen -y flip-backup-identity.txt; } > flip-backup-recipients.txt
 ```
 
-1. Store the whole of `flip-backup-identity.txt` (the `AGE-SECRET-KEY-1…`
+1. Store the whole of `flip-backup-identity.txt` (the `AGE-SECRET-KEY-PQ-1…`
    line) as a secure note in your password manager, titled so you will find
    it during an outage, for example "flip journal backup identity".
 2. Make **one** separate offline recovery copy, for example printed on paper or
    on an encrypted USB drive, and keep it somewhere a loss of your password
    manager (or of the device you use it on) does not also take.
 3. Delete `flip-backup-identity.txt` from disk. Nothing else should hold it.
-4. As root on the host, write the public key only into the recipients file,
-   readable by the `flip` user the backup runs as:
+4. `flip-backup-recipients.txt` holds a dated comment and the public
+   `age1pq1…` key only, one line of about two thousand characters, so it goes
+   to the host as a file rather than retyped. Install it readable by the
+   `flip` user the backup runs as:
 
    ```sh
-   printf '# flip backup, created YYYY-MM-DD\nage1...\n' > /etc/flip/backup-recipients.txt
-   chmod 644 /etc/flip/backup-recipients.txt
+   scp flip-backup-recipients.txt root@HOST:/etc/flip/backup-recipients.txt
+   ssh root@HOST chmod 644 /etc/flip/backup-recipients.txt
+   rm flip-backup-recipients.txt
    ```
 
-A recipients file lists one `age1…` public key per line; blank lines and lines
-starting with `#` are ignored. Post-quantum `age1pq1…` keys are also accepted,
-but one file may not mix the two kinds. The command refuses a file holding a
-private identity or anything else, names the line number, and never prints the
-line. If it says a line holds a private identity, the identity has touched the
-host: delete that file, rotate (section 4), and treat the old identity as
-exposed.
+5. Once the host is configured (section 5), verify the first backup from this
+   machine (section 3, [First backup](#first-backup)).
+
+A recipients file lists one public key per line; blank lines and lines starting
+with `#` are ignored. Classical X25519 `age1…` keys, from `age-keygen` without
+`-pq`, are still accepted, and backups encrypted to them restore as before. One
+file may not mix the two kinds: an artifact is only as strong as its weakest
+recipient, so age refuses the mix and so does the backup.
+To move a classical installation to hybrid, replace the file rather than adding
+to it, as
+[Move a classical installation to hybrid](#move-a-classical-installation-to-hybrid)
+shows. The command refuses a file holding a private
+identity or anything else, names the line number, and never prints the line.
+If it says a line holds a private identity, the identity has touched the host:
+delete that file, rotate (section 4), and treat the old identity as exposed.
 
 ## 2. Take a backup
 
@@ -93,6 +108,29 @@ into a temporary file, run `flip accounts restore-check` into a new path
 ([Restoring a journal backup](account-deletion.md#restoring-a-journal-backup),
 step 3). It decrypts, checks and reports without touching the artifact; a
 copy it writes is safe to delete or, with every writer stopped, to promote.
+The artifact comes to the identity, never the identity to the host.
+
+### First backup
+
+A new installation checks its first published backup this way before relying
+on the timer. Download it with the read credential (section 5) and check it
+from a checkout built with `go build -o bin/flip ./cmd/flip`. A first backup
+carries no Deletion receipts, so the check asks Stripe nothing and needs none
+of the host's settings:
+
+```sh
+umask 077
+mkdir -p ~/flip-first-backup && cd ~/flip-first-backup
+aws s3 cp s3://BUCKET/daily/flip-journal-20261025.tar.gz.age first.age --profile flip-backup-read
+pbpaste > identity.txt   # after copying the AGE-SECRET-KEY-PQ-1… line
+/path/to/checkout/bin/flip accounts restore-check --backup first.age --identity identity.txt --destination journal.db
+rm identity.txt journal.db first.age
+```
+
+It reports `Checks passed: integrity, foreign keys, schema version …` and
+`Restored copy written to …`. A refusal naming `--identity` means the host's
+recipients file does not match the identity you stored: fix it before the
+first backup you would need.
 
 The payload is also readable with the standard tools, which is how to look at
 it without `flip`:
@@ -114,15 +152,183 @@ credentials retired.
 ## 4. Rotate the identity
 
 Rotation needs no flag day because an artifact is encrypted to every
-recipient listed.
+recipient listed. This is for a new identity of the same kind as the old one;
+moving from classical to hybrid has its own steps in
+[Move a classical installation to hybrid](#move-a-classical-installation-to-hybrid).
 
-1. Create the new identity as in section 1 and store it the same way.
+1. Create and store a new identity of the **same kind** as the old one. For
+   a classical installation, do **not** pass `-pq`:
+
+   ```sh
+   umask 077
+   go tool age-keygen -o flip-backup-identity.txt
+   ```
+
+   For a hybrid installation, pass `-pq`:
+
+   ```sh
+   umask 077
+   go tool age-keygen -pq -o flip-backup-identity.txt
+   ```
+
+   Derive its public recipient with `go tool age-keygen -y
+   flip-backup-identity.txt`, then store and make the offline recovery copy of
+   the identity as in section 1. Do not add a hybrid recipient to a classical
+   recipients file, or a classical recipient to a hybrid one: use the cutover
+   below to change kinds.
 2. Add its public key to the recipients file **below** the old one. Every new
    backup now opens with either identity.
 3. Once you have confirmed a new backup opens with the new identity
    (section 3), remove the old key from the recipients file.
 4. Keep the old identity until the last backup written before step 2 has
    expired: those open with the old identity only.
+
+### Move a classical installation to hybrid
+
+A hybrid and a classical key cannot share a recipients file (section 1), so
+there is no overlap: the file is replaced in one step, and every backup from
+then on opens with the new identity only. The e2e test
+`TestJournalBackupCutoverFromClassicalToHybrid` rehearses these steps with
+throwaway keys and a fake bucket.
+
+1. **Identify what the host is configured with.** On the host, as root,
+   define `recipient_kinds`, which names each recipient's kind by line number
+   and prints no line's content, so it is safe even on a file that might
+   wrongly hold a private identity, and run it on the live file:
+
+   ```sh
+   recipient_kinds() {
+     awk '{ sub(/^[ \t]+/, "") }
+     /^(#|$)/   { next }
+     /^age1pq1/ { print NR ": hybrid"; next }
+     /^age1/    { print NR ": classical"; next }
+                { print NR ": not a public recipient" }' "$1"
+   }
+   recipient_kinds /etc/flip/backup-recipients.txt
+   ```
+
+   A `classical` line means this section applies; `hybrid` means it is
+   already done. Any `not a public recipient` line: stop and follow the end of
+   section 1. On the trusted machine, the identity in the password manager is
+   classical if its line starts `AGE-SECRET-KEY-1` and hybrid if it starts
+   `AGE-SECRET-KEY-PQ-1`; read the prefix there rather than pasting the line
+   anywhere.
+2. **Create the hybrid identity** as in section 1, steps 1–3, and store it
+   beside the classical one. Retitle the classical note, for example "flip
+   journal backup identity (classical, legacy until YYYY-MM-DD)", with the
+   date from step 7. Do not delete it.
+3. **Stage the replacement beside the live file**, so the switch is a
+   `rename` within one filesystem. A backup that starts during the switch
+   then reads either the whole old file or the whole new one; copying over
+   the live file in place could let it read a half-written one.
+
+   ```sh
+   scp flip-backup-recipients.txt root@HOST:/etc/flip/backup-recipients.txt.new
+   rm flip-backup-recipients.txt
+   ```
+
+   Then in the step 1 shell on the host:
+
+   ```sh
+   cd /etc/flip
+   chmod 644 backup-recipients.txt.new
+   recipient_kinds backup-recipients.txt.new                      # expect 2: hybrid
+   ln -f backup-recipients.txt backup-recipients.txt.classical    # kept for rollback
+   mv -f backup-recipients.txt.new backup-recipients.txt          # the switch
+   recipient_kinds backup-recipients.txt                          # expect 2: hybrid
+   ```
+4. **Publish and wait for a new backup now** rather than waiting for the
+   timer. Stop the timer while any run that started before the switch drains;
+   then start and wait for one new run. The trap restores the timer if any
+   command fails. A oneshot backup is `activating` while it runs. Capture a
+   journal cursor after it drains and just before the fresh start; entries
+   after that cursor cannot include a publication from the earlier run, even
+   after the new service invocation has exited and been unloaded.
+
+   ```sh
+   (
+     set -e
+     systemctl stop flip-backup.timer
+     trap 'systemctl start flip-backup.timer' EXIT
+     while :; do
+       state="$(systemctl show --value -p ActiveState flip-backup.service)"
+       case "$state" in
+         activating|deactivating) sleep 1 ;;
+         inactive|failed) break ;;
+         *) printf 'Unexpected backup service state: %s\n' "$state" >&2; exit 1 ;;
+       esac
+     done
+     journal_cursor="$(journalctl -n 1 --show-cursor --no-pager -o cat | sed -n 's/^-- cursor: //p')"
+     test -n "$journal_cursor"
+     systemctl start --wait flip-backup.service
+     run_log="$(journalctl -u flip-backup.service --after-cursor="$journal_cursor" --no-pager -o cat)"
+     printf '%s\n' "$run_log"
+     hourly_key="$(printf '%s\n' "$run_log" | sed -n 's/^published \(hourly\/[^[:space:]]*\.tar\.gz\.age\)$/\1/p')"
+     test "$(printf '%s\n' "$hourly_key" | awk 'NF { count++ } END { print count + 0 }')" -eq 1
+     printf 'New hourly artifact: %s\n' "$hourly_key"
+     systemctl start flip-backup.timer
+     trap - EXIT
+   )
+   ```
+
+   The final `New hourly artifact:` line is the key to copy to the trusted
+   machine for step 5. If it is the day's first run, the displayed entries
+   also name a daily artifact; do not use that daily key, because it may have
+   been published before the switch and still be classical.
+5. **Verify the new off-host artifact on the trusted machine**, downloading
+   the hourly key selected from the new run's step 4 log with the read
+   credential. Do not use the daily artifact from [First
+   backup](#first-backup): it may have been published before the switch and
+   still be encrypted to the old recipient.
+
+   ```sh
+   (
+     set -e
+     umask 077
+     hourly_key='hourly/flip-journal-…tar.gz.age' # exact “New hourly artifact” key from step 4
+     workdir="$(mktemp -d)"
+     trap 'rm -rf "$workdir"' EXIT
+     cd "$workdir"
+     aws s3 cp "s3://BUCKET/$hourly_key" next.age --profile flip-backup-read
+     pbpaste > new-identity.txt   # after copying the new AGE-SECRET-KEY-PQ-1… line
+     test "$(stat -f '%Lp' new-identity.txt)" = 600
+     /path/to/checkout/bin/flip accounts restore-check --backup next.age --identity new-identity.txt --destination journal.db
+   )
+   ```
+
+   It reports `Checks passed: …` and `Restored copy written to …`. Once it
+   does, delete `/etc/flip/backup-recipients.txt.classical` on the host.
+6. **Roll back** if the check refuses (a refusal naming `--identity` means
+   the host's file does not match the identity you stored), or for any other
+   reason before step 5 passes. On the host, as root:
+
+   ```sh
+   mv -f /etc/flip/backup-recipients.txt.classical /etc/flip/backup-recipients.txt
+   ```
+
+   Backups from then on open with the classical identity again; check the
+   next one with it as in step 5. Any artifact published while the hybrid
+   file was live opens with the hybrid identity only, so keep that identity
+   too until those expire, or until you retry the switch with it.
+7. **Keep the classical identity until the last classical artifact has
+   expired.** Everything published before the switch opens with it only:
+   hourly artifacts for 2 days, daily ones for 30, including the daily of the
+   switch day if it was published first. Allow for the lifecycle's rounding
+   to midnight UTC and its noncurrent versions (section 5), and any Object
+   Lock retention: keep it at least **33 days** after the switch. Then delete
+   the classical identity from the password manager and destroy its offline
+   recovery copy, along with any artifacts you downloaded before the switch.
+
+**What the switch does not change.** Artifacts are never re-encrypted. Every
+copy made before the switch, in the bucket until it expires, in a noncurrent
+version, on a machine you downloaded it to, or taken by anyone who read the
+bucket (an R2 host token can), stays encrypted to the classical recipient
+only. Against today's attackers it stays as safe as the classical identity is
+secret, so keep that identity protected for as long as it exists. Against
+someone who recorded it and later gains a quantum computer it has no
+post-quantum protection, and expiring the bucket's copies or deleting the
+identity does not add any to copies already taken. Only artifacts written
+after the switch carry it.
 
 ## 5. Publish off-host
 

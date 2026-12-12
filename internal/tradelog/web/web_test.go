@@ -63,7 +63,7 @@ var testCSRFKey = bytes.Repeat([]byte{0x42}, 32)
 // to get past that default.
 const testOwnerID = auth.UserID("77777777-7777-4777-8777-777777777777")
 
-func mustNewServer(t *testing.T, cfg Config) *Server {
+func mustNewServer(t testing.TB, cfg Config) *Server {
 	t.Helper()
 	seedCharacter(t, cfg.JournalPath, testOwnerID)
 	if cfg.Security.CSRFKey == nil {
@@ -93,7 +93,7 @@ func seedAccount(t *testing.T, journalPath string, userID auth.UserID) {
 	insertSeedAccount(t, openJournalFile(t, journalPath), userID)
 }
 
-func insertSeedAccount(t *testing.T, db *sql.DB, userID auth.UserID) {
+func insertSeedAccount(t testing.TB, db *sql.DB, userID auth.UserID) {
 	t.Helper()
 	// The email is derived from the id rather than fixed: it is unique in
 	// the schema, so a fixed one would silently seed only the FIRST account
@@ -125,7 +125,7 @@ func charPath(owner auth.UserID, suffix string) string {
 // detection would, as the Primary character on the free slot, and tolerates
 // a journal it cannot open for the same reason seedAccount does. Seeding it
 // again is a no-op.
-func seedCharacter(t *testing.T, journalPath string, owner auth.UserID) {
+func seedCharacter(t testing.TB, journalPath string, owner auth.UserID) {
 	t.Helper()
 	j, err := journal.Open(journalPath)
 	if err != nil {
@@ -194,7 +194,7 @@ func seedOffersForCharacter(t *testing.T, s *Server, owner auth.UserID, characte
 // connection, so a seed inserted through a bare connection would be accepted
 // even when it names an owner that does not exist -- and the test would then
 // assert against a row the real code could never have written.
-func openJournalFile(t *testing.T, journalPath string) *sql.DB {
+func openJournalFile(t testing.TB, journalPath string) *sql.DB {
 	t.Helper()
 	db, err := sql.Open("sqlite", journalPath+"?_foreign_keys=on&_busy_timeout=5000")
 	if err != nil {
@@ -355,7 +355,7 @@ func offerRecord(uuid string, isBuy bool, price, qtyFilled int64, state string, 
 
 func i64(v int64) *int64 { return &v }
 
-func decode[T any](t *testing.T, body []byte) T {
+func decode[T any](t testing.TB, body []byte) T {
 	t.Helper()
 	var v T
 	if err := json.Unmarshal(body, &v); err != nil {

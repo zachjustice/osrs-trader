@@ -140,12 +140,16 @@ func (w *Workdir) WriteConfig(t *testing.T, cfg Config) {
 	if cfg.ShortlistSize != nil {
 		fmt.Fprintf(&b, "shortlist_size: %d\n", *cfg.ShortlistSize)
 	}
-	if cfg.BlacklistIDs != nil {
-		fmt.Fprintf(&b, "blacklist_ids:\n")
-		for _, id := range cfg.BlacklistIDs {
-			fmt.Fprintf(&b, "  - %d\n", id)
+	// Pinned empty for the same reason as the tiers: internal/config's
+	// shipped blacklist names the runes the suite's fixtures trade.
+	fmt.Fprintf(&b, "blacklist_ids: [")
+	for i, id := range cfg.BlacklistIDs {
+		if i > 0 {
+			fmt.Fprintf(&b, ", ")
 		}
+		fmt.Fprintf(&b, "%d", id)
 	}
+	fmt.Fprintf(&b, "]\n")
 	if cfg.Holdings != nil {
 		fmt.Fprintf(&b, "holdings:\n")
 		for _, h := range cfg.Holdings {

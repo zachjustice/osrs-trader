@@ -1,6 +1,7 @@
 package main
 
 import (
+	"slices"
 	"testing"
 	"time"
 )
@@ -23,8 +24,8 @@ func countKinds(events []event, from, to time.Duration) map[kind]int {
 
 func TestPlanIsDeterministicAndOrdered(t *testing.T) {
 	s := representativeForTest(25)
-	a := plan(s, 0, 10*time.Minute, 17*time.Second)
-	b := plan(s, 0, 10*time.Minute, 17*time.Second)
+	a := plan(s, 0, 10*time.Minute)
+	b := plan(s, 0, 10*time.Minute)
 	if len(a) != len(b) {
 		t.Fatalf("two plans of one shape differ in length: %d vs %d", len(a), len(b))
 	}
@@ -40,7 +41,7 @@ func TestPlanIsDeterministicAndOrdered(t *testing.T) {
 
 func TestRepresentativeGivesEachAccountOneInteractionEveryThirtySecondsAcrossTheMix(t *testing.T) {
 	s := representativeForTest(25)
-	events := plan(s, 0, 10*time.Minute, 0)
+	events := plan(s, 0, 10*time.Minute)
 	perAccount := map[int]map[kind]int{}
 	for _, e := range events {
 		if e.Source != sourceInteraction {
@@ -68,36 +69,34 @@ func TestRepresentativeGivesEachAccountOneInteractionEveryThirtySecondsAcrossThe
 	}
 }
 
-func TestRepresentativeSustainsTheRateEverySecondWithSynchronizedBursts(t *testing.T) {
+func TestRepresentativeSustainsTheRateWithStaggeredPolls(t *testing.T) {
 	s := representativeForTest(25)
-	events := plan(s, 0, 5*time.Minute, 0)
+	events := plan(s, 0, 5*time.Minute)
 	perSecond := map[time.Duration]int{}
-	bursts := map[time.Duration]int{}
+	requestsAt := map[time.Duration]map[kind]int{}
 	for _, e := range events {
-		if e.Source == sourceBurst {
-			bursts[e.At]++
+		perSecond[e.At.Truncate(time.Second)]++
+		if e.Kind != kindRecommend && e.Kind != kindLastBuy {
 			continue
 		}
-		perSecond[e.At.Truncate(time.Second)]++
+		if requestsAt[e.At] == nil {
+			requestsAt[e.At] = map[kind]int{}
+		}
+		requestsAt[e.At][e.Kind]++
+		if requestsAt[e.At][e.Kind] > 2 {
+			t.Fatalf("more than two %s requests planned at %v", e.Kind, e.At)
+		}
 	}
 	for sec := time.Duration(0); sec < 5*time.Minute; sec += time.Second {
 		if perSecond[sec] < s.RatePerSecond {
 			t.Fatalf("second %v carries %d requests, want at least %d sustained", sec, perSecond[sec], s.RatePerSecond)
 		}
 	}
-	if len(bursts) != 5 {
-		t.Fatalf("%d burst instants in 5 minutes, want one per %v", len(bursts), s.BurstEvery)
-	}
-	for at, n := range bursts {
-		if n != s.BurstSize {
-			t.Errorf("burst at %v holds %d requests, want %d sent together", at, n, s.BurstSize)
-		}
-	}
 }
 
 func TestRepresentativeQuotesBurstColdThenRefreshEachItemOncePerTTL(t *testing.T) {
 	s := representativeForTest(3)
-	events := plan(s, 0, 3*time.Minute, 0)
+	events := plan(s, 0, 3*time.Minute)
 	type key struct {
 		account int
 		item    int
@@ -137,7 +136,7 @@ func TestRepresentativeQuotesBurstColdThenRefreshEachItemOncePerTTL(t *testing.T
 func TestColdQuoteBurstIsOmittedWhenTheClientCacheIsWarm(t *testing.T) {
 	s := representativeForTest(2)
 	s.ColdQuotes = false
-	for _, e := range plan(s, 0, 30*time.Second, 0) {
+	for _, e := range plan(s, 0, 30*time.Second) {
 		if e.Source == sourceQuoteCache {
 			t.Fatalf("a warm client sent %+v before its first TTL elapsed", e)
 		}
@@ -146,9 +145,9 @@ func TestColdQuoteBurstIsOmittedWhenTheClientCacheIsWarm(t *testing.T) {
 
 func TestQuoteRefreshKeepsItsTTLAcrossPhaseBoundaries(t *testing.T) {
 	s := representativeForTest(2)
-	before := plan(s, 0, 2*time.Minute, 0)
+	before := plan(s, 0, 2*time.Minute)
 	s.ColdQuotes = false
-	after := plan(s, 2*time.Minute, 4*time.Minute, 0)
+	after := plan(s, 2*time.Minute, 4*time.Minute)
 	for account := 0; account < 2; account++ {
 		var last, first time.Duration
 		for _, e := range before {
@@ -170,41 +169,71 @@ func TestQuoteRefreshKeepsItsTTLAcrossPhaseBoundaries(t *testing.T) {
 
 func TestBackgroundCadencesFollowThePlugin(t *testing.T) {
 	s := representativeForTest(4)
-	// The run starts 2 minutes past a five-minute wall-clock boundary, so
-	// the first evidence pass falls 3 minutes in.
-	events := plan(s, 0, 20*time.Minute, 2*time.Minute)
+	events := plan(s, 0, 20*time.Minute)
 	counts := map[source]map[int]int{}
-	evidenceAt := map[time.Duration]int{}
 	for _, e := range events {
 		if counts[e.Source] == nil {
 			counts[e.Source] = map[int]int{}
 		}
 		counts[e.Source][e.Account]++
-		if e.Source == sourceEvidence {
-			evidenceAt[e.At]++
-		}
 	}
 	for account := 0; account < 4; account++ {
 		if got := counts[sourceTaxConfig][account]; got != 20 {
 			t.Errorf("Account %d polled tax config %d times in 20 minutes, want every minute", account, got)
 		}
-		if got := counts[sourceEvidence][account]; got != 4 {
-			t.Errorf("Account %d delivered evidence %d times in 20 minutes, want every five", account, got)
-		}
 		if got := counts[sourceIdleRecommend][account]; got != 2 {
 			t.Errorf("Account %d idle-polled Recommendations %d times in 20 minutes, want every ten", account, got)
 		}
 	}
-	for at, n := range evidenceAt {
-		if (at+2*time.Minute)%(5*time.Minute) != 0 || n != 4 {
-			t.Errorf("evidence at %v from %d Accounts, want every Account together on a UTC five-minute boundary", at, n)
+}
+
+func TestEvidenceUsesStaggeredAccountTimersWithJitter(t *testing.T) {
+	s := representativeShape()
+	const end = 20 * time.Minute
+	evidence := func(from, to time.Duration) []event {
+		var uploads []event
+		for _, e := range plan(s, from, to) {
+			if e.Kind == kindEvidence {
+				uploads = append(uploads, e)
+			}
 		}
+		return uploads
+	}
+
+	whole := evidence(0, end)
+	byAccount := map[int][]time.Duration{}
+	for i, e := range whole {
+		if i > 0 && e.At == whole[i-1].At {
+			t.Fatalf("Accounts %d and %d both upload evidence at %v", whole[i-1].Account, e.Account, e.At)
+		}
+		byAccount[e.Account] = append(byAccount[e.Account], e.At)
+	}
+	for account := 0; account < s.Accounts; account++ {
+		times := byAccount[account]
+		if len(times) < 3 || times[0] >= 5*time.Minute {
+			t.Fatalf("Account %d uploads at %v, want a staggered start within five minutes and recurring uploads", account, times)
+		}
+		gaps := map[time.Duration]bool{}
+		for i := 1; i < len(times); i++ {
+			gap := times[i] - times[i-1]
+			if gap < 5*time.Minute || gap > 5*time.Minute+30*time.Second {
+				t.Errorf("Account %d uploads after %v, want 5m to 5m30s", account, gap)
+			}
+			gaps[gap] = true
+		}
+		if len(gaps) < 2 {
+			t.Errorf("Account %d uses the same delay after each upload", account)
+		}
+	}
+	const boundary = 7*time.Minute + 13*time.Second
+	if split := append(evidence(0, boundary), evidence(boundary, end)...); !slices.Equal(whole, split) {
+		t.Error("splitting the run into phases changed the evidence schedule")
 	}
 }
 
 func TestPlanHonorsAnOffsetStart(t *testing.T) {
 	s := representativeForTest(5)
-	for _, e := range plan(s, 7*time.Minute, 9*time.Minute, 0) {
+	for _, e := range plan(s, 7*time.Minute, 9*time.Minute) {
 		if e.At < 7*time.Minute || e.At >= 9*time.Minute {
 			t.Fatalf("event %+v falls outside [7m, 9m)", e)
 		}
