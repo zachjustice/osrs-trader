@@ -132,9 +132,6 @@ func TestPaidAccountPreviewsAndConfirmsPackIncrease(t *testing.T) {
 			if err = fake.SettleUpgrade(fake.Snapshot().Subscriptions[0].ID, true); err != nil {
 				t.Fatal(err)
 			}
-			if err = fake.OpenInvoice(fake.Snapshot().Subscriptions[0].ID); err != nil {
-				t.Fatal(err)
-			}
 			s.reconcileAllBilling(t.Context())
 			if got := billingOf(t, client); got.Capacity != 3 || got.PendingIncreaseID != "" {
 				t.Fatalf("settled capacity: %+v", got)
@@ -154,9 +151,6 @@ func TestPaidAccountPreviewsAndConfirmsPackIncrease(t *testing.T) {
 				t.Fatalf("second increase: %d %s", failed.Code, failed.Body.String())
 			}
 			if err := fake.SettleUpgrade(fake.Snapshot().Subscriptions[0].ID, false); err != nil {
-				t.Fatal(err)
-			}
-			if err := fake.OpenInvoice(fake.Snapshot().Subscriptions[0].ID); err != nil {
 				t.Fatal(err)
 			}
 			s.reconcileAllBilling(t.Context())

@@ -415,6 +415,43 @@ func (c *Client) Increase(ctx context.Context, subscriptionID, increaseID string
 	return updated.LatestInvoice.ID, nil
 }
 
+// IncreaseState checks whether a replay is still safe. A pending update with
+// the target quantity identifies the increase invoice even if the journal
+// write was interrupted; an applied quantity can be reconciled from Stripe.
+type IncreaseState struct {
+	Quantity, PendingQuantity, PeriodStart int64
+	PendingInvoiceID                       string
+}
+
+func (c *Client) ReadIncreaseState(ctx context.Context, subscriptionID string) (IncreaseState, error) {
+	sub, err := c.sc.V1Subscriptions.Retrieve(ctx, subscriptionID, nil)
+	if err != nil {
+		return IncreaseState{}, fmt.Errorf("billing: read subscription: %w", err)
+	}
+	if sub.Items == nil || len(sub.Items.Data) != 1 {
+		return IncreaseState{}, errors.New("billing: subscription has no single item")
+	}
+	state := IncreaseState{Quantity: sub.Items.Data[0].Quantity, PeriodStart: sub.Items.Data[0].CurrentPeriodStart}
+	if sub.PendingUpdate != nil {
+		for _, item := range sub.PendingUpdate.SubscriptionItems {
+			if item.ID == sub.Items.Data[0].ID {
+				state.PendingQuantity = item.Quantity
+			}
+		}
+		if sub.LatestInvoice != nil {
+			state.PendingInvoiceID = sub.LatestInvoice.ID
+		}
+	}
+	return state, nil
+}
+
+// InvalidIncreaseProrationDate is the permanent Stripe rejection observed
+// when a stored date no longer belongs to the current billing period.
+func InvalidIncreaseProrationDate(err error) bool {
+	var se *stripe.Error
+	return errors.As(err, &se) && se.Type == stripe.ErrorTypeInvalidRequest && se.Param == "proration_date"
+}
+
 // CancelCustomer stops every charge a deleted Account's Customer could
 // still incur. Open Checkout Sessions are expired first, so none can start a
 // Subscription after the listing below. Each live Subscription, including

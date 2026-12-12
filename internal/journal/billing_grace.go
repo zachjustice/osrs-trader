@@ -68,6 +68,8 @@ func readPaymentStatus(ctx context.Context, q rowQuerier, userID auth.UserID) (P
 	switch PaymentStatus(status.String) {
 	case PaymentPending, PaymentFailed:
 		return PaymentStatus(status.String), nil
+	case "failed_unsent":
+		return PaymentFailed, nil
 	}
 	return "", nil
 }

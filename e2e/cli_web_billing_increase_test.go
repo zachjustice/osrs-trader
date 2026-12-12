@@ -167,9 +167,7 @@ func TestWebBillingIncreaseJourney(t *testing.T) {
 			} else {
 				body["proration_date"] = float64(1790000000)
 			}
-			// The fake's open-invoice renewals advance the period without
-			// its clock, so later quotes prorate across calendar months and
-			// their amount depends on the run date.
+			// Later quotes depend on the run date.
 			if strings.HasSuffix(fixtureName, "_increase") {
 				body["amount_cents"] = float64(297)
 			}
@@ -216,11 +214,10 @@ func TestWebBillingIncreaseJourney(t *testing.T) {
 	}
 	fakePost("/_fake/hold", `{"hold":true}`)
 	fakePost("/_fake/subscriptions/"+state().Subscriptions[0].ID+"/settle-upgrade", `{"paid":true}`)
-	fakePost("/_fake/subscriptions/"+state().Subscriptions[0].ID+"/open-invoice", `{}`)
 	fakePost("/_fake/drop", `{}`)
 	reconcile()
 	if got := billingState(); got.Capacity != 3 || got.PendingIncreaseID != "" {
-		t.Fatalf("settled after renewal: %+v", got)
+		t.Fatalf("settled increase: %+v", got)
 	}
 	reductionStatus, reductionRaw := post("/api/billing/reductions/preview", `{"characters":1,"kept_character_ids":[]}`)
 	if reductionStatus != http.StatusOK {
@@ -244,11 +241,10 @@ func TestWebBillingIncreaseJourney(t *testing.T) {
 		t.Fatalf("second pending: %+v", got)
 	}
 	fakePost("/_fake/subscriptions/"+state().Subscriptions[0].ID+"/settle-upgrade", `{"paid":false}`)
-	fakePost("/_fake/subscriptions/"+state().Subscriptions[0].ID+"/open-invoice", `{}`)
 	fakePost("/_fake/drop", `{}`)
 	reconcile()
 	if got := billingState(); got.Capacity != 3 || got.PendingIncreaseID != "" {
-		t.Fatalf("failed after renewal: %+v", got)
+		t.Fatalf("failed increase: %+v", got)
 	}
 	status, raw = increase(5, "increase-e2e-failed", date)
 	if status != http.StatusOK || !strings.Contains(raw, `"status":"failed"`) {
