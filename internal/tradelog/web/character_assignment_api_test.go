@@ -372,7 +372,7 @@ func TestAssignmentRoutesResolveTheCharacterFirstAndNeedAVerifiedBrowserWithCSRF
 	}
 
 	anonymous := newAuthClient(t, srv.a)
-	seedCredential(t, srv.a.journalPath, "79797979-7979-4979-8979-797979797979", "assignment-pending@example.com", authTestPassword, "active", false)
+	seedCredential(t, srv.a.journalPath, "79797979-7979-4979-8979-797979797979", "assignment-pending@example.com", authTestPassword, "pending", false)
 	pending := loginAs(t, srv.a, "assignment-pending@example.com")
 	for _, tc := range []struct{ method, path, body string }{
 		{http.MethodPut, assignmentPath(alt.CharacterID), freeReplaceMain},

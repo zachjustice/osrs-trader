@@ -209,8 +209,8 @@ func seedOverlappingAccount(t *testing.T, j *journal.Journal, path string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(`INSERT INTO users (user_id, email, email_key, display_name, status, role, created_at_ms, updated_at_ms)
-		VALUES (?, 'other@example.com', 'other@example.com', 'Other', 'active', 'user', 1, 1)`, string(strataOtherAccount)); err != nil {
+	if _, err := db.Exec(`INSERT INTO users (user_id, email, email_key, display_name, status, role, email_verified_at_ms, created_at_ms, updated_at_ms)
+		VALUES (?, 'other@example.com', 'other@example.com', 'Other', 'active', 'user', 1, 1, 1)`, string(strataOtherAccount)); err != nil {
 		t.Fatal(err)
 	}
 	db.Close()

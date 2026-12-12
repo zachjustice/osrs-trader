@@ -167,12 +167,12 @@ func (p *PluginCredentials) Refresh(ctx context.Context, req RefreshPluginSessio
 			return err
 		}
 		var s PluginSession
-		var consumedAt, sessionRevokedAt, deviceRevokedAt, verifiedAt sql.NullInt64
+		var consumedAt, sessionRevokedAt, deviceRevokedAt sql.NullInt64
 		var consumedRequestHash sql.NullString
 		var userID, status string
 		err := conn.QueryRowContext(ctx, `SELECT r.user_id, r.session_id, r.consumed_at_ms, r.consumed_request_hash,
 				s.device_id, s.scope, s.created_at_ms, s.expires_at_ms, s.revoked_at_ms,
-				d.revoked_at_ms, u.status, u.email_verified_at_ms
+				d.revoked_at_ms, u.status
 			FROM plugin_refresh_tokens r
 			JOIN plugin_sessions s ON s.user_id = r.user_id AND s.session_id = r.session_id
 			JOIN plugin_devices d ON d.user_id = s.user_id AND d.device_id = s.device_id
@@ -180,7 +180,7 @@ func (p *PluginCredentials) Refresh(ctx context.Context, req RefreshPluginSessio
 			WHERE r.token_hash = ?`, string(token.Hash())).Scan(
 			&userID, &s.ID, &consumedAt, &consumedRequestHash,
 			&s.DeviceID, &s.Scope, &s.CreatedAtMs, &s.ExpiresAtMs, &sessionRevokedAt,
-			&deviceRevokedAt, &status, &verifiedAt)
+			&deviceRevokedAt, &status)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrInvalidPluginRefresh
 		}
@@ -189,7 +189,7 @@ func (p *PluginCredentials) Refresh(ctx context.Context, req RefreshPluginSessio
 		}
 		s.UserID = auth.UserID(userID)
 		canonical, scopeErr := CanonicalPluginScope(s.Scope)
-		eligible := !sessionRevokedAt.Valid && !deviceRevokedAt.Valid && status == string(auth.StatusActive) && verifiedAt.Valid &&
+		eligible := !sessionRevokedAt.Valid && !deviceRevokedAt.Valid && status == string(auth.StatusActive) &&
 			s.ExpiresAtMs > req.NowMs && s.CreatedAtMs+pluginSessionAbsoluteTTL > req.NowMs && req.NowMs >= s.CreatedAtMs &&
 			scopeErr == nil && canonical == s.Scope
 

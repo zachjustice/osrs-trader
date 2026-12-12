@@ -423,7 +423,7 @@ func (p *PluginAuthorizations) Approve(ctx context.Context, req ApprovePluginAut
 		}
 		var eligible int
 		if err := conn.QueryRowContext(ctx, `SELECT count(*) FROM users
-			WHERE user_id = ? AND status = 'active' AND email_verified_at_ms IS NOT NULL`, string(req.Principal.UserID)).Scan(&eligible); err != nil {
+			WHERE user_id = ? AND status = 'active'`, string(req.Principal.UserID)).Scan(&eligible); err != nil {
 			return fmt.Errorf("journal: check plugin approval account: %w", err)
 		}
 		if eligible != 1 {
@@ -705,7 +705,7 @@ func (p *PluginCredentials) ExchangeCode(ctx context.Context, req RedeemPluginCo
 			  AND status = 'approved' AND code_expires_at_ms > ?
 			  AND EXISTS (SELECT 1 FROM users u JOIN plugin_devices d ON d.user_id = u.user_id
 				WHERE u.user_id = plugin_authorizations.user_id AND d.device_id = plugin_authorizations.device_id
-				AND u.status = 'active' AND u.email_verified_at_ms IS NOT NULL AND d.revoked_at_ms IS NULL)
+				AND u.status = 'active' AND d.revoked_at_ms IS NULL)
 			RETURNING request_id, user_id, device_id, scope`,
 			req.NowMs, code.Hash(), req.ClientID, req.RedirectURI, req.Scope, req.Scope, challenge, req.NowMs,
 		).Scan(&requestID, &userID, &deviceID, &scope)

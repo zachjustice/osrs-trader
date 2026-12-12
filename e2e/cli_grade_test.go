@@ -686,8 +686,8 @@ func TestOlderJournalIsUpgradedOnOpenWithBackupAndStderrNotice(t *testing.T) {
 	w.WriteConfig(t, harness.Config{Members: &members, MinProfitPerSlot: &minProfit, BlacklistIDs: []int{13190}})
 	db := harness.OpenJournalDBAtVersion(t, w.JournalPath(), 13)
 	for _, stmt := range []string{
-		`INSERT INTO users (user_id, email, email_key, display_name, status, role, created_at_ms, updated_at_ms)
-			VALUES ('` + harness.DefaultOwnerID + `', 'owner@example.com', 'owner@example.com', 'Owner', 'active', 'user', 1, 1)`,
+		`INSERT INTO users (user_id, email, email_key, display_name, status, role, email_verified_at_ms, created_at_ms, updated_at_ms)
+			VALUES ('` + harness.DefaultOwnerID + `', 'owner@example.com', 'owner@example.com', 'Owner', 'active', 'user', 1, 1, 1)`,
 		`INSERT INTO users (user_id, email, email_key, display_name, status, role, created_at_ms, updated_at_ms)
 			VALUES ('f0000000-0000-4000-8000-000000000002', 'second@example.com', 'second@example.com', 'Second', 'pending', 'user', 1, 1)`,
 	} {

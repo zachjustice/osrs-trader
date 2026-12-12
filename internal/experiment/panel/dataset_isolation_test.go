@@ -25,8 +25,8 @@ func seedIsolationAccount(t *testing.T, journalPath string, userID auth.UserID, 
 	}
 	defer db.Close()
 	if _, err := db.Exec(
-		`INSERT INTO users (user_id, email, email_key, display_name, status, role, created_at_ms, updated_at_ms)
-		 VALUES (?, ?, ?, ?, 'active', 'user', 1, 1)`, string(userID), email, email, email,
+		`INSERT INTO users (user_id, email, email_key, display_name, status, role, email_verified_at_ms, created_at_ms, updated_at_ms)
+		 VALUES (?, ?, ?, ?, 'active', 'user', 1, 1, 1)`, string(userID), email, email, email,
 	); err != nil {
 		t.Fatalf("seed account %s: %v", userID, err)
 	}

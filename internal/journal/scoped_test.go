@@ -45,9 +45,9 @@ func createFreshJournal(path string) error {
 func seedUser(t *testing.T, j *Journal, userID, email, displayName, status, role string, createdAtMs int64) {
 	t.Helper()
 	if _, err := j.db.Exec(
-		`INSERT INTO users (user_id, email, email_key, display_name, status, role, created_at_ms, updated_at_ms)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		userID, email, strings.ToLower(email), displayName, status, role, createdAtMs, createdAtMs,
+		`INSERT INTO users (user_id, email, email_key, display_name, status, role, email_verified_at_ms, created_at_ms, updated_at_ms)
+		 VALUES (?, ?, ?, ?, ?, ?, CASE WHEN ? = 'active' THEN ? END, ?, ?)`,
+		userID, email, strings.ToLower(email), displayName, status, role, status, createdAtMs, createdAtMs, createdAtMs,
 	); err != nil {
 		t.Fatalf("seed user %s: %v", userID, err)
 	}

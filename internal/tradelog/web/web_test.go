@@ -101,8 +101,8 @@ func insertSeedAccount(t testing.TB, db *sql.DB, userID auth.UserID) {
 	// a foreign key rather than on what it meant to assert.
 	email := string(userID) + "@example.com"
 	if _, err := db.Exec(
-		`INSERT OR IGNORE INTO users (user_id, email, email_key, display_name, status, role, created_at_ms, updated_at_ms)
-		 VALUES (?, ?, ?, 'Owner', 'active', 'user', 1, 1)`, string(userID), email, email,
+		`INSERT OR IGNORE INTO users (user_id, email, email_key, display_name, status, role, email_verified_at_ms, created_at_ms, updated_at_ms)
+		 VALUES (?, ?, ?, 'Owner', 'active', 'user', 1, 1, 1)`, string(userID), email, email,
 	); err != nil {
 		t.Fatalf("seed account: %v", err)
 	}

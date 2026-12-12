@@ -116,7 +116,7 @@ func (p *PluginCredentials) Authenticate(ctx context.Context, presented string, 
 		WHERE a.token_hash = ? AND a.expires_at_ms > ?
 		  AND s.revoked_at_ms IS NULL AND s.expires_at_ms > ?
 		  AND d.revoked_at_ms IS NULL
-		  AND u.status = 'active' AND u.email_verified_at_ms IS NOT NULL`,
+		  AND u.status = 'active'`,
 		string(token.Hash()), nowMs, nowMs,
 	).Scan(&userID, &principal.User.Email, &principal.User.DisplayName, &status, &role, &verifiedAtMs, &principal.User.LiveMode,
 		&principal.SessionID, &principal.DeviceID, &principal.Scope)

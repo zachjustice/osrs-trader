@@ -15,7 +15,7 @@ func TestOpenJournalDBIdentityTextPrimaryKeysAreNotNull(t *testing.T) {
 	}{
 		"users.user_id": {table: "users", column: "user_id", statement: `INSERT INTO users
 			(user_id, email, email_key, display_name, status, role, created_at_ms, updated_at_ms)
-			VALUES (NULL, 'null-user@example.com', 'null-user@example.com', 'Name', 'active', 'user', 1, 1)`},
+			VALUES (NULL, 'null-user@example.com', 'null-user@example.com', 'Name', 'pending', 'user', 1, 1)`},
 		"password_credentials.user_id": {table: "password_credentials", column: "user_id", statement: `INSERT INTO password_credentials
 			(user_id, password_hash, changed_at_ms) VALUES (NULL, 'hash', 1)`},
 		"security_events.event_id": {table: "security_events", column: "event_id", statement: `INSERT INTO security_events

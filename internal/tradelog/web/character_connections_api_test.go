@@ -367,7 +367,7 @@ func TestConnectionRoutesNeedAVerifiedBrowserAndConfirmationNeedsCSRF(t *testing
 		}
 	}
 
-	seedCredential(t, srv.a.journalPath, "75757575-7575-4575-8575-757575757575", "connection-pending@example.com", authTestPassword, "active", false)
+	seedCredential(t, srv.a.journalPath, "75757575-7575-4575-8575-757575757575", "connection-pending@example.com", authTestPassword, "pending", false)
 	pending := loginAs(t, srv.a, "connection-pending@example.com")
 	if rr := getConnection(pending, handle); rr.Code != http.StatusForbidden || !strings.Contains(rr.Body.String(), "email_verification_required") {
 		t.Errorf("a pending Account = %d %s, want 403 email_verification_required", rr.Code, rr.Body.String())

@@ -703,8 +703,8 @@ func newOwnedJournal(t *testing.T, path string) (*journal.Journal, *journal.User
 	}
 	t.Cleanup(func() { _ = j.Close() })
 	if _, err := openJournalFile(t, path).Exec(
-		`INSERT INTO users (user_id, email, email_key, display_name, status, role, created_at_ms, updated_at_ms)
-		 VALUES (?, 'owner@example.com', 'owner@example.com', 'Owner', 'active', 'user', 1, 1)`, testOwnerID,
+		`INSERT INTO users (user_id, email, email_key, display_name, status, role, email_verified_at_ms, created_at_ms, updated_at_ms)
+		 VALUES (?, 'owner@example.com', 'owner@example.com', 'Owner', 'active', 'user', 1, 1, 1)`, testOwnerID,
 	); err != nil {
 		t.Fatalf("seed account: %v", err)
 	}
@@ -944,8 +944,8 @@ func TestGradeAllIsolatesOverlappingAccounts(t *testing.T) {
 	j, u := newOwnedJournal(t, jPath)
 
 	if _, err := openJournalFile(t, jPath).Exec(
-		`INSERT INTO users (user_id, email, email_key, display_name, status, role, created_at_ms, updated_at_ms)
-		 VALUES (?, 'other@example.com', 'other@example.com', 'Other', 'active', 'user', 1, 1)`, string(otherAccount),
+		`INSERT INTO users (user_id, email, email_key, display_name, status, role, email_verified_at_ms, created_at_ms, updated_at_ms)
+		 VALUES (?, 'other@example.com', 'other@example.com', 'Other', 'active', 'user', 1, 1, 1)`, string(otherAccount),
 	); err != nil {
 		t.Fatalf("seed other account: %v", err)
 	}

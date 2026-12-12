@@ -2,6 +2,7 @@ package journal
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"strings"
 	"testing"
@@ -36,7 +37,7 @@ type accountState struct {
 	displayName  string
 	status       string
 	role         string
-	verifiedAtMs *int64
+	verifiedAtMs sql.NullInt64
 	hash         string
 	updatedAtMs  int64
 }
@@ -123,8 +124,8 @@ func TestRegisterCreatesAPendingAccountWithItsFirstVerification(t *testing.T) {
 	if state.role != string(auth.RoleUser) {
 		t.Errorf("role = %q, want user", state.role)
 	}
-	if state.verifiedAtMs != nil {
-		t.Errorf("email_verified_at_ms = %v, want NULL: registration proves nothing", *state.verifiedAtMs)
+	if state.verifiedAtMs.Valid {
+		t.Errorf("email_verified_at_ms = %v, want NULL: registration proves nothing", state.verifiedAtMs.Int64)
 	}
 	if state.email != "New.Operator@Example.com" || state.displayName != "New Operator" {
 		t.Errorf("stored identity = %q/%q, want the normalized submission", state.email, state.displayName)

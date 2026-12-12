@@ -140,8 +140,8 @@ func userVersion(t *testing.T, db *sql.DB) int {
 func seedSchemaCheckUser(t *testing.T, db *sql.DB) {
 	t.Helper()
 	if _, err := db.Exec(`INSERT INTO users
-		(user_id, email, email_key, display_name, status, role, created_at_ms, updated_at_ms)
-		VALUES ('schema-check', 'schema-check@example.com', 'schema-check@example.com', 'Schema check', 'active', 'user', 0, 0)`); err != nil {
+		(user_id, email, email_key, display_name, status, role, email_verified_at_ms, created_at_ms, updated_at_ms)
+		VALUES ('schema-check', 'schema-check@example.com', 'schema-check@example.com', 'Schema check', 'active', 'user', 0, 0, 0)`); err != nil {
 		t.Fatalf("seed schema-check user: %v", err)
 	}
 	harness.SeedCharacterRows(t, db, "schema-check")
