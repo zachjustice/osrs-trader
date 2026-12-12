@@ -25,6 +25,7 @@ import (
 	"fmt"
 	"net"
 	"net/smtp"
+	"os"
 	"time"
 )
 
@@ -152,7 +153,11 @@ func handshake(ctx context.Context, target Target, cfg *tls.Config) (tls.Connect
 	if err != nil {
 		return tls.ConnectionState{}, err
 	}
-	if err := client.Hello("localhost"); err != nil {
+	hostname, err := os.Hostname()
+	if err != nil {
+		return tls.ConnectionState{}, fmt.Errorf("read local hostname for SMTP greeting: %w", err)
+	}
+	if err := client.Hello(hostname); err != nil {
 		return tls.ConnectionState{}, err
 	}
 	if ok, _ := client.Extension("STARTTLS"); !ok {

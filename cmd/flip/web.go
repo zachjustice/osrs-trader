@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log"
 	"net/http"
-	"net/url"
 	"os"
 	"os/signal"
 	"strconv"
@@ -240,12 +239,8 @@ func loadBillingClient(origin string) (*billing.Client, error) {
 		return nil, err
 	}
 	apiBase := os.Getenv("FLIP_STRIPE_API_BASE")
-	if apiBase != "" {
-		u, err := url.Parse(apiBase)
-		if err != nil || (u.Hostname() != "127.0.0.1" && u.Hostname() != "localhost") ||
-			(u.Scheme != "http" && u.Scheme != "https") || len(billingCfg.SecretKey) < 7 || billingCfg.SecretKey[:7] != "sk_test" {
-			return nil, fmt.Errorf("FLIP_STRIPE_API_BASE is only available with a test key and a loopback fake")
-		}
+	if err := billing.ValidateAPIBase(billingCfg, apiBase); err != nil {
+		return nil, err
 	}
 	return billing.NewClient(billingCfg, apiBase), nil
 }

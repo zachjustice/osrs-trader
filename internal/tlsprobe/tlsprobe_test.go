@@ -16,6 +16,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -112,9 +113,10 @@ func serveHTTPS(t *testing.T, leaf tls.Certificate, groups []tls.CurveID) (addr 
 // smtpFixture is a mail server stand-in that speaks just enough ESMTP for
 // STARTTLS and records every command verb it receives.
 type smtpFixture struct {
-	addr     string
-	mu       sync.Mutex
-	commands []string
+	addr         string
+	expectedEHLO string
+	mu           sync.Mutex
+	commands     []string
 }
 
 func (f *smtpFixture) verbs() []string {
@@ -161,13 +163,17 @@ func (f *smtpFixture) serve(conn net.Conn, cfg *tls.Config, offerStartTLS bool) 
 		if err != nil {
 			return
 		}
-		verb, _, _ := strings.Cut(strings.TrimRight(line, "\r\n"), " ")
+		verb, argument, _ := strings.Cut(strings.TrimRight(line, "\r\n"), " ")
 		verb = strings.ToUpper(verb)
 		f.mu.Lock()
 		f.commands = append(f.commands, verb)
 		f.mu.Unlock()
 		switch verb {
 		case "EHLO":
+			if f.expectedEHLO != "" && argument != f.expectedEHLO {
+				say("550 unexpected greeting")
+				continue
+			}
 			if offerStartTLS && !secure {
 				say("250-fixture", "250-STARTTLS", "250 HELP")
 			} else {
@@ -370,6 +376,25 @@ func TestProbeSMTPStartTLS(t *testing.T) {
 			t.Fatalf("Probe error = %v, want ErrUntrusted", err)
 		}
 	})
+}
+
+func TestProbeSMTPStartTLSUsesTheProductionHostnameGreeting(t *testing.T) {
+	hostname, err := os.Hostname()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ca := newAuthority(t, "mail CA")
+	fixture := serveSMTP(t, ca.leaf(t), nil, true)
+	fixture.expectedEHLO = hostname
+
+	report, err := probe(t, Target{Name: "smtp", Addr: fixture.addr, ServerName: fixtureHost, Mode: SMTPStartTLS,
+		Config: &tls.Config{RootCAs: ca.pool(), MinVersion: tls.VersionTLS12}})
+	if err != nil {
+		t.Fatalf("Probe: %v", err)
+	}
+	if !report.Trusted {
+		t.Errorf("report = %+v, want trusted", report)
+	}
 }
 
 func TestProbeDoesNotChangeTheCallersConfig(t *testing.T) {

@@ -106,6 +106,46 @@ func TestTLSReadiness(t *testing.T) {
 		}
 	})
 
+	t.Run("reports a plain loopback Stripe override without TLS", func(t *testing.T) {
+		fakeStripe := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+			requests.Add(1)
+		}))
+		t.Cleanup(fakeStripe.Close)
+		res := w.RunRawEnv(t, with(map[string]string{
+			"FLIP_WEB_ORIGIN":            "https://localhost:8443",
+			"FLIP_STRIPE_SECRET_KEY":     "sk_test_flip",
+			"FLIP_STRIPE_WEBHOOK_SECRET": "whsec_test_flip",
+			"FLIP_STRIPE_PRODUCT_ID":     "prod_test_flip",
+			"FLIP_STRIPE_PRICE_MONTHLY":  "price_test_monthly",
+			"FLIP_STRIPE_PRICE_ANNUAL":   "price_test_annual",
+			"FLIP_STRIPE_API_BASE":       fakeStripe.URL,
+		}), "", 0, "tls-readiness")
+		if res.ExitCode != 0 {
+			t.Fatalf("exit %d, want 0\nstdout: %s\nstderr: %s", res.ExitCode, res.Stdout, res.Stderr)
+		}
+		if got := row(t, res.Stdout, "stripe"); got != "stripe - - - - plain http loopback endpoint, no TLS" {
+			t.Errorf("stripe row = %q", got)
+		}
+	})
+
+	t.Run("fails a Stripe override flip web would refuse", func(t *testing.T) {
+		res := w.RunRawEnv(t, with(map[string]string{
+			"FLIP_WEB_ORIGIN":            "https://localhost:8443",
+			"FLIP_STRIPE_SECRET_KEY":     "sk_test_flip",
+			"FLIP_STRIPE_WEBHOOK_SECRET": "whsec_test_flip",
+			"FLIP_STRIPE_PRODUCT_ID":     "prod_test_flip",
+			"FLIP_STRIPE_PRICE_MONTHLY":  "price_test_monthly",
+			"FLIP_STRIPE_PRICE_ANNUAL":   "price_test_annual",
+			"FLIP_STRIPE_API_BASE":       "https://stripe.example.test",
+		}), "", 0, "tls-readiness")
+		if res.ExitCode == 0 {
+			t.Fatalf("exit 0, want a configuration failure\nstdout: %s", res.Stdout)
+		}
+		if got := row(t, res.Stdout, "stripe"); got != "stripe - - - - FAIL configuration" {
+			t.Errorf("stripe row = %q", got)
+		}
+	})
+
 	t.Run("names a trust failure and keeps the group", func(t *testing.T) {
 		res := w.RunRawEnv(t, with(storeEnv), "", 0, "tls-readiness")
 		if res.ExitCode == 0 {

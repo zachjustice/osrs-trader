@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -56,13 +57,43 @@ func NewClient(cfg Config, apiBase string) *Client {
 	return &Client{sc: stripe.NewClient(cfg.SecretKey, stripe.WithBackends(backends)), cfg: cfg}
 }
 
-// TLSProbeTarget is the API connection NewClient makes in production:
-// stripe-go's API host (every backend shares it) over an http.Client with
-// Go's default TLS configuration and the system roots. The probe only
-// handshakes, so the secret key is never sent.
-func TLSProbeTarget() tlsprobe.Target {
-	host := strings.TrimPrefix(stripe.APIURL, "https://")
-	return tlsprobe.Target{Name: "stripe", Addr: net.JoinHostPort(host, "443"), ServerName: host, Mode: tlsprobe.HTTPS}
+// ValidateAPIBase accepts the local fake endpoint NewClient can use in a
+// test-key deployment. Stripe's API base is otherwise fixed, so permitting a
+// non-loopback endpoint here could send test credentials to an arbitrary host.
+func ValidateAPIBase(cfg Config, apiBase string) error {
+	if apiBase == "" {
+		return nil
+	}
+	u, err := url.Parse(apiBase)
+	if err != nil || (u.Hostname() != "127.0.0.1" && u.Hostname() != "localhost") ||
+		(u.Scheme != "http" && u.Scheme != "https") || !strings.HasPrefix(cfg.SecretKey, "sk_test") {
+		return fmt.Errorf("FLIP_STRIPE_API_BASE is only available with a test key and a loopback fake")
+	}
+	return nil
+}
+
+// TLSProbeTarget is the API connection NewClient makes: the configured local
+// fake endpoint when one is validated, otherwise stripe-go's API host. The
+// bool reports whether that connection uses TLS. The probe only handshakes, so
+// the secret key is never sent.
+func TLSProbeTarget(cfg Config, apiBase string) (target tlsprobe.Target, tlsEnabled bool, err error) {
+	if err := ValidateAPIBase(cfg, apiBase); err != nil {
+		return tlsprobe.Target{}, false, err
+	}
+	if apiBase == "" {
+		host := strings.TrimPrefix(stripe.APIURL, "https://")
+		return tlsprobe.Target{Name: "stripe", Addr: net.JoinHostPort(host, "443"), ServerName: host, Mode: tlsprobe.HTTPS}, true, nil
+	}
+	u, _ := url.Parse(apiBase) // ValidateAPIBase parsed and accepted it above.
+	if u.Scheme == "http" {
+		return tlsprobe.Target{}, false, nil
+	}
+	port := u.Port()
+	if port == "" {
+		port = "443"
+	}
+	host := u.Hostname()
+	return tlsprobe.Target{Name: "stripe", Addr: net.JoinHostPort(host, port), ServerName: host, Mode: tlsprobe.HTTPS}, true, nil
 }
 
 // Prices is the configured pair.

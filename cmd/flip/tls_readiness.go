@@ -64,11 +64,17 @@ func newTLSReadinessCmd() *cobra.Command {
 func readinessChecks(get func(string) string) []readinessCheck {
 	var checks []readinessCheck
 
-	stripe := readinessCheck{name: "stripe", target: billing.TLSProbeTarget()}
-	if _, configured, err := billing.LoadOptionalConfig(get, tlweb.IsLoopbackOrigin(get("FLIP_WEB_ORIGIN"))); err != nil {
+	stripe := readinessCheck{name: "stripe"}
+	if cfg, configured, err := billing.LoadOptionalConfig(get, tlweb.IsLoopbackOrigin(get("FLIP_WEB_ORIGIN"))); err != nil {
 		stripe.configErr = err
 	} else if !configured {
 		stripe.skip = "not configured"
+	} else if target, tlsEnabled, err := billing.TLSProbeTarget(cfg, get("FLIP_STRIPE_API_BASE")); err != nil {
+		stripe.configErr = err
+	} else if !tlsEnabled {
+		stripe.skip = "plain http loopback endpoint, no TLS"
+	} else {
+		stripe.target = target
 	}
 	checks = append(checks, stripe)
 
