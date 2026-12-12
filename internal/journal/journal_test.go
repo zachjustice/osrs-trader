@@ -67,7 +67,7 @@ func TestRequestKeysAreIndependentAcrossAccounts(t *testing.T) {
 	bob := newTestAccount(t, j, "bob")
 
 	rec := mkRun(1_000)
-	rec.RequestKey = sp("shared-key")
+	rec.RequestKey, rec.RequestHash = sp("shared-key"), sp("hash")
 	mustRecordRecommendation(t, alice, rec)
 	mustRecordRecommendation(t, bob, rec)
 

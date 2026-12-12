@@ -1011,3 +1011,44 @@ func TestServeRecommendationRepeatedBuildsLeaveTheWriteLockFree(t *testing.T) {
 		t.Errorf("committed %s, want %s", served.Response, want)
 	}
 }
+
+// A request key and its hash are one idempotency fact: the schema refuses a
+// row holding either alone, while an unkeyed row (CLI, import) holds neither.
+func TestRecommendationRequestKeyNeedsItsHash(t *testing.T) {
+	j := newTestJournal(t)
+	newTestAccount(t, j, "u1")
+	seedCharacter(t, j, "u1", mainCharacter("u1"))
+	insert := func(key, hash string) error {
+		_, err := j.db.Exec(`INSERT INTO recommendations (user_id, character_id, created_at_ms, source, git_sha, semantics, config_json, request_key, request_hash)
+			VALUES ('u1', 'u1-main', 1, 'recommendation', 'sha', 1, '{}', ` + key + `, ` + hash + `)`)
+		return err
+	}
+	if err := insert("NULL", "NULL"); err != nil {
+		t.Fatalf("an unkeyed row must insert: %v", err)
+	}
+	if err := insert("'key-1'", "'hash-1'"); err != nil {
+		t.Fatalf("a keyed row with its hash must insert: %v", err)
+	}
+	for name, err := range map[string]error{
+		"a key without its hash": insert("'key-2'", "NULL"),
+		"a hash without its key": insert("NULL", "'hash-2'"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			if err == nil {
+				t.Fatal("the schema accepted a request key without its hash")
+			}
+		})
+	}
+	for name, stmt := range map[string]string{
+		"clearing a key's hash":  `UPDATE recommendations SET request_hash = NULL WHERE request_key = 'key-1'`,
+		"clearing a hash's key":  `UPDATE recommendations SET request_key = NULL WHERE request_key = 'key-1'`,
+		"keying an unkeyed row":  `UPDATE recommendations SET request_key = 'key-3' WHERE request_key IS NULL`,
+		"hashing an unkeyed row": `UPDATE recommendations SET request_hash = 'hash-3' WHERE request_key IS NULL`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := j.db.Exec(stmt); err == nil {
+				t.Fatal("the schema accepted a request key without its hash")
+			}
+		})
+	}
+}

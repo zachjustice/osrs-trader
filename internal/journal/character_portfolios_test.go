@@ -18,7 +18,7 @@ func TestCharacterPortfoliosReuseIdentifiersWithoutSharingEvidence(t *testing.T)
 		for _, character := range []string{account + "-main", account + "-alt"} {
 			pf := characterPortfolio(t, u, character)
 			rec := mkRun(1_000)
-			rec.RequestKey = sp("same-request")
+			rec.RequestKey, rec.RequestHash = sp("same-request"), sp("hash")
 			if _, err := pf.RecordRecommendation(rec, []Suggestion{mkSuggestion(554, "Fire rune")}); err != nil {
 				t.Fatalf("%s/%s Recommendation: %v", account, character, err)
 			}

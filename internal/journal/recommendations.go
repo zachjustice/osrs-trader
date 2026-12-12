@@ -249,6 +249,26 @@ type Recommendation struct {
 	ResponseJSON *string
 }
 
+// recommendationRequestInvariant keeps a request key and its hash together:
+// a served Recommendation writes both in one insert, and an unkeyed one (CLI,
+// import) writes neither. response_json is not constrained, because it is
+// filled by a later update in the same transaction.
+const recommendationRequestInvariant = `
+CREATE TRIGGER IF NOT EXISTS recommendations_insert_request_key_hash
+    BEFORE INSERT ON recommendations
+    WHEN (NEW.request_key IS NULL) <> (NEW.request_hash IS NULL)
+BEGIN
+    SELECT RAISE(ABORT, 'recommendations: a request key needs its hash');
+END;
+
+CREATE TRIGGER IF NOT EXISTS recommendations_update_request_key_hash
+    BEFORE UPDATE OF request_key, request_hash ON recommendations
+    WHEN (NEW.request_key IS NULL) <> (NEW.request_hash IS NULL)
+BEGIN
+    SELECT RAISE(ABORT, 'recommendations: a request key needs its hash');
+END;
+`
+
 // RecommendationRecord is the recommendation-level half of one RecordRecommendation call: everything about a
 // recommendation EXCEPT its identity, which the database allocates, and its owner,
 // which the repository already carries.
