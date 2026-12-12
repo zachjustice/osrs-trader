@@ -106,10 +106,7 @@ public final class PersonalPortfolio
 	private final Set<Integer> failedLastBuys = new HashSet<>();
 
 	private StatsLedger ledger = StatsLedger.empty();
-	private boolean flipsInFlight;
-	private boolean flipsAgain;
-	private long flipsNotBefore;
-	private boolean flipsFailed;
+	private final FetchState flips = new FetchState();
 	private Scheduler.Cancellable flipsRetry;
 
 	public PersonalPortfolio(FlipApiClient api, PluginSession session, Executor ui, Clock clock,
@@ -205,16 +202,10 @@ public final class PersonalPortfolio
 		synchronized (lock)
 		{
 			bind(auth);
-			if (flipsInFlight)
+			if (flips.request(clock.millis()))
 			{
-				flipsAgain = true;
-				return;
+				sendFlips(auth);
 			}
-			if (clock.millis() < flipsNotBefore)
-			{
-				return;
-			}
-			sendFlips(auth);
 		}
 	}
 
@@ -326,44 +317,40 @@ public final class PersonalPortfolio
 			return;
 		}
 		long sent = epoch;
-		flipsInFlight = true;
-		flipsAgain = false;
+		FetchState.Ticket ticket = flips.begin();
 		api.fetchFlips(auth.credential(), new FlipApiClient.FlipStatsCallback()
 		{
 			@Override
-			public void onSuccess(FlipStats flips)
+			public void onSuccess(FlipStats stats)
 			{
-				flipsReceived(auth, sent, flips);
+				flipsReceived(auth, sent, ticket, stats);
 			}
 
 			@Override
 			public void onFailure(IOException e)
 			{
-				flipsRefused(auth, sent, e);
+				flipsRefused(auth, sent, ticket, e);
 			}
 		});
 	}
 
-	private void flipsReceived(SessionAuthorization auth, long sent, FlipStats flips)
+	private void flipsReceived(SessionAuthorization auth, long sent, FetchState.Ticket ticket, FlipStats stats)
 	{
-		StatsLedger next = StatsLedger.of(flips);
-		boolean again;
+		StatsLedger next = StatsLedger.of(stats);
 		synchronized (lock)
 		{
-			if (!settleFlips(auth, sent))
+			if (!settleFlips(auth, ticket))
 			{
 				return;
 			}
 			ledger = next;
-			flipsNotBefore = 0;
-			flipsFailed = false;
+			flips.succeed();
 			if (flipsRetry != null)
 			{
 				flipsRetry.cancel();
 				flipsRetry = null;
 			}
-			again = flipsAgain;
-			if (again)
+			if (flips.takeRerun())
 			{
 				sendFlips(auth);
 			}
@@ -372,22 +359,21 @@ public final class PersonalPortfolio
 		notifyAvailability(auth, sent);
 	}
 
-	private void flipsRefused(SessionAuthorization auth, long sent, IOException failure)
+	private void flipsRefused(SessionAuthorization auth, long sent, FetchState.Ticket ticket, IOException failure)
 	{
 		report(auth, failure);
 		boolean unreachable;
 		synchronized (lock)
 		{
-			if (!settleFlips(auth, sent))
+			if (!settleFlips(auth, ticket))
 			{
 				return;
 			}
 			long until = holdUntil(clock.millis(), failure);
 			unreachable = until != Long.MAX_VALUE;
-			flipsNotBefore = unreachable ? until : 0;
 			if (unreachable)
 			{
-				flipsFailed = true;
+				flips.fail(until);
 				if (flipsRetry != null)
 				{
 					flipsRetry.cancel();
@@ -426,7 +412,7 @@ public final class PersonalPortfolio
 				{
 					return;
 				}
-				unavailable = flipsFailed || !failedLastBuys.isEmpty();
+				unavailable = flips.failed() || !failedLastBuys.isEmpty();
 			}
 			if (unavailable)
 			{
@@ -459,20 +445,18 @@ public final class PersonalPortfolio
 	 * alone, whatever its bearer. True when its answer may also apply. A stale
 	 * answer runs a refresh asked for meanwhile under the bearer current now.
 	 */
-	private boolean settleFlips(SessionAuthorization auth, long sent)
+	private boolean settleFlips(SessionAuthorization auth, FetchState.Ticket ticket)
 	{
-		if (!flipsInFlight || sent != epoch)
+		if (!flips.settle(ticket))
 		{
 			return false;
 		}
-		flipsInFlight = false;
 		if (session.isCurrent(auth))
 		{
 			return true;
 		}
-		if (flipsAgain)
+		if (flips.takeRerun())
 		{
-			flipsAgain = false;
 			ui.execute(this::refreshFlips);
 		}
 		return false;
@@ -560,10 +544,7 @@ public final class PersonalPortfolio
 		lastBuyNotBefore.clear();
 		failedLastBuys.clear();
 		ledger = StatsLedger.empty();
-		flipsInFlight = false;
-		flipsAgain = false;
-		flipsNotBefore = 0;
-		flipsFailed = false;
+		flips.reset();
 		if (flipsRetry != null)
 		{
 			flipsRetry.cancel();

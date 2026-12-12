@@ -81,10 +81,13 @@ public final class CharacterDetector
 	/** The binding the observation was last sent under; another one sends it again. */
 	@Nullable
 	private String binding;
-	/** Bumped by every new observation, logout and binding; a reply sent under an older one is dropped. */
-	private long epoch;
-	private boolean inFlight;
-	private boolean answered;
+	/**
+	 * Reset by every new observation, logout and binding; a reply sent before
+	 * then is dropped. An answer, or a refusal a retry cannot change, holds it
+	 * until the next reset. Nothing here reads a clock: the only hold is for
+	 * good, so {@link #send} checks it at time 0.
+	 */
+	private final FetchState detection = new FetchState();
 	private int attempts;
 	@Nullable
 	private Runnable refreshSuccess;
@@ -191,13 +194,12 @@ public final class CharacterDetector
 			return;
 		}
 		rebind(auth);
-		if (observed == null || inFlight || answered || attempts >= MAX_ATTEMPTS)
+		if (observed == null || !detection.ready(0) || attempts >= MAX_ATTEMPTS)
 		{
 			return;
 		}
 		CharacterDetectionRequest request = observed;
-		long sent = epoch;
-		inFlight = true;
+		FetchState.Ticket sent = detection.begin();
 		attempts++;
 		try
 		{
@@ -218,21 +220,20 @@ public final class CharacterDetector
 		}
 		catch (IllegalArgumentException e)
 		{
-			inFlight = false;
-			answered = true;
+			detection.settle(sent);
+			detection.hold(Long.MAX_VALUE);
 			log.warn("character detection not sent: {}", e.getMessage());
 		}
 	}
 
-	private void received(SessionAuthorization auth, long sent, CharacterDetection detection)
+	private void received(SessionAuthorization auth, FetchState.Ticket sent, CharacterDetection answer)
 	{
 		synchronized (lock)
 		{
-			if (sent != epoch)
+			if (!detection.settle(sent))
 			{
 				return;
 			}
-			inFlight = false;
 			if (!session.isCurrent(auth))
 			{
 				// A renewal replaced the bearer; ask again under the successor.
@@ -240,10 +241,10 @@ public final class CharacterDetector
 				send();
 				return;
 			}
-			answered = true;
-			if (detection.character() != null)
+			detection.hold(Long.MAX_VALUE);
+			if (answer.character() != null)
 			{
-				api.setDetectedCharacter(new DetectedCharacter(detection.character().characterId(), observed.recordingKey()));
+				api.setDetectedCharacter(new DetectedCharacter(answer.character().characterId(), observed.recordingKey()));
 			}
 			else
 			{
@@ -255,20 +256,19 @@ public final class CharacterDetector
 				ui.execute(refreshSuccess);
 				refreshSuccess = null;
 			}
-			show(detection);
+			show(answer);
 		}
 	}
 
-	private void refused(SessionAuthorization auth, long sent, IOException failure)
+	private void refused(SessionAuthorization auth, FetchState.Ticket sent, IOException failure)
 	{
 		report(auth, failure);
 		synchronized (lock)
 		{
-			if (sent != epoch)
+			if (!detection.settle(sent))
 			{
 				return;
 			}
-			inFlight = false;
 			if (isSessionStop(failure))
 			{
 				// The session renews or pauses; its next connected view asks again.
@@ -278,7 +278,7 @@ public final class CharacterDetector
 			long delay = retryDelayMs(failure);
 			if (delay < 0)
 			{
-				answered = true;
+				detection.hold(Long.MAX_VALUE);
 				log.warn("character detection refused: {}", failure.getClass().getSimpleName());
 				return;
 			}
@@ -289,7 +289,7 @@ public final class CharacterDetector
 			retry = scheduler.schedule(() -> {
 				synchronized (lock)
 				{
-					if (sent != epoch)
+					if (detection.stale(sent))
 					{
 						return;
 					}
@@ -356,10 +356,8 @@ public final class CharacterDetector
 	/** Forgets every send for the observation; a reply sent before this is dropped. */
 	private void reset()
 	{
-		epoch++;
+		detection.reset();
 		refreshSuccess = null;
-		inFlight = false;
-		answered = false;
 		attempts = 0;
 		if (retry != null)
 		{
