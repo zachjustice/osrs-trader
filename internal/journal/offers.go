@@ -1,6 +1,7 @@
 package journal
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -113,11 +114,12 @@ type Offers struct {
 	db        *sql.DB
 	owner     string
 	character string
+	history   *historyCache
 }
 
 // Offers returns a fresh repository over this Character's offer tables.
 func (u *Portfolio) Offers() *Offers {
-	return &Offers{db: u.j.db, owner: string(u.userID), character: u.characterID}
+	return &Offers{db: u.j.db, owner: string(u.userID), character: u.characterID, history: u.j.history}
 }
 
 // openStateSQL is the SQL predicate for "this offer is still open" -- the
@@ -595,7 +597,11 @@ const pairingNoneSQL = `AND pairing = 'none'`
 // by COALESCE(completed_at_ms, posted_at_ms, 0) descending (most recently
 // observed first).
 func (s *Offers) AllOffers() ([]Offer, error) {
-	rows, err := s.db.Query(`SELECT `+offerColumns+`
+	return s.allOffersOn(context.Background(), s.db)
+}
+
+func (s *Offers) allOffersOn(ctx context.Context, q rowQuerier) ([]Offer, error) {
+	rows, err := q.QueryContext(ctx, `SELECT `+offerColumns+`
 		FROM ge_offers WHERE user_id=? AND character_id=? `+pairingNoneSQL+`
 		ORDER BY COALESCE(completed_at_ms, posted_at_ms, 0) DESC`, s.owner, s.character)
 	if err != nil {
@@ -765,9 +771,11 @@ func (s *Offers) OfferExists(uuid string) (bool, error) {
 }
 
 // LastBuyPrice returns the price of the most recent buy offer row for
-// itemID, or nil if there isn't one. Deliberately the raw last-buy price,
-// not fuller FIFO lot-matching -- the RuneLite plugin's sell-screen
-// highlight wants "what did I last pay", not an averaged cost basis.
+// itemID, or nil if there isn't one. Most recent is the latest completion,
+// else posting, time; the greater UUID breaks a tie. Deliberately the raw
+// last-buy price, not fuller FIFO lot-matching -- the RuneLite plugin's
+// sell-screen highlight wants "what did I last pay", not an averaged cost
+// basis.
 func (s *Offers) LastBuyPrice(itemID int64) (*int64, error) {
 	return s.lastOfferPrice(itemID, true)
 }
@@ -794,7 +802,7 @@ func (s *Offers) lastOfferPrice(itemID int64, isBuy bool) (*int64, error) {
 	err := s.db.QueryRow(
 		`SELECT price FROM ge_offers
 		 WHERE user_id = ? AND character_id = ? AND item_id = ? AND is_buy = ? `+pairingNoneSQL+`
-		 ORDER BY COALESCE(completed_at_ms, posted_at_ms, 0) DESC
+		 ORDER BY COALESCE(completed_at_ms, posted_at_ms, 0) DESC, uuid DESC
 		 LIMIT 1`,
 		s.owner, s.character, itemID, boolToInt(isBuy),
 	).Scan(&price)

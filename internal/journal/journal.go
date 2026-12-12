@@ -115,7 +115,7 @@ const DefaultJournalPath = "data/journal.db"
 // SchemaVersion is the current journal schema. New databases are created at
 // this version and older ones are upgraded to it on open. Every merged schema
 // change bumps it and adds an upgrade step; see upgrade.go.
-const SchemaVersion = 37
+const SchemaVersion = 38
 
 // MaxSafeInteger is the largest integer a JSON number can carry without
 // losing precision in a JavaScript client (2^53 - 1). Database-generated
@@ -304,6 +304,14 @@ CREATE TABLE IF NOT EXISTS ge_offers (
 
 CREATE INDEX IF NOT EXISTS offers_character_item
     ON ge_offers (user_id, character_id, item_id, completed_at_ms);
+
+-- An item's last buy or sell price is the counted Offer that moved last
+-- (Offers.LastBuyPrice). Advice and last-buy read it on every request, so
+-- this index answers it with one seek instead of a sort of the item's
+-- history.
+CREATE INDEX IF NOT EXISTS offers_character_item_last_move
+    ON ge_offers (user_id, character_id, item_id, is_buy, COALESCE(completed_at_ms, posted_at_ms, 0))
+    WHERE pairing = 'none';
 
 CREATE TABLE IF NOT EXISTS ge_offer_observations (
     user_id           TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
@@ -774,6 +782,9 @@ type Journal struct {
 	// legacyCharacter is the mapping the upgrade to version 22 attributes
 	// existing trading records to (see WithLegacyCharacterMapping).
 	legacyCharacter *LegacyCharacterMapping
+	// history keeps each Character's last PersonalHistory read for as long
+	// as its offer_revision stands. Nil (a read-only snapshot) reads afresh.
+	history *historyCache
 }
 
 // journalFileMode is the mode a journal.db this package CREATES is born
@@ -999,7 +1010,7 @@ func openWith(journalPath string, spec schemaSpec, opts ...Option) (*Journal, er
 	db.SetMaxIdleConns(journalIdleConns)
 
 	j := &Journal{JournalPath: journalPath, db: db,
-		legacyCharacter: o.legacyCharacter}
+		legacyCharacter: o.legacyCharacter, history: newHistoryCache()}
 	upgradedFrom, err := j.initializeWaitingOutContention(spec)
 	if err != nil {
 		db.Close()
