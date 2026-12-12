@@ -46,6 +46,7 @@ func BenchmarkPluginRequests(b *testing.B) {
 		{"slots", get("/slots")},
 	} {
 		b.Run(c.name, func(b *testing.B) {
+			b.ReportAllocs()
 			for b.Loop() {
 				if rr := c.send(); rr.Code != http.StatusOK {
 					b.Fatalf("%s = %d: %s", c.name, rr.Code, rr.Body)

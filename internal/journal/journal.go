@@ -105,7 +105,7 @@ import (
 	"path/filepath"
 	"time"
 
-	_ "modernc.org/sqlite"
+	"modernc.org/sqlite"
 )
 
 // DefaultJournalPath is where the operator ledger lives: journal.db
@@ -1003,10 +1003,11 @@ func openWith(journalPath string, spec schemaSpec, opts ...Option) (*Journal, er
 	// returns SQLITE_BUSY on the first contended write instead of waiting.
 	dsn := journalPath + "?_foreign_keys=on&_journal_mode=WAL&_busy_timeout=5000"
 
-	db, err := sql.Open("sqlite", dsn)
+	connector, err := sqlite.NewConnector(dsn)
 	if err != nil {
 		return nil, fmt.Errorf("journal: open %s: %w", journalPath, err)
 	}
+	db := sql.OpenDB(newStmtCacheConnector(connector, stmtCacheCapacity))
 	db.SetMaxIdleConns(journalIdleConns)
 
 	j := &Journal{JournalPath: journalPath, db: db,
