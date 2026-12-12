@@ -123,12 +123,13 @@ jobs:
       - name: Build frontend assets used by flip web
         working-directory: web
         run: |
-          npm ci
-          npm run build
+          # These MacBook runners can idle-sleep on battery during long commands.
+          caffeinate -i npm ci
+          caffeinate -i npm run build
 
       - name: Install Chromium for compiled-server page checks
         working-directory: web
-        run: npx playwright install --with-deps --only-shell chromium
+        run: caffeinate -i npx playwright install --with-deps --only-shell chromium
 
       - name: gofmt
         run: |
@@ -141,10 +142,10 @@ jobs:
 
       - name: go vet
         if: needs.changes.outputs.go_src == 'true'
-        run: go vet ./...
+        run: caffeinate -i go vet ./...
 
       - name: Build flip
-        run: go build -o bin/flip ./cmd/flip
+        run: caffeinate -i go build -o bin/flip ./cmd/flip
 
       # Unit tests run once: under the race detector when Go sources change,
       # plain otherwise. checkptr is off: it doubles the CPU of the transpiled
@@ -157,7 +158,7 @@ jobs:
         id: race
         if: needs.changes.outputs.go_src == 'true'
         shell: bash
-        run: go test -race -gcflags=all=-d=checkptr=0 -json -timeout 10m ./internal/... ./cmd/... | tee race.json
+        run: caffeinate -i go test -race -gcflags=all=-d=checkptr=0 -json -timeout 10m ./internal/... ./cmd/... | tee race.json
 
       - name: Upload race results
         if: always() && steps.race.outcome != 'skipped'
@@ -171,13 +172,13 @@ jobs:
       # need them.
       - name: Unit tests
         if: needs.changes.outputs.go_src != 'true'
-        run: go test ./internal/... ./cmd/...
+        run: caffeinate -i go test ./internal/... ./cmd/...
 
       # The pinned Caddy release validates deploy/Caddyfile; e2e then runs the
       # same file in front of the compiled server.
       - name: Validate Caddy configuration
         run: |
-          deploy/validate-caddy.sh
+          caffeinate -i deploy/validate-caddy.sh
           echo "FLIP_CADDY_BIN=$(deploy/validate-caddy.sh --bin)" >> "$GITHUB_ENV"
 
       - name: e2e tests
@@ -185,7 +186,7 @@ jobs:
         env:
           FLIP_BIN: ${{ github.workspace }}/bin/flip
         # One package, so -parallel alone sets how many tests share the runner.
-        run: go test -parallel 8 ./...
+        run: caffeinate -i go test -parallel 8 ./...
 
   web:
     needs: changes
@@ -203,16 +204,16 @@ jobs:
           node-version: '22'
 
       - name: Install dependencies
-        run: npm ci
+        run: caffeinate -i npm ci
 
       - name: Frontend checks
-        run: npm run check
+        run: caffeinate -i npm run check
 
       - name: Install browser engines
-        run: npx playwright install --with-deps --only-shell chromium firefox webkit
+        run: caffeinate -i npx playwright install --with-deps --only-shell chromium firefox webkit
 
       - name: Browser tests
-        run: npm run test:browser
+        run: caffeinate -i npm run test:browser
 
   runelite-plugin:
     needs: changes
@@ -234,7 +235,7 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
 
       - name: Build and test
-        run: ./gradlew build
+        run: caffeinate -i ./gradlew build
 
       - name: Upload test report
         if: failure()
@@ -260,40 +261,40 @@ jobs:
       # validate-review-findings and finish-fix all ship tests that no
       # workflow was running.
       - name: PR automation script tests
-        run: node --test '.github/scripts/*.test.mjs'
+        run: caffeinate -i node --test '.github/scripts/*.test.mjs'
 
       # run-agent.sh's provider swap is process wiring -- which engine ran, with
       # which model, and what exit status a usage limit produces -- so it is
       # covered by a bash harness with both CLIs stubbed, not by node --test.
       - name: Agent runner tests
-        run: bash .github/scripts/run-agent.test.sh
+        run: caffeinate -i bash .github/scripts/run-agent.test.sh
 
       # The limit-wait spinner is terminal behaviour -- one redrawn line, a
       # cursor that always comes back -- so it is driven through a real pty.
       - name: Wait spinner tests
-        run: bash .github/scripts/wait-spinner.test.sh
+        run: caffeinate -i bash .github/scripts/wait-spinner.test.sh
 
       # Drives ticket-afk.sh end to end against a throwaway git repo with `gh`
       # and both agent CLIs stubbed, for the one invariant no unit test reaches:
       # a usage limit must never reach hand_back.
       - name: Ticket driver forced-limit rehearsal
-        run: bash ticket-afk.test.sh
+        run: caffeinate -i bash ticket-afk.test.sh
 
       # The production deploy's failure paths act on a live host, so they are
       # rehearsed against a throwaway release layout with systemctl, curl and
       # the backup stubbed.
       - name: Production deploy script tests
         run: |
-          bash deploy/deploy-release.test.sh
-          bash deploy/pin-upgrade.test.sh
-          bash deploy/shipped-changes.test.sh
-          bash deploy/deploy-workflow.test.sh
-          python3 deploy/deploy-workflow-ssh.test.py
+          caffeinate -i bash deploy/deploy-release.test.sh
+          caffeinate -i bash deploy/pin-upgrade.test.sh
+          caffeinate -i bash deploy/shipped-changes.test.sh
+          caffeinate -i bash deploy/deploy-workflow.test.sh
+          caffeinate -i python3 deploy/deploy-workflow-ssh.test.py
 
       # Staging writes the administrator's credentials onto the production
       # host, and the run stops its backup timer, so both are rehearsed against
       # a throwaway directory with ssh and systemctl stubbed.
       - name: Production load staging tests
         run: |
-          bash e2e/tools/load/production/stage.test.sh
-          bash e2e/tools/load/production/run.test.sh
+          caffeinate -i bash e2e/tools/load/production/stage.test.sh
+          caffeinate -i bash e2e/tools/load/production/run.test.sh
