@@ -68,8 +68,8 @@ import org.slf4j.LoggerFactory;
  * {@link #get} does the same.
  * The shared Retry-After and token bucket belong to the origin and Account,
  * so a Linked device change or a return to an earlier Account keeps its quota.
- * A reply applies only if the epoch it was sent under and
- * {@link PluginSession#isCurrent} still hold.
+ * A reply applies only if no reset has dropped its flight ({@link FetchState})
+ * and {@link PluginSession#isCurrent} still holds.
  *
  * <b>Exhaustion.</b> The first reply that says the Free allowance is spent,
  * or {@link #exhaust}, drops every other Quote and reply in flight and calls
@@ -180,15 +180,13 @@ public final class PersonalQuotes
 
 	private final Object lock = new Object();
 	private String binding;
-	/** Bumped by every reset; a reply sent under an older one is dropped. */
-	private long epoch;
 	/** The last reply or {@link #exhaust} said the Free allowance is spent. */
 	private boolean exhausted;
 	private final Map<Key, Entry> entries = new HashMap<>();
 	private final Map<Slot, ItemQuote> lastGood = new HashMap<>();
-	private final Map<Key, Long> notBefore = new HashMap<>();
 	private final Map<Slot, Failure> failures = new HashMap<>();
-	private final Map<Key, Flight> inFlight = new HashMap<>();
+	/** Each key in flight or held back; every reset clears it, so a reply sent before one settles nothing. */
+	private final Map<Key, FetchState> fetches = new HashMap<>();
 	private final Map<String, Quota> quotas = new HashMap<>();
 	private Quota quota;
 	private LiveContext liveContext;
@@ -256,7 +254,8 @@ public final class PersonalQuotes
 				}
 				return fallback;
 			}
-			if (inFlight.containsKey(key) || now < notBefore.getOrDefault(key, 0L))
+			FetchState fetch = fetches.get(key);
+			if (fetch != null && !fetch.ready(now))
 			{
 				return fallback;
 			}
@@ -295,7 +294,7 @@ public final class PersonalQuotes
 		boolean dropped;
 		synchronized (lock)
 		{
-			dropped = !inFlight.isEmpty();
+			dropped = anyInFlight();
 			dropCache();
 		}
 		if (dropped)
@@ -322,7 +321,7 @@ public final class PersonalQuotes
 				return;
 			}
 			exhausted = true;
-			dropped = !inFlight.isEmpty();
+			dropped = anyInFlight();
 			dropCache();
 		}
 		if (dropped)
@@ -336,8 +335,7 @@ public final class PersonalQuotes
 	private void send(SessionAuthorization auth, Key key)
 	{
 		long revision = accessRevision.getAsLong();
-		Flight flight = new Flight(epoch);
-		inFlight.put(key, flight);
+		FetchState.Ticket flight = fetches.computeIfAbsent(key, ignored -> new FetchState()).begin();
 		LiveContext live = key.context;
 		api.fetchQuote(auth.credential(), key.itemId, key.horizonMinutes, live.gold(), live.freeSlots(), live.activeOffers(),
 			live.membership(), live.f2pWorld(),
@@ -352,12 +350,12 @@ public final class PersonalQuotes
 				@Override
 				public void onFailure(IOException e)
 				{
-				refused(auth, key, flight, e, revision);
+					refused(auth, key, flight, e, revision);
 				}
 			});
 	}
 
-	private void received(SessionAuthorization auth, Key key, Flight flight, PersonalQuote quote, long revision)
+	private void received(SessionAuthorization auth, Key key, FetchState.Ticket flight, PersonalQuote quote, long revision)
 	{
 		boolean becameExhausted = false;
 		synchronized (lock)
@@ -381,7 +379,7 @@ public final class PersonalQuotes
 			entries.put(key, new Entry(item, now));
 			lastGood.put(key.slot(), item);
 			failures.remove(key.slot());
-			notBefore.remove(key);
+			fetches.remove(key);
 		}
 		CharacterAccess access = quote.currentAccess();
 		if (access != null)
@@ -397,7 +395,7 @@ public final class PersonalQuotes
 		ui.execute(listener::onAvailable);
 	}
 
-	private void refused(SessionAuthorization auth, Key key, Flight flight, IOException failure, long revision)
+	private void refused(SessionAuthorization auth, Key key, FetchState.Ticket flight, IOException failure, long revision)
 	{
 		TransportException transport = failure instanceof TransportException ? (TransportException) failure : null;
 		if (transport != null && transport.kind() == TransportException.Kind.AUTHENTICATION)
@@ -474,14 +472,26 @@ public final class PersonalQuotes
 	}
 
 	/** Ends a call's flight; false when its reply must be dropped (a reset, or the session moved on). */
-	private boolean settle(Key key, Flight flight, SessionAuthorization auth)
+	private boolean settle(Key key, FetchState.Ticket flight, SessionAuthorization auth)
 	{
-		if (inFlight.get(key) != flight)
+		FetchState fetch = fetches.get(key);
+		if (fetch == null || !fetch.settle(flight))
 		{
 			return false;
 		}
-		inFlight.remove(key);
-		return flight.epoch == epoch && session.isCurrent(auth);
+		return session.isCurrent(auth);
+	}
+
+	private boolean anyInFlight()
+	{
+		for (FetchState fetch : fetches.values())
+		{
+			if (fetch.inFlight())
+			{
+				return true;
+			}
+		}
+		return false;
 	}
 
 	/**
@@ -519,7 +529,7 @@ public final class PersonalQuotes
 
 	private void holdBack(Key key, long untilMs, Failure why)
 	{
-		notBefore.put(key, untilMs);
+		fetches.get(key).fail(untilMs);
 		failures.put(key.slot(), why);
 	}
 
@@ -557,13 +567,11 @@ public final class PersonalQuotes
 
 	private void dropCache()
 	{
-		epoch++;
 		liveContext = null;
 		entries.clear();
 		lastGood.clear();
-		notBefore.clear();
 		failures.clear();
-		inFlight.clear();
+		fetches.clear();
 	}
 
 	private boolean takeToken(long now)
@@ -589,7 +597,7 @@ public final class PersonalQuotes
 				it.remove();
 			}
 		}
-		notBefore.values().removeIf(until -> now >= until);
+		fetches.values().removeIf(fetch -> fetch.ready(now));
 	}
 
 	private static final class Quota
@@ -677,16 +685,6 @@ public final class PersonalQuotes
 		{
 			this.quote = quote;
 			this.fetchedAtMs = fetchedAtMs;
-		}
-	}
-
-	private static final class Flight
-	{
-		final long epoch;
-
-		Flight(long epoch)
-		{
-			this.epoch = epoch;
 		}
 	}
 }
