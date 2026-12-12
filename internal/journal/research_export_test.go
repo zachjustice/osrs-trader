@@ -191,6 +191,169 @@ func TestResearchExportCarriesNoIdentifyingValue(t *testing.T) {
 	}
 }
 
+func TestResearchExportNormalizesEveryGEState(t *testing.T) {
+	source := researchFixture(t)
+	db, err := sql.Open("sqlite", source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sentinel := "Player name " + researchAlpha
+	if _, err := db.Exec(`UPDATE ge_offers SET state=? WHERE user_id=? AND uuid='offer'`, sentinel, researchAlpha); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO ge_offers
+		(user_id,character_id,uuid,item_id,item_name,is_buy,price,qty_filled,qty_total,state,imported_at_ms,origin,first_state,first_qty_filled)
+		VALUES(?,?||'-main','adopted-sentinel',560,'Death rune',1,100,0,10,'BUYING',22,'adopted',?,0)`, researchAlpha, researchAlpha, sentinel); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO ge_offer_observations
+		(user_id,character_id,event_id,offer_uuid,offer_seq,observed_at_ms,qty_filled,state,kind,received_at_ms)
+		VALUES(?,?||'-main','event-sentinel','offer',2,24,10,?,'snapshot',25)`, researchAlpha, researchAlpha, sentinel); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	out, _ := exportFixture(t, source)
+	exp := openExport(t, out)
+	for _, tc := range []struct{ table, column string }{
+		{"ge_offers", "state"}, {"ge_offers", "first_state"}, {"ge_offer_observations", "state"},
+	} {
+		var got string
+		err := exp.db.QueryRow(`SELECT ` + tc.column + ` FROM ` + tc.table + ` WHERE ` + tc.column + `='UNKNOWN' LIMIT 1`).Scan(&got)
+		if err != nil || got != "UNKNOWN" {
+			t.Errorf("%s.%s = %q, %v; want UNKNOWN", tc.table, tc.column, got, err)
+		}
+		if n := countWhere(t, exp, `SELECT count(*) FROM `+tc.table+` WHERE `+tc.column+`=?`, sentinel); n != 0 {
+			t.Errorf("%s.%s still holds %d identifying values", tc.table, tc.column, n)
+		}
+	}
+	if n := countWhere(t, exp, `SELECT count(*) FROM ge_offers WHERE first_state IS NULL`); n == 0 {
+		t.Error("NULL first_state was not preserved")
+	}
+	if n := countWhere(t, exp, `SELECT count(*) FROM ge_offers WHERE state='BOUGHT'`); n == 0 {
+		t.Error("known GE state was not preserved")
+	}
+	raw, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(raw, []byte(sentinel)) {
+		t.Error("identifying GE state is present in export bytes")
+	}
+}
+
+func TestResearchExportReplacesIntegerIDsAndPreservesReferences(t *testing.T) {
+	source := researchFixture(t)
+	first, _ := exportFixture(t, source)
+	second, _ := exportFixture(t, source)
+	ids := func(path string, requireUnique bool) map[int64]bool {
+		j := openExport(t, path)
+		out := map[int64]bool{}
+		rows, err := j.db.Query(`SELECT recommendation_id FROM recommendations UNION ALL SELECT row_id FROM decisions`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id int64
+			if err := rows.Scan(&id); err != nil {
+				t.Fatal(err)
+			}
+			if id <= 0 || id > (1<<53)-1 || (requireUnique && out[id]) {
+				t.Errorf("%s has invalid or repeated integer id %d", path, id)
+			}
+			out[id] = true
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	sourceIDs, firstIDs, secondIDs := ids(source, false), ids(first, true), ids(second, true)
+	src := openExport(t, source)
+	wantCount := countWhere(t, src, `SELECT count(*) FROM recommendations`) + countWhere(t, src, `SELECT count(*) FROM decisions`)
+	if len(firstIDs) != wantCount || len(secondIDs) != wantCount {
+		t.Fatalf("integer id counts: source rows %d, first %d, second %d", wantCount, len(firstIDs), len(secondIDs))
+	}
+	for id := range firstIDs {
+		if sourceIDs[id] || secondIDs[id] {
+			t.Errorf("first export shares integer id %d with source or second export", id)
+		}
+	}
+	for id := range secondIDs {
+		if sourceIDs[id] {
+			t.Errorf("second export retained source integer id %d", id)
+		}
+	}
+	for _, path := range []string{first, second} {
+		j := openExport(t, path)
+		for _, child := range []string{"suggestions", "decisions"} {
+			total := countWhere(t, j, `SELECT count(*) FROM `+child)
+			resolved := countWhere(t, j, `SELECT count(*) FROM `+child+` c JOIN recommendations r
+				ON r.user_id=c.user_id AND r.character_id=c.character_id AND r.recommendation_id=c.recommendation_id`)
+			if resolved != total {
+				t.Errorf("%s: %d of %d %s references resolve", path, resolved, total, child)
+			}
+		}
+	}
+}
+
+// TestResearchExportKeepsSameMillisecondOrder: the journal breaks ties
+// between rows of the same millisecond by Recommendation id and Decision row
+// id, so their replacements must sort as the originals did.
+func TestResearchExportKeepsSameMillisecondOrder(t *testing.T) {
+	source := researchFixture(t)
+	db, err := sql.Open("sqlite", source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mark := range []int{3, 1, 5, 2, 4} {
+		if _, err := db.Exec(`INSERT INTO recommendations(user_id,character_id,created_at_ms,source,git_sha,semantics,config_json)
+			VALUES(?1,?1||'-main',50,'cli','tie-'||?2,1,'{}')`, researchAlpha, mark); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec(`INSERT INTO decisions(user_id,character_id,decided_at_ms,recommendation_id,item_id,action,buy,sell,qty,net_unit,decision_id)
+			SELECT ?1,?1||'-main',60,min(recommendation_id),560,'skip',100,110,?2,5,'tie-'||?2 FROM recommendations WHERE user_id=?1`,
+			researchAlpha, mark); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	out, _ := exportFixture(t, source)
+	sequence := func(j *Journal, query string) []string {
+		rows, err := j.db.Query(query)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		var out []string
+		for rows.Next() {
+			var v string
+			if err := rows.Scan(&v); err != nil {
+				t.Fatal(err)
+			}
+			out = append(out, v)
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	src, exp := openExport(t, source), openExport(t, out)
+	for _, query := range []string{
+		`SELECT git_sha FROM recommendations WHERE created_at_ms=50 ORDER BY created_at_ms, recommendation_id`,
+		`SELECT CAST(qty AS TEXT) FROM decisions WHERE decided_at_ms=60 ORDER BY decided_at_ms, row_id`,
+	} {
+		want, got := sequence(src, query), sequence(exp, query)
+		if len(want) != 5 || !slices.Equal(got, want) {
+			t.Errorf("%s: export order %v, source order %v", query, got, want)
+		}
+	}
+}
+
 func TestResearchExportsShareNoIDs(t *testing.T) {
 	source := researchFixture(t)
 	first, _ := exportFixture(t, source)

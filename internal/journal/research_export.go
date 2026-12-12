@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/google/uuid"
@@ -30,11 +31,9 @@ import (
 //
 // Every identifier a person, a client or production could recognise is
 // replaced by a random value drawn fresh for each export: Account,
-// Character, Linked device, Offer, Observation and Decision ids, and the
-// RuneLite account hash. Two exports therefore share no identifier with each
-// other or with production. Recommendation ids and Decision row ids are kept:
-// they are opaque integers the server allocated, and Suggestions and
-// Decisions refer to them.
+// Character, Linked device, Offer, Observation, Recommendation and Decision
+// ids, Decision row ids, and the RuneLite account hash. Two exports therefore
+// share no identifier with each other or with production.
 
 // researchIDKind names one family of pseudonymized identifiers. Every column
 // of a kind maps one source value to the same replacement, so references
@@ -42,12 +41,14 @@ import (
 type researchIDKind string
 
 const (
-	researchAccount     researchIDKind = "account"
-	researchCharacter   researchIDKind = "character"
-	researchDevice      researchIDKind = "device"
-	researchOffer       researchIDKind = "offer"
-	researchObservation researchIDKind = "observation"
-	researchDecision    researchIDKind = "decision"
+	researchAccount        researchIDKind = "account"
+	researchCharacter      researchIDKind = "character"
+	researchDevice         researchIDKind = "device"
+	researchOffer          researchIDKind = "offer"
+	researchObservation    researchIDKind = "observation"
+	researchDecision       researchIDKind = "decision"
+	researchRecommendation researchIDKind = "recommendation"
+	researchDecisionRow    researchIDKind = "decision_row"
 	// researchAccountHash replaces the RuneLite account hash, which
 	// identifies the game account; its replacement is a random positive
 	// integer so the column's type and checks still hold.
@@ -92,6 +93,15 @@ func replaced(name, value string) researchColumn {
 
 func pseudonymOf(kind researchIDKind, expr string) string {
 	return fmt.Sprintf("(SELECT new FROM temp.research_ids WHERE kind = '%s' AND old = %s)", kind, expr)
+}
+
+// researchGEState retains only the closed set of GE states understood by the
+// trading model. Importers can store arbitrary text here, including names.
+// An unknown value is neutral: it cannot count as a completed fill.
+func researchGEState(name string) researchColumn {
+	return replaced(name, `CASE WHEN s.`+name+` IS NULL THEN NULL
+		WHEN s.`+name+` IN ('BUYING', 'SELLING', 'BOUGHT', 'SOLD', 'CANCELLED_BUY', 'CANCELLED_SELL') THEN s.`+name+`
+		ELSE 'UNKNOWN' END`)
 }
 
 // researchConfigKeys are the recommendations.config_json keys the export
@@ -148,14 +158,16 @@ var researchTables = []researchTable{
 		replaced("created_at_ms", "0"),
 	}},
 	{name: "recommendations", columns: append([]researchColumn{
+		pseudonymous(researchRecommendation, "recommendation_id"),
 		pseudonymous(researchAccount, "user_id"),
 		pseudonymous(researchCharacter, "character_id"),
 		replaced("config_json", researchConfigJSON()),
-	}, kept("recommendation_id", "created_at_ms", "score_generated_at_ms", "source", "git_sha", "semantics")...)},
+	}, kept("created_at_ms", "score_generated_at_ms", "source", "git_sha", "semantics")...)},
 	{name: "suggestions", columns: append([]researchColumn{
+		pseudonymous(researchRecommendation, "recommendation_id"),
 		pseudonymous(researchAccount, "user_id"),
 		pseudonymous(researchCharacter, "character_id"),
-	}, kept("recommendation_id", "item_id", "name", "buy_price", "sell_price", "qty", "net_unit", "e_profit",
+	}, kept("item_id", "name", "buy_price", "sell_price", "qty", "net_unit", "e_profit",
 		"p_buy", "p_sell", "p_buy_lcb", "p_sell_lcb", "ess_buy", "ess_sell", "q", "horizon_hours",
 		"sell_window_hours", "expected_hold_h", "expected_buy_wait_h")...)},
 	{name: "ge_offers", columns: append([]researchColumn{
@@ -164,26 +176,31 @@ var researchTables = []researchTable{
 		pseudonymous(researchOffer, "uuid"),
 		pseudonymous(researchDevice, "device_id"),
 		pseudonymous(researchOffer, "duplicate_of"),
+		researchGEState("state"),
+		researchGEState("first_state"),
 		// The Plugin reports the item name as free text; the server's own
 		// name for the item comes from a Suggestion when one exists.
 		replaced("item_name", `COALESCE((SELECT g.name FROM src.suggestions g WHERE g.item_id = s.item_id
 			ORDER BY g.recommendation_id DESC LIMIT 1), 'item ' || s.item_id)`),
-	}, kept("item_id", "is_buy", "price", "qty_filled", "qty_total", "slot", "state", "completed_at_ms",
-		"posted_at_ms", "imported_at_ms", "spent", "origin", "departed", "pairing", "first_state", "first_qty_filled")...)},
+	}, kept("item_id", "is_buy", "price", "qty_filled", "qty_total", "slot", "completed_at_ms",
+		"posted_at_ms", "imported_at_ms", "spent", "origin", "departed", "pairing", "first_qty_filled")...)},
 	{name: "ge_offer_observations", columns: append([]researchColumn{
+		researchGEState("state"),
 		pseudonymous(researchAccount, "user_id"),
 		pseudonymous(researchCharacter, "character_id"),
 		pseudonymous(researchObservation, "event_id"),
 		pseudonymous(researchDevice, "device_id"),
 		pseudonymous(researchOffer, "offer_uuid"),
-	}, kept("offer_seq", "observed_at_ms", "qty_filled", "spent", "state", "kind", "unresolved_reason", "received_at_ms")...)},
+	}, kept("offer_seq", "observed_at_ms", "qty_filled", "spent", "kind", "unresolved_reason", "received_at_ms")...)},
 	{name: "decisions", columns: append([]researchColumn{
+		pseudonymous(researchDecisionRow, "row_id"),
+		pseudonymous(researchRecommendation, "recommendation_id"),
 		pseudonymous(researchAccount, "user_id"),
 		pseudonymous(researchCharacter, "character_id"),
 		pseudonymous(researchDevice, "device_id"),
 		pseudonymous(researchOffer, "offer_uuid"),
 		pseudonymous(researchDecision, "decision_id"),
-	}, kept("row_id", "decided_at_ms", "recommendation_id", "item_id", "action", "buy", "sell", "qty", "net_unit")...)},
+	}, kept("decided_at_ms", "item_id", "action", "buy", "sell", "qty", "net_unit")...)},
 	{name: "flip_overrides", columns: append([]researchColumn{
 		pseudonymous(researchAccount, "user_id"),
 		pseudonymous(researchCharacter, "character_id"),
@@ -363,6 +380,20 @@ func buildResearchJournal(ctx context.Context, snapshotPath, stagePath string) (
 // mapResearchIDs draws a fresh replacement for every distinct source value
 // of every pseudonymized column.
 func mapResearchIDs(ctx context.Context, tx *sql.Tx) error {
+	// Source Recommendation and Decision row ids are reserved alongside the
+	// replacements, so no exported integer id repeats a production one and
+	// the two families never share a value.
+	used := map[int64]bool{}
+	for _, source := range [][2]string{{"recommendations", "recommendation_id"}, {"decisions", "row_id"}} {
+		values, err := distinctResearchValues(ctx, tx, source[0], source[1])
+		if err != nil {
+			return err
+		}
+		for _, value := range values {
+			used[value.(int64)] = true
+		}
+	}
+	seen := map[researchIDKind]map[any]bool{}
 	for _, t := range researchTables {
 		for _, c := range t.columns {
 			if c.kind == "" {
@@ -372,13 +403,23 @@ func mapResearchIDs(ctx context.Context, tx *sql.Tx) error {
 			if err != nil {
 				return err
 			}
+			if seen[c.kind] == nil {
+				seen[c.kind] = map[any]bool{}
+			}
+			var unmapped []any
 			for _, old := range values {
-				replacement, err := newResearchID(c.kind)
-				if err != nil {
-					return err
+				if !seen[c.kind][old] {
+					seen[c.kind][old] = true
+					unmapped = append(unmapped, old)
 				}
-				if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO temp.research_ids (kind, old, new) VALUES (?, ?, ?)`,
-					string(c.kind), old, replacement); err != nil {
+			}
+			replacements, err := newResearchIDs(c.kind, len(unmapped), used)
+			if err != nil {
+				return err
+			}
+			for i, old := range unmapped {
+				if _, err := tx.ExecContext(ctx, `INSERT INTO temp.research_ids (kind, old, new) VALUES (?, ?, ?)`,
+					string(c.kind), old, replacements[i]); err != nil {
 					return fmt.Errorf("journal: research export: map %s.%s: %w", t.name, c.name, err)
 				}
 			}
@@ -387,8 +428,10 @@ func mapResearchIDs(ctx context.Context, tx *sql.Tx) error {
 	return nil
 }
 
+// distinctResearchValues returns a column's distinct non-NULL values in
+// ascending order.
 func distinctResearchValues(ctx context.Context, tx *sql.Tx, table, column string) ([]any, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT DISTINCT `+column+` FROM src.`+table+` WHERE `+column+` IS NOT NULL`)
+	rows, err := tx.QueryContext(ctx, `SELECT DISTINCT `+column+` FROM src.`+table+` WHERE `+column+` IS NOT NULL ORDER BY `+column)
 	if err != nil {
 		return nil, fmt.Errorf("journal: research export: read %s.%s: %w", table, column, err)
 	}
@@ -404,20 +447,45 @@ func distinctResearchValues(ctx context.Context, tx *sql.Tx, table, column strin
 	return values, rows.Err()
 }
 
-func newResearchID(kind researchIDKind) (any, error) {
-	if kind == researchAccountHash {
-		var b [8]byte
-		if _, err := rand.Read(b[:]); err != nil {
-			return nil, fmt.Errorf("journal: research export: %w", err)
+// newResearchIDs draws n replacements of kind. Integer replacements avoid
+// used, are added to it, and come back ascending: assigned to ascending
+// source ids they keep the order the journal breaks same-millisecond ties by.
+func newResearchIDs(kind researchIDKind, n int, used map[int64]bool) ([]any, error) {
+	out := make([]any, 0, n)
+	switch kind {
+	case researchAccountHash, researchRecommendation, researchDecisionRow:
+		ids := make([]int64, 0, n)
+		for len(ids) < n {
+			var b [8]byte
+			if _, err := rand.Read(b[:]); err != nil {
+				return nil, fmt.Errorf("journal: research export: %w", err)
+			}
+			// An account hash is positive and never -1, the value the column
+			// refuses; Recommendation and Decision row ids stay within the
+			// schema's JSON-safe range.
+			id := int64(binary.BigEndian.Uint64(b[:])>>2) + 1
+			if kind != researchAccountHash {
+				id = int64(binary.BigEndian.Uint64(b[:])%uint64(MaxSafeInteger)) + 1
+			}
+			if !used[id] {
+				used[id] = true
+				ids = append(ids, id)
+			}
 		}
-		// Positive and never -1, the value the column refuses.
-		return int64(binary.BigEndian.Uint64(b[:])>>2) + 1, nil
+		slices.Sort(ids)
+		for _, id := range ids {
+			out = append(out, id)
+		}
+	default:
+		for range n {
+			id, err := uuid.NewRandom()
+			if err != nil {
+				return nil, fmt.Errorf("journal: research export: %w", err)
+			}
+			out = append(out, id.String())
+		}
 	}
-	id, err := uuid.NewRandom()
-	if err != nil {
-		return nil, fmt.Errorf("journal: research export: %w", err)
-	}
-	return id.String(), nil
+	return out, nil
 }
 
 func writeResearchManifest(path string, m ResearchManifest) error {
