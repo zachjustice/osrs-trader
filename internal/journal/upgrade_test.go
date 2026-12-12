@@ -481,6 +481,7 @@ var upgradeFixtures = map[int]func(t *testing.T, db *sql.DB){
 	39: seedV38Rows,
 	40: seedV38Rows,
 	41: seedV38Rows,
+	42: seedV38Rows,
 }
 
 // seedV13Rows is the base rows plus an adopted Offer, which v13 could store
@@ -1538,5 +1539,59 @@ func seedV38Rows(t *testing.T, db *sql.DB) {
 	seedV37Rows(t, db)
 	if _, err := db.Exec(`UPDATE characters SET offer_revision = offer_revision + 3`); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// v42 refuses an expired grace with capacity or no deadline on later writes.
+// A journal already holding one has no faithful repair, so the upgrade
+// refuses it and leaves the journal at v41; a clean one gains the check.
+func TestUpgradeToV42EnforcesTheExpiredGraceInvariant(t *testing.T) {
+	for name, tc := range map[string]struct {
+		row      string
+		upgrades bool
+	}{
+		"valid expired grace":      {`('u1',0,20,30)`, true},
+		"expired with capacity":    {`('u1',3,20,30)`, false},
+		"expired with no deadline": {`('u1',0,NULL,30)`, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "journal.db")
+			db, err := sql.Open("sqlite", path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, stmt := range []string{
+				string(readFile(t, goldenPath(41))),
+				`PRAGMA user_version=41`,
+				`INSERT INTO users(user_id,email,email_key,display_name,status,role,email_verified_at_ms,created_at_ms,updated_at_ms)
+					VALUES('u1','a@example.com','a@example.com','A','active','user',1,1,1)`,
+				`INSERT INTO billing_accounts(user_id,capacity,grace_deadline_ms,grace_expired_at_ms) VALUES ` + tc.row,
+			} {
+				if _, err := db.Exec(stmt); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := db.Close(); err != nil {
+				t.Fatal(err)
+			}
+			j, err := Open(path)
+			if !tc.upgrades {
+				if err == nil {
+					j.Close()
+					t.Fatal("Open upgraded a journal holding an expired grace the new triggers refuse")
+				}
+				if got := userVersion(t, path); got != 41 {
+					t.Fatalf("user_version = %d, want 41", got)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer j.Close()
+			if _, err := j.db.Exec(`UPDATE billing_accounts SET capacity=3 WHERE user_id='u1'`); err == nil {
+				t.Fatal("upgraded journal let an expired grace hold capacity")
+			}
+		})
 	}
 }

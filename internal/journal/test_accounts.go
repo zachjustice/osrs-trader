@@ -224,7 +224,7 @@ func createTestAccount(ctx context.Context, conn *sql.Conn, write accounts.Regis
 		return fmt.Errorf("journal: grant test Account capacity: %w", err)
 	}
 	// The slots a confirmed first purchase opens, through the same write.
-	if err := syncBillingSlots(ctx, conn, write.UserID, testAccountCapacity, 0, write.NowMS, nil, false, false); err != nil {
+	if err := syncBillingSlots(ctx, conn, write.UserID, testAccountCapacity, 0, write.NowMS, nil, false, nil); err != nil {
 		return fmt.Errorf("journal: open test Account slots: %w", err)
 	}
 	return recordTestAccountEvent(ctx, conn, EventTypeTestAccountCreated, write.UserID, write.NowMS, nil)
