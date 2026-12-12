@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -23,14 +24,14 @@ type fakeGE struct {
 	offers   []map[string]any
 	byUUID   map[string]map[string]any
 	departed map[string]bool
-	seqs     map[string]bool
+	seqs     map[string]string
 	rejected []string
 	// failNext answers the next upload with 429 and writes nothing.
 	failNext atomic.Bool
 }
 
 func newFakeGE() *fakeGE {
-	return &fakeGE{byUUID: map[string]map[string]any{}, departed: map[string]bool{}, seqs: map[string]bool{}}
+	return &fakeGE{byUUID: map[string]map[string]any{}, departed: map[string]bool{}, seqs: map[string]string{}}
 }
 
 // stack establishes n open buys in slot, as earlier runs left them.
@@ -79,12 +80,14 @@ func (g *fakeGE) serve(w http.ResponseWriter, r *http.Request) bool {
 			switch {
 			case p == nil:
 				g.rejected = append(g.rejected, fmt.Sprintf("%v names no Offer %s", o["event_id"], uuid))
-			case g.seqs[seq]:
+			case g.seqs[seq] == o["event_id"]:
+				// The same event is an acknowledged lost-response retry.
+			case g.seqs[seq] != "":
 				g.rejected = append(g.rejected, fmt.Sprintf("%v reuses offer_seq %s", o["event_id"], seq))
 			case o["kind"] == "departed" && buyState[o["state"].(string)] != p["is_buy"].(bool):
 				g.rejected = append(g.rejected, fmt.Sprintf("%v departs %s with state %v of the other side", o["event_id"], uuid, o["state"]))
 			default:
-				g.seqs[seq] = true
+				g.seqs[seq] = o["event_id"].(string)
 				if o["kind"] == "departed" {
 					g.departed[uuid] = true
 				}
@@ -276,9 +279,9 @@ func TestOverlappingFailedSlotChangesLeaveNoEvidenceParent(t *testing.T) {
 	}
 }
 
-// The server can commit a batch while the client sees no response. The next
-// buy in that slot must consult /slots before deciding what to depart.
-func TestLostSlotUploadResponseReconcilesBeforeNextBuy(t *testing.T) {
+// A lost response leaves the batch uncertain whether or not it committed.
+// The next buy retries that exact batch before departing its new Offer.
+func TestLostSlotUploadResponseRetriesBeforeNextBuy(t *testing.T) {
 	for _, committed := range []bool{false, true} {
 		t.Run(fmt.Sprint("committed=", committed), func(t *testing.T) {
 			g := newFakeGE()
@@ -309,8 +312,8 @@ func TestLostSlotUploadResponseReconcilesBeforeNextBuy(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := a.offer; (got == first) != committed {
-				t.Errorf("reconciled evidence parent = %q, committed = %v", got, committed)
+			if got := a.offer; got != first {
+				t.Errorf("retried evidence parent = %q, want %q", got, first)
 			}
 			var batch struct {
 				Observations []struct {
@@ -325,8 +328,8 @@ func TestLostSlotUploadResponseReconcilesBeforeNextBuy(t *testing.T) {
 			for _, o := range batch.Observations {
 				departed = departed || o.Kind == "departed" && o.UUID == first
 			}
-			if departed != committed {
-				t.Errorf("departed uncertain Offer = %v, committed = %v", departed, committed)
+			if !departed {
+				t.Error("next buy did not depart the retried Offer")
 			}
 			// The body was consumed above; rebuild it for the server.
 			body, err := next.GetBody()
@@ -341,8 +344,133 @@ func TestLostSlotUploadResponseReconcilesBeforeNextBuy(t *testing.T) {
 			settleNext(resp.status)
 			g.checkOneOfferPerSlot(t)
 			if a.pending[1] != nil {
-				t.Fatal("reconciled slot is still pending")
+				t.Fatal("retried slot is still pending")
 			}
 		})
 	}
+}
+
+func TestFailedPendingSlotRetryBlocksNextBuy(t *testing.T) {
+	g := newFakeGE()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !g.serve(w, r) {
+			w.WriteHeader(http.StatusTeapot)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	a := signedInAccount(t, srv.URL)
+	_, _, settle, err := a.request(event{Kind: kindSlotChange})
+	if err != nil {
+		t.Fatal(err)
+	}
+	settle(0)
+	pending := a.pending[1]
+	a.seq.Store(8)
+	g.failNext.Store(true)
+	if _, _, _, err := a.request(event{Kind: kindSlotChange}); err == nil {
+		t.Fatal("failed retry allowed another buy")
+	}
+	if a.pending[1] != pending || a.slots[1].uuid != pending.uuid || g.historySize() != 0 {
+		t.Fatalf("failed retry changed pending batch or slot: pending %v, slot %v", a.pending[1], a.slots[1])
+	}
+	a.seq.Store(8)
+	req, _, settleNext, err := a.request(event{Kind: kindSlotChange})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := a.do(a.plugin, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	settleNext(resp.status)
+	g.checkOneOfferPerSlot(t)
+}
+
+// A /slots read can see the old Offer while an upload is still processing.
+// Retrying the identical batch makes the late commit safe before slot reuse.
+func TestSlotUploadCommitsAfterOldOccupancyRead(t *testing.T) {
+	g := newFakeGE()
+	g.stack(1, 1)
+	started, release, committed := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	var firstBody, retryBody string
+	var uploads atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/offer-observations") {
+			body, err := io.ReadAll(r.Body)
+			if err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			r.Body = io.NopCloser(bytes.NewReader(body))
+			switch uploads.Add(1) {
+			case 1:
+				firstBody = string(body)
+				close(started)
+				<-release
+				g.serve(w, r)
+				close(committed)
+				return
+			case 2:
+				retryBody = string(body)
+			}
+		}
+		if !g.serve(w, r) {
+			w.WriteHeader(http.StatusTeapot)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	t.Cleanup(func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+	})
+	a := signedInAccount(t, srv.URL)
+	a.slots[1] = &held{uuid: "load-earlier-slot-1-offer-0", state: "BUYING"}
+	req, _, settle, err := a.request(event{Kind: kindSlotChange})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	responseDone := make(chan error, 1)
+	go func() {
+		_, err := a.do(a.plugin, req.WithContext(ctx))
+		responseDone <- err
+	}()
+	<-started
+	cancel()
+	if err := <-responseDone; err == nil {
+		t.Fatal("cancelled upload returned a response")
+	}
+	settle(0)
+
+	read, err := a.pluginRequest(http.MethodGet, a.path("/slots"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	old, err := a.do(a.plugin, read)
+	if err != nil || !bytes.Contains(old.body, []byte("load-earlier-slot-1-offer-0")) || bytes.Contains(old.body, []byte(a.id("offer-1"))) {
+		t.Fatalf("/slots before commit = %d %s, err %v", old.status, old.body, err)
+	}
+	close(release)
+	<-committed
+
+	a.seq.Store(8)
+	next, _, settleNext, err := a.request(event{Kind: kindSlotChange})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if uploads.Load() != 2 || retryBody != firstBody {
+		t.Fatalf("retry sent %d uploads; exact batch replay = %v", uploads.Load(), retryBody == firstBody)
+	}
+	if a.pending[1] != nil || a.offer != a.id("offer-1") {
+		t.Fatalf("retry left pending %v and evidence parent %q", a.pending[1], a.offer)
+	}
+	resp, err := a.do(a.plugin, next)
+	if err != nil {
+		t.Fatal(err)
+	}
+	settleNext(resp.status)
+	g.checkOneOfferPerSlot(t)
 }

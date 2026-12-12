@@ -82,8 +82,7 @@ type account struct {
 	offerSeq int64
 	// slots is the Offer the Account's Character holds in each GE Slot.
 	slots [geSlots]*held
-	// A lost upload response leaves this slot uncertain until /slots confirms
-	// whether the server stored the new Offer.
+	// A lost upload response keeps the exact batch until a retry confirms it.
 	pending [geSlots]*pendingSlot
 	// A slot change holds its slot until the server answers, so two buys
 	// cannot arrive out of order and leave an older Offer occupying it.
@@ -98,9 +97,8 @@ const geSlots = 8
 type held struct{ uuid, state string }
 
 type pendingSlot struct {
-	prev *held
-	uuid string
-	seq  int64
+	uuid, body string
+	seq        int64
 }
 
 // departedSeq is every departure's offer_seq: an Offer departs once, and
@@ -488,8 +486,8 @@ func (a *account) departure(o held, at int64) map[string]any {
 	}
 }
 
-// resolvePendingSlot consults the server before another buy can depart an
-// Offer whose upload may have committed despite losing its response.
+// resolvePendingSlot replays the exact batch before another buy departs an
+// Offer whose upload may still commit after a read of the old occupancy.
 // The caller holds this slot's slotChanges lock.
 func (a *account) resolvePendingSlot(slot int) error {
 	a.mu.Lock()
@@ -498,7 +496,7 @@ func (a *account) resolvePendingSlot(slot int) error {
 	if pending == nil {
 		return nil
 	}
-	req, err := a.pluginRequest(http.MethodGet, a.path("/slots"), "")
+	req, err := a.pluginRequest(http.MethodPost, a.path("/offer-observations"), pending.body)
 	if err != nil {
 		return err
 	}
@@ -507,40 +505,15 @@ func (a *account) resolvePendingSlot(slot int) error {
 		return err
 	}
 	if r.status != http.StatusOK {
-		return fmt.Errorf("GET /slots = %d: %s", r.status, r.body)
+		return fmt.Errorf("retry POST /offer-observations = %d: %s", r.status, r.body)
 	}
-	var occupancy struct {
-		Slots []struct {
-			Slot   int `json:"slot"`
-			Offers []struct {
-				UUID string `json:"uuid"`
-			} `json:"offers"`
-		} `json:"slots"`
+	a.mu.Lock()
+	if pending.seq > a.offerSeq {
+		a.offer, a.offerSeq = pending.uuid, pending.seq
 	}
-	if err := json.Unmarshal(r.body, &occupancy); err != nil {
-		return fmt.Errorf("GET /slots: %w", err)
-	}
-	for _, s := range occupancy.Slots {
-		if s.Slot != slot {
-			continue
-		}
-		committed := false
-		for _, o := range s.Offers {
-			committed = committed || o.UUID == pending.uuid
-		}
-		a.mu.Lock()
-		if committed {
-			if pending.seq > a.offerSeq {
-				a.offer, a.offerSeq = pending.uuid, pending.seq
-			}
-		} else {
-			a.slots[slot] = pending.prev
-		}
-		a.pending[slot] = nil
-		a.mu.Unlock()
-		return nil
-	}
-	return fmt.Errorf("GET /slots omitted slot %d", slot)
+	a.pending[slot] = nil
+	a.mu.Unlock()
+	return nil
 }
 
 // age gives the Account the Offer history runs earlier load runs leave on
@@ -681,6 +654,11 @@ func (a *account) build(e event) (*http.Request, kind, func(int), error) {
 			"uuid": uuid, "origin": "posted", "item_id": item, "item_name": "Item", "is_buy": true, "price": 10,
 			"qty_filled": 0, "qty_total": 100, "slot": slot, "state": "BUYING", "posted_at_ms": now, "completed_at_ms": nil,
 		}}, observations...)
+		req, err := a.pluginRequest(http.MethodPost, a.path("/offer-observations"), body)
+		if err != nil {
+			a.slotChanges[slot].Unlock()
+			return nil, k, nil, err
+		}
 		settle := func(status int) {
 			defer a.slotChanges[slot].Unlock()
 			a.mu.Lock()
@@ -691,13 +669,12 @@ func (a *account) build(e event) (*http.Request, kind, func(int), error) {
 						a.offer, a.offerSeq = uuid, n
 					}
 				} else {
-					a.pending[slot] = &pendingSlot{prev: prev, uuid: uuid, seq: n}
+					a.pending[slot] = &pendingSlot{uuid: uuid, body: body, seq: n}
 				}
 			}
 			a.mu.Unlock()
 		}
-		req, err := a.pluginRequest(http.MethodPost, a.path("/offer-observations"), body)
-		return req, k, settle, err
+		return req, k, settle, nil
 	case kindEvidence:
 		// Each delivery sends a progress Observation for the newest buy, or
 		// an empty batch when the Character has placed none yet.
