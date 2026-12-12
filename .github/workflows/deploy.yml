@@ -66,6 +66,8 @@ jobs:
           DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
           DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
           DEPLOY_HOST_KEY: ${{ secrets.DEPLOY_HOST_KEY }}
+          # Unset means preferred (deploy/ssh-policy.sh).
+          DEPLOY_SSH_KEX: ${{ vars.DEPLOY_SSH_KEX }}
           COMMIT: ${{ github.sha }}
         run: |
           set -euo pipefail
@@ -74,12 +76,11 @@ jobs:
           trap 'rm -rf "$ssh_dir"' EXIT
           printf '%s\n' "$DEPLOY_SSH_KEY" > "$ssh_dir/key"
           printf '%s %s\n' "$DEPLOY_HOST" "$DEPLOY_HOST_KEY" > "$ssh_dir/known_hosts"
-          # The same pinned key and options as the Deploy step. A host that
-          # cannot be read fails this step: never deploy blind.
-          release="$(ssh -F none -i "$ssh_dir/key" -o IdentitiesOnly=yes -o BatchMode=yes \
-            -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$ssh_dir/known_hosts" \
-            -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=30 \
-            "deploy@$DEPLOY_HOST" readlink /opt/flip)"
+          # The same SSH policy as the Deploy step. A host that cannot be read
+          # fails this step: never deploy blind.
+          . deploy/ssh-policy.sh
+          deploy_ssh_opts "$ssh_dir"
+          release="$(ssh "${ssh_opts[@]}" -o ConnectTimeout=30 "deploy@$DEPLOY_HOST" readlink /opt/flip)"
           set +e
           deploy/shipped-changes.sh "$(basename "$release")" "$COMMIT"
           changes_status=$?
@@ -144,6 +145,8 @@ jobs:
           DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
           DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
           DEPLOY_HOST_KEY: ${{ secrets.DEPLOY_HOST_KEY }}
+          # Unset means preferred (deploy/ssh-policy.sh).
+          DEPLOY_SSH_KEX: ${{ vars.DEPLOY_SSH_KEX }}
           COMMIT: ${{ github.sha }}
         run: |
           set -euo pipefail
@@ -165,12 +168,12 @@ jobs:
           }
           trap cleanup EXIT
           printf '%s\n' "$DEPLOY_SSH_KEY" > "$ssh_dir/key"
-          # The pinned host key, never one learned on first connection.
           printf '%s %s\n' "$DEPLOY_HOST" "$DEPLOY_HOST_KEY" > "$ssh_dir/known_hosts"
-          # -F none keeps the runner's own ssh configuration out of the deploy.
-          ssh_opts=(-F none -i "$ssh_dir/key" -o IdentitiesOnly=yes -o BatchMode=yes
-            -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$ssh_dir/known_hosts"
-            -o GlobalKnownHostsFile=/dev/null -o ServerAliveInterval=15 -o ServerAliveCountMax=4
+          # The pinned host key, the deploy identity and the key exchange
+          # policy, for ssh and scp alike.
+          . deploy/ssh-policy.sh
+          deploy_ssh_opts "$ssh_dir"
+          ssh_opts+=(-o ServerAliveInterval=15 -o ServerAliveCountMax=4
             -o ControlMaster=auto -o ControlPersist=60 -o ControlPath="$ssh_dir/control")
           remote() { ssh "${ssh_opts[@]}" "deploy@$DEPLOY_HOST" "$@"; }
 

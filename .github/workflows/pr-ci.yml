@@ -81,8 +81,11 @@ jobs:
               - 'deploy/shipped-changes.test.sh'
               - 'deploy/deploy-workflow.test.sh'
               - 'deploy/deploy-workflow-ssh.test.py'
+              - 'deploy/ssh-policy.sh'
+              - 'deploy/ssh-kex-preflight.sh'
               - 'e2e/tools/load/production/**'
               - '.github/workflows/deploy.yml'
+              - '.github/workflows/ssh-preflight.yml'
               - '.github/workflows/pr-ci.yml'
 
   go:
