@@ -8,30 +8,24 @@ import (
 )
 
 // stmtCacheConnector keeps each physical connection's most recently used
-// prepared statements, so a query the journal has run before on that
-// connection skips SQLite's parse and plan. database/sql over
-// modernc.org/sqlite otherwise prepares and finalizes every statement on each
-// call; under the load harness that was about 18 % of flip web's CPU (#608).
-//
-// The cache lives inside the driver connection rather than in *sql.Stmt
-// values, so it serves pool reads, *sql.Conn transactions (withImmediateTx)
-// and dynamic SQL alike without changing a call site. A statement belongs to
-// its connection: database/sql closes the connection, and with it every
-// statement cached on it, when it retires one, including one discarded
+// prepared statements, so a query run before on that connection skips
+// SQLite's parse and plan; database/sql over modernc.org/sqlite otherwise
+// prepares and finalizes every statement on each call. Living inside the
+// driver connection, rather than in *sql.Stmt values, it serves pool reads,
+// *sql.Conn transactions and dynamic SQL without changing a call site, and
+// its statements close with their connection, including one discarded
 // through conn.Raw returning driver.ErrBadConn.
 type stmtCacheConnector struct {
 	base     driver.Connector
 	capacity int
 }
 
-// stmtCacheCapacity bounds the statements one connection keeps. The Plugin
-// requests BenchmarkPluginRequests sends left about 70 on a connection;
-// dynamic IN lists add more, and the least recently used are finalized first.
+// stmtCacheCapacity bounds the statements one connection keeps, with room
+// for dynamic IN lists; the least recently used are finalized first.
 const stmtCacheCapacity = 128
 
-// A capacity below one would finalize each statement before running it.
 func newStmtCacheConnector(base driver.Connector, capacity int) driver.Connector {
-	return &stmtCacheConnector{base: base, capacity: max(capacity, 1)}
+	return &stmtCacheConnector{base: base, capacity: capacity}
 }
 
 func (c *stmtCacheConnector) Connect(ctx context.Context) (driver.Conn, error) {
@@ -81,9 +75,10 @@ type cachedStmt struct {
 	inUse, evicted bool
 }
 
-// cached returns the connection's prepared statement for query, preparing and
-// keeping it on first use, or nil while the kept one is in use.
-func (c *cachingConn) cached(ctx context.Context, query string) (*cachedStmt, error) {
+// acquire returns the connection's prepared statement for query, preparing
+// and keeping it on first use. It returns nil, nil while the kept one is in
+// use, and the caller runs query uncached.
+func (c *cachingConn) acquire(ctx context.Context, query string) (*cachedStmt, error) {
 	if e, ok := c.byQuery[query]; ok {
 		c.lru.MoveToFront(e)
 		if cs := e.Value.(*cachedStmt); !cs.inUse {
@@ -117,7 +112,7 @@ func (c *cachingConn) evict(cs *cachedStmt) {
 }
 
 func (c *cachingConn) ExecContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
-	cs, err := c.cached(ctx, query)
+	cs, err := c.acquire(ctx, query)
 	if err != nil {
 		return nil, err
 	}
@@ -128,7 +123,7 @@ func (c *cachingConn) ExecContext(ctx context.Context, query string, args []driv
 }
 
 func (c *cachingConn) QueryContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
-	cs, err := c.cached(ctx, query)
+	cs, err := c.acquire(ctx, query)
 	if err != nil {
 		return nil, err
 	}

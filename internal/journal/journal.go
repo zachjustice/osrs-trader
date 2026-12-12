@@ -76,6 +76,9 @@
 //   - Every connection enforces foreign keys (SQLite's PRAGMA foreign_keys is
 //     per-connection and defaults OFF), so a row naming a missing or
 //     foreign-owned Recommendation is rejected.
+//   - Every connection keeps its recently used prepared statements, keyed by
+//     SQL text and closed with it (stmt_cache.go). Bind values as arguments:
+//     SQL that varies per call is prepared every time and evicts the kept ones.
 //   - Portfolio indexes start with (user_id, character_id), as do partial
 //     Observation sequence keys; Security-event indexes are Account-wide.
 //   - A journal NEWER than the binary, or non-empty with no version, fails

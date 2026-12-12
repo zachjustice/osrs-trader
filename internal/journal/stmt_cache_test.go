@@ -26,7 +26,20 @@ func (c *countingConnector) Connect(ctx context.Context) (driver.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &countingConn{sqliteConn: conn.(sqliteConn), c: c}, nil
+	return &countingConn{sqliteConn: conn.(sqliteConn), counter: c}, nil
+}
+
+func (c *countingConnector) preparedKept() {
+	c.mu.Lock()
+	c.prepared++
+	c.open++
+	c.mu.Unlock()
+}
+
+func (c *countingConnector) closedKept() {
+	c.mu.Lock()
+	c.open--
+	c.mu.Unlock()
 }
 
 func (c *countingConnector) preparedOneShot() {
@@ -43,7 +56,7 @@ func (c *countingConnector) counts() (prepared, open int) {
 
 type countingConn struct {
 	sqliteConn
-	c *countingConnector
+	counter *countingConnector
 }
 
 func (c *countingConn) PrepareContext(ctx context.Context, query string) (driver.Stmt, error) {
@@ -51,33 +64,28 @@ func (c *countingConn) PrepareContext(ctx context.Context, query string) (driver
 	if err != nil {
 		return nil, err
 	}
-	c.c.mu.Lock()
-	c.c.prepared++
-	c.c.open++
-	c.c.mu.Unlock()
-	return &countingStmt{Stmt: s, c: c.c}, nil
+	c.counter.preparedKept()
+	return &countingStmt{Stmt: s, counter: c.counter}, nil
 }
 
 // A one-shot statement is prepared and closed inside the call.
 func (c *countingConn) ExecContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
-	c.c.preparedOneShot()
+	c.counter.preparedOneShot()
 	return c.sqliteConn.ExecContext(ctx, query, args)
 }
 
 func (c *countingConn) QueryContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
-	c.c.preparedOneShot()
+	c.counter.preparedOneShot()
 	return c.sqliteConn.QueryContext(ctx, query, args)
 }
 
 type countingStmt struct {
 	driver.Stmt
-	c *countingConnector
+	counter *countingConnector
 }
 
 func (s *countingStmt) Close() error {
-	s.c.mu.Lock()
-	s.c.open--
-	s.c.mu.Unlock()
+	s.counter.closedKept()
 	return s.Stmt.Close()
 }
 
@@ -117,19 +125,31 @@ func sumOver(t *testing.T, q interface {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer rows.Close()
 	sum := 0
+	for _, n := range readInts(t, rows, func() {}) {
+		sum += n
+	}
+	return sum
+}
+
+// readInts reads and closes rows of one integer, calling each after every
+// row while the rows are still open.
+func readInts(t *testing.T, rows *sql.Rows, each func()) []int {
+	t.Helper()
+	defer rows.Close()
+	var ns []int
 	for rows.Next() {
 		var n int
 		if err := rows.Scan(&n); err != nil {
 			t.Fatal(err)
 		}
-		sum += n
+		ns = append(ns, n)
+		each()
 	}
 	if err := rows.Err(); err != nil {
 		t.Fatal(err)
 	}
-	return sum
+	return ns
 }
 
 func TestStmtCacheReusesAStatementOnItsConnection(t *testing.T) {
@@ -188,21 +208,11 @@ func TestStmtCacheRunsAQueryAgainWhileItsRowsAreOpen(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var seen []int
-	for outer.Next() {
-		var n int
-		if err := outer.Scan(&n); err != nil {
-			t.Fatal(err)
-		}
-		seen = append(seen, n)
+	seen := readInts(t, outer, func() {
 		if got := sumOver(t, conn, query); got != 6 {
 			t.Fatalf("inner read = %d, want 6", got)
 		}
-	}
-	if err := outer.Err(); err != nil {
-		t.Fatal(err)
-	}
-	outer.Close()
+	})
 	if fmt.Sprint(seen) != "[1 2 3]" {
 		t.Fatalf("outer read %v, want [1 2 3]", seen)
 	}
@@ -225,24 +235,14 @@ func TestStmtCacheEvictsAStatementInUseOnceItsRowsClose(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var seen []int
-	for outer.Next() {
-		var n int
-		if err := outer.Scan(&n); err != nil {
-			t.Fatal(err)
-		}
-		seen = append(seen, n)
+	seen := readInts(t, outer, func() {
 		for i := range 3 {
 			sumOver(t, conn, fmt.Sprintf("SELECT n + %d FROM t WHERE n = 1", i))
 		}
-	}
-	if err := outer.Err(); err != nil {
-		t.Fatal(err)
-	}
+	})
 	if fmt.Sprint(seen) != "[1 2 3]" {
 		t.Fatalf("outer read %v, want [1 2 3]", seen)
 	}
-	outer.Close()
 	if _, open := counter.counts(); open != 2 {
 		t.Fatalf("%d statements kept after the evicted one's rows closed, want the capacity, 2", open)
 	}
