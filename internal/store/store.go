@@ -37,7 +37,10 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
+	"io/fs"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -129,6 +132,46 @@ func Open(dbPath string) (*Store, error) {
 	if _, err := db.Exec(schema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("store: apply schema to %s: %w", dbPath, err)
+	}
+	return &Store{DBPath: dbPath, db: db}, nil
+}
+
+// OpenExistingReadOnly opens an existing market.db for reading only: it
+// creates nothing, applies no schema and leaves the journal mode alone, so a
+// research report cannot change the file it describes. With no WAL beside the
+// file no connection is writing it, so it is opened immutable and SQLite
+// creates no -wal or -shm sidecar either; with one, a live collector may
+// still commit, and reads go through the WAL as usual.
+func OpenExistingReadOnly(dbPath string) (*Store, error) {
+	info, err := os.Stat(dbPath)
+	if err != nil {
+		return nil, fmt.Errorf("store: read-only open %s: %w", dbPath, err)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("store: %s is not a regular file", dbPath)
+	}
+	absPath, err := filepath.Abs(dbPath)
+	if err != nil {
+		return nil, fmt.Errorf("store: read-only open %s: %w", dbPath, err)
+	}
+	u := url.URL{Scheme: "file", Path: absPath}
+	query := u.Query()
+	query.Set("mode", "ro")
+	query.Set("_busy_timeout", "5000")
+	if _, err := os.Stat(dbPath + "-wal"); errors.Is(err, fs.ErrNotExist) {
+		query.Set("immutable", "1")
+	} else if err != nil {
+		return nil, fmt.Errorf("store: inspect WAL %s-wal: %w", dbPath, err)
+	}
+	u.RawQuery = query.Encode()
+	db, err := sql.Open("sqlite", u.String())
+	if err != nil {
+		return nil, fmt.Errorf("store: read-only open %s: %w", dbPath, err)
+	}
+	var name string
+	if err := db.QueryRow(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'five_minute'`).Scan(&name); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("store: %s has no five_minute table: %w", dbPath, err)
 	}
 	return &Store{DBPath: dbPath, db: db}, nil
 }
@@ -1056,6 +1099,41 @@ func (s *Store) DerivedCoverageSummary(minRows int) (CoverageSummary, error) {
 		Coverage:            coverage,
 		RowCount:            rowCount,
 	}, nil
+}
+
+// ItemSideRows counts one item's five_minute rows and, per side, the rows
+// with a usable observation: a price and at least one unit of volume on that
+// side, the rule backtest uses to mark a Holding (bid is the low price, ask
+// the high). Every row is at a collected timestamp, since a row is what makes
+// a timestamp collected.
+type ItemSideRows struct {
+	ItemID    int64
+	Rows      int64
+	BidUsable int64
+	AskUsable int64
+}
+
+// ItemSideAvailability returns ItemSideRows for every item with any row,
+// ordered by item id.
+func (s *Store) ItemSideAvailability() ([]ItemSideRows, error) {
+	rows, err := s.db.Query(
+		`SELECT item_id, COUNT(*),
+			SUM(avg_low_price IS NOT NULL AND low_price_volume >= 1),
+			SUM(avg_high_price IS NOT NULL AND high_price_volume >= 1)
+		 FROM five_minute GROUP BY item_id ORDER BY item_id`)
+	if err != nil {
+		return nil, fmt.Errorf("store: item_side_availability: %w", err)
+	}
+	defer rows.Close()
+	var out []ItemSideRows
+	for rows.Next() {
+		var r ItemSideRows
+		if err := rows.Scan(&r.ItemID, &r.Rows, &r.BidUsable, &r.AskUsable); err != nil {
+			return nil, fmt.Errorf("store: scan item_side_availability row: %w", err)
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
 }
 
 // LatestCollectedTimestampAtOrBefore returns the greatest five_minute

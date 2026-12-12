@@ -39,6 +39,7 @@ func main() {
 		newGradeCmd(),
 		newCalibrateFillCmd(),
 		newBacktestCmd(),
+		newDataSummaryCmd(),
 		newWebCmd(),
 		newScorerCmd(),
 		newAccountsCmd(),

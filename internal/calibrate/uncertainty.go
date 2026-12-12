@@ -123,7 +123,7 @@ func buildEstimates(offers []sampledOffer) []Estimate {
 func estimate(offers []sampledOffer) Estimate {
 	e := Estimate{Offers: len(offers)}
 	contexts := map[RecommendationContext]int{}
-	exposures, decisions := map[exposureID]struct{}{}, map[int64]struct{}{}
+	exposures, decisions := map[ExposureKey]struct{}{}, map[int64]struct{}{}
 	bounds := make([]boundedObservation, len(offers))
 	for i, s := range offers {
 		bounds[i] = s.bound

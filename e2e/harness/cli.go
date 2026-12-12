@@ -208,6 +208,7 @@ func (w *Workdir) Run(t *testing.T, apiBase string, now float64, args ...string)
 var ownerScopedCommands = map[string]bool{
 	"grade":          true,
 	"calibrate-fill": true,
+	"data-summary":   true,
 	"explain":        true,
 }
 
