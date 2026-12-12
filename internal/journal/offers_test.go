@@ -28,13 +28,13 @@ func TestOfferRepositoriesBindTheirAccount(t *testing.T) {
 			IsBuy: true, Price: 100, QtyFilled: 10, QtyTotal: 10, State: "BOUGHT",
 		},
 	}
-	if _, err := aliceOffers.UpsertOffers([]OfferRecord{shared.OfferRecord}, 1); err != nil {
-		t.Fatalf("alice UpsertOffers: %v", err)
+	if err := aliceOffers.seedOffers([]OfferRecord{shared.OfferRecord}, 1); err != nil {
+		t.Fatalf("alice seedOffers: %v", err)
 	}
 	bobsVersion := shared.OfferRecord
 	bobsVersion.Price = 250
-	if _, err := portfolioOf(t, bob).Offers().UpsertOffers([]OfferRecord{bobsVersion}, 2); err != nil {
-		t.Fatalf("bob UpsertOffers: %v", err)
+	if err := portfolioOf(t, bob).Offers().seedOffers([]OfferRecord{bobsVersion}, 2); err != nil {
+		t.Fatalf("bob seedOffers: %v", err)
 	}
 
 	aliceRows, err := aliceOffers.AllOffers()
@@ -81,17 +81,13 @@ func TestOffersQueriesAgainstSQLite(t *testing.T) {
 		{UUID: "old-window", ItemID: 561, ItemName: "Nature rune", IsBuy: true,
 			Price: 90, QtyFilled: 99, QtyTotal: 99, State: "BOUGHT"},
 	}
-	if n, err := repository.UpsertOffers(records, 4_000); err != nil || n != len(records) {
-		t.Fatalf("UpsertOffers = %d, %v; want %d, nil", n, err, len(records))
+	if err := repository.seedOffers(records, 4_000); err != nil {
+		t.Fatalf("seedOffers: %v", err)
 	}
 
 	all, err := repository.AllOffers()
 	if err != nil || len(all) != len(records) || all[0].UUID != "buy-open" {
 		t.Fatalf("AllOffers = %+v, %v", all, err)
-	}
-	open, err := repository.OpenOffers()
-	if err != nil || len(open) != 1 || open[0].UUID != "buy-open" {
-		t.Fatalf("OpenOffers = %+v, %v; want buy-open", open, err)
 	}
 	exists, err := repository.OfferExists("sell")
 	if err != nil || !exists {
@@ -142,8 +138,8 @@ func TestNotificationStateIsPerPortfolio(t *testing.T) {
 		Price: 100, QtyFilled: 10, QtyTotal: 10, State: "BOUGHT",
 	}
 	for _, u := range []*UserJournal{alice, bob} {
-		if _, err := portfolioOf(t, u).Offers().UpsertOffers([]OfferRecord{shared}, 1_000); err != nil {
-			t.Fatalf("UpsertOffers: %v", err)
+		if err := portfolioOf(t, u).Offers().seedOffers([]OfferRecord{shared}, 1_000); err != nil {
+			t.Fatalf("seedOffers: %v", err)
 		}
 	}
 
@@ -175,7 +171,7 @@ func TestNotificationStateIsPerPortfolio(t *testing.T) {
 	}
 }
 
-// monotonicOffer is a terse OfferRecord builder for TestUpsertOffersIsMonotonic:
+// monotonicOffer is a terse OfferRecord builder for TestImportedUpsertIsMonotonic:
 // only uuid/state/qty_filled/price actually participate in the upsert's
 // conflict resolution, so everything else is held constant.
 func monotonicOffer(uuid, state string, qtyFilled, price int64) OfferRecord {
@@ -185,7 +181,7 @@ func monotonicOffer(uuid, state string, qtyFilled, price int64) OfferRecord {
 	}
 }
 
-// TestUpsertOffersIsMonotonic pins the guard that keeps a stale trades.json
+// TestImportedUpsertIsMonotonic pins the guard that keeps a stale trades.json
 // snapshot from reverting an offer the plugin already pushed: a conflicting
 // row wins only when it is at least as advanced as the stored one, ordered
 // by (still-open? 0 : 1, qty_filled).
@@ -194,7 +190,7 @@ func monotonicOffer(uuid, state string, qtyFilled, price int64) OfferRecord {
 // reverts a finished flip to "still buying", and the ledger heals itself at
 // the plugin's next compaction -- so it is exactly the kind of bug that
 // reads as flakiness rather than as breakage.
-func TestUpsertOffersIsMonotonic(t *testing.T) {
+func TestImportedUpsertIsMonotonic(t *testing.T) {
 	cases := []struct {
 		name      string
 		stored    OfferRecord
@@ -233,15 +229,6 @@ func TestUpsertOffersIsMonotonic(t *testing.T) {
 			incoming:  monotonicOffer("u1", "BOUGHT", 100, 999),
 			wantState: "BOUGHT", wantQty: 100, wantPrice: 999,
 		},
-		{
-			// A record with no "st" key at all flattens to state "", which
-			// openStateSQL counts as open -- so it must not outrank a
-			// terminal row either.
-			name:      "a stateless record ranks as open, not terminal",
-			stored:    monotonicOffer("u1", "SOLD", 100, 100),
-			incoming:  monotonicOffer("u1", "", 100, 999),
-			wantState: "SOLD", wantQty: 100, wantPrice: 100,
-		},
 	}
 
 	for _, tc := range cases {
@@ -250,17 +237,11 @@ func TestUpsertOffersIsMonotonic(t *testing.T) {
 			u := newTestAccount(t, j, "operator")
 			repository := portfolioOf(t, u).Offers()
 
-			if _, err := repository.UpsertOffers([]OfferRecord{tc.stored}, 1000); err != nil {
+			if err := repository.seedOffers([]OfferRecord{tc.stored}, 1000); err != nil {
 				t.Fatalf("seed upsert: %v", err)
 			}
-			// The return value counts records PROCESSED, so it stays at 1
-			// whether or not the row actually moved.
-			n, err := repository.UpsertOffers([]OfferRecord{tc.incoming}, 2000)
-			if err != nil {
+			if err := repository.seedOffers([]OfferRecord{tc.incoming}, 2000); err != nil {
 				t.Fatalf("conflicting upsert: %v", err)
-			}
-			if n != 1 {
-				t.Errorf("UpsertOffers = %d, want 1 (records processed, not rows written)", n)
 			}
 
 			rows, err := repository.AllOffers()
@@ -279,11 +260,36 @@ func TestUpsertOffersIsMonotonic(t *testing.T) {
 	}
 }
 
-// TestUpsertOffersNeverClearsDeparted pins departed as a one-way flag: an
+// TestImportedUpsertValidatesEveryRecord pins that the null-device upsert
+// behind UpsertObservationBatch writes nothing unless every Parent passes
+// ValidateParent: a record with no state, an unknown one, or a fill beyond its
+// total refuses the whole batch.
+func TestImportedUpsertValidatesEveryRecord(t *testing.T) {
+	for name, bad := range map[string]OfferRecord{
+		"empty state":        monotonicOffer("bad", "", 0, 100),
+		"unknown state":      monotonicOffer("bad", "COMPLETED", 100, 100),
+		"state against side": monotonicOffer("bad", "SOLD", 100, 100),
+		"filled above total": monotonicOffer("bad", "BUYING", 101, 100),
+	} {
+		t.Run(name, func(t *testing.T) {
+			j := newTestJournal(t)
+			repository := portfolioOf(t, newTestAccount(t, j, "operator")).Offers()
+			good := monotonicOffer("good", "BUYING", 5, 100)
+			if _, err := repository.UpsertObservationBatch([]OfferRecord{good, bad}, nil, 1000); err == nil {
+				t.Fatal("UpsertObservationBatch accepted an invalid Parent")
+			}
+			if rows, err := repository.AllOffers(); err != nil || len(rows) != 0 {
+				t.Fatalf("AllOffers = %+v, %v; want nothing written", rows, err)
+			}
+		})
+	}
+}
+
+// TestImportedUpsertNeverClearsDeparted pins departed as a one-way flag: an
 // Offer stored departed with an open state (what a slot found empty writes)
 // stays departed when a later open record advances it, while a terminal
 // upsert still sets departed on an open, non-departed Offer.
-func TestUpsertOffersNeverClearsDeparted(t *testing.T) {
+func TestImportedUpsertNeverClearsDeparted(t *testing.T) {
 	j := newTestJournal(t)
 	u := newTestAccount(t, j, "operator")
 	repository := portfolioOf(t, u).Offers()
@@ -293,13 +299,13 @@ func TestUpsertOffersNeverClearsDeparted(t *testing.T) {
 		VALUES ('operator', 'operator-main', 'gone', 561, 'Nature rune', 1, 100, 2, 100, 'BUYING', 1000, 1, 'imported', 1, 'none')`); err != nil {
 		t.Fatalf("seed departed open offer: %v", err)
 	}
-	if _, err := repository.UpsertOffers([]OfferRecord{
+	if err := repository.seedOffers([]OfferRecord{
 		monotonicOffer("gone", "BUYING", 5, 100),
 		monotonicOffer("live", "BUYING", 5, 100),
 	}, 2000); err != nil {
 		t.Fatalf("open upsert: %v", err)
 	}
-	if _, err := repository.UpsertOffers([]OfferRecord{monotonicOffer("live", "BOUGHT", 100, 100)}, 3000); err != nil {
+	if err := repository.seedOffers([]OfferRecord{monotonicOffer("live", "BOUGHT", 100, 100)}, 3000); err != nil {
 		t.Fatalf("terminal upsert: %v", err)
 	}
 
@@ -363,11 +369,7 @@ func TestDerivedReadsExcludeDuplicateOffersAndUnresolvedObservations(t *testing.
 		if err != nil {
 			t.Fatalf("AllOffers: %v", err)
 		}
-		open, err := repository.OpenOffers()
-		if err != nil {
-			t.Fatalf("OpenOffers: %v", err)
-		}
-		for name, offers := range map[string][]Offer{"AllOffers": all, "OpenOffers": open} {
+		for name, offers := range map[string][]Offer{"AllOffers": all} {
 			got := map[string]bool{}
 			for _, o := range offers {
 				got[o.UUID] = true
@@ -519,5 +521,51 @@ func TestReadersTolerateDepartedObservations(t *testing.T) {
 	if len(result.RejectedEvents) != 1 || result.RejectedEvents[0].EventID != "clash" ||
 		!strings.Contains(result.RejectedEvents[0].Reason, `already belongs to event_id "left-bare"`) {
 		t.Errorf("rejected = %+v, want clash rejected for reusing the departed row's seq", result.RejectedEvents)
+	}
+}
+
+// TestOfferWritesRefuseUnknownStateAndOverfill pins the schema's own guard
+// under every Offer write: ValidateParent runs first in Go, but a write that
+// skipped it must still fail rather than store a state the merge cannot rank
+// or a fill beyond the Offer's total.
+func TestOfferWritesRefuseUnknownStateAndOverfill(t *testing.T) {
+	j := newTestJournal(t)
+	portfolioOf(t, newTestAccount(t, j, "operator"))
+	insert := func(uuid, state string, filled, total int64) error {
+		_, err := j.db.Exec(`INSERT INTO ge_offers (user_id, character_id, uuid, item_id, item_name, is_buy, price,
+			qty_filled, qty_total, state, imported_at_ms)
+			VALUES ('operator', 'operator-main', ?, 561, 'Nature rune', 1, 100, ?, ?, ?, 1)`,
+			uuid, filled, total, state)
+		return err
+	}
+	for _, tc := range []struct {
+		name, state   string
+		filled, total int64
+	}{
+		{"empty state", "", 0, 10},
+		{"unknown state", "COMPLETED", 10, 10},
+		{"lowercase state", "buying", 0, 10},
+		{"filled above total", "BUYING", 11, 10},
+	} {
+		if err := insert(tc.name, tc.state, tc.filled, tc.total); err == nil {
+			t.Errorf("insert with %s succeeded, want refused", tc.name)
+		}
+	}
+
+	if err := insert("good", "BUYING", 5, 10); err != nil {
+		t.Fatalf("insert a valid Offer: %v", err)
+	}
+	for name, update := range map[string]string{
+		"unknown state":          `UPDATE ge_offers SET state = 'DONE' WHERE uuid = 'good'`,
+		"empty state":            `UPDATE ge_offers SET state = '' WHERE uuid = 'good'`,
+		"filled above total":     `UPDATE ge_offers SET qty_filled = 11 WHERE uuid = 'good'`,
+		"total below the filled": `UPDATE ge_offers SET qty_total = 4 WHERE uuid = 'good'`,
+	} {
+		if _, err := j.db.Exec(update); err == nil {
+			t.Errorf("update to %s succeeded, want refused", name)
+		}
+	}
+	if _, err := j.db.Exec(`UPDATE ge_offers SET state = 'BOUGHT', qty_filled = 10 WHERE uuid = 'good'`); err != nil {
+		t.Fatalf("complete a valid Offer: %v", err)
 	}
 }

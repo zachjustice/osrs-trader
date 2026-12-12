@@ -179,13 +179,13 @@ var researchTables = []researchTable{
 		pseudonymous(researchOffer, "uuid"),
 		pseudonymous(researchDevice, "device_id"),
 		pseudonymous(researchOffer, "duplicate_of"),
-		researchGEState("state"),
+		// state needs no filter: the schema holds it to the six Offer states.
 		researchGEState("first_state"),
 		// The Plugin reports the item name as free text; the server's own
 		// name for the item comes from a Suggestion when one exists.
 		replaced("item_name", `COALESCE((SELECT g.name FROM src.suggestions g WHERE g.item_id = s.item_id
 			ORDER BY g.recommendation_id DESC LIMIT 1), 'item ' || s.item_id)`),
-	}, kept("item_id", "is_buy", "price", "qty_filled", "qty_total", "slot", "completed_at_ms",
+	}, kept("state", "item_id", "is_buy", "price", "qty_filled", "qty_total", "slot", "completed_at_ms",
 		"posted_at_ms", "imported_at_ms", "spent", "origin", "departed", "pairing", "first_qty_filled")...)},
 	{name: "ge_offer_observations", columns: append([]researchColumn{
 		researchGEState("state"),

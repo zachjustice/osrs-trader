@@ -246,16 +246,12 @@ func TestObservationBatchCumulativeObservationsAreNotAdditive(t *testing.T) {
 		t.Fatalf("qty_filled = %d, want 50 (cumulative, not additive)", o.QtyFilled)
 	}
 	f.batch(t, f.b, nil, obsRecord("b1", "o1", 1, 400, 50, "BOUGHT", "terminal"))
-	open, err := portfolioOf(t, f.u).Offers().OpenOffers()
-	if err != nil {
-		t.Fatal(err)
-	}
 	all, err := portfolioOf(t, f.u).Offers().AllOffers()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(open) != 0 || len(all) != 1 || all[0].QtyFilled != 50 || all[0].State != "BOUGHT" {
-		t.Fatalf("Portfolio = open %+v all %+v, want one BOUGHT Offer of 50", open, all)
+	if len(all) != 1 || all[0].QtyFilled != 50 || all[0].State != "BOUGHT" {
+		t.Fatalf("Portfolio = %+v, want one BOUGHT Offer of 50", all)
 	}
 }
 

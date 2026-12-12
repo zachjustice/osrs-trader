@@ -386,7 +386,7 @@ func liveOfferOf(offers map[string]Offer, l LiveOffer) (Offer, bool) {
 	var match Offer
 	found := false
 	for _, o := range offers {
-		if o.Slot == nil || *o.Slot != l.Slot || o.ItemID != l.ItemID || o.IsBuy != l.IsBuy || o.Departed || !isOpenState(o.State) {
+		if o.Slot == nil || *o.Slot != l.Slot || o.ItemID != l.ItemID || o.IsBuy != l.IsBuy || o.Departed || !IsOpenOfferState(o.State) {
 			continue
 		}
 		if !found || o.ImportedAtMs > match.ImportedAtMs {

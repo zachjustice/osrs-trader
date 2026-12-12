@@ -451,13 +451,11 @@ func TestRunUsesGlobalCoverageAndItemOnlyTouchedVolume(t *testing.T) {
 	postedMs := base * 1000
 	completedMs := postedMs + 10*60*1000
 	offers := mustTestPortfolio(t, owner).Offers()
-	if _, err := offers.UpsertOffers([]journal.OfferRecord{{
+	seedOffers(t, offers, []journal.OfferRecord{{
 		UUID: "global-coverage", ItemID: targetItem, ItemName: "Target", IsBuy: true,
-		Price: 100, QtyFilled: 55, QtyTotal: 100, State: "COMPLETED",
+		Price: 100, QtyFilled: 55, QtyTotal: 100, State: "BOUGHT",
 		PostedAtMs: &postedMs, CompletedAtMs: &completedMs,
-	}}, base*1000); err != nil {
-		t.Fatalf("seed offer: %v", err)
-	}
+	}}, base*1000)
 	if err := j.Close(); err != nil {
 		t.Fatalf("close journal: %v", err)
 	}
@@ -498,11 +496,9 @@ func TestRunDoesNotReconstructDiscardedObservedParents(t *testing.T) {
 	postedMS := int64(1_700_001_600_000)
 	parents := []journal.OfferRecord{
 		{UUID: "missing-posted", ItemID: 1, IsBuy: true, QtyTotal: 10, State: "BUYING"},
-		{UUID: "invalid-total", ItemID: 2, IsBuy: true, QtyTotal: 0, PostedAtMs: &postedMS, State: "BUYING"},
 	}
 	observations := []journal.ObservationRecord{
 		{EventID: "missing-posted-0", OfferUUID: "missing-posted", OfferSeq: 0, ObservedAtMs: postedMS, QtyFilled: 0, State: "BUYING", Kind: "posted"},
-		{EventID: "invalid-total-0", OfferUUID: "invalid-total", OfferSeq: 0, ObservedAtMs: postedMS, QtyFilled: 0, State: "BUYING", Kind: "posted"},
 	}
 	if _, err := mustTestPortfolio(t, owner).Offers().UpsertObservationBatch(parents, observations, postedMS); err != nil {
 		t.Fatalf("seed observed discarded parents: %v", err)
@@ -515,8 +511,8 @@ func TestRunDoesNotReconstructDiscardedObservedParents(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
-	if got.Buy.Discards[ReasonMissingPostedAt] != 1 || got.Buy.Discards[ReasonInvalidQty] != 1 {
-		t.Fatalf("discards = %+v, want one missing-posted and one invalid-total", got.Buy.Discards)
+	if got.Buy.Discards[ReasonMissingPostedAt] != 1 {
+		t.Fatalf("discards = %+v, want one missing-posted", got.Buy.Discards)
 	}
 	if got.Buy.BoundsN != 0 || got.Buy.Horizon.LegacyOffers != 0 {
 		t.Fatalf("discarded observed parents entered horizon cohorts: %+v bounds=%d", got.Buy.Horizon, got.Buy.BoundsN)
@@ -574,23 +570,19 @@ func TestRunIsolatesOverlappingOfferUUIDAcrossAccounts(t *testing.T) {
 
 	postedMs := int64(1_700_001_600_000)
 	completedMs := postedMs + 10*60*1000
-	if _, err := mustTestPortfolio(t, owner).Offers().UpsertOffers([]journal.OfferRecord{{
+	seedOffers(t, mustTestPortfolio(t, owner).Offers(), []journal.OfferRecord{{
 		UUID: "shared-uuid", ItemID: 1, ItemName: "Ours", IsBuy: true,
-		Price: 100, QtyFilled: 55, QtyTotal: 100, State: "COMPLETED",
+		Price: 100, QtyFilled: 55, QtyTotal: 100, State: "BOUGHT",
 		PostedAtMs: &postedMs, CompletedAtMs: &completedMs,
-	}}, postedMs); err != nil {
-		t.Fatalf("seed our offer: %v", err)
-	}
+	}}, postedMs)
 	// The SAME uuid, for a DIFFERENT Account, with a wildly different
 	// qty_filled: if this leaked into our cohort it would change both N and
 	// the discard/cohort counts below.
-	if _, err := mustTestPortfolio(t, other).Offers().UpsertOffers([]journal.OfferRecord{{
+	seedOffers(t, mustTestPortfolio(t, other).Offers(), []journal.OfferRecord{{
 		UUID: "shared-uuid", ItemID: 1, ItemName: "Theirs", IsBuy: true,
-		Price: 100, QtyFilled: 999, QtyTotal: 1000, State: "COMPLETED",
+		Price: 100, QtyFilled: 999, QtyTotal: 1000, State: "BOUGHT",
 		PostedAtMs: &postedMs, CompletedAtMs: &completedMs,
-	}}, postedMs); err != nil {
-		t.Fatalf("seed their offer: %v", err)
-	}
+	}}, postedMs)
 	if err := j.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -964,6 +956,19 @@ func newOwnedJournal(t *testing.T, path string) (*journal.Journal, *journal.User
 		t.Fatalf("ForUser: %v", err)
 	}
 	return j, u
+}
+
+// seedOffers writes records through the Offer History File import, which
+// validates each one as an upload does; a record it refuses fails the test.
+func seedOffers(t *testing.T, offers *journal.Offers, records []journal.OfferRecord, nowMs int64) {
+	t.Helper()
+	result, err := offers.MergeImported(context.Background(), records, nowMs)
+	if err != nil {
+		t.Fatalf("seed offers: %v", err)
+	}
+	if result.Unresolved != 0 {
+		t.Fatalf("seed offers: unresolved %q", result.Reasons)
+	}
 }
 
 func mustTestPortfolio(t *testing.T, u *journal.UserJournal) *journal.Portfolio {

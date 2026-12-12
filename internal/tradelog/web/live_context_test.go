@@ -16,7 +16,9 @@ import (
 func TestPersonalAdviceUsesCompleteClientOffers(t *testing.T) {
 	f := newRecFixture(t)
 	f.tick(t)
-	seedOffersFor(t, f.s, recOwnerA, offerRecord("stale-open", true, 1000, 0, "BUYING", i64(1), recFree, "free"))
+	staleOpen := offerRecord("stale-open", true, 1000, 0, "BUYING", i64(1), recFree, "free")
+	staleOpen.QtyTotal = 10
+	seedOffersFor(t, f.s, recOwnerA, staleOpen)
 	live := `[{"slot":1,"item_id":102,"is_buy":true},{"slot":2,"item_id":102,"is_buy":false}]`
 	// recFree is 101; the stale unfilled journal offer cannot exclude it.
 	got := decodeRecs(t, postRecs(f.a, `{"gold":1000000000,"slots":6,"active_offers":`+live+`}`))

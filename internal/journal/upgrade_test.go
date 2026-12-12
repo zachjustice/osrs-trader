@@ -480,6 +480,7 @@ var upgradeFixtures = map[int]func(t *testing.T, db *sql.DB){
 	38: seedV38Rows,
 	39: seedV38Rows,
 	40: seedV38Rows,
+	41: seedV38Rows,
 }
 
 // seedV13Rows is the base rows plus an adopted Offer, which v13 could store
@@ -1145,6 +1146,100 @@ func TestUpgradeToV40DemotesAnUnverifiedActiveAccount(t *testing.T) {
 	}
 	if _, err := j.db.Exec(`UPDATE users SET email_verified_at_ms = NULL WHERE user_id = 'verified'`); err == nil {
 		t.Fatal("upgraded journal let an active Account lose its verification")
+	}
+}
+
+// An empty state was the open state of a record with no "st" key. The new
+// triggers check only later writes, so the upgrade gives each such Offer the
+// open state of its side, which every reader already treated it as, and
+// leaves known states alone.
+func TestUpgradeToV41GivesAnEmptyStateOfferItsOpenState(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "journal.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, stmt := range []string{
+		string(readFile(t, goldenPath(40))),
+		`PRAGMA user_version=40`,
+		`INSERT INTO users(user_id,email,email_key,display_name,status,role,email_verified_at_ms,created_at_ms,updated_at_ms)
+			VALUES('u1','a@example.com','a@example.com','A','active','user',1,1,1)`,
+		`INSERT INTO characters (character_id, user_id, account_hash, membership, linked_at_ms) VALUES ('c1', 'u1', 7, 'unknown', 1)`,
+		`INSERT INTO ge_offers (user_id, character_id, uuid, item_id, item_name, is_buy, price, qty_filled, qty_total, state, imported_at_ms, departed) VALUES
+			('u1', 'c1', 'stateless-buy', 561, 'Nature rune', 1, 100, 3, 10, '', 1, 0),
+			('u1', 'c1', 'stateless-sell', 561, 'Nature rune', 0, 200, 0, 10, '', 1, 1),
+			('u1', 'c1', 'bought', 561, 'Nature rune', 1, 100, 10, 10, 'BOUGHT', 1, 1)`,
+	} {
+		if _, err := db.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	j, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer j.Close()
+	for uuid, want := range map[string]struct {
+		state    string
+		departed bool
+	}{
+		"stateless-buy":  {"BUYING", false},
+		"stateless-sell": {"SELLING", true},
+		"bought":         {"BOUGHT", true},
+	} {
+		var state string
+		var departed bool
+		if err := j.db.QueryRow(`SELECT state, departed FROM ge_offers WHERE uuid = ?`, uuid).Scan(&state, &departed); err != nil {
+			t.Fatal(err)
+		}
+		if state != want.state || departed != want.departed {
+			t.Errorf("%s = %s departed=%v, want %s departed=%v", uuid, state, departed, want.state, want.departed)
+		}
+	}
+	if _, err := j.db.Exec(`UPDATE ge_offers SET state = '' WHERE uuid = 'stateless-buy'`); err == nil {
+		t.Fatal("upgraded journal let an Offer take the empty state")
+	}
+}
+
+// Any other unknown state, or a fill above the total, has no faithful repair,
+// so the upgrade refuses it and leaves the journal at v40.
+func TestUpgradeToV41RefusesAnOfferItCannotRepair(t *testing.T) {
+	for name, row := range map[string]string{
+		"unknown state":      `('u1', 'c1', 'o1', 561, 'Nature rune', 1, 100, 10, 10, 'COMPLETED', 1)`,
+		"filled above total": `('u1', 'c1', 'o1', 561, 'Nature rune', 1, 100, 11, 10, 'BOUGHT', 1)`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "journal.db")
+			db, err := sql.Open("sqlite", path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, stmt := range []string{
+				string(readFile(t, goldenPath(40))),
+				`PRAGMA user_version=40`,
+				`INSERT INTO users(user_id,email,email_key,display_name,status,role,email_verified_at_ms,created_at_ms,updated_at_ms)
+					VALUES('u1','a@example.com','a@example.com','A','active','user',1,1,1)`,
+				`INSERT INTO characters (character_id, user_id, account_hash, membership, linked_at_ms) VALUES ('c1', 'u1', 7, 'unknown', 1)`,
+				`INSERT INTO ge_offers (user_id, character_id, uuid, item_id, item_name, is_buy, price, qty_filled, qty_total, state, imported_at_ms) VALUES ` + row,
+			} {
+				if _, err := db.Exec(stmt); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := db.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if j, err := Open(path); err == nil {
+				j.Close()
+				t.Fatal("Open upgraded a journal holding an Offer the new triggers refuse")
+			}
+			if got := userVersion(t, path); got != 40 {
+				t.Fatalf("user_version = %d, want 40", got)
+			}
+		})
 	}
 }
 

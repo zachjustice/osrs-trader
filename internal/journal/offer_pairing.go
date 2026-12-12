@@ -310,7 +310,7 @@ func progressAtOrBehind(p, q OfferRecord) bool {
 	if p.QtyFilled > q.QtyFilled {
 		return false
 	}
-	if isOpenState(p.State) {
+	if IsOpenOfferState(p.State) {
 		return true
 	}
 	return p.State == q.State && p.QtyFilled == q.QtyFilled
@@ -318,7 +318,7 @@ func progressAtOrBehind(p, q OfferRecord) bool {
 
 // progressBefore orders progress open-before-terminal, then by fill.
 func progressBefore(p, q OfferRecord) bool {
-	pt, qt := !isOpenState(p.State), !isOpenState(q.State)
+	pt, qt := !IsOpenOfferState(p.State), !IsOpenOfferState(q.State)
 	if pt != qt {
 		return qt
 	}

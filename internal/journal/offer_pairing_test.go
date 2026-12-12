@@ -343,7 +343,7 @@ func TestPairingExcludesAPostedOfferItsPosterSawDepart(t *testing.T) {
 		f := newMergeFixture(t)
 		done := parent("m", "BOUGHT", 100).OfferRecord
 		done.Slot = i64(4)
-		if _, err := portfolioOf(t, f.u).Offers().UpsertOffers([]OfferRecord{done}, 1_000); err != nil {
+		if err := portfolioOf(t, f.u).Offers().seedOffers([]OfferRecord{done}, 1_000); err != nil {
 			t.Fatal(err)
 		}
 		if o := f.rawOffer(t, "m"); !o.Departed || o.Origin != "imported" {
