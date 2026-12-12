@@ -42,6 +42,8 @@ func fakeSetupHost(t *testing.T) (srv *httptest.Server, signOuts *atomic.Int64) 
 		case "/api/character-detections":
 			fmt.Fprint(w, `{"outcome":"assigned","character":{"character_id":"c"}}`)
 		case "/api/characters/c/offer-observations":
+		case "/api/characters/c/slots":
+			fmt.Fprint(w, `{"character_id":"c","slots":[]}`)
 		case "/api/me/sign-out-everywhere":
 			signOuts.Add(1)
 			w.WriteHeader(http.StatusNoContent)
@@ -136,7 +138,9 @@ func TestAgeUploadsEachEarlierRunBeforeTheLoad(t *testing.T) {
 			Offers  []struct {
 				PostedAtMs int64 `json:"posted_at_ms"`
 			} `json:"offers"`
-			Observations []json.RawMessage `json:"observations"`
+			Observations []struct {
+				Kind string `json:"kind"`
+			} `json:"observations"`
 		}
 		if err := json.Unmarshal([]byte(b), &batch); err != nil {
 			t.Fatal(err)
@@ -144,8 +148,14 @@ func TestAgeUploadsEachEarlierRunBeforeTheLoad(t *testing.T) {
 		if !strings.Contains(batch.BatchID, "-age-") {
 			continue
 		}
-		if len(batch.Offers) != 22 || len(batch.Observations) != 33 {
-			t.Errorf("batch %s: %d Offers and %d Observations, want 22 and 33", batch.BatchID, len(batch.Offers), len(batch.Observations))
+		progress := 0
+		for _, o := range batch.Observations {
+			if o.Kind != "departed" {
+				progress++
+			}
+		}
+		if len(batch.Offers) != 22 || progress != 33 {
+			t.Errorf("batch %s: %d Offers and %d progress Observations, want 22 and 33", batch.BatchID, len(batch.Offers), progress)
 		}
 		for _, o := range batch.Offers {
 			if o.PostedAtMs >= began {
