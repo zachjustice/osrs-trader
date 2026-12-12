@@ -197,3 +197,43 @@ func TestCharacterConnectionsRefuseCrossAccountAndHalfConfirmedRows(t *testing.T
 		})
 	}
 }
+
+func TestRetiredSlotRefusesAnOpenAssignment(t *testing.T) {
+	j := newTestJournal(t)
+	a := newTestAccount(t, j, "acct-a")
+	detectFirst(t, a, "1001")
+	if _, err := j.db.Exec(`INSERT INTO characters (character_id, user_id, account_hash, membership, linked_at_ms)
+		VALUES ('second', 'acct-a', 1002, 'unknown', 2)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := j.db.Exec(`INSERT INTO character_slots (slot_id, user_id, kind, created_at_ms, retired_at_ms)
+		VALUES ('retired', 'acct-a', 'purchased', 2, 5)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := j.db.Exec(`INSERT INTO character_assignments
+		(assignment_id, user_id, slot_id, character_id, assigned_at_ms, ended_at_ms) VALUES ('history', 'acct-a', 'retired', 'second', 3, 5)`); err != nil {
+		t.Fatalf("a retired slot must keep its ended assignment history: %v", err)
+	}
+
+	for name, stmt := range map[string]string{
+		"a new open assignment": `INSERT INTO character_assignments
+			(assignment_id, user_id, slot_id, character_id, assigned_at_ms) VALUES ('open', 'acct-a', 'retired', 'second', 6)`,
+		"reopening an ended assignment": `UPDATE character_assignments SET ended_at_ms = NULL WHERE assignment_id = 'history'`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := j.db.Exec(stmt); err == nil {
+				t.Fatal("the schema accepted an open assignment on a retired slot")
+			}
+		})
+	}
+
+	t.Run("a restored slot takes an assignment again", func(t *testing.T) {
+		if _, err := j.db.Exec(`UPDATE character_slots SET retired_at_ms = NULL WHERE slot_id = 'retired'`); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := j.db.Exec(`INSERT INTO character_assignments
+			(assignment_id, user_id, slot_id, character_id, assigned_at_ms) VALUES ('open', 'acct-a', 'retired', 'second', 6)`); err != nil {
+			t.Fatalf("a restored slot must take an assignment: %v", err)
+		}
+	})
+}

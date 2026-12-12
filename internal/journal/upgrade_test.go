@@ -482,6 +482,7 @@ var upgradeFixtures = map[int]func(t *testing.T, db *sql.DB){
 	40: seedV38Rows,
 	41: seedV38Rows,
 	42: seedV38Rows,
+	43: seedV38Rows,
 }
 
 // seedV13Rows is the base rows plus an adopted Offer, which v13 could store
@@ -1591,6 +1592,61 @@ func TestUpgradeToV42EnforcesTheExpiredGraceInvariant(t *testing.T) {
 			defer j.Close()
 			if _, err := j.db.Exec(`UPDATE billing_accounts SET capacity=3 WHERE user_id='u1'`); err == nil {
 				t.Fatal("upgraded journal let an expired grace hold capacity")
+			}
+		})
+	}
+}
+
+// v43 refuses an open assignment on a retired slot on later writes. A journal
+// already holding one has no faithful repair, so the upgrade refuses it and
+// leaves the journal at v42; a clean one gains the check.
+func TestUpgradeToV43RefusesAnOpenAssignmentOnARetiredSlot(t *testing.T) {
+	for name, tc := range map[string]struct {
+		endedAt  string
+		upgrades bool
+	}{
+		"ended assignment on a retired slot": {"5", true},
+		"open assignment on a retired slot":  {"NULL", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "journal.db")
+			db, err := sql.Open("sqlite", path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, stmt := range []string{
+				string(readFile(t, goldenPath(42))),
+				`PRAGMA user_version=42`,
+				`INSERT INTO users(user_id,email,email_key,display_name,status,role,email_verified_at_ms,created_at_ms,updated_at_ms)
+					VALUES('u1','a@example.com','a@example.com','A','active','user',1,1,1)`,
+				`INSERT INTO characters(character_id,user_id,account_hash,membership,linked_at_ms) VALUES('c1','u1',1001,'unknown',1)`,
+				`INSERT INTO character_slots(slot_id,user_id,kind,created_at_ms,retired_at_ms) VALUES('s1','u1','purchased',1,5)`,
+				`INSERT INTO character_assignments(assignment_id,user_id,slot_id,character_id,assigned_at_ms,ended_at_ms) VALUES('a1','u1','s1','c1',2,` + tc.endedAt + `)`,
+			} {
+				if _, err := db.Exec(stmt); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := db.Close(); err != nil {
+				t.Fatal(err)
+			}
+			j, err := Open(path)
+			if !tc.upgrades {
+				if err == nil {
+					j.Close()
+					t.Fatal("Open upgraded a journal holding an open assignment on a retired slot")
+				}
+				if got := userVersion(t, path); got != 42 {
+					t.Fatalf("user_version = %d, want 42", got)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer j.Close()
+			if _, err := j.db.Exec(`UPDATE character_assignments SET ended_at_ms=NULL WHERE assignment_id='a1'`); err == nil {
+				t.Fatal("upgraded journal let a retired slot take an open assignment")
 			}
 		})
 	}
