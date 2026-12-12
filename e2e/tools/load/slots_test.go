@@ -243,3 +243,106 @@ func TestSlotChangesDepartTheSlotsPreviousOffer(t *testing.T) {
 		t.Errorf("history holds %d Offers, want the 29 uploads that succeeded", got)
 	}
 }
+
+// Two failed uploads can settle in either order without making later
+// evidence name a Parent that neither upload established.
+func TestOverlappingFailedSlotChangesLeaveNoEvidenceParent(t *testing.T) {
+	a := signedInAccount(t, "http://example.invalid")
+	_, _, settleA, err := a.request(event{Kind: kindSlotChange})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, settleB, err := a.request(event{Kind: kindSlotChange})
+	if err != nil {
+		t.Fatal(err)
+	}
+	settleA(http.StatusTooManyRequests)
+	settleB(http.StatusTooManyRequests)
+	if a.offer != "" || a.slots[1] != nil || a.slots[2] != nil {
+		t.Fatalf("failed uploads left offer %q and slots %v, %v", a.offer, a.slots[1], a.slots[2])
+	}
+	req, _, _, err := a.request(event{Kind: kindEvidence})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var batch struct {
+		Observations []map[string]any `json:"observations"`
+	}
+	if err := json.NewDecoder(req.Body).Decode(&batch); err != nil {
+		t.Fatal(err)
+	}
+	if len(batch.Observations) != 0 {
+		t.Errorf("later evidence names an unstored Offer: %v", batch.Observations)
+	}
+}
+
+// The server can commit a batch while the client sees no response. The next
+// buy in that slot must consult /slots before deciding what to depart.
+func TestLostSlotUploadResponseReconcilesBeforeNextBuy(t *testing.T) {
+	for _, committed := range []bool{false, true} {
+		t.Run(fmt.Sprint("committed=", committed), func(t *testing.T) {
+			g := newFakeGE()
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if !g.serve(w, r) {
+					w.WriteHeader(http.StatusTeapot)
+				}
+			}))
+			t.Cleanup(srv.Close)
+			a := signedInAccount(t, srv.URL)
+			req, _, settle, err := a.request(event{Kind: kindSlotChange})
+			if err != nil {
+				t.Fatal(err)
+			}
+			first := a.id("offer-1")
+			if committed {
+				if _, err := a.do(a.plugin, req); err != nil {
+					t.Fatal(err)
+				}
+			}
+			settle(0)
+			if a.slots[1] == nil || a.slots[1].uuid != first || a.pending[1] == nil || a.offer != "" {
+				t.Fatalf("lost response: slot %v, pending %v, evidence parent %q", a.slots[1], a.pending[1], a.offer)
+			}
+			// Return to the same GE Slot as the scheduled interaction stream.
+			a.seq.Store(8)
+			next, _, settleNext, err := a.request(event{Kind: kindSlotChange})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := a.offer; (got == first) != committed {
+				t.Errorf("reconciled evidence parent = %q, committed = %v", got, committed)
+			}
+			var batch struct {
+				Observations []struct {
+					UUID string `json:"offer_uuid"`
+					Kind string `json:"kind"`
+				} `json:"observations"`
+			}
+			if err := json.NewDecoder(next.Body).Decode(&batch); err != nil {
+				t.Fatal(err)
+			}
+			departed := false
+			for _, o := range batch.Observations {
+				departed = departed || o.Kind == "departed" && o.UUID == first
+			}
+			if departed != committed {
+				t.Errorf("departed uncertain Offer = %v, committed = %v", departed, committed)
+			}
+			// The body was consumed above; rebuild it for the server.
+			body, err := next.GetBody()
+			if err != nil {
+				t.Fatal(err)
+			}
+			next.Body = body
+			resp, err := a.do(a.plugin, next)
+			if err != nil {
+				t.Fatal(err)
+			}
+			settleNext(resp.status)
+			g.checkOneOfferPerSlot(t)
+			if a.pending[1] != nil {
+				t.Fatal("reconciled slot is still pending")
+			}
+		})
+	}
+}

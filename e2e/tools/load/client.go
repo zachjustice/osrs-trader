@@ -75,12 +75,16 @@ type account struct {
 	quotePool []int
 	base      string
 
-	seq     atomic.Int64
-	mu      sync.Mutex
-	lastRec *recommended
-	offer   string
+	seq      atomic.Int64
+	mu       sync.Mutex
+	lastRec  *recommended
+	offer    string
+	offerSeq int64
 	// slots is the Offer the Account's Character holds in each GE Slot.
 	slots [geSlots]*held
+	// A lost upload response leaves this slot uncertain until /slots confirms
+	// whether the server stored the new Offer.
+	pending [geSlots]*pendingSlot
 	// A slot change holds its slot until the server answers, so two buys
 	// cannot arrive out of order and leave an older Offer occupying it.
 	slotChanges [geSlots]sync.Mutex
@@ -92,6 +96,12 @@ const geSlots = 8
 // held is an Offer in a slot and a state on its side, which its departure
 // must carry.
 type held struct{ uuid, state string }
+
+type pendingSlot struct {
+	prev *held
+	uuid string
+	seq  int64
+}
 
 // departedSeq is every departure's offer_seq: an Offer departs once, and
 // its other Observations count up from 0.
@@ -478,6 +488,61 @@ func (a *account) departure(o held, at int64) map[string]any {
 	}
 }
 
+// resolvePendingSlot consults the server before another buy can depart an
+// Offer whose upload may have committed despite losing its response.
+// The caller holds this slot's slotChanges lock.
+func (a *account) resolvePendingSlot(slot int) error {
+	a.mu.Lock()
+	pending := a.pending[slot]
+	a.mu.Unlock()
+	if pending == nil {
+		return nil
+	}
+	req, err := a.pluginRequest(http.MethodGet, a.path("/slots"), "")
+	if err != nil {
+		return err
+	}
+	r, err := a.do(a.plugin, req)
+	if err != nil {
+		return err
+	}
+	if r.status != http.StatusOK {
+		return fmt.Errorf("GET /slots = %d: %s", r.status, r.body)
+	}
+	var occupancy struct {
+		Slots []struct {
+			Slot   int `json:"slot"`
+			Offers []struct {
+				UUID string `json:"uuid"`
+			} `json:"offers"`
+		} `json:"slots"`
+	}
+	if err := json.Unmarshal(r.body, &occupancy); err != nil {
+		return fmt.Errorf("GET /slots: %w", err)
+	}
+	for _, s := range occupancy.Slots {
+		if s.Slot != slot {
+			continue
+		}
+		committed := false
+		for _, o := range s.Offers {
+			committed = committed || o.UUID == pending.uuid
+		}
+		a.mu.Lock()
+		if committed {
+			if pending.seq > a.offerSeq {
+				a.offer, a.offerSeq = pending.uuid, pending.seq
+			}
+		} else {
+			a.slots[slot] = pending.prev
+		}
+		a.pending[slot] = nil
+		a.mu.Unlock()
+		return nil
+	}
+	return fmt.Errorf("GET /slots omitted slot %d", slot)
+}
+
 // age gives the Account the Offer history runs earlier load runs leave on
 // production's reused Test Accounts, a day apart before now: per run, 22
 // buys placed by slot changes, each departing its slot's previous Offer, a
@@ -594,34 +659,40 @@ func (a *account) build(e event) (*http.Request, kind, func(int), error) {
 		req, err := http.NewRequest(http.MethodGet, a.base+"/api/tax-config", nil)
 		return req, k, nil, err
 	case kindSlotChange:
-		// A new buy placed in the next slot, departing the Offer it held. An
-		// upload that failed wrote nothing, so the slot keeps that Offer.
+		// A new buy departs the Offer the server holds in its slot.
 		uuid := a.id(fmt.Sprintf("offer-%d", n))
 		item := a.quotePool[int(n)%len(a.quotePool)]
 		slot := int(n % geSlots)
 		a.slotChanges[slot].Lock()
+		if err := a.resolvePendingSlot(slot); err != nil {
+			a.slotChanges[slot].Unlock()
+			return nil, k, nil, err
+		}
 		now := time.Now().UnixMilli()
 		a.mu.Lock()
-		prev, prevOffer := a.slots[slot], a.offer
-		a.offer = uuid
+		prev := a.slots[slot]
 		a.mu.Unlock()
-		observations := append(a.occupy(slot, held{uuid, "BUYING"}, now),
-			observation(a.id(fmt.Sprintf("slot-%d-posted", n)), uuid, 0, now, 0, "BUYING", "posted"))
+		var observations []map[string]any
+		if prev != nil {
+			observations = append(observations, a.departure(*prev, now))
+		}
+		observations = append(observations, observation(a.id(fmt.Sprintf("slot-%d-posted", n)), uuid, 0, now, 0, "BUYING", "posted"))
 		body := observationBatch(a.id(fmt.Sprintf("slot-%d", n)), []map[string]any{{
 			"uuid": uuid, "origin": "posted", "item_id": item, "item_name": "Item", "is_buy": true, "price": 10,
 			"qty_filled": 0, "qty_total": 100, "slot": slot, "state": "BUYING", "posted_at_ms": now, "completed_at_ms": nil,
 		}}, observations...)
 		settle := func(status int) {
 			defer a.slotChanges[slot].Unlock()
-			if status == http.StatusOK {
-				return
-			}
 			a.mu.Lock()
-			if a.slots[slot] != nil && a.slots[slot].uuid == uuid {
-				a.slots[slot] = prev
-			}
-			if a.offer == uuid {
-				a.offer = prevOffer
+			if status == http.StatusOK || status == 0 {
+				a.slots[slot] = &held{uuid, "BUYING"}
+				if status == http.StatusOK {
+					if n > a.offerSeq {
+						a.offer, a.offerSeq = uuid, n
+					}
+				} else {
+					a.pending[slot] = &pendingSlot{prev: prev, uuid: uuid, seq: n}
+				}
 			}
 			a.mu.Unlock()
 		}
