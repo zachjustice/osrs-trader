@@ -43,7 +43,10 @@ import (
 //   - character_assignments keeps current and previous assignments; ended_at_ms
 //     closes one. The two partial unique indexes are the capacity invariant:
 //     at most one effective assignment per Character and one Character per
-//     slot, whatever the transaction ordering.
+//     slot, whatever the transaction ordering. A retired slot keeps its ended
+//     assignments but refuses an open one (retiredSlotInvariant); retiring
+//     is not checked, because reconciliation retires a slot before ending
+//     its assignment in the same transaction.
 //
 // Every relationship is a composite key carrying user_id at both ends, so even
 // hand-written SQL cannot assign one Account's slot to another Account's
@@ -133,6 +136,24 @@ CREATE TRIGGER IF NOT EXISTS ge_offer_observations_delete_revision
 BEGIN
     UPDATE characters SET offer_revision = offer_revision + 1
     WHERE user_id = OLD.user_id AND character_id = OLD.character_id;
+END;
+` + retiredSlotInvariant
+
+const retiredSlotInvariant = `
+CREATE TRIGGER IF NOT EXISTS character_assignments_insert_retired_slot
+    BEFORE INSERT ON character_assignments
+    WHEN NEW.ended_at_ms IS NULL AND EXISTS (SELECT 1 FROM character_slots
+        WHERE user_id = NEW.user_id AND slot_id = NEW.slot_id AND retired_at_ms IS NOT NULL)
+BEGIN
+    SELECT RAISE(ABORT, 'character_assignments: a retired slot takes no open assignment');
+END;
+
+CREATE TRIGGER IF NOT EXISTS character_assignments_update_retired_slot
+    BEFORE UPDATE OF slot_id, ended_at_ms ON character_assignments
+    WHEN NEW.ended_at_ms IS NULL AND EXISTS (SELECT 1 FROM character_slots
+        WHERE user_id = NEW.user_id AND slot_id = NEW.slot_id AND retired_at_ms IS NOT NULL)
+BEGIN
+    SELECT RAISE(ABORT, 'character_assignments: a retired slot takes no open assignment');
 END;
 `
 
