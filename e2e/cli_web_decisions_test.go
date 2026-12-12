@@ -11,8 +11,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/zachjustice/osrs-trader/e2e/harness"
 )
@@ -302,24 +304,60 @@ func TestWebDecisionsAuthorization(t *testing.T) {
 
 func TestWebDecisionsAreLimitedTo60PerMinutePerAccount(t *testing.T) {
 	t.Parallel()
+	const burst = 60
 	f := newDecisionsFixture(t)
 	token := issuePluginBearer(t, f.proc, recEmailA, "decisions:write")
+	csrf := e2eCSRFToken(t, f.a, f.proc.BaseURL)
 	item := f.recA.Items[0]
-	for i := 0; i < 60; i++ {
+	started := time.Now()
+	for i := 0; i < burst; i++ {
 		status, raw, _ := postDecisionPlugin(t, f, token, decisionPayload(fmt.Sprintf("e2e-rate-%d", i), f.recA.RecommendationID, item, "skip"))
 		wantRecordedE2E(t, status, raw, true)
 	}
-	status, raw, header := postDecisionPlugin(t, f, token, decisionPayload("e2e-rate-over", f.recA.RecommendationID, item, "skip"))
-	if status != http.StatusTooManyRequests || header.Get("Retry-After") == "" {
-		t.Fatalf("request 61 = %d %s (Retry-After %q), want 429 with retry guidance", status, raw, header.Get("Retry-After"))
+	// Each elapsed second can refill a token, so the Account may admit more
+	// than the burst. Each credential stops short of a burst of its own, so a
+	// separate Browser bucket could not run out.
+	const attempts = burst - 1
+	admitted := burst
+	credentials := []struct {
+		name    string
+		post    func(body string) (int, string, http.Header)
+		limited bool
+	}{
+		{name: "Plugin", post: func(body string) (int, string, http.Header) { return postDecisionPlugin(t, f, token, body) }},
+		{name: "Browser", post: func(body string) (int, string, http.Header) { return postDecisionBrowser(t, f, f.a, body, csrf) }},
 	}
-	// The same Account's Browser shares the allowance; another Account has its own.
-	if status, raw, _ := postDecisionBrowser(t, f, f.a, decisionPayload("e2e-rate-browser", f.recA.RecommendationID, item, "skip"), ""); status != http.StatusTooManyRequests {
-		t.Errorf("Browser of the same Account = %d %s, want 429", status, raw)
+	for i := 0; i < attempts; i++ {
+		for j := range credentials {
+			c := &credentials[j]
+			if c.limited {
+				continue
+			}
+			status, raw, header := c.post(decisionPayload(fmt.Sprintf("e2e-rate-%s-%d", c.name, i), f.recA.RecommendationID, item, "skip"))
+			if status != http.StatusTooManyRequests {
+				wantRecordedE2E(t, status, raw, true)
+				admitted++
+				continue
+			}
+			if after, err := strconv.Atoi(header.Get("Retry-After")); err != nil || after < 1 {
+				t.Errorf("%s Retry-After = %q, want whole seconds", c.name, header.Get("Retry-After"))
+			}
+			c.limited = true
+		}
 	}
-	status, raw, _ = postDecisionBrowser(t, f, f.b, decisionPayload("e2e-rate-b", f.recB.RecommendationID, f.recB.Items[0], "skip"), "")
+	elapsed := time.Since(started)
+	for _, c := range credentials {
+		if !c.limited {
+			t.Fatalf("%s was never refused; the Account admitted %d decisions in %s", c.name, admitted, elapsed)
+		}
+	}
+	if maximum := burst + int(elapsed/time.Second); admitted > maximum {
+		t.Errorf("admitted %d decisions in %s, want at most %d", admitted, elapsed, maximum)
+	}
+	// Another Account has its own allowance.
+	status, raw, _ := postDecisionBrowser(t, f, f.b, decisionPayload("e2e-rate-b", f.recB.RecommendationID, f.recB.Items[0], "skip"), "")
 	wantRecordedE2E(t, status, raw, true)
-	if rows := persistedDecisions(t, f.w); len(rows) != 61 {
-		t.Errorf("persisted %d decisions, want 60 of A's and 1 of B's", len(rows))
+	if rows := persistedDecisions(t, f.w); len(rows) != admitted+1 {
+		t.Errorf("persisted %d decisions, want %d of A's and 1 of B's", len(rows), admitted)
 	}
 }
