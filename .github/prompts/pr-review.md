@@ -11,8 +11,13 @@ Your input is the PR's diff and the surrounding repository at the PR's head comm
   test that satisfy it. If something looks missing but the comments, documentation or the ticket explicitly defer
   it to a *different* issue, it is out of scope for this PR.
 - Standards: Whether it follows this repo's documented conventions:
-  `CONTRIBUTING.md`, package doc comments, ADRs under `docs/adr/` when the
-  change touches scoring, filtering, allocation, or replay.
+  `AGENTS.md`, `CONTRIBUTING.md`, package doc comments, and ADRs under
+  `docs/adr/` when the change touches scoring, filtering, allocation, or replay.
+  Flag implicit state machines introduced or extended by the diff. When a
+  feature has more than two modes, check that one explicit state value (a
+  discriminated union or reducer) represents those modes and that transitions
+  are named. Trace the state across files to catch modes encoded as combinations
+  of booleans.
 - Tests: coverage for the change per `CONTRIBUTING.md`'s change guidelines
 - `ciAssessment`: one sentence on PR CI. A draft runs no CI, so during the
   review/fix loop this normally says CI has not run yet; when a run exists and
