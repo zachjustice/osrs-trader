@@ -5,9 +5,9 @@ import "testing"
 func TestOverrideQueriesAgainstSQLite(t *testing.T) {
 	j := newTestJournal(t)
 	u := newTestAccount(t, j, "operator")
-	if _, err := portfolioOf(t, u).Offers().UpsertOffers([]OfferRecord{
-		{UUID: "excluded", ItemID: 561, State: "BOUGHT"},
-		{UUID: "forced", ItemID: 554, State: "BOUGHT"},
+	if err := portfolioOf(t, u).Offers().seedOffers([]OfferRecord{
+		{UUID: "excluded", ItemID: 561, IsBuy: true, QtyFilled: 1, QtyTotal: 1, State: "BOUGHT"},
+		{UUID: "forced", ItemID: 554, IsBuy: true, QtyFilled: 1, QtyTotal: 1, State: "BOUGHT"},
 	}, 1); err != nil {
 		t.Fatalf("seed offers: %v", err)
 	}

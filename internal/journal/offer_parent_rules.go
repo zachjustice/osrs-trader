@@ -3,6 +3,7 @@ package journal
 import (
 	"errors"
 	"fmt"
+	"slices"
 )
 
 // offer_parent_rules.go is the one definition of a well-formed Parent's
@@ -17,8 +18,15 @@ var offerStates = map[string]bool{
 	"CANCELLED_BUY": true, "CANCELLED_SELL": true,
 }
 
+// openOfferStates are the Offer states still live in a Grand Exchange slot;
+// every other Offer state is terminal.
+var openOfferStates = []string{"BUYING", "SELLING"}
+
 // IsOfferState reports whether state is one of the six Offer states.
 func IsOfferState(state string) bool { return offerStates[state] }
+
+// IsOpenOfferState reports whether state is an open Offer state.
+func IsOpenOfferState(state string) bool { return slices.Contains(openOfferStates, state) }
 
 // ValidateParent reports why rec's facts are not a well-formed Parent, or
 // nil when they are.

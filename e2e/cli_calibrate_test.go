@@ -226,29 +226,29 @@ func seedCalibrateFixture(t *testing.T, w *harness.Workdir) {
 
 	w.SeedOffers(t, []harness.GEOffer{
 		{UUID: "buy-clean", ItemID: 2001, ItemName: "BuyClean", IsBuy: true,
-			Price: 100, QtyFilled: 700, QtyTotal: 1000, State: "COMPLETED",
+			Price: 100, QtyFilled: 700, QtyTotal: 1000, State: "BOUGHT",
 			PostedAtMs: i64p(posted), CompletedAtMs: i64p(completed), ImportedAtMs: base * 1000},
 		{UUID: "buy-outside", ItemID: 2002, ItemName: "BuyOutside", IsBuy: true,
-			Price: 100, QtyFilled: 200, QtyTotal: 500, State: "COMPLETED",
+			Price: 100, QtyFilled: 200, QtyTotal: 500, State: "BOUGHT",
 			PostedAtMs: i64p(posted), CompletedAtMs: i64p(completed), ImportedAtMs: base * 1000},
 		{UUID: "buy-zero-touch", ItemID: 2003, ItemName: "BuyZeroTouch", IsBuy: true,
-			Price: 100, QtyFilled: 200, QtyTotal: 500, State: "COMPLETED",
+			Price: 100, QtyFilled: 200, QtyTotal: 500, State: "BOUGHT",
 			PostedAtMs: i64p(posted), CompletedAtMs: i64p(completed), ImportedAtMs: base * 1000},
 		{UUID: "buy-missing-posted", ItemID: 2004, ItemName: "BuyMissingPosted", IsBuy: true,
-			Price: 100, QtyFilled: 100, QtyTotal: 500, State: "COMPLETED",
+			Price: 100, QtyFilled: 100, QtyTotal: 500, State: "BOUGHT",
 			PostedAtMs: nil, CompletedAtMs: nil, ImportedAtMs: base * 1000},
 
 		{UUID: "sell-clean", ItemID: 3001, ItemName: "SellClean", IsBuy: false,
-			Price: 110, QtyFilled: 700, QtyTotal: 1000, State: "COMPLETED",
+			Price: 110, QtyFilled: 700, QtyTotal: 1000, State: "SOLD",
 			PostedAtMs: i64p(posted), CompletedAtMs: i64p(completed), ImportedAtMs: base * 1000},
 		{UUID: "sell-outside", ItemID: 3002, ItemName: "SellOutside", IsBuy: false,
-			Price: 110, QtyFilled: 200, QtyTotal: 500, State: "COMPLETED",
+			Price: 110, QtyFilled: 200, QtyTotal: 500, State: "SOLD",
 			PostedAtMs: i64p(posted), CompletedAtMs: i64p(completed), ImportedAtMs: base * 1000},
 		{UUID: "sell-zero-touch", ItemID: 3003, ItemName: "SellZeroTouch", IsBuy: false,
-			Price: 110, QtyFilled: 200, QtyTotal: 500, State: "COMPLETED",
+			Price: 110, QtyFilled: 200, QtyTotal: 500, State: "SOLD",
 			PostedAtMs: i64p(posted), CompletedAtMs: i64p(completed), ImportedAtMs: base * 1000},
 		{UUID: "sell-missing-posted", ItemID: 3004, ItemName: "SellMissingPosted", IsBuy: false,
-			Price: 110, QtyFilled: 100, QtyTotal: 500, State: "COMPLETED",
+			Price: 110, QtyFilled: 100, QtyTotal: 500, State: "SOLD",
 			PostedAtMs: nil, CompletedAtMs: nil, ImportedAtMs: base * 1000},
 	})
 }
@@ -620,7 +620,7 @@ func TestCalibrateFillIsolatesOverlappingOfferUUIDAcrossAccounts(t *testing.T) {
 	w.SeedOffers(t, []harness.GEOffer{
 		{
 			UUID: "shared-uuid", ItemID: 9001, ItemName: "Ours", IsBuy: true, Price: 100,
-			QtyFilled: 700, QtyTotal: 1000, State: "COMPLETED",
+			QtyFilled: 700, QtyTotal: 1000, State: "BOUGHT",
 			PostedAtMs: &posted, CompletedAtMs: &completed,
 		},
 		// The same uuid, for a different Account, with a wildly different
@@ -628,7 +628,7 @@ func TestCalibrateFillIsolatesOverlappingOfferUUIDAcrossAccounts(t *testing.T) {
 		// N and the zero-bias rate below would move.
 		{
 			Owner: otherAccount, UUID: "shared-uuid", ItemID: 9001, ItemName: "Theirs", IsBuy: true, Price: 100,
-			QtyFilled: 999, QtyTotal: 1000, State: "COMPLETED",
+			QtyFilled: 999, QtyTotal: 1000, State: "BOUGHT",
 			PostedAtMs: &posted, CompletedAtMs: &completed,
 		},
 	})

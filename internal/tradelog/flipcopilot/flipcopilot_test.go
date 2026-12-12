@@ -13,7 +13,7 @@ import (
 // exact plugin JSON bytes in e2e/testdata/plugin/ (or, where a
 // scenario needs two dump files at once, hand-built JSON matching the same
 // wire shape), so a mismatch here is a real behavioral regression, not a
-// fixture-authoring artifact. UpsertOffers's own monotonic conflict
+// fixture-authoring artifact. The Offer merge's own monotonic conflict
 // resolution is journal.Offers's invariant, not this package's, and is
 // pinned by internal/journal's tests instead of here.
 

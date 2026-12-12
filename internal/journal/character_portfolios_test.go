@@ -26,7 +26,7 @@ func TestCharacterPortfoliosReuseIdentifiersWithoutSharingEvidence(t *testing.T)
 			if character == account+"-alt" {
 				price = 900
 			}
-			if _, err := pf.Offers().UpsertOffers([]OfferRecord{{
+			if err := pf.Offers().seedOffers([]OfferRecord{{
 				UUID: "same-offer", ItemID: 554, ItemName: "Fire rune", IsBuy: true,
 				Price: price, QtyFilled: 10, QtyTotal: 10, State: "BOUGHT",
 			}}, 1_000); err != nil {

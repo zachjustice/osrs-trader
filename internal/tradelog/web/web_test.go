@@ -180,8 +180,19 @@ func seedOffersForCharacter(t *testing.T, s *Server, owner auth.UserID, characte
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pf.Offers().UpsertOffers(records, 1_000_000); err != nil {
-		t.Fatal(err)
+	mergeSeedOffers(t, pf.Offers(), records)
+}
+
+// mergeSeedOffers writes records through the Offer History File import, which
+// validates each one as an upload does; a record it refuses fails the test.
+func mergeSeedOffers(t *testing.T, offers *journal.Offers, records []journal.OfferRecord) {
+	t.Helper()
+	result, err := offers.MergeImported(context.Background(), records, 1_000_000)
+	if err != nil {
+		t.Fatalf("seed offers: %v", err)
+	}
+	if result.Unresolved != 0 {
+		t.Fatalf("seed offers: unresolved %q", result.Reasons)
 	}
 }
 
@@ -271,9 +282,7 @@ func seedOffersFor(t *testing.T, s *Server, owner auth.UserID, records ...journa
 	if err != nil {
 		t.Fatalf("ForUser(%s): %v", owner, err)
 	}
-	if _, err := mustTestPortfolio(t, scoped).Offers().UpsertOffers(records, 1_000_000); err != nil {
-		t.Fatalf("seed offers for %s: %v", owner, err)
-	}
+	mergeSeedOffers(t, mustTestPortfolio(t, scoped).Offers(), records)
 }
 
 // asPrincipal returns req carrying the Principal an authenticated request

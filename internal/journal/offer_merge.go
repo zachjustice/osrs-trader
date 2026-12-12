@@ -301,10 +301,6 @@ func (s *Offers) insertParent(ctx context.Context, conn *sql.Conn, deviceID stri
 	return nil
 }
 
-func isOpenState(state string) bool {
-	return state == "BUYING" || state == "SELLING" || state == ""
-}
-
 // mergeParent is the pure merge rule. It returns the merged facts and whether
 // they differ from the stored ones; a non-empty reason means the Parent
 // contradicts the stored Offer and nothing may be applied.
@@ -315,7 +311,7 @@ func mergeParent(cur parentTarget, in ParentRecord) (merged OfferRecord, changed
 		return OfferRecord{}, false, UnresolvedIdentityMismatch
 	}
 
-	curTerminal, inTerminal := !isOpenState(cur.State), !isOpenState(in.State)
+	curTerminal, inTerminal := !IsOpenOfferState(cur.State), !IsOpenOfferState(in.State)
 	switch {
 	case curTerminal && inTerminal:
 		// A terminal outcome is final: the same outcome is a duplicate, any

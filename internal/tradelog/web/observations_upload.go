@@ -105,7 +105,7 @@ func (o *observationDTO) UnmarshalJSON(data []byte) error {
 	if !journal.IsOfferState(r.State) {
 		return errors.New("state is not a known Offer state")
 	}
-	terminal := r.State != "BUYING" && r.State != "SELLING"
+	terminal := !journal.IsOpenOfferState(r.State)
 	switch {
 	case r.Kind == "terminal" && !terminal:
 		return errors.New("a terminal observation requires a terminal state")

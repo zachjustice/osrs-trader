@@ -118,7 +118,7 @@ const DefaultJournalPath = "data/journal.db"
 // SchemaVersion is the current journal schema. New databases are created at
 // this version and older ones are upgraded to it on open. Every merged schema
 // change bumps it and adds an upgrade step; see upgrade.go.
-const SchemaVersion = 40
+const SchemaVersion = 41
 
 // MaxSafeInteger is the largest integer a JSON number can carry without
 // losing precision in a JavaScript client (2^53 - 1). Database-generated
@@ -407,6 +407,25 @@ CREATE TRIGGER IF NOT EXISTS ge_offers_first_progress_set_once
     WHEN NEW.first_state IS NOT OLD.first_state OR NEW.first_qty_filled IS NOT OLD.first_qty_filled
 BEGIN
     SELECT RAISE(ABORT, 'ge_offers.first_progress is set once');
+END;
+
+-- Every write path validates an Offer before it reaches the merge; these keep
+-- a write that skipped it from storing a state the merge cannot rank or a
+-- fill beyond the total.
+CREATE TRIGGER IF NOT EXISTS ge_offers_insert_valid
+    BEFORE INSERT ON ge_offers
+    WHEN NEW.state NOT IN ('BUYING', 'SELLING', 'BOUGHT', 'SOLD', 'CANCELLED_BUY', 'CANCELLED_SELL')
+      OR NEW.qty_filled > NEW.qty_total
+BEGIN
+    SELECT RAISE(ABORT, 'ge_offers needs a known state and qty_filled <= qty_total');
+END;
+
+CREATE TRIGGER IF NOT EXISTS ge_offers_update_valid
+    BEFORE UPDATE OF state, qty_filled, qty_total ON ge_offers
+    WHEN NEW.state NOT IN ('BUYING', 'SELLING', 'BOUGHT', 'SOLD', 'CANCELLED_BUY', 'CANCELLED_SELL')
+      OR NEW.qty_filled > NEW.qty_total
+BEGIN
+    SELECT RAISE(ABORT, 'ge_offers needs a known state and qty_filled <= qty_total');
 END;
 
 -- Observations are an immutable ledger: a row is inserted once and only

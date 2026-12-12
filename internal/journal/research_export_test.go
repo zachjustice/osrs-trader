@@ -198,9 +198,6 @@ func TestResearchExportNormalizesEveryGEState(t *testing.T) {
 		t.Fatal(err)
 	}
 	sentinel := "Player name " + researchAlpha
-	if _, err := db.Exec(`UPDATE ge_offers SET state=? WHERE user_id=? AND uuid='offer'`, sentinel, researchAlpha); err != nil {
-		t.Fatal(err)
-	}
 	if _, err := db.Exec(`INSERT INTO ge_offers
 		(user_id,character_id,uuid,item_id,item_name,is_buy,price,qty_filled,qty_total,state,imported_at_ms,origin,first_state,first_qty_filled)
 		VALUES(?,?||'-main','adopted-sentinel',560,'Death rune',1,100,0,10,'BUYING',22,'adopted',?,0)`, researchAlpha, researchAlpha, sentinel); err != nil {
@@ -217,7 +214,7 @@ func TestResearchExportNormalizesEveryGEState(t *testing.T) {
 	out, _ := exportFixture(t, source)
 	exp := openExport(t, out)
 	for _, tc := range []struct{ table, column string }{
-		{"ge_offers", "state"}, {"ge_offers", "first_state"}, {"ge_offer_observations", "state"},
+		{"ge_offers", "first_state"}, {"ge_offer_observations", "state"},
 	} {
 		var got string
 		err := exp.db.QueryRow(`SELECT ` + tc.column + ` FROM ` + tc.table + ` WHERE ` + tc.column + `='UNKNOWN' LIMIT 1`).Scan(&got)

@@ -39,7 +39,7 @@ type OfferRecord struct {
 // Pairing moves away from 'none' at most once -- DuplicateOf is non-nil
 // exactly when Pairing is "paired" (the schema's own CHECK restates this).
 // Every reader in this package that returns "the current, counted state of a
-// Portfolio" (AllOffers, OpenOffers, RecentBuyQtyByItem, LastBuyPrice,
+// Portfolio" (AllOffers, SlotOccupants, RecentBuyQtyByItem, LastBuyPrice,
 // LastSellPrice) filters to Pairing == "none": a duplicate Offer is kept for
 // audit but must never appear twice, under two UUIDs, in a derived result.
 type Offer struct {
@@ -122,43 +122,13 @@ func (u *Portfolio) Offers() *Offers {
 	return &Offers{db: u.j.db, owner: string(u.userID), character: u.characterID, history: u.j.history}
 }
 
-// openStateSQL is the SQL predicate for "this offer is still open" -- the
-// exact set cmd/flip's openOfferStates holds, plus ” for the state
-// FlattenOfferRecord defaults to when the plugin record carries no "st"
-// key at all. Kept as one string so the upsert's two halves can never
-// drift apart.
-const openStateSQL = `IN ('BUYING', 'SELLING', '')`
+// openStateSQL is IsOpenOfferState as a SQL predicate.
+var openStateSQL = "IN ('" + strings.Join(openOfferStates, "', '") + "')"
 
-// UpsertOffers upserts records by uuid in one transaction, stamping every
-// row with importedAt, under upsertOffersTx's rules. Returns the number of
-// records PROCESSED, not the number written: the upsert deliberately skips
-// rows that would move an offer backwards.
-//
-// It writes the null-device, imported row shape. Fixtures seed Offers with
-// it; the Plugin's POST /api/offers merges normalized Parents through
-// MergeParents, and the one-time Offer History File import goes through
-// MergeImported.
-func (s *Offers) UpsertOffers(records []OfferRecord, importedAtMs int64) (int, error) {
-	if len(records) == 0 {
-		return 0, nil
-	}
-	tx, err := s.db.Begin()
-	if err != nil {
-		return 0, fmt.Errorf("offers: begin upsert tx: %w", err)
-	}
-	defer tx.Rollback() //nolint:errcheck // no-op once committed
-	if err := s.upsertOffersTx(tx, records, importedAtMs); err != nil {
-		return 0, err
-	}
-	if err := tx.Commit(); err != nil {
-		return 0, fmt.Errorf("offers: commit upsert tx: %w", err)
-	}
-	return len(records), nil
-}
-
-// upsertOffersTx writes this Character's rows. device_id is left NULL: these
-// rows name no Linked device, and inventing provenance they do not have
-// would be worse than recording that it is unknown.
+// upsertOffersTx writes this Character's rows, refusing the whole write when
+// any record fails ValidateParent. device_id is left NULL: these rows name no
+// Linked device, and inventing provenance they do not have would be worse
+// than recording that it is unknown.
 //
 // The upsert is MONOTONIC, and that is load-bearing rather than defensive.
 // Records for one uuid can be replayed, or arrive staler than the row
@@ -215,6 +185,9 @@ func (s *Offers) upsertOffersTx(tx *sql.Tx, records []OfferRecord, importedAtMs 
 	defer stmt.Close()
 
 	for _, o := range records {
+		if err := ValidateParent(o); err != nil {
+			return fmt.Errorf("offers: upsert uuid=%s: %w", o.UUID, err)
+		}
 		if _, err := stmt.Exec(
 			s.owner, s.character, o.UUID, o.ItemID, o.ItemName, boolToInt(o.IsBuy), o.Price, o.QtyFilled,
 			o.QtyTotal, o.Slot, o.State, o.CompletedAtMs, o.PostedAtMs, importedAtMs, o.Spent, o.State,
@@ -649,30 +622,6 @@ func (s *Offers) SlotOccupants() ([][]Offer, error) {
 			return nil, fmt.Errorf("offers: scan slot occupant: %w", err)
 		}
 		out[*o.Slot] = append(out[*o.Slot], o)
-	}
-	return out, rows.Err()
-}
-
-// OpenOffers returns offers whose last-observed state is non-terminal
-// (BUYING/SELLING) -- i.e. still open as of the last event the plugin
-// actually saw. If the client logged out while the offer was live, this
-// row never gets updated to its terminal state, so this is the "still
-// open, last we knew" set a probable-fill notifier would poll for a
-// realized-price/volume check.
-func (s *Offers) OpenOffers() ([]Offer, error) {
-	rows, err := s.db.Query(`SELECT `+offerColumns+`
-		FROM ge_offers WHERE user_id=? AND character_id=? AND state IN ('BUYING', 'SELLING') `+pairingNoneSQL, s.owner, s.character)
-	if err != nil {
-		return nil, fmt.Errorf("offers: open_offers: %w", err)
-	}
-	defer rows.Close()
-	var out []Offer
-	for rows.Next() {
-		o, err := scanOfferRow(rows)
-		if err != nil {
-			return nil, fmt.Errorf("offers: scan offer row: %w", err)
-		}
-		out = append(out, o)
 	}
 	return out, rows.Err()
 }
