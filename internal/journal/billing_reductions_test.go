@@ -4,8 +4,47 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/zachjustice/osrs-trader/internal/access"
 	"github.com/zachjustice/osrs-trader/internal/billing"
 )
+
+func TestExpiredGraceRestorationRecordsPaidReductionSelection(t *testing.T) {
+	_, account, _, selected, _ := paidReductionFixture(t, 3)
+	repo := account.Billing()
+	if _, err := repo.SetReduction(t.Context(), "reduce-on-renewal", 0, 1, []string{selected}, 210); err != nil {
+		t.Fatal(err)
+	}
+	apply := func(d billing.Decision, nowMs int64) {
+		t.Helper()
+		ticket, err := repo.BeginReconciliation(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if applied, err := repo.ApplyReconciliation(t.Context(), ticket, d, "", nowMs); err != nil || !applied {
+			t.Fatalf("reconciliation: applied %v, err %v", applied, err)
+		}
+	}
+	current := func(status string, quantity int64) *billing.Current {
+		return &billing.Current{SubscriptionID: "sub_paid", Status: status, Interval: billing.Monthly, Quantity: quantity,
+			CurrentPeriodEndMs: 400, LatestInvoiceID: "in_renewal", LatestInvoiceCreatedUnix: 1000}
+	}
+	apply(billing.Decision{Marker: billing.Marker{PeriodEndMs: 400, InvoiceCreatedUnix: 1000, InvoiceID: "in_renewal", Stage: 1},
+		Current: current("past_due", 2)}, 310)
+	deadline := int64(1000*1000) + access.RenewalGraceMs
+	if expired, err := repo.ExpireGrace(t.Context(), deadline); err != nil || !expired {
+		t.Fatalf("expire grace: %v, %v", expired, err)
+	}
+	apply(billing.Decision{Marker: billing.Marker{PeriodEndMs: 400, InvoiceCreatedUnix: 1000, InvoiceID: "in_renewal", Stage: 2},
+		Current: current("active", 1), Paid: true, Capacity: 1}, deadline+1)
+	listed, err := account.Characters().List(t.Context(), deadline+2)
+	if err != nil || listed.SlotCapacity != 1 || listed.SlotsAssigned != 1 || listed.Slots[0].CharacterID != selected {
+		t.Fatalf("reduced restoration: %+v, %v", listed, err)
+	}
+	restored, err := repo.Restored(t.Context())
+	if err != nil || restored == nil || len(restored.CharacterIDs) != 1 || restored.CharacterIDs[0] != selected {
+		t.Fatalf("restored selection: %+v, %v", restored, err)
+	}
+}
 
 func paidReductionFixture(t *testing.T, capacity int) (*Journal, *UserJournal, string, string, []string) {
 	t.Helper()

@@ -92,6 +92,8 @@ func TestStaleRenewalResultsCannotMoveGrace(t *testing.T) {
 func TestPaidIncreaseInvoiceCannotGrantCapacityAfterGraceExpired(t *testing.T) {
 	j := newTestJournal(t)
 	account := newTestAccount(t, j, "lapsed")
+	detectFirst(t, account, "1001")
+	seedCharacter(t, j, "lapsed", "increase-target")
 	repo := account.Billing()
 	plan, _ := billing.ParsePlan(3, "monthly")
 	purchase, err := repo.StartPurchase(t.Context(), "purchase-key", plan, "", "https://example.com", 100)
@@ -124,7 +126,7 @@ func TestPaidIncreaseInvoiceCannotGrantCapacityAfterGraceExpired(t *testing.T) {
 	apply(billing.Decision{Marker: billing.Marker{PeriodEndMs: periodEnd, InvoiceCreatedUnix: 10, InvoiceID: "in_first", Stage: 2},
 		Current: current("active", "in_first", 2, periodEnd, false), Paid: true, Capacity: 3,
 		Outcomes: map[string]billing.Outcome{"cs_test_lapsed": billing.OutcomeCompleted}}, 200)
-	increase, err := repo.StartIncrease(t.Context(), "increase-key", 5, "", 500, 500_000)
+	increase, err := repo.StartIncrease(t.Context(), "increase-key", 5, "increase-target", 500, 500_000)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -153,6 +155,29 @@ func TestPaidIncreaseInvoiceCannotGrantCapacityAfterGraceExpired(t *testing.T) {
 	}
 	if g := listed.RenewalGrace; g == nil || g.ExpiredAtMs == nil || *g.ExpiredAtMs != deadline || g.DeadlineMs != deadline {
 		t.Fatalf("grace = %+v, want expired at the deadline %d", g, deadline)
+	}
+	for _, slot := range listed.Slots {
+		if slot.CharacterID == "increase-target" {
+			t.Fatalf("increase target assigned before renewal payment: %+v", listed.Slots)
+		}
+	}
+	apply(billing.Decision{Marker: billing.Marker{PeriodEndMs: renewedEnd, InvoiceCreatedUnix: 1000, InvoiceID: "in_renewal", Stage: 2},
+		Current: current("active", "in_renewal", 3, renewedEnd, false), Paid: true, Capacity: 5,
+		Invoices: map[string]string{"in_increase": "paid"}}, deadline+2000)
+	listed, err = account.Characters().List(t.Context(), deadline+2001)
+	if err != nil || listed.SlotCapacity != 5 || listed.SlotsAssigned != 2 {
+		t.Fatalf("renewal restoration: %+v, %v", listed, err)
+	}
+	assigned := false
+	for _, slot := range listed.Slots {
+		assigned = assigned || slot.CharacterID == "increase-target"
+	}
+	if !assigned {
+		t.Fatalf("increase target missing after renewal payment: %+v", listed.Slots)
+	}
+	restored, err := repo.Restored(t.Context())
+	if err != nil || restored == nil || len(restored.CharacterIDs) != 2 {
+		t.Fatalf("restored Characters: %+v, %v", restored, err)
 	}
 }
 

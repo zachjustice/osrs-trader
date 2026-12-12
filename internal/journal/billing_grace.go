@@ -272,28 +272,33 @@ func restoreGraceAssignments(ctx context.Context, conn *sql.Conn, userID auth.Us
 			}
 		}
 	}
+	return nil
+}
+
+// coveredPurchasedCharacters reads the assignments left after all restoration
+// and scheduled selection have finished.
+func coveredPurchasedCharacters(ctx context.Context, conn *sql.Conn, userID auth.UserID) ([]string, error) {
 	covered := []string{}
-	rows, err = conn.QueryContext(ctx, `SELECT a.character_id FROM character_assignments a
+	rows, err := conn.QueryContext(ctx, `SELECT a.character_id FROM character_assignments a
 		JOIN character_slots s ON s.user_id=a.user_id AND s.slot_id=a.slot_id
-		WHERE a.user_id=? AND a.ended_at_ms IS NULL AND s.kind='purchased' ORDER BY s.created_at_ms,s.slot_id`, userID)
+		WHERE a.user_id=? AND a.ended_at_ms IS NULL AND s.kind='purchased' AND s.retired_at_ms IS NULL ORDER BY s.created_at_ms,s.slot_id`, userID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	for rows.Next() {
 		var id string
 		if err := rows.Scan(&id); err != nil {
 			rows.Close()
-			return err
+			return nil, err
 		}
 		covered = append(covered, id)
 	}
 	err = rows.Err()
 	rows.Close()
 	if err != nil {
-		return err
+		return nil, err
 	}
-	restore.covered = covered
-	return nil
+	return covered, nil
 }
 
 // fallBackToPrimary ends every paid assignment, retires the purchased slots

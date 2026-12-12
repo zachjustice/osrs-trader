@@ -435,6 +435,9 @@ func (b *BillingRepository) ApplyReconciliation(ctx context.Context, t Reconcili
 		}
 		switch {
 		case restore:
+			if restoredFrom.covered, err = coveredPurchasedCharacters(ctx, conn, b.userID); err != nil {
+				return err
+			}
 			encoded, _ := json.Marshal(restoredFrom.covered)
 			restoredIDs = string(encoded)
 		case a.RestoredAtMs == 0:
@@ -663,7 +666,10 @@ func syncBillingSlots(ctx context.Context, conn *sql.Conn, userID auth.UserID, c
 			return nil
 		}
 		if restore != nil {
-			return restoreGraceAssignments(ctx, conn, userID, snapshot, freeHolder, restore, nowMs)
+			if err := restoreGraceAssignments(ctx, conn, userID, snapshot, freeHolder, restore, nowMs); err != nil {
+				return err
+			}
+			return assignIncreaseTarget(ctx, conn, userID, nowMs)
 		}
 		// A requested target is assigned only if no later explicit change to it
 		// occurred since the purchase was started.
