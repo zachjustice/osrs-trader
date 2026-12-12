@@ -59,6 +59,8 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.UnaryOperator;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
@@ -127,9 +129,6 @@ public class FlipCopilotPlugin extends Plugin
 	// Ticks a login waits for the local player's name before it reports the
 	// Character without one.
 	public static final int CHARACTER_NAME_WAIT_TICKS = 5;
-	// Ticks a zero membership varp must hold before it counts as F2P: login and
-	// hops expose a transient zero ahead of a member's paid value.
-	private static final int MEMBERSHIP_ZERO_WAIT_TICKS = 5;
 
 	// A recommendations response's numbers are marked stale once its
 	// score_generated_at_ms is older than this. Matches
@@ -324,15 +323,13 @@ public class FlipCopilotPlugin extends Plugin
 	private boolean websiteVisited;
 	private long websiteVisitGeneration;
 	private SessionSlotReader slotReader;
-	// A validated login (or the plugin starting in the game) whose Character
-	// is not reported yet, and the ticks it has waited for a name. Client
-	// thread only.
-	private boolean characterDetectionPending;
-	private int characterDetectionTicks;
-	private String lastDetectedMembership;
-	private int membershipZeroTicks;
-	@Nullable
-	private volatile String settledMembership;
+	// The login, its reads and its Character check, published as one value.
+	// Transitions are pure, so a writer on the client thread and one on the
+	// EDT both update through updateAndGet. A login or a newly connected
+	// identity is unchecked until the client thread has run recordIfInGame
+	// for the Character detection named; until then no personal request goes
+	// out, since nothing yet says which Character's Portfolio it would reach.
+	private final AtomicReference<GameSession> gameSession = new AtomicReference<>(GameSession.initial());
 	// The pinned item whose Quote is being fetched because it dropped out of
 	// the newest answer; NO_ITEM once it is back in one or the pin moved.
 	private int personalPinQuoteItem = NO_ITEM;
@@ -345,18 +342,9 @@ public class FlipCopilotPlugin extends Plugin
 	private boolean shownFirstSessionView;
 	private boolean sessionWasConnected;
 	private SessionView.Phase sessionPhase = SessionView.Phase.DISCONNECTED;
-	// A login or a newly connected identity is unchecked until the client
-	// thread has run recordIfInGame for the Character detection named; until
-	// then no personal request goes out, since nothing yet says which
-	// Character's Portfolio it would reach. Written on the client thread and
-	// the EDT, read by every request path.
-	private volatile boolean characterUnchecked = true;
+	// Serializes the Offer Tracker's binding with the session's check.
 	private final Object characterCheckLock = new Object();
-	private long characterCheckGeneration;
 	private long pendingCharacterRetry = -1;
-	// Personal state was dropped, or a new identity connected, and nothing has
-	// asked since: the next character check that passes asks again. EDT-only.
-	private boolean personalResumeNeeded;
 	// The Character the Sidebar's personal state was last asked for under the
 	// bound identity; null when none was. EDT-only.
 	private String shownCharacter;
@@ -413,7 +401,6 @@ public class FlipCopilotPlugin extends Plugin
 	// Previous GameState distinguishes a new login from a resumed game context
 	// so the Stats session range survives a hop or connection loss. Client thread only.
 	private GameState lastGameState;
-	private boolean loginEstablished;
 
 	// The most recent POST /api/recommendations response's raw items, used
 	// ONLY to look up whatever item the "Set up offer"/"Offer status"
@@ -505,11 +492,6 @@ public class FlipCopilotPlugin extends Plugin
 	// shared history change, so Quotes and Recommendations asked earlier are
 	// stale (see invalidatePersonalContext).
 	private final AtomicLong personalContextRevision = new AtomicLong();
-	// A client-thread transition invalidates replies before its EDT redraw runs.
-	private final AtomicLong gameContextGeneration = new AtomicLong();
-	private volatile boolean gameSessionValidated;
-	private volatile boolean unsupportedMode;
-	private volatile long observedAccountHash = -1;
 	// Set by every change that should refresh personal advice; the next
 	// GameTick sends one poll for all of them. An Offer transition and the
 	// coin change it causes land in the same tick, so they are one request
@@ -554,17 +536,13 @@ public class FlipCopilotPlugin extends Plugin
 	// The operator's live inventory coin count, read from the same place
 	// onItemContainerChanged already reads it (see below), sent on EVERY
 	// POST /api/recommendations request, never suppressed when unchanged.
-	// 0 until the first inventory read lands.
+	// 0 until the first inventory read lands; until then the game session's
+	// goldKnown is false and an authenticated poll never sends a guess for
+	// gold (see fetchPersonalRecommendations).
 	// Client-thread-only write (onItemContainerChanged), volatile so
 	// fetchRecommendations (confined to the EDT -- see its own doc comment)
 	// can read it safely.
 	private volatile long currentGoldCount;
-	// False until the inventory read lands after a login: an authenticated
-	// poll never sends a guess for gold (see fetchPersonalRecommendations).
-	private volatile boolean goldKnown;
-	// Client-thread-only: whether the last GameTick had a context to ask
-	// personal Quotes under (see currentLiveContext).
-	private boolean liveContextKnown;
 	private final KeyListener hotkeyListener = new KeyListener()
 	{
 		@Override
@@ -774,9 +752,7 @@ public class FlipCopilotPlugin extends Plugin
 		if (client.getGameState() == GameState.LOGGED_IN)
 		{
 			lastGameState = GameState.LOGGED_IN;
-			loginEstablished = true;
-			characterDetectionPending = true;
-			characterDetectionTicks = 0;
+			gameSession.updateAndGet(GameSession::startedInGame);
 		}
 	}
 
@@ -1100,7 +1076,7 @@ public class FlipCopilotPlugin extends Plugin
 				@Override
 				public long generation()
 				{
-					return session.generation() + gameContextGeneration.get();
+					return session.generation() + gameSession.get().contextGeneration();
 				}
 
 				@Override
@@ -1299,12 +1275,7 @@ public class FlipCopilotPlugin extends Plugin
 					}
 					// Recording, and with it personal traffic, starts from the
 					// Character detection named; the check that passes asks again.
-					long check;
-					synchronized (characterCheckLock)
-					{
-						check = characterCheckGeneration;
-					}
-					personalResumeNeeded = true;
+					long check = gameSession.updateAndGet(s -> s.withResumeNeeded(true)).check();
 					clientThread.invokeLater(() -> recordIfInGame(check));
 				}
 			});
@@ -1405,8 +1376,7 @@ public class FlipCopilotPlugin extends Plugin
 	 */
 	private boolean personalAllowed()
 	{
-		return gameSessionValidated && goldKnown && liveOffers != null && !unsupportedMode
-			&& !characterUnchecked && offerTracker != null
+		return gameSession.get().adviceAllowed() && liveOffers != null && offerTracker != null
 			&& offerTracker.characterVerified() && apiClient.detectedCharacter() != null;
 	}
 
@@ -1418,14 +1388,14 @@ public class FlipCopilotPlugin extends Plugin
 	@Nullable
 	private LiveContext currentLiveContext()
 	{
-		if (!personalAllowed() || settledMembership == null)
+		if (!personalAllowed() || gameSession.get().membership() == null)
 		{
 			return null;
 		}
 		synchronized (personalContextLock)
 		{
 			LiveOffers live = liveOffers;
-			if (live == null || !goldKnown)
+			if (live == null || !gameSession.get().goldKnown())
 			{
 				return null;
 			}
@@ -1485,7 +1455,8 @@ public class FlipCopilotPlugin extends Plugin
 		panel.showSession(view);
 		if (view.phase() == SessionView.Phase.CONNECTED && shownDetection == null)
 		{
-			panel.showGameContext(unsupportedMode ? ConnectionCard.Context.UNSUPPORTED_MODE
+			panel.showGameContext(gameSession.get().state() == GameSession.State.UNSUPPORTED
+				? ConnectionCard.Context.UNSUPPORTED_MODE
 				: ConnectionCard.Context.IDENTIFICATION_PENDING);
 		}
 		if (characterDetector != null)
@@ -1497,21 +1468,16 @@ public class FlipCopilotPlugin extends Plugin
 		synchronized (characterCheckLock)
 		{
 			newlyConnected = offerTracker.sessionChanged(view);
-			if (newlyConnected)
+			GameSession current = gameSession.get();
+			if (newlyConnected || (view.phase() != SessionView.Phase.CONNECTED && !view.renewing()))
 			{
-				characterUnchecked = true;
-				characterCheckGeneration++;
+				current = gameSession.updateAndGet(GameSession::characterUnchecked);
 			}
-			else if (view.phase() != SessionView.Phase.CONNECTED && !view.renewing())
-			{
-				characterUnchecked = true;
-				characterCheckGeneration++;
-			}
-			check = characterCheckGeneration;
+			check = current.check();
 		}
 		if (newlyConnected)
 		{
-			personalResumeNeeded = true;
+			gameSession.updateAndGet(s -> s.withResumeNeeded(true));
 			clientThread.invokeLater(() -> recordIfInGame(check));
 		}
 		if (view.phase() != SessionView.Phase.CONNECTED && !view.renewing())
@@ -1712,57 +1678,57 @@ public class FlipCopilotPlugin extends Plugin
 		GameState previous = lastGameState;
 		GameState current = event.getGameState();
 		lastGameState = judgedState(previous, current);
-		if (previous == GameState.LOGGED_IN && lastGameState != GameState.LOGGED_IN)
+		if (current == GameState.LOGIN_SCREEN)
+		{
+			retireGameContext(GameSession::loggedOut);
+		}
+		else if (previous == GameState.LOGGED_IN && lastGameState != GameState.LOGGED_IN)
 		{
 			// A hop can expose a temporary zero before the paid varp arrives.
 			// A region load's LOADING is not judged a transition, so it keeps
 			// live context: the membership varp only resets on login and hop.
-			retireGameContext(false);
+			retireGameContext(GameSession::left);
 		}
 		if (current == GameState.LOGGED_IN && previous != GameState.LOGGED_IN)
 		{
 			log.info("Game state {} -> LOGGED_IN", previous);
 		}
-		if (current == GameState.LOGIN_SCREEN && previous != GameState.LOGGED_IN)
+		if (current == GameState.LOGGED_IN && previous != GameState.LOGGED_IN
+			&& gameSession.get().state() != GameSession.State.LOGGED_OUT)
 		{
-			retireGameContext(false);
-		}
-		if (current == GameState.LOGIN_SCREEN)
-		{
-			loginEstablished = false;
-		}
-		if (current == GameState.LOGGED_IN && previous != GameState.LOGGED_IN && loginEstablished)
-		{
-			characterDetectionPending = true;
-			characterDetectionTicks = 0;
+			gameSession.updateAndGet(GameSession::rejoined);
 			clientThread.invokeLater(this::readCurrentInventory);
 		}
 		if (isNewLogin(previous, current))
 		{
-			loginEstablished = true;
 			long check;
 			synchronized (characterCheckLock)
 			{
-				characterUnchecked = true;
-				check = ++characterCheckGeneration;
+				check = gameSession.updateAndGet(GameSession::login).check();
 			}
 			// A reconnect reaches here without the login screen: its recording
 			// starts again from this login's reconciliation.
 			offerTracker.characterLogout();
 			recordIfInGame(check);
 			clientThread.invokeLater(this::readCurrentInventory);
-			characterDetectionPending = true;
-			characterDetectionTicks = 0;
-			lastDetectedMembership = null;
 			sessionStartMs = System.currentTimeMillis();
 			renderStats();
 			SwingUtilities.invokeLater(this::handleLogin);
 		}
 	}
 
-	private void retireGameContext(boolean unsupported)
+	/**
+	 * Applies a transition that leaves the game context (hop, logout, mode or
+	 * account change) and drops everything read or asked under the old one.
+	 */
+	private void retireGameContext(UnaryOperator<GameSession> transition)
 	{
-		gameContextGeneration.incrementAndGet();
+		GameSession next;
+		synchronized (characterCheckLock)
+		{
+			next = gameSession.updateAndGet(transition);
+		}
+		boolean unsupported = next.state() == GameSession.State.UNSUPPORTED;
 		if (apiClient != null)
 		{
 			apiClient.cancelPendingPersonalReads();
@@ -1775,20 +1741,6 @@ public class FlipCopilotPlugin extends Plugin
 		{
 			personalPortfolio.reset();
 		}
-		gameSessionValidated = false;
-		unsupportedMode = unsupported;
-		observedAccountHash = -1;
-		synchronized (characterCheckLock)
-		{
-			characterUnchecked = true;
-			characterCheckGeneration++;
-		}
-		goldKnown = false;
-		liveContextKnown = false;
-		settledMembership = null;
-		membershipZeroTicks = 0;
-		characterDetectionPending = false;
-		lastDetectedMembership = null;
 		resetClientGeState();
 		offerTracker.characterLogout();
 		if (characterDetector != null)
@@ -1796,7 +1748,7 @@ public class FlipCopilotPlugin extends Plugin
 			characterDetector.logout();
 		}
 		SwingUtilities.invokeLater(() -> {
-			personalResumeNeeded = true;
+			gameSession.updateAndGet(s -> s.withResumeNeeded(true));
 			shownCharacter = null;
 			shownDetection = null;
 			shownDetectionBinding = null;
@@ -1863,12 +1815,12 @@ public class FlipCopilotPlugin extends Plugin
 		boolean retry;
 		synchronized (characterCheckLock)
 		{
-			if (check != characterCheckGeneration)
+			if (check != gameSession.get().check())
 			{
 				return;
 			}
 			verified = offerTracker.characterVerified();
-			characterUnchecked = !verified;
+			gameSession.updateAndGet(s -> s.characterSettled(check, verified));
 			retry = offerTracker.bindingBusy() && pendingCharacterRetry != check;
 			if (retry)
 			{
@@ -1887,7 +1839,7 @@ public class FlipCopilotPlugin extends Plugin
 					executor.schedule(() -> clientThread.invokeLater(() -> {
 						synchronized (characterCheckLock)
 						{
-							if (check != characterCheckGeneration)
+							if (check != gameSession.get().check())
 							{
 								return;
 							}
@@ -1907,7 +1859,7 @@ public class FlipCopilotPlugin extends Plugin
 			SwingUtilities.invokeLater(() -> {
 				synchronized (characterCheckLock)
 				{
-					if (check != characterCheckGeneration)
+					if (check != gameSession.get().check())
 					{
 						return;
 					}
@@ -1940,7 +1892,7 @@ public class FlipCopilotPlugin extends Plugin
 		String character = detected == null ? null : detected.characterId();
 		if (shownCharacter != null && !shownCharacter.equals(character))
 		{
-			personalResumeNeeded = true;
+			gameSession.updateAndGet(s -> s.withResumeNeeded(true));
 			invalidatePersonalContext();
 			resetShownRecommendations();
 			resetPortfolio();
@@ -1955,11 +1907,10 @@ public class FlipCopilotPlugin extends Plugin
 			panel.showGameContext(ConnectionCard.Context.RESOLVED);
 		}
 		renderCurrentCandidate();
-		if (!personalResumeNeeded)
+		if (!gameSession.getAndUpdate(s -> s.withResumeNeeded(false)).resumeNeeded())
 		{
 			return;
 		}
-		personalResumeNeeded = false;
 		fetchRecommendations();
 		fetchFlipStats();
 	}
@@ -1977,12 +1928,12 @@ public class FlipCopilotPlugin extends Plugin
 	{
 		synchronized (characterCheckLock)
 		{
-			if (check != characterCheckGeneration)
+			if (check != gameSession.get().check())
 			{
 				return;
 			}
 			DetectedCharacter detected = apiClient.detectedCharacter();
-			if (gameSessionValidated && client.getGameState() == GameState.LOGGED_IN
+			if (gameSession.get().isValidated() && client.getGameState() == GameState.LOGGED_IN
 				&& !offerTracker.isRecording() && detected != null)
 			{
 				log.info("Character detected in the game; starting Offer recording");
@@ -2002,18 +1953,16 @@ public class FlipCopilotPlugin extends Plugin
 	 */
 	private void detectCharacterIfPending()
 	{
-		String membership = settledMembership;
-		if (lastDetectedMembership != null && membership != null && !membership.equals(lastDetectedMembership))
-		{
-			characterDetectionPending = true;
-		}
-		if (!characterDetectionPending || !gameSessionValidated || client.getGameState() != GameState.LOGGED_IN)
+		GameSession s = gameSession.updateAndGet(GameSession::detectionDue);
+		String membership = s.membership();
+		if (!s.detectionPending() || !s.isValidated() || client.getGameState() != GameState.LOGGED_IN)
 		{
 			return;
 		}
 		Player player = client.getLocalPlayer();
 		String name = player == null ? null : player.getName();
-		if (name == null && ++characterDetectionTicks < CHARACTER_NAME_WAIT_TICKS)
+		if (name == null && gameSession.updateAndGet(GameSession::nameWaited).detectionTicks()
+			< CHARACTER_NAME_WAIT_TICKS)
 		{
 			return;
 		}
@@ -2023,43 +1972,19 @@ public class FlipCopilotPlugin extends Plugin
 		{
 			return;
 		}
-		characterDetectionPending = false;
 		CharacterDetectionRequest request = characterDetection(RuneScapeProfileType.getCurrent(client), worldTypes,
 			client.getAccountHash(), name, membership);
+		gameSession.updateAndGet(next -> next.detected(request == null ? null : membership));
 		if (request != null)
 		{
 			detector.observe(request);
-			lastDetectedMembership = membership;
 		}
 	}
 
 	private void settleMembershipSignal()
 	{
-		if (client.getGameState() != GameState.LOGGED_IN)
-		{
-			settledMembership = null;
-			membershipZeroTicks = 0;
-			return;
-		}
-		int days = client.getVarpValue(VarPlayer.MEMBERSHIP_DAYS);
-		if (days < 0)
-		{
-			settledMembership = null;
-			membershipZeroTicks = 0;
-		}
-		else if (days > 0)
-		{
-			settledMembership = CharacterDetectionRequest.MEMBER;
-			membershipZeroTicks = 0;
-		}
-		else if (++membershipZeroTicks >= MEMBERSHIP_ZERO_WAIT_TICKS)
-		{
-			settledMembership = CharacterDetectionRequest.F2P;
-		}
-		else
-		{
-			settledMembership = null;
-		}
+		int days = client.getGameState() == GameState.LOGGED_IN ? client.getVarpValue(VarPlayer.MEMBERSHIP_DAYS) : -1;
+		gameSession.updateAndGet(s -> s.membershipRead(days));
 	}
 
 	/**
@@ -2547,7 +2472,7 @@ public class FlipCopilotPlugin extends Plugin
 	public void onGameTick(GameTick event)
 	{
 		settleMembershipSignal();
-		if (!goldKnown)
+		if (!gameSession.get().goldKnown())
 		{
 			readCurrentInventory();
 		}
@@ -2558,7 +2483,8 @@ public class FlipCopilotPlugin extends Plugin
 		detectCharacterIfPending();
 		flushAdviceRefresh();
 		boolean contextKnown = currentLiveContext() != null;
-		if (contextKnown && !liveContextKnown)
+		boolean wasKnown = gameSession.getAndUpdate(s -> s.withLiveContextKnown(contextKnown)).liveContextKnown();
+		if (contextKnown && !wasKnown)
 		{
 			// A Viewing item opened before the first coin and GE reads, or
 			// before the character check, drew as loading without asking for
@@ -2572,7 +2498,6 @@ public class FlipCopilotPlugin extends Plugin
 				}
 			});
 		}
-		liveContextKnown = contextKnown;
 
 		if (repaintSearchSuggestionNextTick)
 		{
@@ -2710,32 +2635,31 @@ public class FlipCopilotPlugin extends Plugin
 	 */
 	private void refreshClientGeState()
 	{
-		if (client.getGameState() == GameState.LOGGED_IN && (loginEstablished || characterDetectionPending))
+		if (client.getGameState() == GameState.LOGGED_IN && gameSession.get().state() != GameSession.State.LOGGED_OUT)
 		{
 			EnumSet<WorldType> worlds = client.getWorldType();
 			if (worlds != null && isUnsupportedMode(RuneScapeProfileType.getCurrent(client), worlds))
 			{
-				if (!unsupportedMode)
+				if (gameSession.get().state() != GameSession.State.UNSUPPORTED)
 				{
-					retireGameContext(true);
+					retireGameContext(GameSession::enteredUnsupportedMode);
 				}
 				return;
 			}
-			if (unsupportedMode)
+			if (gameSession.get().state() == GameSession.State.UNSUPPORTED)
 			{
-				unsupportedMode = false;
+				gameSession.updateAndGet(GameSession::leftUnsupportedMode);
 				offerTracker.clearLiveSlots();
-				characterDetectionPending = true;
-				characterDetectionTicks = 0;
 			}
 			long hash = client.getAccountHash();
-			if (observedAccountHash != -1 && hash != observedAccountHash)
+			if (gameSession.get().switchesAccount(hash))
 			{
-				retireGameContext(false);
-				characterDetectionPending = true;
-				characterDetectionTicks = 0;
+				retireGameContext(s -> s.accountSwitched(hash));
 			}
-			observedAccountHash = hash;
+			else
+			{
+				gameSession.updateAndGet(s -> s.accountRead(hash));
+			}
 		}
 		boolean newlyValidated = false;
 		synchronized (personalContextLock)
@@ -2743,7 +2667,7 @@ public class FlipCopilotPlugin extends Plugin
 			Integer before = clientFreeSlots;
 			standingBuyItemIds = collectStandingBuyItemIds();
 			GrandExchangeOffer[] offers = client.getGrandExchangeOffers();
-			String membership = settledMembership;
+			String membership = gameSession.get().membership();
 			EnumSet<WorldType> worlds = client.getWorldType();
 			boolean f2pWorld = worlds != null && !worlds.contains(WorldType.MEMBERS);
 			int usable = CharacterDetectionRequest.MEMBER.equals(membership) ? 8 : 3;
@@ -2769,21 +2693,16 @@ public class FlipCopilotPlugin extends Plugin
 				// that was waiting for it can go out now.
 				adviceRefreshPending.set(true);
 			}
-			if (client.getGameState() == GameState.LOGGED_IN && observedAccountHash != -1
-				&& settledMembership != null && worlds != null && !unsupportedMode)
+			if (client.getGameState() == GameState.LOGGED_IN && worlds != null)
 			{
-				newlyValidated = !gameSessionValidated;
-				gameSessionValidated = true;
+				GameSession unvalidated = gameSession.getAndUpdate(GameSession::validate);
+				newlyValidated = !unvalidated.isValidated() && unvalidated.validate().isValidated();
 			}
 		}
 		if (newlyValidated && apiClient.detectedCharacter() != null && offerTracker != null
 			&& !offerTracker.characterVerified())
 		{
-			long check;
-			synchronized (characterCheckLock)
-			{
-				check = characterCheckGeneration;
-			}
+			long check = gameSession.get().check();
 			clientThread.invokeLater(() -> recordIfInGame(check));
 		}
 	}
@@ -3038,9 +2957,8 @@ public class FlipCopilotPlugin extends Plugin
 
 	private void updateGold(ItemContainer inventory)
 	{
-		boolean firstRead = !goldKnown;
 		currentGoldCount = inventory.count(COINS_ITEM_ID);
-		goldKnown = true;
+		boolean firstRead = !gameSession.getAndUpdate(GameSession::goldRead).goldKnown();
 		// Only the first read asks: the poll that waited for it can go out.
 		// A later coin change rides with the next refresh -- flipping moves
 		// coins together with an Offer transition or a collection, which
@@ -3188,7 +3106,7 @@ public class FlipCopilotPlugin extends Plugin
 			panel.showNotConnected();
 			return;
 		}
-		if (pluginSession != null && unsupportedMode)
+		if (pluginSession != null && gameSession.get().state() == GameSession.State.UNSUPPORTED)
 		{
 			panel.showUnsupportedMode();
 			return;
@@ -3365,11 +3283,8 @@ public class FlipCopilotPlugin extends Plugin
 		viewingItemQuoteFailure = null;
 		resetClientGeState();
 		currentGoldCount = 0;
-		goldKnown = false;
-		liveContextKnown = false;
+		gameSession.updateAndGet(GameSession::stopped);
 		lastGameState = null;
-		characterUnchecked = true;
-		personalResumeNeeded = false;
 		shownCharacter = null;
 		panel = null;
 	}

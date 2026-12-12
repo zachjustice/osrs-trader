@@ -41,6 +41,9 @@ Read them before a change and record new behavior there.
   The Suggestion line is a sibling widget (`fill/OfferFiller.java`).
 - **Personal reads pass `FlipCopilotPlugin.personalAllowed()`**, which opens
   only once this login's Character is detected and its partition is open.
+- **Game-session state is one `GameSession` value**, changed only through its
+  pure transitions via `updateAndGet`. Add a state or transition there, not a
+  flag on the plugin.
 - **A reply applies only under the binding it was sent for** (session
   generation and `PluginSession.isCurrent`). Every reset (tier change, binding
   change, logout) bumps the generation.

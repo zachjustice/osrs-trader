@@ -75,33 +75,31 @@ type adviceForbiddenBody struct {
 	Character *characterJSON `json:"character,omitempty"`
 }
 
+// adviceDecision is the Character's current access decision, after any
+// expired renewal grace is settled. It writes the refusal itself: 403 for an
+// inactive Character, 404 for one deleted while the request was served.
 func (s *Server) adviceDecision(w http.ResponseWriter, r *http.Request, j *journal.UserJournal, pf *journal.Portfolio) (access.Contract, bool) {
-	if !s.settleRenewalGrace(w, r, j, "could not check Character access") {
-		return access.Contract{}, false
-	}
-	listed, err := j.Characters().List(r.Context(), nowMS())
+	c, err := j.Characters().Find(r.Context(), pf.CharacterID(), nowMS())
 	if err != nil {
 		s.logger.Printf("flip web: check character access: %v", err)
 		writeError(w, http.StatusInternalServerError, "could not check Character access")
 		return access.Contract{}, false
 	}
-	for _, c := range listed.Characters {
-		if c.CharacterID == pf.CharacterID() {
-			decision := decisionForCharacter(c)
-			if !decision.AllowsAdvice() {
-				writeJSON(w, http.StatusForbidden, characterInactiveBody{
-					Detail: "This Character needs an assignment to receive advice.", Code: "character_inactive",
-					Character: toCharacterJSON(c),
-				})
-				return decision, false
-			}
-			return decision, true
-		}
+	if c == nil {
+		// ownedPortfolio already resolved this Character, so it was deleted
+		// while this request was being served.
+		writeErrorCode(w, http.StatusNotFound, "not_found", "Not found.")
+		return access.Contract{}, false
 	}
-	// ownedPortfolio already resolved this Character. A missing row here means
-	// it was deleted while this request was being served.
-	writeErrorCode(w, http.StatusNotFound, "not_found", "Not found.")
-	return access.Contract{}, false
+	decision := decisionForCharacter(*c)
+	if !decision.AllowsAdvice() {
+		writeJSON(w, http.StatusForbidden, characterInactiveBody{
+			Detail: "This Character needs an assignment to receive advice.", Code: "character_inactive",
+			Character: toCharacterJSON(*c),
+		})
+		return decision, false
+	}
+	return decision, true
 }
 
 // gatedDecision is the decision advice is served under. For the free slot it

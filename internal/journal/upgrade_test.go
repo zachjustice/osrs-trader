@@ -481,6 +481,9 @@ var upgradeFixtures = map[int]func(t *testing.T, db *sql.DB){
 	39: seedV38Rows,
 	40: seedV38Rows,
 	41: seedV38Rows,
+	42: seedV38Rows,
+	43: seedV38Rows,
+	44: seedV38Rows,
 }
 
 // seedV13Rows is the base rows plus an adopted Offer, which v13 could store
@@ -1538,5 +1541,178 @@ func seedV38Rows(t *testing.T, db *sql.DB) {
 	seedV37Rows(t, db)
 	if _, err := db.Exec(`UPDATE characters SET offer_revision = offer_revision + 3`); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// v42 refuses an expired grace with capacity or no deadline on later writes.
+// A journal already holding one has no faithful repair, so the upgrade
+// refuses it and leaves the journal at v41; a clean one gains the check.
+func TestUpgradeToV42EnforcesTheExpiredGraceInvariant(t *testing.T) {
+	for name, tc := range map[string]struct {
+		row      string
+		upgrades bool
+	}{
+		"valid expired grace":      {`('u1',0,20,30)`, true},
+		"expired with capacity":    {`('u1',3,20,30)`, false},
+		"expired with no deadline": {`('u1',0,NULL,30)`, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "journal.db")
+			db, err := sql.Open("sqlite", path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, stmt := range []string{
+				string(readFile(t, goldenPath(41))),
+				`PRAGMA user_version=41`,
+				`INSERT INTO users(user_id,email,email_key,display_name,status,role,email_verified_at_ms,created_at_ms,updated_at_ms)
+					VALUES('u1','a@example.com','a@example.com','A','active','user',1,1,1)`,
+				`INSERT INTO billing_accounts(user_id,capacity,grace_deadline_ms,grace_expired_at_ms) VALUES ` + tc.row,
+			} {
+				if _, err := db.Exec(stmt); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := db.Close(); err != nil {
+				t.Fatal(err)
+			}
+			j, err := Open(path)
+			if !tc.upgrades {
+				if err == nil {
+					j.Close()
+					t.Fatal("Open upgraded a journal holding an expired grace the new triggers refuse")
+				}
+				if got := userVersion(t, path); got != 41 {
+					t.Fatalf("user_version = %d, want 41", got)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer j.Close()
+			if _, err := j.db.Exec(`UPDATE billing_accounts SET capacity=3 WHERE user_id='u1'`); err == nil {
+				t.Fatal("upgraded journal let an expired grace hold capacity")
+			}
+		})
+	}
+}
+
+// v43 refuses an open assignment on a retired slot on later writes. A journal
+// already holding one has no faithful repair, so the upgrade refuses it and
+// leaves the journal at v42; a clean one gains the check.
+func TestUpgradeToV43RefusesAnOpenAssignmentOnARetiredSlot(t *testing.T) {
+	for name, tc := range map[string]struct {
+		endedAt  string
+		upgrades bool
+	}{
+		"ended assignment on a retired slot": {"5", true},
+		"open assignment on a retired slot":  {"NULL", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "journal.db")
+			db, err := sql.Open("sqlite", path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, stmt := range []string{
+				string(readFile(t, goldenPath(42))),
+				`PRAGMA user_version=42`,
+				`INSERT INTO users(user_id,email,email_key,display_name,status,role,email_verified_at_ms,created_at_ms,updated_at_ms)
+					VALUES('u1','a@example.com','a@example.com','A','active','user',1,1,1)`,
+				`INSERT INTO characters(character_id,user_id,account_hash,membership,linked_at_ms) VALUES('c1','u1',1001,'unknown',1)`,
+				`INSERT INTO character_slots(slot_id,user_id,kind,created_at_ms,retired_at_ms) VALUES('s1','u1','purchased',1,5)`,
+				`INSERT INTO character_assignments(assignment_id,user_id,slot_id,character_id,assigned_at_ms,ended_at_ms) VALUES('a1','u1','s1','c1',2,` + tc.endedAt + `)`,
+			} {
+				if _, err := db.Exec(stmt); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := db.Close(); err != nil {
+				t.Fatal(err)
+			}
+			j, err := Open(path)
+			if !tc.upgrades {
+				if err == nil {
+					j.Close()
+					t.Fatal("Open upgraded a journal holding an open assignment on a retired slot")
+				}
+				if got := userVersion(t, path); got != 42 {
+					t.Fatalf("user_version = %d, want 42", got)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer j.Close()
+			if _, err := j.db.Exec(`UPDATE character_assignments SET ended_at_ms=NULL WHERE assignment_id='a1'`); err == nil {
+				t.Fatal("upgraded journal let a retired slot take an open assignment")
+			}
+		})
+	}
+}
+
+// v44 keeps a request key and its hash together on later writes. The v22
+// upgrade left hashes without keys, which nothing reads, so the upgrade clears
+// them; a key without its hash has no faithful repair, so the upgrade refuses
+// it and leaves the journal at v43.
+func TestUpgradeToV44KeepsARequestKeyWithItsHash(t *testing.T) {
+	for name, tc := range map[string]struct {
+		key, hash string
+		upgrades  bool
+	}{
+		"a key with its hash":    {"'key-1'", "'hash-1'", true},
+		"a hash without its key": {"NULL", "'hash-1'", true},
+		"a key without its hash": {"'key-1'", "NULL", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "journal.db")
+			db, err := sql.Open("sqlite", path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, stmt := range []string{
+				string(readFile(t, goldenPath(43))),
+				`PRAGMA user_version=43`,
+				`INSERT INTO users(user_id,email,email_key,display_name,status,role,email_verified_at_ms,created_at_ms,updated_at_ms)
+					VALUES('u1','a@example.com','a@example.com','A','active','user',1,1,1)`,
+				`INSERT INTO characters(character_id,user_id,account_hash,membership,linked_at_ms) VALUES('c1','u1',1001,'unknown',1)`,
+				`INSERT INTO recommendations(user_id,character_id,created_at_ms,source,git_sha,semantics,config_json,request_key,request_hash)
+					VALUES('u1','c1',1,'recommendation','sha',1,'{}',` + tc.key + `,` + tc.hash + `)`,
+			} {
+				if _, err := db.Exec(stmt); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := db.Close(); err != nil {
+				t.Fatal(err)
+			}
+			j, err := Open(path)
+			if !tc.upgrades {
+				if err == nil {
+					j.Close()
+					t.Fatal("Open upgraded a journal holding a request key without its hash")
+				}
+				if got := userVersion(t, path); got != 43 {
+					t.Fatalf("user_version = %d, want 43", got)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer j.Close()
+			var key, hash sql.NullString
+			if err := j.db.QueryRow(`SELECT request_key, request_hash FROM recommendations`).Scan(&key, &hash); err != nil {
+				t.Fatal(err)
+			}
+			if key.Valid != hash.Valid {
+				t.Fatalf("upgraded row holds key %v and hash %v, want both or neither", key, hash)
+			}
+			if _, err := j.db.Exec(`UPDATE recommendations SET request_key='key-2', request_hash=NULL`); err == nil {
+				t.Fatal("upgraded journal stored a request key without its hash")
+			}
+		})
 	}
 }

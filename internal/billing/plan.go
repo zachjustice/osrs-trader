@@ -1,7 +1,8 @@
 // Package billing sells Character capacity through Stripe and decides what
-// Stripe's current state grants. It holds no database handle: the journal
-// applies what Decide returns, and the HTTP layer calls Stripe through Client
-// before, never inside, a journal transaction.
+// Stripe's current state grants. It holds no database handle: Next turns what
+// Decide returns into the Account's billing row, which the journal writes
+// once, and the HTTP layer calls Stripe through Client before, never inside,
+// a journal transaction.
 //
 // One Product has a monthly and an annual recurring Price per unit, and the
 // Subscription has one item whose quantity is one plus the Additional

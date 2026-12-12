@@ -118,7 +118,7 @@ const DefaultJournalPath = "data/journal.db"
 // SchemaVersion is the current journal schema. New databases are created at
 // this version and older ones are upgraded to it on open. Every merged schema
 // change bumps it and adds an upgrade step; see upgrade.go.
-const SchemaVersion = 41
+const SchemaVersion = 44
 
 // MaxSafeInteger is the largest integer a JSON number can carry without
 // losing precision in a JavaScript client (2^53 - 1). Database-generated
@@ -482,7 +482,7 @@ CREATE TABLE IF NOT EXISTS notified_fills (
     PRIMARY KEY (user_id, character_id, uuid),
     FOREIGN KEY (user_id, character_id, uuid) REFERENCES ge_offers (user_id, character_id, uuid) ON DELETE CASCADE
 ) WITHOUT ROWID;
-`
+` + recommendationRequestInvariant
 
 // sessionSchema is browser_sessions, the durable store behind the Browser
 // login.

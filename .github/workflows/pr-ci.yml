@@ -96,6 +96,14 @@ jobs:
     steps:
       - uses: actions/checkout@v6
 
+      # Step-scoped caffeinate ends before Actions finishes post-job cleanup.
+      # Launchd keeps this assertion alive through the runner's final response;
+      # it expires after the job's 25-minute timeout even if the runner dies.
+      - name: Keep runner awake through job completion
+        run: |
+          label="dev.flip.pr-ci.go.${GITHUB_RUN_ID}.${GITHUB_RUN_ATTEMPT}"
+          launchctl submit -l "$label" -- /bin/sh -c 'trap "launchctl remove \"$1\"" 0; /usr/bin/caffeinate -is -t 1800' sh "$label"
+
       # These persistent runners share Go's local caches. Restoring a remote
       # archive repeats a multi-gigabyte download and overwrites warm entries.
       - name: Set up Go

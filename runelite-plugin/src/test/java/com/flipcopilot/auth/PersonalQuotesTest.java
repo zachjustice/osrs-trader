@@ -601,9 +601,10 @@ public class PersonalQuotesTest
 		{
 			quotes.get(555, HORIZON, live(GOLD + 100, SLOTS));
 			h.untilRequested(path(555), 16);
-			Field field = PersonalQuotes.class.getDeclaredField("notBefore");
+			Field field = PersonalQuotes.class.getDeclaredField("fetches");
 			field.setAccessible(true);
-			assertEquals("expired failure keys cannot accumulate", 0, ((Map<?, ?>) field.get(quotes)).size());
+			assertEquals("expired failure keys cannot accumulate beside the one in flight", 1,
+				((Map<?, ?>) field.get(quotes)).size());
 		}
 		finally
 		{

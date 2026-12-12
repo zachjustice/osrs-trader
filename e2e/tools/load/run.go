@@ -153,8 +153,9 @@ func rehearseOn(ctx context.Context, tg target, opts runOptions) (*runOutput, er
 			func() error { return a.connect(0) },
 			func() error { return a.connect(1) },
 			a.detect,
-			a.seedHistory,
+			a.reconcile,
 			func() error { return a.age(opts.Age) },
+			a.seedHistory,
 		} {
 			if err := step(); err != nil {
 				return fmt.Errorf("Account %d: %w", a.idx, err)
@@ -343,7 +344,7 @@ dispatch:
 		go func(e event) {
 			defer func() { <-inflight; requests.Done() }()
 			a := byIndex[e.Account]
-			req, k, err := a.request(e)
+			req, k, settle, err := a.request(e)
 			start := time.Now()
 			x := startedSample(e, k, t0, start, r.Phases)
 			if err == nil {
@@ -359,6 +360,7 @@ dispatch:
 					a.remember(resp.body)
 				}
 			}
+			settle(x.Status)
 			mu.Lock()
 			defer mu.Unlock()
 			r.Samples = append(r.Samples, x)

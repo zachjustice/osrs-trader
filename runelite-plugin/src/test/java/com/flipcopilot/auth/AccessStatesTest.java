@@ -8,6 +8,7 @@ import static org.junit.Assert.assertTrue;
 
 import com.flipcopilot.FlipCopilotConfig;
 import com.flipcopilot.FlipCopilotPlugin;
+import com.flipcopilot.GameSession;
 import com.flipcopilot.api.DecisionSubmission;
 import com.flipcopilot.api.FlipApiClient;
 import com.flipcopilot.api.PluginCredential;
@@ -680,7 +681,7 @@ public class AccessStatesTest
 			set("lastBuyPriceCache", new LastBuyPriceCache());
 			set("geSearchSuggestion", new GeSearchSuggestion(client, immediate));
 			set("browserLauncher", h.browser);
-			set("goldKnown", true);
+			readGold();
 			set("currentGoldCount", 1_000_000L);
 			call("startPersonalRecommendations");
 			call("startPersonalQuotes");
@@ -927,6 +928,15 @@ public class AccessStatesTest
 					throw new AssertionError(e);
 				}
 			});
+		}
+
+		/** The game's first inventory read: the coins are known. */
+		@SuppressWarnings("unchecked")
+		private void readGold() throws Exception
+		{
+			Field field = FlipCopilotPlugin.class.getDeclaredField("gameSession");
+			field.setAccessible(true);
+			((AtomicReference<GameSession>) field.get(plugin)).updateAndGet(GameSession::goldRead);
 		}
 
 		private void set(String name, Object value) throws Exception

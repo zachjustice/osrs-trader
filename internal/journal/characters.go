@@ -43,7 +43,10 @@ import (
 //   - character_assignments keeps current and previous assignments; ended_at_ms
 //     closes one. The two partial unique indexes are the capacity invariant:
 //     at most one effective assignment per Character and one Character per
-//     slot, whatever the transaction ordering.
+//     slot, whatever the transaction ordering. A retired slot keeps its ended
+//     assignments but refuses an open one (retiredSlotInvariant); retiring
+//     is not checked, because reconciliation retires a slot before ending
+//     its assignment in the same transaction.
 //
 // Every relationship is a composite key carrying user_id at both ends, so even
 // hand-written SQL cannot assign one Account's slot to another Account's
@@ -133,6 +136,24 @@ CREATE TRIGGER IF NOT EXISTS ge_offer_observations_delete_revision
 BEGIN
     UPDATE characters SET offer_revision = offer_revision + 1
     WHERE user_id = OLD.user_id AND character_id = OLD.character_id;
+END;
+` + retiredSlotInvariant
+
+const retiredSlotInvariant = `
+CREATE TRIGGER IF NOT EXISTS character_assignments_insert_retired_slot
+    BEFORE INSERT ON character_assignments
+    WHEN NEW.ended_at_ms IS NULL AND EXISTS (SELECT 1 FROM character_slots
+        WHERE user_id = NEW.user_id AND slot_id = NEW.slot_id AND retired_at_ms IS NOT NULL)
+BEGIN
+    SELECT RAISE(ABORT, 'character_assignments: a retired slot takes no open assignment');
+END;
+
+CREATE TRIGGER IF NOT EXISTS character_assignments_update_retired_slot
+    BEFORE UPDATE OF slot_id, ended_at_ms ON character_assignments
+    WHEN NEW.ended_at_ms IS NULL AND EXISTS (SELECT 1 FROM character_slots
+        WHERE user_id = NEW.user_id AND slot_id = NEW.slot_id AND retired_at_ms IS NOT NULL)
+BEGIN
+    SELECT RAISE(ABORT, 'character_assignments: a retired slot takes no open assignment');
 END;
 `
 
@@ -390,6 +411,38 @@ func (c *Characters) List(ctx context.Context, nowMs int64) (CharacterList, erro
 	}
 	return CharacterList{Characters: characters, Slots: state.slots, SlotCapacity: state.capacity(),
 		SlotsAssigned: state.assigned(), FreeUsage: state.usage, RenewalGrace: state.grace, Payment: state.payment}, nil
+}
+
+// Find returns one of this Account's Characters as List would show it at
+// nowMs, nil when the Account has none with that id. A renewal grace whose
+// deadline has passed is settled first, as ExpireGrace would, so access
+// never reflects a paid assignment the Account has lost. Unlike List, it
+// reads no other Character.
+func (c *Characters) Find(ctx context.Context, characterID string, nowMs int64) (*Character, error) {
+	tx, err := c.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, fmt.Errorf("journal: find character: %w", err)
+	}
+	defer tx.Rollback()
+	var due bool
+	if err := tx.QueryRowContext(ctx, graceDue, string(c.userID), nowMs).Scan(&due); err != nil {
+		return nil, fmt.Errorf("journal: find character: %w", err)
+	}
+	if !due {
+		return findCharacter(ctx, tx, c.userID, characterID, nowMs)
+	}
+	if err := tx.Rollback(); err != nil {
+		return nil, fmt.Errorf("journal: find character: %w", err)
+	}
+	var found *Character
+	err = withImmediateTx(ctx, c.db, func(ctx context.Context, conn *sql.Conn) error {
+		if _, err := expireGrace(ctx, conn, c.userID, nowMs); err != nil {
+			return fmt.Errorf("journal: expire renewal grace: %w", err)
+		}
+		found, err = findCharacter(ctx, conn, c.userID, characterID, nowMs)
+		return err
+	})
+	return found, err
 }
 
 // Detect resolves a detected identity within this Account, in one immediate
