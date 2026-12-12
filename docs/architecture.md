@@ -71,6 +71,14 @@ only create new objects in an S3-compatible bucket configured by
 `FLIP_BACKUP_S3_*`; retention is the bucket's lifecycle and restore uses the
 provider's tooling.
 
+`flip journal export-research` reads the same snapshot into a new
+journal-format file that agents may read: every Account's trading record under
+ids drawn fresh for each export, with a manifest beside it. An allowlist in
+`internal/journal` (`researchTables`) names every column that leaves; a test
+fails on a schema column neither listed nor excluded, so a new column stays
+out until someone decides. Personal commands run on the export with
+`--user <pseudonym>`.
+
 ### One invariant, one transaction
 
 A repository method is a transaction, and a write spanning tables is one method

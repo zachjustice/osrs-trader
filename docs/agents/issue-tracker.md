@@ -22,7 +22,10 @@ Every ticket is one of three kinds:
 - **Code** (`ready-for-agent`): every criterion is checkable from a fresh
   worktree: code, tests, the e2e suite and checked-in fixtures. Split anything
   else into a ticket blocked by this one; otherwise review flags the missing
-  evidence and `ticket-afk.sh` hands the ticket back.
+  evidence and `ticket-afk.sh` hands the ticket back. A criterion that uses
+  the research extract (the pseudonymized journal `flip journal
+  export-research` writes) or `data/market.db`, as named in the ticket's
+  `## Data` section, also counts as checkable by an agent.
 - **Research** (`ready-for-agent` + `research`): delivers findings, not code,
   from the operator's local data. `ticket-afk.sh` posts the findings on the
   issue and closes it; there is no PR. The body gives absolute data paths
