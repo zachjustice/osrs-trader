@@ -6,9 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 
-	"github.com/zachjustice/osrs-trader/internal/access"
 	"github.com/zachjustice/osrs-trader/internal/auth"
-	"github.com/zachjustice/osrs-trader/internal/billing"
 )
 
 // Renewal grace is owned by the app, not Stripe. billing_accounts holds the
@@ -29,6 +27,24 @@ CREATE TABLE billing_grace_assignments (
  FOREIGN KEY (user_id,slot_id) REFERENCES character_slots(user_id,slot_id),
  FOREIGN KEY (user_id,character_id) REFERENCES characters(user_id,character_id)
 );
+`
+
+// An expired grace has fallen back to the Free tier, so it grants no
+// capacity, and it keeps the deadline it expired at. Reconciliation writes
+// the billing row once from billing.Next, so no write passes through either.
+const billingGraceInvariant = `
+CREATE TRIGGER billing_accounts_insert_expired_grace
+    BEFORE INSERT ON billing_accounts
+    WHEN NEW.grace_expired_at_ms IS NOT NULL AND (NEW.capacity > 0 OR NEW.grace_deadline_ms IS NULL)
+BEGIN
+    SELECT RAISE(ABORT, 'billing_accounts: an expired grace needs capacity 0 and its deadline');
+END;
+CREATE TRIGGER billing_accounts_update_expired_grace
+    BEFORE UPDATE OF capacity, grace_deadline_ms, grace_expired_at_ms ON billing_accounts
+    WHEN NEW.grace_expired_at_ms IS NOT NULL AND (NEW.capacity > 0 OR NEW.grace_deadline_ms IS NULL)
+BEGIN
+    SELECT RAISE(ABORT, 'billing_accounts: an expired grace needs capacity 0 and its deadline');
+END;
 `
 
 // ErrBillingPaymentOverdue refuses a purchase or capacity change while a
@@ -131,98 +147,41 @@ func (b *BillingRepository) ExpireGrace(ctx context.Context, nowMs int64) (bool,
 	return expired, err
 }
 
-// expireGrace snapshots the paid assignments with their slots' clocks, then
-// retires the purchased slots and gives the free slot to the Primary
-// character, all on the caller's transaction.
+// expireGrace falls back to the Free tier on the caller's transaction once
+// the deadline has passed. The row is written once, after the slots.
 func expireGrace(ctx context.Context, conn *sql.Conn, userID auth.UserID, nowMs int64) (bool, error) {
 	var due bool
 	if err := conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM billing_accounts WHERE user_id=? AND grace_deadline_ms<=? AND grace_expired_at_ms IS NULL AND capacity>0)`, userID, nowMs).Scan(&due); err != nil || !due {
 		return false, err
 	}
-	if _, err := conn.ExecContext(ctx, `DELETE FROM billing_grace_assignments WHERE user_id=?`, userID); err != nil {
-		return false, err
-	}
-	if _, err := conn.ExecContext(ctx, `INSERT INTO billing_grace_assignments(user_id,slot_id,character_id,cooldown_ends_at_ms)
-		SELECT a.user_id,a.slot_id,a.character_id,s.cooldown_ends_at_ms FROM character_assignments a
-		JOIN character_slots s ON s.user_id=a.user_id AND s.slot_id=a.slot_id
-		WHERE a.user_id=? AND a.ended_at_ms IS NULL AND s.kind='purchased' AND s.retired_at_ms IS NULL`, userID); err != nil {
-		return false, err
-	}
-	if err := fallBackToPrimary(ctx, conn, userID, nowMs); err != nil {
+	if err := fallBackWithSnapshot(ctx, conn, userID, nowMs); err != nil {
 		return false, err
 	}
 	_, err := conn.ExecContext(ctx, `UPDATE billing_accounts SET capacity=0,grace_expired_at_ms=?,future_revision=future_revision+1 WHERE user_id=?`, nowMs, userID)
 	return err == nil, err
 }
 
-// graceAction is what one reconciliation does to the renewal grace.
-type graceAction int
-
-const (
-	graceNone graceAction = iota
-	// graceHold: the renewal failed and the deadline has not passed, so the
-	// plan for the new period stays granted.
-	graceHold
-	// graceExpire: the deadline passed while the renewal is still unpaid.
-	graceExpire
-	// graceRestore: the overdue renewal was paid after the fallback.
-	graceRestore
-	// graceClear: the renewal was paid inside grace, or the Subscription ended.
-	graceClear
-)
-
-// decideGrace starts grace at the first failed renewal of a period and
-// decides what this observation does to it. The deadline is the failed
-// invoice's creation plus the grace period, so Stripe's retries, duplicate
-// events and later sweeps all find the same deadline.
-func decideGrace(ctx context.Context, conn *sql.Conn, userID auth.UserID, d billing.Decision, priorSub string, priorCapacity int, nowMs int64) (graceAction, error) {
-	var periodEnd, deadline, expired sql.NullInt64
-	if err := conn.QueryRowContext(ctx, `SELECT grace_period_end_ms,grace_deadline_ms,grace_expired_at_ms FROM billing_accounts WHERE user_id=?`, userID).Scan(&periodEnd, &deadline, &expired); err != nil {
-		return graceNone, err
-	}
-	switch {
-	case d.Current == nil:
-		if deadline.Valid {
-			return graceClear, nil
-		}
-		return graceNone, nil
-	case d.Current.SubscriptionID != priorSub:
-		return graceNone, nil
-	case d.Paid && expired.Valid:
-		return graceRestore, nil
-	case d.Paid && deadline.Valid:
-		return graceClear, nil
-	case !d.Current.RenewalFailed():
-		return graceNone, nil
-	}
-	if expired.Valid {
-		return graceNone, nil
-	}
-	if !deadline.Valid || periodEnd.Int64 != d.Current.CurrentPeriodEndMs {
-		if priorCapacity == 0 {
-			return graceNone, nil
-		}
-		start := d.Current.LatestInvoiceCreatedUnix * 1000
-		if start <= 0 {
-			start = nowMs
-		}
-		deadline = sql.NullInt64{Int64: start + access.RenewalGraceMs, Valid: true}
-		if _, err := conn.ExecContext(ctx, `UPDATE billing_accounts SET grace_period_end_ms=?,grace_deadline_ms=?,grace_expired_at_ms=NULL,restored_at_ms=NULL,restored_character_ids='[]' WHERE user_id=?`, d.Current.CurrentPeriodEndMs, deadline.Int64, userID); err != nil {
-			return graceNone, err
-		}
-	}
-	if nowMs < deadline.Int64 {
-		return graceHold, nil
-	}
-	return graceExpire, nil
-}
-
-func clearGrace(ctx context.Context, conn *sql.Conn, userID auth.UserID) error {
-	if _, err := conn.ExecContext(ctx, `UPDATE billing_accounts SET grace_period_end_ms=NULL,grace_deadline_ms=NULL,grace_expired_at_ms=NULL WHERE user_id=?`, userID); err != nil {
+// fallBackWithSnapshot snapshots the paid assignments with their slots'
+// clocks, then retires the purchased slots and gives the free slot to the
+// Primary character. It leaves the billing row to its caller.
+func fallBackWithSnapshot(ctx context.Context, conn *sql.Conn, userID auth.UserID, nowMs int64) error {
+	if _, err := conn.ExecContext(ctx, `DELETE FROM billing_grace_assignments WHERE user_id=?`, userID); err != nil {
 		return err
 	}
-	_, err := conn.ExecContext(ctx, `DELETE FROM billing_grace_assignments WHERE user_id=?`, userID)
-	return err
+	if _, err := conn.ExecContext(ctx, `INSERT INTO billing_grace_assignments(user_id,slot_id,character_id,cooldown_ends_at_ms)
+		SELECT a.user_id,a.slot_id,a.character_id,s.cooldown_ends_at_ms FROM character_assignments a
+		JOIN character_slots s ON s.user_id=a.user_id AND s.slot_id=a.slot_id
+		WHERE a.user_id=? AND a.ended_at_ms IS NULL AND s.kind='purchased' AND s.retired_at_ms IS NULL`, userID); err != nil {
+		return err
+	}
+	return fallBackToPrimary(ctx, conn, userID, nowMs)
+}
+
+// restoreSource is a recovery from an expired grace: when the Account fell
+// back, and, once restored, the Characters its purchased slots cover.
+type restoreSource struct {
+	expiredAtMs int64
+	covered     []string
 }
 
 type graceAssignment struct {
@@ -255,15 +214,11 @@ func readGraceAssignments(ctx context.Context, conn *sql.Conn, userID auth.UserI
 // fallback; the Character holding the free slot at payment returns to its
 // own slot, or, when it was a free replacement, takes an open purchased slot
 // as an initial placement that leaves every clock alone.
-func restoreGraceAssignments(ctx context.Context, conn *sql.Conn, userID auth.UserID, snapshot []graceAssignment, freeHolder string, nowMs int64) error {
-	var expiredAt int64
-	if err := conn.QueryRowContext(ctx, `SELECT coalesce(grace_expired_at_ms,0) FROM billing_accounts WHERE user_id=?`, userID).Scan(&expiredAt); err != nil {
-		return err
-	}
+func restoreGraceAssignments(ctx context.Context, conn *sql.Conn, userID auth.UserID, snapshot []graceAssignment, freeHolder string, restore *restoreSource, nowMs int64) error {
 	released := map[string]bool{}
 	rows, err := conn.QueryContext(ctx, `SELECT DISTINCT a.character_id FROM character_assignments a
 		JOIN character_slots s ON s.user_id=a.user_id AND s.slot_id=a.slot_id
-		WHERE a.user_id=? AND s.kind='free' AND a.assigned_at_ms>=? AND a.ended_at_ms IS NOT NULL`, userID, expiredAt)
+		WHERE a.user_id=? AND s.kind='free' AND a.assigned_at_ms>=? AND a.ended_at_ms IS NOT NULL`, userID, restore.expiredAtMs)
 	if err != nil {
 		return err
 	}
@@ -317,29 +272,33 @@ func restoreGraceAssignments(ctx context.Context, conn *sql.Conn, userID auth.Us
 			}
 		}
 	}
+	return nil
+}
+
+// coveredPurchasedCharacters reads the assignments left after all restoration
+// and scheduled selection have finished.
+func coveredPurchasedCharacters(ctx context.Context, conn *sql.Conn, userID auth.UserID) ([]string, error) {
 	covered := []string{}
-	rows, err = conn.QueryContext(ctx, `SELECT a.character_id FROM character_assignments a
+	rows, err := conn.QueryContext(ctx, `SELECT a.character_id FROM character_assignments a
 		JOIN character_slots s ON s.user_id=a.user_id AND s.slot_id=a.slot_id
-		WHERE a.user_id=? AND a.ended_at_ms IS NULL AND s.kind='purchased' ORDER BY s.created_at_ms,s.slot_id`, userID)
+		WHERE a.user_id=? AND a.ended_at_ms IS NULL AND s.kind='purchased' AND s.retired_at_ms IS NULL ORDER BY s.created_at_ms,s.slot_id`, userID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	for rows.Next() {
 		var id string
 		if err := rows.Scan(&id); err != nil {
 			rows.Close()
-			return err
+			return nil, err
 		}
 		covered = append(covered, id)
 	}
 	err = rows.Err()
 	rows.Close()
 	if err != nil {
-		return err
+		return nil, err
 	}
-	encoded, _ := json.Marshal(covered)
-	_, err = conn.ExecContext(ctx, `UPDATE billing_accounts SET restored_at_ms=?,restored_character_ids=? WHERE user_id=?`, nowMs, string(encoded), userID)
-	return err
+	return covered, nil
 }
 
 // fallBackToPrimary ends every paid assignment, retires the purchased slots
