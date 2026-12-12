@@ -1,8 +1,8 @@
 name: Warm CI caches
 
 # Compile changed dependencies ahead of PR jobs. The persistent Mac runners
-# share Go's local caches, so downloading and extracting a remote Go archive
-# adds work to every run. npm and Gradle still seed their remote caches here.
+# share Go's and npm's local caches, so downloading and extracting a remote
+# archive adds work to every run. Gradle still seeds its remote cache here.
 
 on:
   push:
@@ -62,8 +62,6 @@ jobs:
         uses: actions/setup-node@v5
         with:
           node-version: '22'
-          cache: npm
-          cache-dependency-path: web/package-lock.json
 
       - name: Download npm packages
         working-directory: web

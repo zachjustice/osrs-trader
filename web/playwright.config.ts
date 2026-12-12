@@ -5,7 +5,7 @@ export default defineConfig({
   testMatch: '**/*.pw.ts',
   testIgnore: '**/*.production.pw.ts',
   fullyParallel: true,
-  workers: process.env.CI ? 2 : 4,
+  workers: 4,
   use: { baseURL: 'http://127.0.0.1:5174', trace: 'retain-on-failure' },
   projects: [
     { name: 'chromium', use: { ...devices['Desktop Chrome'] } },
