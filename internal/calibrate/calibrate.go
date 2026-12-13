@@ -262,8 +262,8 @@ func cancelledState(state string) bool {
 // observationGap reports whether the client failed to supply the boundary
 // snapshots that should bracket an arbitrary horizon. Observations need not be
 // stamped exactly on the UTC edge: the plugin records the first real game tick
-// after it. What matters is that their UTC five-minute bucket indices are no
-// more than one apart.
+// after it (PartitionedOfferEvidence.BOUNDARY_MS). What matters is that their
+// UTC five-minute bucket indices are no more than one apart.
 func observationGap(before, after *journal.Observation, series []derivedFillBucket) bool {
 	if before == nil || after == nil {
 		return true

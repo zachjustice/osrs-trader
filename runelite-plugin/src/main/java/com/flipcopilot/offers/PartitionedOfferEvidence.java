@@ -72,6 +72,16 @@ import net.runelite.api.GrandExchangeOfferState;
  * other observation of that Offer ends the check. The check is in memory
  * only, so a login, partition change or {@link #interruptPlacementChecks}
  * (a hop or lost connection) never vouches for a wait it did not watch.
+ *
+ * <p>An active Offer also records a {@code snapshot} on the first unchanged
+ * observation in each new five-minute UTC period ({@link #BOUNDARY_MS}) after
+ * its latest recorded one, so the fill audit can tell a watched wait,
+ * including after a partial fill, from a gap in coverage. Any observation
+ * recorded in that period stands in for it, and a terminal Offer records none.
+ * The periods are in memory too, started at login by each slot's
+ * reconciliation snapshot. A hop or lost connection keeps them: the first
+ * observation afterwards in a later period records the state then, never a
+ * boundary missed meanwhile, so the audit sees the unwatched buckets as a gap.
  */
 final class PartitionedOfferEvidence
 {
@@ -87,6 +97,8 @@ final class PartitionedOfferEvidence
 	// The server's fill audit reads an unfilled observation this long after
 	// posting as resting evidence (calibrate restingEvidenceMillis).
 	static final long PLACEMENT_CHECK_MS = 3_000;
+	// The fill audit's fixed UTC grid (calibrate observationBucketMillis).
+	static final long BOUNDARY_MS = 300_000;
 	private final OfferObservationOutbox outbox = new OfferObservationOutbox();
 	private final Path root;
 	private final IntFunction<String> itemName;
@@ -107,6 +119,9 @@ final class PartitionedOfferEvidence
 	private final Set<Integer> reconciledSlots = new HashSet<>();
 	// Slot -> UUID of the posted Offer awaiting its placement check. Client-thread-only.
 	private final Map<Integer, String> placementChecks = new HashMap<>();
+	// Offer UUID -> five-minute UTC period of its latest observation recorded
+	// while watched. Client-thread-only.
+	private final Map<String, Long> watchedPeriods = new HashMap<>();
 
 	/** Another RuneLite process is creating a partition marker for this Account; retry later. */
 	static final class BindingBusyException extends IOException
@@ -285,6 +300,7 @@ final class PartitionedOfferEvidence
 		seenEmpty.clear();
 		reconciledSlots.clear();
 		placementChecks.clear();
+		watchedPeriods.clear();
 	}
 
 	/** The game left the logged-in session (a hop, login or lost connection): no pending wait was watched through it. */
@@ -507,13 +523,16 @@ final class PartitionedOfferEvidence
 			return;
 		}
 		boolean unchanged = old.sameCumulative(offer, state);
-		boolean checkDue = unchanged && old.parent.uuid.equals(pendingCheckUuid);
-		if (checkDue && atMs - old.parent.postedAtMs < PLACEMENT_CHECK_MS)
+		boolean checkDue = false;
+		if (unchanged && old.parent.uuid.equals(pendingCheckUuid))
 		{
-			placementChecks.put(slot, pendingCheckUuid);
-			return;
+			checkDue = atMs - old.parent.postedAtMs >= PLACEMENT_CHECK_MS;
+			if (!checkDue)
+			{
+				placementChecks.put(slot, pendingCheckUuid);
+			}
 		}
-		if (unchanged && !checkDue)
+		if (unchanged && !checkDue && (terminal || !advanceWatchedPeriod(old.parent.uuid, atMs)))
 		{
 			return;
 		}
@@ -524,6 +543,21 @@ final class PartitionedOfferEvidence
 		slots.put(slot, updated);
 		allOffers.put(parent.uuid, updated);
 		writeSnapshot();
+	}
+
+	private static long period(long atMs)
+	{
+		return Math.floorDiv(atMs, BOUNDARY_MS);
+	}
+
+	/**
+	 * Moves {@code uuid}'s watch to {@code atMs}'s five-minute period and
+	 * returns whether that is a later one than its latest watched observation's.
+	 */
+	private boolean advanceWatchedPeriod(String uuid, long atMs)
+	{
+		Long watched = watchedPeriods.put(uuid, period(atMs));
+		return watched != null && period(atMs) > watched;
 	}
 
 	/**
@@ -565,6 +599,14 @@ final class PartitionedOfferEvidence
 			{
 				promptDeliveryChanges++;
 			}
+		}
+		if (cumulative && !OfferObservation.KIND_DEPARTED.equals(kind))
+		{
+			watchedPeriods.put(parent.uuid, period(atMs));
+		}
+		else
+		{
+			watchedPeriods.remove(parent.uuid);
 		}
 	}
 

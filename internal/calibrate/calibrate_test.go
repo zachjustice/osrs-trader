@@ -6,6 +6,8 @@ import (
 	"math"
 	"math/rand"
 	"path/filepath"
+	"reflect"
+	"strconv"
 	"testing"
 
 	_ "modernc.org/sqlite"
@@ -1018,5 +1020,83 @@ func seedAccount(t *testing.T, journalPath string, userID auth.UserID) {
 		 VALUES (?, 'owner@example.com', 'owner@example.com', 'Owner', 'active', 'user', 1, 1, 1)`, string(userID),
 	); err != nil {
 		t.Fatalf("seed account: %v", err)
+	}
+}
+
+// TestBoundarySnapshotsLetTheAuditRecoverWatchedWaits: the Plugin's
+// five-minute boundary snapshots, read back from a journal, make a horizon
+// between two equal observations exact without a gap. Across a hop or logout
+// the unwatched buckets stay a visible gap, and a quantity that changed there
+// is only bounded. The series follow OfferTrackerTest's boundary examples.
+func TestBoundarySnapshotsLetTheAuditRecoverWatchedWaits(t *testing.T) {
+	_, u := newOwnedJournal(t, filepath.Join(t.TempDir(), "journal.db"))
+	offers := mustTestPortfolio(t, u).Offers()
+	const boundary = int64(1_800_000_000_000)
+	type point struct {
+		kind       string
+		at, filled int64
+	}
+	series := map[string][]point{
+		// anObservationRecordedInThePeriodStandsInForItsSnapshot, one boundary further.
+		"watched": {{"posted", 290_000, 0}, {"snapshot", 293_000, 0}, {"fill_change", 300_600, 3},
+			{"snapshot", 600_000, 3}, {"snapshot", 900_600, 3}},
+		// aHopOrLostConnectionResumesAtTheFirstObservationWithoutBackfilling, filling 0 or 3 during the hop.
+		"hop": {{"posted", 60_000, 0}, {"fill_change", 100_000, 2}, {"snapshot", 610_000, 2},
+			{"snapshot", 900_600, 2}},
+		"hop-fill": {{"posted", 60_000, 0}, {"fill_change", 100_000, 2}, {"fill_change", 610_000, 5},
+			{"snapshot", 900_600, 5}},
+		// aLoginResumesFromTheReconciledStateWithoutBackfillingOrLeaking.
+		"logout": {{"posted", 60_000, 0}, {"fill_change", 100_000, 2}, {"snapshot", 1_000_000, 6},
+			{"snapshot", 1_200_000, 6}},
+	}
+	slot := int64(0)
+	for uuid, points := range series {
+		posted := boundary + points[0].at
+		last := points[len(points)-1].filled
+		spent := 5 * last
+		parent := journal.OfferRecord{UUID: uuid, ItemID: 554, ItemName: "Fire rune", IsBuy: true, Price: 5,
+			QtyFilled: last, QtyTotal: 10, Slot: &slot, State: "BUYING", PostedAtMs: &posted, Spent: &spent}
+		var rows []journal.ObservationRecord
+		for i, p := range points {
+			spent := 5 * p.filled
+			rows = append(rows, journal.ObservationRecord{EventID: uuid + "-" + strconv.Itoa(i), OfferUUID: uuid,
+				OfferSeq: int64(i), ObservedAtMs: boundary + p.at, QtyFilled: p.filled, Spent: &spent,
+				State: "BUYING", Kind: p.kind})
+		}
+		if _, err := offers.UpsertObservationBatch([]journal.OfferRecord{parent}, rows, 1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	all, err := offers.AllOffers()
+	if err != nil {
+		t.Fatal(err)
+	}
+	byOffer, err := offers.AllObservationsByOffer()
+	if err != nil {
+		t.Fatal(err)
+	}
+	type result struct {
+		low, high  float64
+		exact, gap bool
+	}
+	// Each horizon ends inside the watched wait or the unwatched one.
+	horizonEnd := map[string]int64{"watched": 750_000, "hop": 400_000, "hop-fill": 400_000, "logout": 500_000}
+	want := map[string]result{
+		"watched":  {3, 3, true, false},
+		"hop":      {2, 2, true, true},
+		"hop-fill": {2, 5, false, true},
+		"logout":   {2, 6, false, true},
+	}
+	got := map[string]result{}
+	for _, o := range all {
+		posted := boundary + series[o.UUID][0].at
+		outcome, anchored := horizonOutcomeFor(o, byOffer[o.UUID], boundary+horizonEnd[o.UUID]-posted)
+		if !anchored {
+			t.Fatalf("%s: series not anchored on its posted row", o.UUID)
+		}
+		got[o.UUID] = result{outcome.bound.qtyLow, outcome.bound.qtyHigh, outcome.exact, outcome.gap}
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("horizon outcomes = %+v, want %+v", got, want)
 	}
 }
