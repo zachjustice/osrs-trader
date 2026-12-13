@@ -267,3 +267,55 @@ func TestObservationBatchWholeRequestFailuresCarryNoAcknowledgement(t *testing.T
 		t.Fatalf("failed requests wrote %v", rows)
 	}
 }
+
+// TestObservationBatchKeepsAnUnchangedPlacementCheck: the Plugin's
+// placement check, a zero-fill snapshot three seconds after posting, is stored
+// in order under the same Offer on either side, survives a retried batch once,
+// and adds no fill or Offer. The example matches OfferTrackerTest's.
+func TestObservationBatchKeepsAnUnchangedPlacementCheck(t *testing.T) {
+	s := secureTestServer(t)
+	client, token, _ := uploadFixture(t, s, "a7a7a7a7-7777-4777-8777-777777777777", "obs-placement@example.com")
+	at := func(ms int64) map[string]any { return map[string]any{"observed_at_ms": ms} }
+	owner, err := openJournal(t, s.journalPath).ForUser("a7a7a7a7-7777-4777-8777-777777777777")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, side := range []struct {
+		uuid, state string
+		isBuy       bool
+	}{{"rest-buy", "BUYING", true}, {"rest-sell", "SELLING", false}} {
+		parent := func(filled int64) []map[string]any {
+			return []map[string]any{parentJSON(side.uuid, side.state, filled, map[string]any{
+				"posted_at_ms": 10_000, "slot": 0, "is_buy": side.isBuy, "item_id": 554, "item_name": "Fire rune",
+				"price": 5, "qty_total": 10,
+			})}
+		}
+		first := observationBatchBody("placement", parent(0),
+			observationJSON(side.uuid+"-0", side.uuid, 0, 0, side.state, "posted", at(10_000)),
+			observationJSON(side.uuid+"-1", side.uuid, 1, 0, side.state, "snapshot", at(13_000)))
+		got := mustPostObservations(t, s, token, first)
+		retry := mustPostObservations(t, s, token, first)
+		want := []string{side.uuid + "-0", side.uuid + "-1"}
+		if !jsonEqual(got.AcknowledgedEventIDs, want) || !jsonEqual(retry.AcknowledgedEventIDs, want) {
+			t.Fatalf("%s: acknowledged %v then %v, want %v each time", side.uuid, got.AcknowledgedEventIDs, retry.AcknowledgedEventIDs, want)
+		}
+		mustPostObservations(t, s, token, observationBatchBody("fill", parent(4),
+			observationJSON(side.uuid+"-2", side.uuid, 2, 4, side.state, "fill_change", at(60_000))))
+
+		rows, err := mustTestPortfolio(t, owner).Offers().ObservationsForOffer(side.uuid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var series []string
+		for _, r := range rows {
+			series = append(series, r.Kind+"@"+strconv.FormatInt(r.ObservedAtMs, 10)+"="+strconv.FormatInt(r.QtyFilled, 10))
+		}
+		if want := []string{"posted@10000=0", "snapshot@13000=0", "fill_change@60000=4"}; !jsonEqual(series, want) {
+			t.Fatalf("%s: ledger = %v, want %v", side.uuid, series, want)
+		}
+	}
+	offers := uploadedRows(t, client)
+	if len(offers) != 2 || offers["rest-buy"]["qty_filled"] != float64(4) || offers["rest-sell"]["qty_filled"] != float64(4) {
+		t.Errorf("offers = %v, want the two Offers at 4 filled", offers)
+	}
+}

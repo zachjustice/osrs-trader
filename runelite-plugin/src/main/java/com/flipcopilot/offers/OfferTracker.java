@@ -54,7 +54,9 @@ import net.runelite.client.game.ItemManager;
  * collecting or replacing an Offer requests prompt delivery. Posting and
  * continuing partial fills accumulate until the next scheduled upload
  * or another delivery trigger. Reconciliation delivers any discovered history
- * promptly, including fills. Unchanged callbacks request no delivery.
+ * promptly, including fills. Unchanged callbacks request no delivery; the
+ * one that completes an Offer's placement check (see
+ * {@link PartitionedOfferEvidence}) records a snapshot for the next batch.
  *
  * Thread-confinement: like every other RuneLite event-driven collaborator in
  * this plugin, `startUp()`/`shutDown()` and all {@code @Subscribe} callbacks
@@ -476,6 +478,14 @@ public class OfferTracker
 	@Subscribe
 	public void onGameStateChanged(GameStateChanged event)
 	{
+		// A scene load keeps the game connection, so only leaving the session
+		// (a hop, login or lost connection) breaks a watched placement wait.
+		PartitionedOfferEvidence evidence = authenticatedEvidence;
+		if (evidence != null && event.getGameState() != GameState.LOGGED_IN
+			&& event.getGameState() != GameState.LOADING)
+		{
+			evidence.interruptPlacementChecks();
+		}
 		if (event.getGameState() == GameState.HOPPING || event.getGameState() == GameState.LOGIN_SCREEN)
 		{
 			// The client resends every slot after a hop or login.

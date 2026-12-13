@@ -64,6 +64,14 @@ import net.runelite.api.GrandExchangeOfferState;
  * but only terminal and departed observations advance {@link #promptDeliveryChanges()}.
  * Posting, continuing fills and ordinary snapshots wait for scheduled batching;
  * reconciliation uses {@link #recordedChanges()} to deliver discovered history promptly.
+ *
+ * <p>An Offer posted live at zero filled gets one placement check: the first
+ * unchanged observation at least {@link #PLACEMENT_CHECK_MS} after posting
+ * records a zero-fill {@code snapshot}, because unchanged polls are otherwise
+ * skipped and a later fill would be the first evidence that it rested. Any
+ * other observation of that Offer ends the check. The check is in memory
+ * only, so a login, partition change or {@link #interruptPlacementChecks}
+ * (a hop or lost connection) never vouches for a wait it did not watch.
  */
 final class PartitionedOfferEvidence
 {
@@ -76,6 +84,9 @@ final class PartitionedOfferEvidence
 	private static final String DEAD_LETTER_FILE = "offer-observations.dead-letter.jsonl";
 	private static final String UNRESOLVED_FILE = "offer-observations.unresolved.jsonl";
 	private static final Gson GSON = new Gson();
+	// The server's fill audit reads an unfilled observation this long after
+	// posting as resting evidence (calibrate restingEvidenceMillis).
+	static final long PLACEMENT_CHECK_MS = 3_000;
 	private final OfferObservationOutbox outbox = new OfferObservationOutbox();
 	private final Path root;
 	private final IntFunction<String> itemName;
@@ -94,6 +105,8 @@ final class PartitionedOfferEvidence
 	private final Map<String, Long> highWater = new HashMap<>();
 	private final Set<Integer> seenEmpty = new HashSet<>();
 	private final Set<Integer> reconciledSlots = new HashSet<>();
+	// Slot -> UUID of the posted Offer awaiting its placement check. Client-thread-only.
+	private final Map<Integer, String> placementChecks = new HashMap<>();
 
 	/** Another RuneLite process is creating a partition marker for this Account; retry later. */
 	static final class BindingBusyException extends IOException
@@ -271,6 +284,13 @@ final class PartitionedOfferEvidence
 		highWater.clear();
 		seenEmpty.clear();
 		reconciledSlots.clear();
+		placementChecks.clear();
+	}
+
+	/** The game left the logged-in session (a hop, login or lost connection): no pending wait was watched through it. */
+	void interruptPlacementChecks()
+	{
+		placementChecks.clear();
 	}
 
 	Path outboxPath()
@@ -372,6 +392,7 @@ final class PartitionedOfferEvidence
 			}
 		}
 		slots.remove(slot);
+		placementChecks.remove(slot);
 		if (occupied)
 		{
 			OfferObservation.ParentOffer parent = continued != null
@@ -426,6 +447,9 @@ final class PartitionedOfferEvidence
 			return;
 		}
 		KnownOffer old = slots.get(slot);
+		// Every observation ends the slot's check except an unchanged one still
+		// short of the deadline, which puts it back below.
+		String checkedUuid = placementChecks.remove(slot);
 		if (state == GrandExchangeOfferState.EMPTY)
 		{
 			if (old != null && !old.departed)
@@ -476,15 +500,26 @@ final class PartitionedOfferEvidence
 			slots.put(slot, fresh);
 			allOffers.put(parent.uuid, fresh);
 			writeSnapshot();
+			if (posted && !terminal && offer.getQuantitySold() == 0)
+			{
+				placementChecks.put(slot, parent.uuid);
+			}
 			return;
 		}
-		if (old.sameCumulative(offer, state))
+		boolean unchanged = old.sameCumulative(offer, state);
+		boolean checkDue = unchanged && old.parent.uuid.equals(checkedUuid);
+		if (checkDue && atMs - old.parent.postedAtMs < PLACEMENT_CHECK_MS)
+		{
+			placementChecks.put(slot, checkedUuid);
+			return;
+		}
+		if (unchanged && !checkDue)
 		{
 			return;
 		}
 		OfferObservation.ParentOffer parent = parent(old.parent.uuid, old.parent.origin,
 			old.parent.postedAtMs, slot, offer, state, atMs);
-		record(parent, terminal ? "terminal" : "fill_change", atMs, true);
+		record(parent, unchanged ? "snapshot" : terminal ? "terminal" : "fill_change", atMs, true);
 		KnownOffer updated = new KnownOffer(parent, false, highWater.get(parent.uuid));
 		slots.put(slot, updated);
 		allOffers.put(parent.uuid, updated);
