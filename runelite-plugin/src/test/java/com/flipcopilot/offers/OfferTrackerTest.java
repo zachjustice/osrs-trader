@@ -749,6 +749,22 @@ public class OfferTrackerTest
 	}
 
 	@Test
+	public void aLostPluginSessionVouchesForNoWait() throws Exception
+	{
+		readyToPost("plugin-session", 10_000L);
+		GrandExchangeOffer resting = offer(GrandExchangeOfferState.SELLING, 554, 5, 0, 10);
+		liveCallback(tracker, 0, resting);
+		tracker.disconnected();
+		tracker.connected("https://example.com", "account-a", "device-a");
+		login(tracker, A, resting);
+		tracker.onClockTick(14_000L, polled(0, resting));
+
+		List<OfferObservationOutbox.PendingEvent> events = recorded();
+		assertEquals("the login's continuation snapshot only", List.of("posted", "snapshot"), kinds(events));
+		assertEquals(10_000L, events.get(1).observation.observedAtMs);
+	}
+
+	@Test
 	public void aNewOfferInTheSameSlotHasItsOwnClock() throws Exception
 	{
 		readyToPost("reuse", 10_000L);

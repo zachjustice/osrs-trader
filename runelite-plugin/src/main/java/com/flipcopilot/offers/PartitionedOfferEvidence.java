@@ -449,7 +449,7 @@ final class PartitionedOfferEvidence
 		KnownOffer old = slots.get(slot);
 		// Every observation ends the slot's check except an unchanged one still
 		// short of the deadline, which puts it back below.
-		String checkedUuid = placementChecks.remove(slot);
+		String pendingCheckUuid = placementChecks.remove(slot);
 		if (state == GrandExchangeOfferState.EMPTY)
 		{
 			if (old != null && !old.departed)
@@ -507,10 +507,10 @@ final class PartitionedOfferEvidence
 			return;
 		}
 		boolean unchanged = old.sameCumulative(offer, state);
-		boolean checkDue = unchanged && old.parent.uuid.equals(checkedUuid);
+		boolean checkDue = unchanged && old.parent.uuid.equals(pendingCheckUuid);
 		if (checkDue && atMs - old.parent.postedAtMs < PLACEMENT_CHECK_MS)
 		{
-			placementChecks.put(slot, checkedUuid);
+			placementChecks.put(slot, pendingCheckUuid);
 			return;
 		}
 		if (unchanged && !checkDue)
