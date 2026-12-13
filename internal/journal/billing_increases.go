@@ -4,8 +4,11 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"slices"
 
 	"github.com/google/uuid"
+	"github.com/zachjustice/osrs-trader/internal/auth"
+	"github.com/zachjustice/osrs-trader/internal/billing"
 )
 
 type BillingIncrease struct {
@@ -13,6 +16,29 @@ type BillingIncrease struct {
 	Characters                                                            int
 	CreatedAtMs, ProrationDate                                            int64
 	TargetSuperseded                                                      bool
+}
+
+// reserveBillingMutation refuses a new Checkout or increase while either is
+// pending: the Account holds one reservation until reconciliation settles
+// it. Callers hold an immediate transaction and check replays first.
+func reserveBillingMutation(ctx context.Context, conn *sql.Conn, userID auth.UserID) error {
+	var pending bool
+	if err := conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM billing_purchases WHERE user_id=?1 AND status='pending') OR EXISTS(SELECT 1 FROM billing_increases WHERE user_id=?1 AND status='pending')`, userID).Scan(&pending); err != nil {
+		return err
+	}
+	if pending {
+		return ErrBillingPurchasePending
+	}
+	return nil
+}
+
+// retiredSubscription is a Subscription absent from an observation that
+// lists every unended one.
+func retiredSubscription(d billing.Decision, subscriptionID string) bool {
+	if d.Current != nil && d.Current.SubscriptionID == subscriptionID {
+		return false
+	}
+	return !slices.Contains(d.Duplicates, subscriptionID)
 }
 
 func (b *BillingRepository) StartIncrease(ctx context.Context, key string, characters int, target string, prorationDate, nowMs int64) (BillingIncrease, error) {
@@ -45,12 +71,8 @@ func (b *BillingRepository) StartIncrease(ctx context.Context, key string, chara
 		if prorationDate <= 0 || prorationDate*1000 > nowMs+60_000 || prorationDate*1000 < nowMs-10*60_000 {
 			return ErrBillingProrationDate
 		}
-		var pending int
-		if err := conn.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM billing_increases WHERE user_id=? AND status='pending')+(SELECT count(*) FROM billing_purchases WHERE user_id=? AND status='pending')`, b.userID, b.userID).Scan(&pending); err != nil {
+		if err := reserveBillingMutation(ctx, conn, b.userID); err != nil {
 			return err
-		}
-		if pending > 0 {
-			return ErrBillingPurchasePending
 		}
 		if target != "" {
 			var owns int
