@@ -233,10 +233,9 @@ func TestCollectBackfillsGaps(t *testing.T) {
 // TestCollectDegradedWindowNotInserted: an empty/degraded /5m response (rows
 // below MinWindowRows) must NOT be inserted -- internal/store's coverage,
 // derived from five_minute (see store.go's package doc), leaves it for
-// re-collection rather than freezing a
-// phantom empty window. We degrade the LATEST window (the one `runCollect`
-// always fetches explicitly) since that's the simplest single-window path to
-// exercise.
+// re-collection rather than freezing a phantom empty window. We degrade the
+// LATEST window (the one `runCollect` always fetches explicitly) since that's
+// the simplest single-window path to exercise.
 func TestCollectDegradedWindowNotInserted(t *testing.T) {
 	t.Parallel()
 	w := harness.NewWorkdir(t)

@@ -64,8 +64,16 @@ var personalTables = []string{
 // quote-optional table group. Both are conspicuous enough in review that a
 // guard aimed at the ordinary case is worth more than one aimed at evasion.
 var personalSQL = regexp.MustCompile(
-	`(?i)\b(FROM|INTO|UPDATE|JOIN|ALTER\s+TABLE|DROP\s+TABLE|CREATE\s+TABLE|ON)\s+"?(` +
+	`(?i)\b(FROM|INTO|UPDATE|JOIN|ALTER\s+TABLE|DROP\s+TABLE(?:\s+IF\s+EXISTS)?|CREATE\s+TABLE(?:\s+IF\s+NOT\s+EXISTS)?|ON)\s+"?(` +
 		strings.Join(personalTables, "|") + `)"?\b`)
+
+// allowedPersonalSQL is the exact literal each non-journal file may hold
+// despite naming a personal table. store.Open drops market.db's pre-port
+// suggestions table, which has no owner, and keeps any table with a user_id
+// column, so a db_path pointed at journal.db cannot lose Suggestions.
+var allowedPersonalSQL = map[string]string{
+	filepath.Join("internal", "store", "store.go"): "DROP TABLE IF EXISTS suggestions",
+}
 
 // legacyTimeColumn matches the proof-of-concept second-granularity
 // timestamp column names. The owned schema renamed every one of them to an
@@ -85,6 +93,9 @@ var legacyTimeColumn = regexp.MustCompile(`\b(imported_at|updated_at|notified_at
 func TestPersonalSQLLivesOnlyInOwnedStorage(t *testing.T) {
 	forEachSourceLiteral(t, func(t *testing.T, path, literal string, line int) {
 		if strings.HasPrefix(path, filepath.Join("internal", "journal")+string(filepath.Separator)) {
+			return
+		}
+		if allowedPersonalSQL[path] == literal {
 			return
 		}
 		if match := personalSQL.FindString(literal); match != "" {

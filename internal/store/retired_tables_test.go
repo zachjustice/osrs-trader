@@ -38,6 +38,13 @@ CREATE TABLE suggestions (
 INSERT INTO suggestions VALUES ('u1', 2, 90);
 `
 
+// marketTables orders each market table's rows for a before/after comparison.
+var marketTables = map[string]string{
+	"five_minute":   "ts, item_id",
+	"hourly":        "hour, item_id",
+	"hourly_rolled": "hour",
+}
+
 // TestOpenDropsRetiredTables reopens a market.db written by the current
 // schema plus whatever tables an older or misconfigured file carried, and
 // holds Open to dropping only the pre-port tables without touching market rows.
@@ -71,11 +78,7 @@ func TestOpenDropsRetiredTables(t *testing.T) {
 			if _, err := s.db.Exec(tc.extra); err != nil {
 				t.Fatalf("create extra tables: %v", err)
 			}
-			before := dumpRows(t, s.db, map[string]string{
-				"five_minute":   "ts, item_id",
-				"hourly":        "hour, item_id",
-				"hourly_rolled": "hour",
-			})
+			before := dumpRows(t, s.db, marketTables)
 			if len(before["hourly"]) == 0 || len(before["hourly_rolled"]) == 0 {
 				t.Fatalf("fixture did not roll up any hours: %v", before)
 			}
@@ -87,27 +90,39 @@ func TestOpenDropsRetiredTables(t *testing.T) {
 			}
 			defer s.Close()
 
-			left := dumpRows(t, s.db, map[string]string{"sqlite_master": "name"})["sqlite_master"]
-			var got []string
-			for _, row := range left {
-				// sqlite_master rows are type|name|tbl_name|rootpage|sql.
-				if f := strings.Split(row, "|"); f[0] == "table" && (f[1] == "collected_windows" || f[1] == "suggestions") {
-					got = append(got, f[1])
-				}
-			}
+			got := retiredNamedTables(t, s.db)
 			if !reflect.DeepEqual(got, tc.wantKept) {
 				t.Errorf("retired-named tables after Open = %v, want %v", got, tc.wantKept)
 			}
-			after := dumpRows(t, s.db, map[string]string{
-				"five_minute":   "ts, item_id",
-				"hourly":        "hour, item_id",
-				"hourly_rolled": "hour",
-			})
+			after := dumpRows(t, s.db, marketTables)
 			if !reflect.DeepEqual(after, before) {
 				t.Errorf("market rows changed across Open\nbefore: %v\n after: %v", before, after)
 			}
 		})
 	}
+}
+
+// retiredNamedTables lists the tables named like a retired table, by name.
+func retiredNamedTables(t *testing.T, db *sql.DB) []string {
+	t.Helper()
+	rows, err := db.Query(`SELECT name FROM sqlite_master
+		WHERE type = 'table' AND name IN ('collected_windows', 'suggestions') ORDER BY name`)
+	if err != nil {
+		t.Fatalf("list tables: %v", err)
+	}
+	defer rows.Close()
+	var names []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			t.Fatalf("scan table name: %v", err)
+		}
+		names = append(names, name)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("list tables: %v", err)
+	}
+	return names
 }
 
 // dumpRows renders every row of each table, ordered by the given columns, as
