@@ -12,26 +12,21 @@
 //	SELECT ts, COUNT(*) FROM five_minute WHERE ts BETWEEN ? AND ?
 //	GROUP BY ts HAVING COUNT(*) >= :min_rows
 //
-// — because a bookkeeping table can drift from the data it describes: a
-// separate collected_windows table, tracking which windows were collected
-// as its own bit rather than deriving it, can accumulate phantom rows for
-// windows that were "offered" but never actually got data. The derived
-// approach here excludes that failure mode by construction — a window with
-// fewer than MinWindowRows rows in five_minute simply is not present, no
-// separate bit to fall out of sync.
+// — because a bookkeeping table can drift from the data it describes,
+// accumulating phantom rows for windows that were offered but never got
+// data. A window with fewer than MinWindowRows rows in five_minute simply is
+// not present; there is no separate bit to fall out of sync.
 //
 // hourly_rolled is the one marker table, and it cannot drift the same way:
 // its rows say which hours of hourly are current, triggers on five_minute
 // delete an hour's row in the same transaction as any write to that hour,
 // and a missing row only means "roll this hour up again".
 //
-// Two tables that used to live alongside five_minute — collected_windows and
-// an old suggestions table — are gone from this schema entirely. Suggestions
-// now live in the irreplaceable journal.db (see the store's sibling
-// package, internal/journal): once a table holds operator-authored records
-// rather than re-fetchable market data, it does not belong in a file that
-// this package's own contract says is safe to delete and rebuild from
-// scratch.
+// Open drops collected_windows and suggestions, which files created before
+// the Go port still carry: nothing reads them, and a stale coverage table
+// beside five_minute misleads anyone inspecting the file. Operator-authored
+// records belong in journal.db (internal/journal), never in this disposable
+// file.
 package store
 
 import (
@@ -55,9 +50,8 @@ const BucketSeconds int64 = 300
 
 // MinWindowRows is the minimum row count for a five-minute window to count
 // as "covered" in the derived coverage/missing-window path. A window with
-// at least this many rows in five_minute is present; anything below it
-// (including the phantom row_count=0 windows an older, now-removed
-// collected_windows table used to record) is a gap to re-offer.
+// at least this many rows in five_minute is present; anything below it is a
+// gap to re-offer.
 const MinWindowRows = 1
 
 const schema = `
@@ -133,7 +127,30 @@ func Open(dbPath string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("store: apply schema to %s: %w", dbPath, err)
 	}
+	if err := dropRetiredTables(db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("store: drop retired tables from %s: %w", dbPath, err)
+	}
 	return &Store{DBPath: dbPath, db: db}, nil
+}
+
+// dropRetiredTables drops the pre-port collected_windows and suggestions
+// tables. journal.db has a live suggestions table with a user_id column, so a
+// db_path pointed at the journal by mistake keeps it rather than losing every
+// Suggestion; only the ownerless market.db shape is dropped.
+func dropRetiredTables(db *sql.DB) error {
+	if _, err := db.Exec(`DROP TABLE IF EXISTS collected_windows`); err != nil {
+		return err
+	}
+	var owned int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('suggestions') WHERE name = 'user_id'`).Scan(&owned); err != nil {
+		return err
+	}
+	if owned > 0 {
+		return nil
+	}
+	_, err := db.Exec(`DROP TABLE IF EXISTS suggestions`)
+	return err
 }
 
 // OpenExistingReadOnly opens an existing market.db for reading only: it
@@ -952,10 +969,8 @@ func (s *Store) ScanBucketVolumes(startTS, endTS int64, fn func(BucketVolume) er
 
 // -- Derived coverage --------------------------------------------------
 //
-// No collected_windows bookkeeping: a window is "covered" iff at least
-// minRows rows exist for its ts in five_minute. This counts only windows
-// that actually have data, excluding the phantom row_count=0 windows an
-// old collected_windows-based count used to include.
+// A window is "covered" iff at least minRows rows exist for its ts in
+// five_minute, so only windows that actually have data count.
 
 func (s *Store) presentWindows(startTS, endTS int64, minRows int) (map[int64]struct{}, error) {
 	rows, err := s.db.Query(
