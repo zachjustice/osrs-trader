@@ -249,16 +249,7 @@ jobs:
         working-directory: e2e
         env:
           FLIP_BIN: ${{ github.workspace }}/bin/flip
-        # MEASUREMENT (#741): revert before merge.
-        shell: bash
-        run: go test -json ${{ matrix.args }} | tee e2e.json | jq -rj 'select(.Action=="output").Output'
-
-      - name: Upload e2e results
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: e2e-${{ matrix.suite }}
-          path: e2e/e2e.json
+        run: go test ${{ matrix.args }}
 
   web:
     needs: changes
