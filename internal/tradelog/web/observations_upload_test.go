@@ -323,8 +323,8 @@ func TestObservationBatchKeepsAnUnchangedPlacementCheck(t *testing.T) {
 // TestObservationBatchKeepsUnchangedBoundarySnapshots: the Plugin's
 // five-minute boundary snapshots, zero and partly filled, arrive in one
 // ordinary batch, are stored in order under their Offer on either side, survive
-// a retried batch once and add no fill or Offer. The example matches
-// EvidenceDeliveryTest's.
+// a retried batch once and add no fill or Offer. The example matches the
+// Plugin's EvidenceDeliveryTest.
 func TestObservationBatchKeepsUnchangedBoundarySnapshots(t *testing.T) {
 	s := secureTestServer(t)
 	client, token, _ := uploadFixture(t, s, "b8b8b8b8-8888-4888-8888-888888888888", "obs-boundary@example.com")

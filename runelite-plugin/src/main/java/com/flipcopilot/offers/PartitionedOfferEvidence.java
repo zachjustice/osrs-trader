@@ -74,7 +74,7 @@ import net.runelite.api.GrandExchangeOfferState;
  * (a hop or lost connection) never vouches for a wait it did not watch.
  *
  * <p>An active Offer also records a {@code snapshot} on the first unchanged
- * observation in each new five-minute UTC period ({@link #BOUNDARY_MS}) after
+ * observation in each new five-minute UTC period ({@link #PERIOD_MS}) after
  * its latest recorded one, so the fill audit can tell a watched wait,
  * including after a partial fill, from a gap in coverage. Any observation
  * recorded in that period stands in for it, and a terminal Offer records none.
@@ -82,6 +82,11 @@ import net.runelite.api.GrandExchangeOfferState;
  * reconciliation snapshot. A hop or lost connection keeps them: the first
  * observation afterwards in a later period records the state then, never a
  * boundary missed meanwhile, so the audit sees the unwatched buckets as a gap.
+ * That first observation is current because the client clears its slots on
+ * a hop and a polled EMPTY records nothing (see above).
+ *
+ * <p>Both owed snapshots are one {@link Watch} per active Offer, replaced on
+ * each recorded observation.
  */
 final class PartitionedOfferEvidence
 {
@@ -98,7 +103,7 @@ final class PartitionedOfferEvidence
 	// posting as resting evidence (calibrate restingEvidenceMillis).
 	static final long PLACEMENT_CHECK_MS = 3_000;
 	// The fill audit's fixed UTC grid (calibrate observationBucketMillis).
-	static final long BOUNDARY_MS = 300_000;
+	static final long PERIOD_MS = 300_000;
 	private final OfferObservationOutbox outbox = new OfferObservationOutbox();
 	private final Path root;
 	private final IntFunction<String> itemName;
@@ -117,11 +122,38 @@ final class PartitionedOfferEvidence
 	private final Map<String, Long> highWater = new HashMap<>();
 	private final Set<Integer> seenEmpty = new HashSet<>();
 	private final Set<Integer> reconciledSlots = new HashSet<>();
-	// Slot -> UUID of the posted Offer awaiting its placement check. Client-thread-only.
-	private final Map<Integer, String> placementChecks = new HashMap<>();
-	// Offer UUID -> five-minute UTC period of its latest observation recorded
-	// while watched. Client-thread-only.
-	private final Map<String, Long> watchedPeriods = new HashMap<>();
+	// Active Offer UUID -> its Watch. Client-thread-only.
+	private final Map<String, Watch> watches = new HashMap<>();
+
+	/**
+	 * The snapshots an unchanged observation of one active Offer still owes,
+	 * as of its latest recorded observation: one in any later five-minute
+	 * period, and its placement check once due.
+	 */
+	private static final class Watch
+	{
+		final long period;
+		// Null once the check is done or interrupted, or if none was owed.
+		final Long checkDueAtMs;
+
+		Watch(long period, Long checkDueAtMs)
+		{
+			this.period = period;
+			this.checkDueAtMs = checkDueAtMs;
+		}
+
+		boolean snapshotDue(long atMs)
+		{
+			return period(atMs) > period || (checkDueAtMs != null && atMs >= checkDueAtMs);
+		}
+
+		/** The Watch after recording {@code kind} at {@code atMs}: only an early boundary snapshot keeps the check. */
+		Watch after(String kind, long atMs)
+		{
+			boolean keepCheck = "snapshot".equals(kind) && checkDueAtMs != null && atMs < checkDueAtMs;
+			return new Watch(period(atMs), keepCheck ? checkDueAtMs : null);
+		}
+	}
 
 	/** Another RuneLite process is creating a partition marker for this Account; retry later. */
 	static final class BindingBusyException extends IOException
@@ -299,14 +331,13 @@ final class PartitionedOfferEvidence
 		highWater.clear();
 		seenEmpty.clear();
 		reconciledSlots.clear();
-		placementChecks.clear();
-		watchedPeriods.clear();
+		watches.clear();
 	}
 
 	/** The game left the logged-in session (a hop, login or lost connection): no pending wait was watched through it. */
 	void interruptPlacementChecks()
 	{
-		placementChecks.clear();
+		watches.replaceAll((uuid, watch) -> new Watch(watch.period, null));
 	}
 
 	Path outboxPath()
@@ -407,8 +438,11 @@ final class PartitionedOfferEvidence
 					highWater.get(parent.uuid)));
 			}
 		}
-		slots.remove(slot);
-		placementChecks.remove(slot);
+		KnownOffer previous = slots.remove(slot);
+		if (previous != null)
+		{
+			watches.remove(previous.parent.uuid);
+		}
 		if (occupied)
 		{
 			OfferObservation.ParentOffer parent = continued != null
@@ -463,9 +497,6 @@ final class PartitionedOfferEvidence
 			return;
 		}
 		KnownOffer old = slots.get(slot);
-		// Every observation ends the slot's check except an unchanged one still
-		// short of the deadline, which puts it back below.
-		String pendingCheckUuid = placementChecks.remove(slot);
 		if (state == GrandExchangeOfferState.EMPTY)
 		{
 			if (old != null && !old.departed)
@@ -516,23 +547,11 @@ final class PartitionedOfferEvidence
 			slots.put(slot, fresh);
 			allOffers.put(parent.uuid, fresh);
 			writeSnapshot();
-			if (posted && !terminal && offer.getQuantitySold() == 0)
-			{
-				placementChecks.put(slot, parent.uuid);
-			}
 			return;
 		}
 		boolean unchanged = old.sameCumulative(offer, state);
-		boolean checkDue = false;
-		if (unchanged && old.parent.uuid.equals(pendingCheckUuid))
-		{
-			checkDue = atMs - old.parent.postedAtMs >= PLACEMENT_CHECK_MS;
-			if (!checkDue)
-			{
-				placementChecks.put(slot, pendingCheckUuid);
-			}
-		}
-		if (unchanged && !checkDue && (terminal || !advanceWatchedPeriod(old.parent.uuid, atMs)))
+		Watch watch = watches.get(old.parent.uuid);
+		if (unchanged && (watch == null || !watch.snapshotDue(atMs)))
 		{
 			return;
 		}
@@ -547,17 +566,7 @@ final class PartitionedOfferEvidence
 
 	private static long period(long atMs)
 	{
-		return Math.floorDiv(atMs, BOUNDARY_MS);
-	}
-
-	/**
-	 * Moves {@code uuid}'s watch to {@code atMs}'s five-minute period and
-	 * returns whether that is a later one than its latest watched observation's.
-	 */
-	private boolean advanceWatchedPeriod(String uuid, long atMs)
-	{
-		Long watched = watchedPeriods.put(uuid, period(atMs));
-		return watched != null && period(atMs) > watched;
+		return Math.floorDiv(atMs, PERIOD_MS);
 	}
 
 	/**
@@ -600,13 +609,18 @@ final class PartitionedOfferEvidence
 				promptDeliveryChanges++;
 			}
 		}
-		if (cumulative && !OfferObservation.KIND_DEPARTED.equals(kind))
+		Watch watch = watches.remove(parent.uuid);
+		if (!cumulative || OfferObservation.KIND_DEPARTED.equals(kind) || terminal(parent.state))
 		{
-			watchedPeriods.put(parent.uuid, period(atMs));
+			return;
+		}
+		if ("posted".equals(kind))
+		{
+			watches.put(parent.uuid, new Watch(period(atMs), parent.qtyFilled == 0 ? atMs + PLACEMENT_CHECK_MS : null));
 		}
 		else
 		{
-			watchedPeriods.remove(parent.uuid);
+			watches.put(parent.uuid, watch == null ? new Watch(period(atMs), null) : watch.after(kind, atMs));
 		}
 	}
 
@@ -812,6 +826,12 @@ final class PartitionedOfferEvidence
 	{
 		return state == GrandExchangeOfferState.BOUGHT || state == GrandExchangeOfferState.SOLD
 			|| state == GrandExchangeOfferState.CANCELLED_BUY || state == GrandExchangeOfferState.CANCELLED_SELL;
+	}
+
+	private static boolean terminal(String state)
+	{
+		return "BOUGHT".equals(state) || "SOLD".equals(state)
+			|| "CANCELLED_BUY".equals(state) || "CANCELLED_SELL".equals(state);
 	}
 
 	private void writeMarker(Path path, Marker marker) throws IOException
@@ -1050,8 +1070,7 @@ final class PartitionedOfferEvidence
 			this.parent = parent;
 			this.departed = departed;
 			this.offerSeq = offerSeq;
-			this.terminal = "BOUGHT".equals(parent.state) || "SOLD".equals(parent.state)
-				|| "CANCELLED_BUY".equals(parent.state) || "CANCELLED_SELL".equals(parent.state);
+			this.terminal = terminal(parent.state);
 		}
 
 		Holdings.Fill fill()

@@ -917,6 +917,8 @@ public class OfferTrackerTest
 				gameState(tracker, interruption);
 				gameState(tracker, GameState.LOADING);
 				gameState(tracker, GameState.LOGGED_IN);
+				// The first tick polls the cleared slots before the client resends them.
+				tracker.onClockTick(BOUNDARY + 609_400, polled(offer(GrandExchangeOfferState.EMPTY, 0, 0, 0, 0)));
 				GrandExchangeOffer resumed = offer(GrandExchangeOfferState.SELLING, 554, 5, 2 + filledDuring, 10);
 				tracker.clock = () -> BOUNDARY + 610_000;
 				liveCallback(tracker, 0, resumed);

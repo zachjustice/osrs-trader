@@ -1027,7 +1027,7 @@ func seedAccount(t *testing.T, journalPath string, userID auth.UserID) {
 // five-minute boundary snapshots, read back from a journal, make a horizon
 // between two equal observations exact without a gap. Across a hop or logout
 // the unwatched buckets stay a visible gap, and a quantity that changed there
-// is only bounded. The series follow OfferTrackerTest's boundary examples.
+// is only bounded. The series match the Plugin's OfferTrackerTest examples.
 func TestBoundarySnapshotsLetTheAuditRecoverWatchedWaits(t *testing.T) {
 	_, u := newOwnedJournal(t, filepath.Join(t.TempDir(), "journal.db"))
 	offers := mustTestPortfolio(t, u).Offers()
@@ -1037,15 +1037,15 @@ func TestBoundarySnapshotsLetTheAuditRecoverWatchedWaits(t *testing.T) {
 		at, filled int64
 	}
 	series := map[string][]point{
-		// anObservationRecordedInThePeriodStandsInForItsSnapshot, one boundary further.
+		// A fill recorded in a period stands in for its snapshot; one boundary further.
 		"watched": {{"posted", 290_000, 0}, {"snapshot", 293_000, 0}, {"fill_change", 300_600, 3},
 			{"snapshot", 600_000, 3}, {"snapshot", 900_600, 3}},
-		// aHopOrLostConnectionResumesAtTheFirstObservationWithoutBackfilling, filling 0 or 3 during the hop.
+		// A hop across two boundaries, filling 0 or 3 meanwhile.
 		"hop": {{"posted", 60_000, 0}, {"fill_change", 100_000, 2}, {"snapshot", 610_000, 2},
 			{"snapshot", 900_600, 2}},
 		"hop-fill": {{"posted", 60_000, 0}, {"fill_change", 100_000, 2}, {"fill_change", 610_000, 5},
 			{"snapshot", 900_600, 5}},
-		// aLoginResumesFromTheReconciledStateWithoutBackfillingOrLeaking.
+		// A logout gap, resumed from the login's reconciliation.
 		"logout": {{"posted", 60_000, 0}, {"fill_change", 100_000, 2}, {"snapshot", 1_000_000, 6},
 			{"snapshot", 1_200_000, 6}},
 	}
