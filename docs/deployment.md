@@ -101,7 +101,7 @@ without CI or the comparison:
 gh workflow run deploy.yml --ref main
 ```
 
-A GitHub-hosted Ubuntu runner builds the release and runs
+The CI runner builds the release and runs
 [`deploy-release.sh`](../deploy/deploy-release.sh) as a transient root unit.
 Cancellation or a lost connection leaves that unit running. Before retrying,
 check public `/health` and its log, using the Actions run ID and attempt:
@@ -111,7 +111,7 @@ journalctl -u flip-deploy-RUN-ATTEMPT --output=cat --no-pager
 ```
 
 Each attempt owns one SSH master in a private, short directory under `/tmp`
-so its control socket fits macOS's path limit. Directory creation, SCP upload,
+so its control socket fits Unix socket path limits. Directory creation, SCP upload,
 deployment, recovery probes, log collection and remote cleanup reuse that
 transport while it is healthy. Every connection, including the comparison's
 read, uses the pinned host key, the dedicated deploy identity and the
@@ -136,7 +136,7 @@ The SSH rehearsal uses real SSH and SCP against a disposable loopback sshd,
 with only the host's systemd commands simulated; it also covers the key
 exchange policy and preflight against a hybrid and a classical-only host. Run it with
 `python3 deploy/deploy-workflow-ssh.test.py`; it needs Python 3 and OpenSSH's
-server and clients, available on the macOS runner. The separate
+server and clients. The separate
 `bash deploy/deploy-workflow.test.sh` covers disconnects before unit creation
 and delayed starts without waiting for a real deployment.
 `bash deploy/shipped-changes.test.sh` covers which changes count as shipping.
