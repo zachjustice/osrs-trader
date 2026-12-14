@@ -38,7 +38,8 @@ func TestWebAnswersEveryRequestInFlightAtSIGTERM(t *testing.T) {
 	fw.ResetTimeseriesPeak()
 	// SIGTERM waits until every Quote is written on a connection of its own:
 	// one still in the listener's backlog when Shutdown closes it is reset, a
-	// request the server never accepted.
+	// request the server never accepted. Written means accepted: the TLS
+	// handshake before the write needs the server's reply.
 	quotes := &quoteWriteCounter{base: a.Transport.(*http.Transport).Clone()}
 	quotes.base.DisableKeepAlives = true
 	a.Transport = quotes

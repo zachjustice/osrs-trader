@@ -169,17 +169,17 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # $JOURNEYS is set by the e2e step.
           - suite: cli
-            # One package, so -parallel alone sets how many tests share the runner.
-            args: -parallel 8 -skip '^TestProductionBrowserJourneysUseQAHTTPSDeployment$' ./...
+            args: -skip "$JOURNEYS" ./...
           # One viewport per runner: the journeys cap their own concurrency,
           # so one runner for all three would be the slowest job.
           - suite: journeys-phone
-            args: -parallel 8 -run '^TestProductionBrowserJourneysUseQAHTTPSDeployment$/.*/^phone-390$' .
+            args: -run "$JOURNEYS/.*/^phone-390$" .
           - suite: journeys-tablet
-            args: -parallel 8 -run '^TestProductionBrowserJourneysUseQAHTTPSDeployment$/.*/^tablet-768$' .
+            args: -run "$JOURNEYS/.*/^tablet-768$" .
           - suite: journeys-desktop
-            args: -parallel 8 -run '^TestProductionBrowserJourneysUseQAHTTPSDeployment$/.*/^desktop-1440$' .
+            args: -run "$JOURNEYS/.*/^desktop-1440$" .
     name: e2e (${{ matrix.suite }})
     steps:
       - uses: actions/checkout@v6
@@ -248,7 +248,11 @@ jobs:
         working-directory: e2e
         env:
           FLIP_BIN: ${{ github.workspace }}/bin/flip
-        run: go test ${{ matrix.args }}
+          JOURNEYS: ^TestProductionBrowserJourneysUseQAHTTPSDeployment$
+        # One package, so -parallel alone sets how many tests share the
+        # runner. Journeys queued for a slot count against -timeout, which
+        # stays under the job's limit rather than the 10m default.
+        run: go test -parallel 8 -timeout 20m ${{ matrix.args }}
 
   web:
     needs: changes
