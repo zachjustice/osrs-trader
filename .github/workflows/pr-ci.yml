@@ -116,32 +116,6 @@ jobs:
           go-version-file: go.mod
           cache: ${{ vars.CI_RUNNER == '' }}
 
-      - name: Set up JDK for compiled-server Plugin integration
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '11'
-
-      - name: Set up Gradle for compiled-server Plugin integration
-        uses: gradle/actions/setup-gradle@v4
-
-      - name: Set up Node for compiled-server page tests
-        uses: actions/setup-node@v5
-        with:
-          node-version: '22'
-          cache: ${{ vars.CI_RUNNER == '' && 'npm' || '' }}
-          cache-dependency-path: web/package-lock.json
-
-      - name: Build frontend assets used by flip web
-        working-directory: web
-        run: |
-          npm ci
-          npm run build
-
-      - name: Install Chromium for compiled-server page checks
-        working-directory: web
-        run: npx playwright install --with-deps --only-shell chromium
-
       - name: gofmt
         run: |
           unformatted="$(gofmt -l .)"
@@ -154,9 +128,6 @@ jobs:
       - name: go vet
         if: needs.changes.outputs.go_src == 'true'
         run: go vet ./...
-
-      - name: Build flip
-        run: go build -o bin/flip ./cmd/flip
 
       # Unit tests run once: under the race detector when Go sources change,
       # plain otherwise. checkptr is off: it doubles the CPU of the transpiled
@@ -185,9 +156,77 @@ jobs:
         if: needs.changes.outputs.go_src != 'true'
         run: go test ./internal/... ./cmd/...
 
+  # e2e runs beside the unit tests rather than after them, on runners of its
+  # own: on a 4-vCPU hosted runner the race suite alone takes about 14
+  # minutes. The browser journeys get a runner to themselves because each one
+  # runs a whole QA deployment and Chromium, and anything sharing their CPU
+  # slows Argon2id sign-ins past the pages' 5s assertions.
+  e2e:
+    needs: changes
+    if: needs.changes.outputs.go == 'true'
+    runs-on: ${{ fromJSON(vars.CI_RUNNER || '"ubuntu-latest"') }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - suite: cli
+            # One package, so -parallel alone sets how many tests share the runner.
+            args: -parallel 8 -skip '^TestProductionBrowserJourneysUseQAHTTPSDeployment$' ./...
+          - suite: browser-journeys
+            args: -parallel 4 -run '^TestProductionBrowserJourneysUseQAHTTPSDeployment$' .
+    name: e2e (${{ matrix.suite }})
+    steps:
+      - uses: actions/checkout@v6
+
+      # As in the go job.
+      - name: Keep runner awake through job completion
+        if: runner.os == 'macOS'
+        run: |
+          label="dev.flip.pr-ci.e2e-${{ matrix.suite }}.${GITHUB_RUN_ID}.${GITHUB_RUN_ATTEMPT}"
+          launchctl submit -l "$label" -- /bin/sh -c 'trap "launchctl remove \"$1\"" 0; /usr/bin/caffeinate -is -t 1800' sh "$label"
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: ${{ vars.CI_RUNNER == '' }}
+
+      - name: Set up JDK for compiled-server Plugin integration
+        if: matrix.suite == 'cli'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '11'
+
+      - name: Set up Gradle for compiled-server Plugin integration
+        if: matrix.suite == 'cli'
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Set up Node for compiled-server page tests
+        uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+          cache: ${{ vars.CI_RUNNER == '' && 'npm' || '' }}
+          cache-dependency-path: web/package-lock.json
+
+      - name: Build frontend assets used by flip web
+        working-directory: web
+        run: |
+          npm ci
+          npm run build
+
+      - name: Install Chromium for compiled-server page checks
+        working-directory: web
+        run: npx playwright install --with-deps --only-shell chromium
+
+      - name: Build flip
+        run: go build -o bin/flip ./cmd/flip
+
       # The pinned Caddy release validates deploy/Caddyfile; e2e then runs the
       # same file in front of the compiled server.
       - name: Validate Caddy configuration
+        if: matrix.suite == 'cli'
         run: |
           deploy/validate-caddy.sh
           echo "FLIP_CADDY_BIN=$(deploy/validate-caddy.sh --bin)" >> "$GITHUB_ENV"
@@ -196,8 +235,7 @@ jobs:
         working-directory: e2e
         env:
           FLIP_BIN: ${{ github.workspace }}/bin/flip
-        # One package, so -parallel alone sets how many tests share the runner.
-        run: go test -parallel 8 ./...
+        run: go test ${{ matrix.args }}
 
   web:
     needs: changes
