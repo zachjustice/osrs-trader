@@ -158,7 +158,7 @@ jobs:
 
   # e2e runs beside the unit tests rather than after them, on runners of its
   # own: on a 4-vCPU hosted runner the race suite alone takes about 14
-  # minutes. The browser journeys get a runner to themselves because each one
+  # minutes. The browser journeys get runners to themselves because each one
   # runs a whole QA deployment and Chromium, and anything sharing their CPU
   # slows Argon2id sign-ins past the pages' 5s assertions.
   e2e:
@@ -173,8 +173,14 @@ jobs:
           - suite: cli
             # One package, so -parallel alone sets how many tests share the runner.
             args: -parallel 8 -skip '^TestProductionBrowserJourneysUseQAHTTPSDeployment$' ./...
-          - suite: browser-journeys
-            args: -parallel 4 -run '^TestProductionBrowserJourneysUseQAHTTPSDeployment$' .
+          # One viewport per runner: the journeys cap their own concurrency
+          # at one per two CPUs, so a single runner would take over 10 minutes.
+          - suite: journeys-phone
+            args: -parallel 8 -run '^TestProductionBrowserJourneysUseQAHTTPSDeployment$/.*/^phone-390$' .
+          - suite: journeys-tablet
+            args: -parallel 8 -run '^TestProductionBrowserJourneysUseQAHTTPSDeployment$/.*/^tablet-768$' .
+          - suite: journeys-desktop
+            args: -parallel 8 -run '^TestProductionBrowserJourneysUseQAHTTPSDeployment$/.*/^desktop-1440$' .
     name: e2e (${{ matrix.suite }})
     steps:
       - uses: actions/checkout@v6
