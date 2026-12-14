@@ -23,9 +23,15 @@ export function Dialog({
     node.showModal()
     return () => {
       node.close()
-      if (previous instanceof HTMLElement && previous.isConnected)
+      if (
+        previous instanceof HTMLElement &&
+        previous !== document.body &&
+        previous.isConnected
+      ) {
         previous.focus()
-      else document.querySelector<HTMLElement>('main')?.focus()
+        if (document.activeElement === previous) return
+      }
+      document.querySelector<HTMLElement>('main')?.focus()
     }
   }, [])
   return (
