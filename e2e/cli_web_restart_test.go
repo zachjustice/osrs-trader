@@ -6,9 +6,7 @@ package e2e
 
 import (
 	"net/http"
-	"net/http/httptrace"
 	"strings"
-	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -25,7 +23,7 @@ func TestWebAnswersEveryRequestInFlightAtSIGTERM(t *testing.T) {
 	w := seedRecommendationsWorkdir(t)
 	fw := harness.NewFakeWiki(t, "testdata/wiki")
 	clock := harness.NewMutableClock(t, w, marketFixtureNow)
-	proc := startQuoteCacheWeb(t, w, fw, clock, nil)
+	proc := startQuoteCacheWeb(t, w, fw, clock, map[string]string{"FLIP_LOG_WORK_ADMISSIONS": "1"})
 	a := loginFollowing(t, proc, recEmailA)
 	waitForQuoteSnapshot(t, a, proc.BaseURL)
 
@@ -35,20 +33,22 @@ func TestWebAnswersEveryRequestInFlightAtSIGTERM(t *testing.T) {
 	}
 	cold = cold[:10]
 	fw.SetTimeseriesDelay(600 * time.Millisecond)
-	fw.ResetTimeseriesPeak()
-	// SIGTERM waits until every Quote is written on a connection of its own:
-	// one still in the listener's backlog when Shutdown closes it is reset, a
-	// request the server never accepted. Written means accepted: the TLS
-	// handshake before the write needs the server's reply.
-	quotes := &quoteWriteCounter{base: a.Transport.(*http.Transport).Clone()}
-	quotes.base.DisableKeepAlives = true
-	a.Transport = quotes
 
+	// waitForQuoteSnapshot's own Quotes logged before these.
+	before := len(proc.Stderr())
 	replies := make(chan []quoteReply, 1)
 	go func() { replies <- quoteAllAtOnce(t, a, proc.BaseURL, cold, quoteOpen) }()
-	for deadline := time.Now().Add(10 * time.Second); quotes.written.Load() < int32(len(cold)) || fw.PeakTimeseriesItems() < 2; time.Sleep(10 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatal("the Quotes never reached their evaluations")
+	// SIGTERM waits until flip web reports every Quote in a work slot or
+	// queued for one. A request the server has not finished reading when
+	// Shutdown begins is dropped unanswered, however completely the client
+	// wrote it, so only the server can say a Quote was admitted.
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		running, queued := quoteAdmissions(proc.Stderr()[before:])
+		if running == 8 && queued == 2 {
+			break
+		}
+		if running+queued > len(cold) || time.Now().After(deadline) {
+			t.Fatalf("flip web admitted %d running and %d queued Quotes, want 8 and 2:\n%s", running, queued, proc.Output())
 		}
 	}
 	signaled := time.Now()
@@ -61,7 +61,7 @@ func TestWebAnswersEveryRequestInFlightAtSIGTERM(t *testing.T) {
 			t.Errorf("Quote for item %d in flight at SIGTERM = %d: %s", cold[i], reply.status, reply.raw)
 		}
 	}
-	if answered := time.Since(signaled); answered < 5*time.Second {
+	if answered := time.Since(signaled); answered <= 5*time.Second {
 		t.Errorf("the last Quote answered %s after SIGTERM; the test no longer drains past the old 5 s cap", answered)
 	}
 	select {
@@ -74,20 +74,9 @@ func TestWebAnswersEveryRequestInFlightAtSIGTERM(t *testing.T) {
 	}
 }
 
-// quoteWriteCounter counts the Quote requests it has written in full.
-type quoteWriteCounter struct {
-	base    *http.Transport
-	written atomic.Int32
-}
-
-func (c *quoteWriteCounter) RoundTrip(req *http.Request) (*http.Response, error) {
-	if !strings.Contains(req.URL.Path, "/quote/") {
-		return c.base.RoundTrip(req)
-	}
-	trace := &httptrace.ClientTrace{WroteRequest: func(info httptrace.WroteRequestInfo) {
-		if info.Err == nil {
-			c.written.Add(1)
-		}
-	}}
-	return c.base.RoundTrip(req.WithContext(httptrace.WithClientTrace(req.Context(), trace)))
+// quoteAdmissions counts the Quotes flip web's log reports taking a work slot
+// at once and queueing for one (FLIP_LOG_WORK_ADMISSIONS).
+func quoteAdmissions(log string) (running, queued int) {
+	const quote = "flip web: work admission GET /api/characters/{character_id}/quote/{item_id} work="
+	return strings.Count(log, quote+"running"), strings.Count(log, quote+"queued")
 }
