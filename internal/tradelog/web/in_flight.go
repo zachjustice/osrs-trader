@@ -69,9 +69,14 @@ func newInFlightBound(running, queued int, wait time.Duration) *inFlightBound {
 // acquire takes a running slot, waiting in the queue when every slot is
 // taken. It reports false without a slot when the queue is full, the wait
 // expires or done closes first. A true result must be paired with release.
-func (b *inFlightBound) acquire(done <-chan struct{}) bool {
+// entered, when not nil, is called once: as the request takes a slot at once
+// or a place in the queue.
+func (b *inFlightBound) acquire(done <-chan struct{}, entered func(queued bool)) bool {
 	select {
 	case b.slots <- struct{}{}:
+		if entered != nil {
+			entered(false)
+		}
 		return true
 	default:
 	}
@@ -81,6 +86,9 @@ func (b *inFlightBound) acquire(done <-chan struct{}) bool {
 		return false
 	}
 	defer func() { <-b.queue }()
+	if entered != nil {
+		entered(true)
+	}
 	timer := time.NewTimer(b.wait)
 	defer timer.Stop()
 	select {
@@ -102,7 +110,7 @@ func (b *inFlightBound) queued() int { return len(b.queue) }
 func (b *inFlightBound) middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		waitStart := time.Now()
-		admitted := b.acquire(r.Context().Done())
+		admitted := b.acquire(r.Context().Done(), func(queued bool) { recordWorkAdmission(r, queued) })
 		recordWorkWait(r, time.Since(waitStart))
 		if !admitted {
 			if r.Context().Err() != nil {
@@ -139,7 +147,7 @@ func (b *inFlightBound) middlewareExceptRecommendations(mux *http.ServeMux, next
 		_, pattern := mux.Handler(r)
 		if pattern == "POST /api/characters/{character_id}/recommendations" {
 			waitStart := time.Now()
-			admitted := preflight.acquire(r.Context().Done())
+			admitted := preflight.acquire(r.Context().Done(), nil)
 			recordPreflightWait(r, time.Since(waitStart))
 			if !admitted {
 				if r.Context().Err() == nil {

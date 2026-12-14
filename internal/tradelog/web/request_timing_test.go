@@ -5,7 +5,9 @@ import (
 	"log"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -175,4 +177,74 @@ func TestSlowRecommendationLogsBothWaitsAndNoCharacter(t *testing.T) {
 		t.Fatalf("work_wait = %s, want the time behind the full slots", wait)
 	}
 	requireSplit(t, l, "work_wait", "preflight_wait")
+}
+
+// lockedBuffer is a log destination a test may read while requests write.
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+// admissionLines is every work-admission line logged so far, without its
+// prefix.
+func (b *lockedBuffer) admissionLines() []string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	var out []string
+	for _, line := range strings.Split(b.buf.String(), "\n") {
+		if _, rest, ok := strings.Cut(line, workAdmissionPrefix); ok {
+			out = append(out, rest)
+		}
+	}
+	return out
+}
+
+func TestWorkAdmissionLogNamesEachRequestAsItTakesASlotOrQueues(t *testing.T) {
+	s := secureTestServer(t)
+	logs := &lockedBuffer{}
+	s.logger = log.New(logs, "", 0)
+	s.logWorkAdmissions = true
+	s.inFlight = newInFlightBound(1, 1, time.Minute)
+
+	s.inFlight.slots <- struct{}{}
+	done := serveAsync(s.SecureHandler(), secureRequest(http.MethodGet, "/api/tax-config?item=4151"))
+	waitQueued(t, s.inFlight, 1)
+	// The line is written when the request queues, before it has a slot.
+	if got, want := logs.admissionLines(), []string{"GET /api/tax-config work=queued"}; !slices.Equal(got, want) {
+		t.Fatalf("lines while queued = %q, want %q", got, want)
+	}
+	s.inFlight.release()
+	if rr := <-done; rr.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rr.Code)
+	}
+
+	rr := httptest.NewRecorder()
+	s.SecureHandler().ServeHTTP(rr, secureRequest(http.MethodGet, "/api/tax-config"))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rr.Code)
+	}
+	want := []string{"GET /api/tax-config work=queued", "GET /api/tax-config work=running"}
+	if got := logs.admissionLines(); !slices.Equal(got, want) {
+		t.Fatalf("lines = %q, want one per request, %q", got, want)
+	}
+}
+
+func TestWorkAdmissionLogIsOffByDefault(t *testing.T) {
+	s := secureTestServer(t)
+	logs := &lockedBuffer{}
+	s.logger = log.New(logs, "", 0)
+	rr := httptest.NewRecorder()
+	s.SecureHandler().ServeHTTP(rr, secureRequest(http.MethodGet, "/api/tax-config"))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rr.Code)
+	}
+	if lines := logs.admissionLines(); len(lines) != 0 {
+		t.Fatalf("admission lines = %q, want none unless enabled", lines)
+	}
 }

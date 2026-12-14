@@ -153,6 +153,11 @@ func runWeb(cmd *cobra.Command) error {
 		Market:         &marketScorer{cfg: cfg},
 		GenerationDir:  generationDir(),
 		MarketInterval: marketTickSeam(),
+		// FLIP_LOG_WORK_ADMISSIONS is a hermetic e2e seam like
+		// FLIP_MARKET_TICK_SECONDS: "1" logs each request's work admission,
+		// so a black-box test can tell a request flip web has read from one
+		// still on the wire. Anything else leaves it off.
+		LogWorkAdmissions: os.Getenv("FLIP_LOG_WORK_ADMISSIONS") == "1",
 	})
 	defer srv.Close()
 	// Opening now gives GET /health a pool to read from the first probe; a

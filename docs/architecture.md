@@ -255,6 +255,6 @@ encrypted off-host backup.
   `internal/journal` and on second-precision columns (string literals only).
 - **Contracts span processes.** e2e builds journals from the schema golden;
   Plugin DTO goldens bind server responses to the Java DTOs.
-- **Hermetic seams** (`FLIP_API_BASE`, `FLIP_NOW`, `FLIP_MARKET_TICK_SECONDS`)
-  are for tests only. e2e runs `flip scorer` beside `flip web` pointed at a
+- **Hermetic seams** (`FLIP_API_BASE`, `FLIP_NOW`, `FLIP_MARKET_TICK_SECONDS`,
+  `FLIP_LOG_WORK_ADMISSIONS`) are for tests only. e2e runs `flip scorer` beside `flip web` pointed at a
   closed port or a fake market API, so no test reaches the real wiki.
