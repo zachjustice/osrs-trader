@@ -930,7 +930,7 @@ func TestPKCEJournalContainsOnlyCredentialDigests(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, table := range tables {
-		for _, col := range tableColumns(t, j.db, table) {
+		for _, col := range tableColumns(t, j.db.DB, table) {
 			query := fmt.Sprintf(`SELECT quote(%q) FROM %q`, col.name, table)
 			values, err := j.db.Query(query)
 			if err != nil {

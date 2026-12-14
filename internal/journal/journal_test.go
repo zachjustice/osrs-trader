@@ -612,11 +612,11 @@ func TestFreshJournalCreatesTheOwnedSchema(t *testing.T) {
 	}
 
 	for table, wantColumns := range expectedOwnedColumns {
-		gotColumns := tableColumns(t, j.db, table)
+		gotColumns := tableColumns(t, j.db.DB, table)
 		if !slices.Equal(gotColumns, wantColumns) {
 			t.Errorf("%s columns = %+v, want %+v", table, gotColumns, wantColumns)
 		}
-		gotFKs := tableForeignKeys(t, j.db, table)
+		gotFKs := tableForeignKeys(t, j.db.DB, table)
 		wantFKs := append([]foreignKeySpec(nil), expectedOwnedForeignKeys[table]...)
 		sortForeignKeys(gotFKs)
 		sortForeignKeys(wantFKs)
@@ -626,7 +626,7 @@ func TestFreshJournalCreatesTheOwnedSchema(t *testing.T) {
 	}
 
 	for index, wantColumns := range expectedOwnedIndexes {
-		gotColumns := indexColumns(t, j.db, index)
+		gotColumns := indexColumns(t, j.db.DB, index)
 		if !slices.Equal(gotColumns, wantColumns) {
 			t.Errorf("index %s columns = %v, want %v", index, gotColumns, wantColumns)
 		}

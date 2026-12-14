@@ -44,7 +44,7 @@ var ErrSessionRevoked = errors.New("journal: session has been revoked")
 // here: this package owns SQL and transactional invariants, while web owns
 // token generation, idle/absolute expiry arithmetic, and cookie writing.
 type Sessions struct {
-	db *sql.DB
+	db *journalDB
 }
 
 // BrowserSession is the safe metadata an Account may inspect for one of
@@ -175,6 +175,11 @@ type SessionOwner struct {
 //     staying unowned): an ordinary idle-timeout refresh -- data and the two
 //     timestamps are updated, ownership is left untouched.
 func (s *Sessions) Commit(ctx context.Context, tokenHash string, data []byte, nowMs, expiresAtMs int64, owner *SessionOwner, userAgentLabel string) error {
+	requested := time.Now()
+	if err := s.db.writes.join(ctx); err != nil {
+		return fmt.Errorf("journal: session commit: %w", err)
+	}
+	defer s.db.writes.leave()
 	conn, err := s.db.Conn(ctx)
 	if err != nil {
 		return fmt.Errorf("journal: session commit: %w", err)
@@ -184,7 +189,6 @@ func (s *Sessions) Commit(ctx context.Context, tokenHash string, data []byte, no
 	// BEGIN IMMEDIATE, as withImmediateTx uses: the capacity count
 	// below must be read under the write lock, or two concurrent logins for
 	// the same Account can both count 19 and both insert a 20th.
-	requested := time.Now()
 	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
 		return fmt.Errorf("journal: session commit: %w", err)
 	}
