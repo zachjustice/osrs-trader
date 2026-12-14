@@ -6,6 +6,9 @@ package e2e
 
 import (
 	"net/http"
+	"net/http/httptrace"
+	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -33,10 +36,16 @@ func TestWebAnswersEveryRequestInFlightAtSIGTERM(t *testing.T) {
 	cold = cold[:10]
 	fw.SetTimeseriesDelay(600 * time.Millisecond)
 	fw.ResetTimeseriesPeak()
+	// SIGTERM waits until every Quote is written on a connection of its own:
+	// one still in the listener's backlog when Shutdown closes it is reset, a
+	// request the server never accepted.
+	quotes := &writeCounter{base: a.Transport.(*http.Transport).Clone()}
+	quotes.base.DisableKeepAlives = true
+	a.Transport = quotes
 
 	replies := make(chan []quoteReply, 1)
 	go func() { replies <- quoteAllAtOnce(t, a, proc.BaseURL, cold, quoteOpen) }()
-	for deadline := time.Now().Add(10 * time.Second); fw.PeakTimeseriesItems() < 2; time.Sleep(10 * time.Millisecond) {
+	for deadline := time.Now().Add(10 * time.Second); quotes.written.Load() < int32(len(cold)) || fw.PeakTimeseriesItems() < 2; time.Sleep(10 * time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatal("the Quotes never reached their evaluations")
 		}
@@ -62,4 +71,22 @@ func TestWebAnswersEveryRequestInFlightAtSIGTERM(t *testing.T) {
 	if err := proc.ExitErr(); err != nil {
 		t.Errorf("flip web exited with %v, want a clean exit:\n%s", err, proc.Output())
 	}
+}
+
+// writeCounter counts the Quote requests it has written in full.
+type writeCounter struct {
+	base    *http.Transport
+	written atomic.Int32
+}
+
+func (c *writeCounter) RoundTrip(req *http.Request) (*http.Response, error) {
+	if !strings.Contains(req.URL.Path, "/quote/") {
+		return c.base.RoundTrip(req)
+	}
+	trace := &httptrace.ClientTrace{WroteRequest: func(info httptrace.WroteRequestInfo) {
+		if info.Err == nil {
+			c.written.Add(1)
+		}
+	}}
+	return c.base.RoundTrip(req.WithContext(httptrace.WithClientTrace(req.Context(), trace)))
 }

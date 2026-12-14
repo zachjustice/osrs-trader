@@ -237,6 +237,14 @@ jobs:
           deploy/validate-caddy.sh
           echo "FLIP_CADDY_BIN=$(deploy/validate-caddy.sh --bin)" >> "$GITHUB_ENV"
 
+      # Each journey's deployment writes about 85 MB to TMPDIR, most of it as
+      # its scorer finishes. On a hosted runner's disk, journal commits behind
+      # that burst took up to 9 s and failed a page's 5 s assertion; tmpfs keeps
+      # disk latency out of journeys that test the pages.
+      - name: Keep journey deployments in memory
+        if: runner.os == 'Linux' && startsWith(matrix.suite, 'journeys-')
+        run: echo "TMPDIR=$(mktemp -d /dev/shm/e2e.XXXXXX)" >> "$GITHUB_ENV"
+
       - name: e2e tests
         working-directory: e2e
         env:

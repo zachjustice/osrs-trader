@@ -38,6 +38,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/zachjustice/osrs-trader/e2e/harness"
 )
@@ -227,6 +228,8 @@ func TestWebWorkspaceRecommendationsServeWhatThePageReliesOn(t *testing.T) {
 	}
 
 	// -- 429: the Account's allowance spent, with Retry-After ---------------
+	// The burst of 24 refills at one a second while the loop runs.
+	spending := time.Now()
 	for attempt := 0; ; attempt++ {
 		status, raw, header := recommendationsCall{client: browser, baseURL: proc.BaseURL, body: body, key: newIdempotencyKey(t)}.send(t)
 		if status == http.StatusTooManyRequests {
@@ -236,7 +239,7 @@ func TestWebWorkspaceRecommendationsServeWhatThePageReliesOn(t *testing.T) {
 			live.recordHeaders(t, "recommendations_rate_limited", status, map[string]string{"Retry-After": header.Get("Retry-After")}, raw)
 			break
 		}
-		if status != http.StatusOK || attempt > 20 {
+		if status != http.StatusOK || attempt > 25+int(time.Since(spending).Seconds()) {
 			t.Fatalf("spending the allowance: attempt %d = %d %s", attempt, status, raw)
 		}
 	}
