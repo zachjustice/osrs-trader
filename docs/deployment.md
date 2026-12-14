@@ -101,7 +101,7 @@ without CI or the comparison:
 gh workflow run deploy.yml --ref main
 ```
 
-The self-hosted macOS ARM64 runner builds the release and runs
+A GitHub-hosted Ubuntu runner builds the release and runs
 [`deploy-release.sh`](../deploy/deploy-release.sh) as a transient root unit.
 Cancellation or a lost connection leaves that unit running. Before retrying,
 check public `/health` and its log, using the Actions run ID and attempt:

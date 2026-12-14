@@ -1,8 +1,7 @@
 name: Warm CI caches
 
-# Compile changed dependencies ahead of PR jobs. The persistent Mac runners
-# share Go's and npm's local caches, so downloading and extracting a remote
-# archive adds work to every run. Gradle still seeds its remote cache here.
+# Compile changed dependencies ahead of PR jobs. Hosted runners are ephemeral,
+# so this run on main seeds the Go, npm and Gradle caches that PR runs restore.
 
 on:
   push:
@@ -30,7 +29,7 @@ concurrency:
 
 jobs:
   warm:
-    runs-on: [self-hosted, macOS, ARM64]
+    runs-on: ${{ fromJSON(vars.CI_RUNNER || '"ubuntu-latest"') }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v6
@@ -39,7 +38,7 @@ jobs:
         uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
-          cache: false
+          cache: ${{ vars.CI_RUNNER == '' }}
 
       # -run '^$' compiles every test package and runs no test. The race flags
       # must match pr-ci.yml's race step, since they change every package's
@@ -62,6 +61,8 @@ jobs:
         uses: actions/setup-node@v5
         with:
           node-version: '22'
+          cache: ${{ vars.CI_RUNNER == '' && 'npm' || '' }}
+          cache-dependency-path: web/package-lock.json
 
       - name: Download npm packages
         working-directory: web

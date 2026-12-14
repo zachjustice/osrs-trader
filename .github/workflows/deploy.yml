@@ -4,7 +4,7 @@ name: Deploy
 # deploys). A push to main runs the whole PR CI suite against the merged commit
 # and deploys only if every job passes; workflow_dispatch deploys the selected
 # ref without CI. The host runs deploy/deploy-release.sh as a transient root
-# systemd unit, so a runner that sleeps or disconnects mid-deploy does not stop
+# systemd unit, so a runner that disconnects mid-deploy does not stop
 # it.
 
 on:
@@ -30,7 +30,7 @@ jobs:
     needs: ci
     # A manual run skips ci, and a skipped dependency would skip this job too.
     if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || needs.ci.result == 'success') }}
-    runs-on: [self-hosted, macOS, ARM64]
+    runs-on: ${{ fromJSON(vars.CI_RUNNER || '"ubuntu-latest"') }}
     environment: production
     # The publishing backup alone may take up to its 30-minute start timeout.
     timeout-minutes: 45
@@ -49,12 +49,11 @@ jobs:
           fetch-depth: 0
 
       # The comparison uses go list for the Linux build at both commits.
-      # These persistent runners share Go's local caches (pr-ci.yml).
       - name: Set up Go
         uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
-          cache: false
+          cache: ${{ vars.CI_RUNNER == '' }}
 
       # Compares with what the host runs, not the previous push. A manual run
       # always deploys, to redeploy the same commit when asked.
@@ -126,14 +125,20 @@ jobs:
           cp -R deploy/sysusers.d "$RUNNER_TEMP/release/deploy/sysusers.d"
           cp -R deploy/tmpfiles.d "$RUNNER_TEMP/release/deploy/tmpfiles.d"
 
-      # COPYFILE_DISABLE and --no-mac-metadata keep macOS metadata files out of
-      # an archive the host's tar unpacks.
       - name: Package the release
         if: steps.plan.outputs.skip != 'true'
-        env:
-          COPYFILE_DISABLE: '1'
+        shell: bash
         run: |
-          tar --no-xattrs --no-mac-metadata --uid 0 --gid 0 -czf "$RUNNER_TEMP/release.tar.gz" \
+          # bsdtar (the Mac runner) and GNU tar spell the ownership flags
+          # differently; COPYFILE_DISABLE and --no-mac-metadata keep macOS
+          # metadata files out of an archive the host's tar unpacks.
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            export COPYFILE_DISABLE=1
+            tar_opts=(--no-xattrs --no-mac-metadata --uid 0 --gid 0)
+          else
+            tar_opts=(--owner=0 --group=0 --numeric-owner)
+          fi
+          tar "${tar_opts[@]}" -czf "$RUNNER_TEMP/release.tar.gz" \
             -C "$RUNNER_TEMP/release" bin web deploy
 
       - name: Deploy
@@ -149,7 +154,7 @@ jobs:
         run: |
           set -euo pipefail
           umask 077
-          # macOS limits Unix socket paths; RUNNER_TEMP may be too long.
+          # Unix socket paths are length-limited; RUNNER_TEMP may be too long.
           ssh_dir="$(mktemp -d /tmp/flip-ssh.XXXXXXXX)"
           upload=""
           keep_upload=0

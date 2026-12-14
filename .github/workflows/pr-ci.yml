@@ -1,5 +1,10 @@
 name: PR CI
 
+# Runner: the repository variable CI_RUNNER holds a JSON runs-on value, e.g.
+# ["self-hosted","macOS","ARM64"] for the Mac. Unset means ubuntu-latest, and
+# only then do the Go and npm caches restore (persistent runners keep warm
+# local caches, so a remote archive only adds work).
+
 on:
   pull_request:
     # The default types omit ready_for_review, the event that starts CI on a
@@ -21,11 +26,11 @@ concurrency:
 
 jobs:
   changes:
-    # Drafts skip CI while review and fixes are in progress, leaving the
-    # laptop runner free. Marking the PR ready runs CI on its head.
+    # Drafts skip CI while review and fixes are in progress, saving
+    # runner minutes. Marking the PR ready runs CI on its head.
     # Runs with no PR (workflow_dispatch, a push to main) always run.
     if: github.event.pull_request.draft != true
-    runs-on: [self-hosted, macOS, ARM64]
+    runs-on: ${{ fromJSON(vars.CI_RUNNER || '"ubuntu-latest"') }}
     # Path filters apply to pull requests only. They compare with the previous
     # push, and GitHub keeps only the newest pending run, so a filtered run on
     # main could skip a change nobody tested. Every other event runs every job.
@@ -91,26 +96,25 @@ jobs:
   go:
     needs: changes
     if: needs.changes.outputs.go == 'true'
-    runs-on: [self-hosted, macOS, ARM64]
+    runs-on: ${{ fromJSON(vars.CI_RUNNER || '"ubuntu-latest"') }}
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v6
 
-      # Step-scoped caffeinate ends before Actions finishes post-job cleanup.
-      # Launchd keeps this assertion alive through the runner's final response;
-      # it expires after the job's 25-minute timeout even if the runner dies.
+      # Only the persistent Mac runner sleeps. Launchd keeps this assertion
+      # alive through the runner's final response; it expires after the job's
+      # 25-minute timeout even if the runner dies.
       - name: Keep runner awake through job completion
+        if: runner.os == 'macOS'
         run: |
           label="dev.flip.pr-ci.go.${GITHUB_RUN_ID}.${GITHUB_RUN_ATTEMPT}"
           launchctl submit -l "$label" -- /bin/sh -c 'trap "launchctl remove \"$1\"" 0; /usr/bin/caffeinate -is -t 1800' sh "$label"
 
-      # These persistent runners share Go's local caches. Restoring a remote
-      # archive repeats a multi-gigabyte download and overwrites warm entries.
       - name: Set up Go
         uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
-          cache: false
+          cache: ${{ vars.CI_RUNNER == '' }}
 
       - name: Set up JDK for compiled-server Plugin integration
         uses: actions/setup-java@v4
@@ -121,23 +125,22 @@ jobs:
       - name: Set up Gradle for compiled-server Plugin integration
         uses: gradle/actions/setup-gradle@v4
 
-      # No remote npm cache, as with Go: the runners share a warm ~/.npm, and
-      # restoring the archive costs more than npm ci saves.
       - name: Set up Node for compiled-server page tests
         uses: actions/setup-node@v5
         with:
           node-version: '22'
+          cache: ${{ vars.CI_RUNNER == '' && 'npm' || '' }}
+          cache-dependency-path: web/package-lock.json
 
       - name: Build frontend assets used by flip web
         working-directory: web
         run: |
-          # These MacBook runners can idle-sleep on battery during long commands.
-          caffeinate -i npm ci
-          caffeinate -i npm run build
+          npm ci
+          npm run build
 
       - name: Install Chromium for compiled-server page checks
         working-directory: web
-        run: caffeinate -i npx playwright install --with-deps --only-shell chromium
+        run: npx playwright install --with-deps --only-shell chromium
 
       - name: gofmt
         run: |
@@ -150,10 +153,10 @@ jobs:
 
       - name: go vet
         if: needs.changes.outputs.go_src == 'true'
-        run: caffeinate -i go vet ./...
+        run: go vet ./...
 
       - name: Build flip
-        run: caffeinate -i go build -o bin/flip ./cmd/flip
+        run: go build -o bin/flip ./cmd/flip
 
       # Unit tests run once: under the race detector when Go sources change,
       # plain otherwise. checkptr is off: it doubles the CPU of the transpiled
@@ -161,12 +164,12 @@ jobs:
       # `shell: bash` adds -o pipefail, so a failing test fails the step
       # through tee. warm-ci-caches.yml compiles with these same flags so this
       # step starts from a warm build cache. Allow ten minutes per package:
-      # the journal and web race suites can exceed five on the shared runners.
+      # the journal and web race suites can exceed five on the hosted runners.
       - name: Unit tests (race)
         id: race
         if: needs.changes.outputs.go_src == 'true'
         shell: bash
-        run: caffeinate -i go test -race -gcflags=all=-d=checkptr=0 -json -timeout 10m ./internal/... ./cmd/... | tee race.json
+        run: go test -race -gcflags=all=-d=checkptr=0 -json -timeout 10m ./internal/... ./cmd/... | tee race.json
 
       - name: Upload race results
         if: always() && steps.race.outcome != 'skipped'
@@ -180,13 +183,13 @@ jobs:
       # need them.
       - name: Unit tests
         if: needs.changes.outputs.go_src != 'true'
-        run: caffeinate -i go test ./internal/... ./cmd/...
+        run: go test ./internal/... ./cmd/...
 
       # The pinned Caddy release validates deploy/Caddyfile; e2e then runs the
       # same file in front of the compiled server.
       - name: Validate Caddy configuration
         run: |
-          caffeinate -i deploy/validate-caddy.sh
+          deploy/validate-caddy.sh
           echo "FLIP_CADDY_BIN=$(deploy/validate-caddy.sh --bin)" >> "$GITHUB_ENV"
 
       - name: e2e tests
@@ -194,12 +197,12 @@ jobs:
         env:
           FLIP_BIN: ${{ github.workspace }}/bin/flip
         # One package, so -parallel alone sets how many tests share the runner.
-        run: caffeinate -i go test -parallel 8 ./...
+        run: go test -parallel 8 ./...
 
   web:
     needs: changes
     if: needs.changes.outputs.web == 'true'
-    runs-on: [self-hosted, macOS, ARM64]
+    runs-on: ${{ fromJSON(vars.CI_RUNNER || '"ubuntu-latest"') }}
     defaults:
       run:
         working-directory: web
@@ -210,23 +213,25 @@ jobs:
         uses: actions/setup-node@v5
         with:
           node-version: '22'
+          cache: ${{ vars.CI_RUNNER == '' && 'npm' || '' }}
+          cache-dependency-path: web/package-lock.json
 
       - name: Install dependencies
-        run: caffeinate -i npm ci
+        run: npm ci
 
       - name: Frontend checks
-        run: caffeinate -i npm run check
+        run: npm run check
 
       - name: Install browser engines
-        run: caffeinate -i npx playwright install --with-deps --only-shell chromium firefox webkit
+        run: npx playwright install --with-deps --only-shell chromium firefox webkit
 
       - name: Browser tests
-        run: caffeinate -i npm run test:browser
+        run: npm run test:browser
 
   runelite-plugin:
     needs: changes
     if: needs.changes.outputs.runelite == 'true'
-    runs-on: [self-hosted, macOS, ARM64]
+    runs-on: ${{ fromJSON(vars.CI_RUNNER || '"ubuntu-latest"') }}
     defaults:
       run:
         working-directory: runelite-plugin
@@ -243,7 +248,7 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
 
       - name: Build and test
-        run: caffeinate -i ./gradlew build
+        run: ./gradlew build
 
       - name: Upload test report
         if: failure()
@@ -256,7 +261,7 @@ jobs:
   scripts:
     needs: changes
     if: needs.changes.outputs.scripts == 'true'
-    runs-on: [self-hosted, macOS, ARM64]
+    runs-on: ${{ fromJSON(vars.CI_RUNNER || '"ubuntu-latest"') }}
     steps:
       - uses: actions/checkout@v6
 
@@ -269,40 +274,40 @@ jobs:
       # validate-review-findings and finish-fix all ship tests that no
       # workflow was running.
       - name: PR automation script tests
-        run: caffeinate -i node --test '.github/scripts/*.test.mjs'
+        run: node --test '.github/scripts/*.test.mjs'
 
       # run-agent.sh's provider swap is process wiring -- which engine ran, with
       # which model, and what exit status a usage limit produces -- so it is
       # covered by a bash harness with both CLIs stubbed, not by node --test.
       - name: Agent runner tests
-        run: caffeinate -i bash .github/scripts/run-agent.test.sh
+        run: bash .github/scripts/run-agent.test.sh
 
       # The limit-wait spinner is terminal behaviour -- one redrawn line, a
       # cursor that always comes back -- so it is driven through a real pty.
       - name: Wait spinner tests
-        run: caffeinate -i bash .github/scripts/wait-spinner.test.sh
+        run: bash .github/scripts/wait-spinner.test.sh
 
       # Drives ticket-afk.sh end to end against a throwaway git repo with `gh`
       # and both agent CLIs stubbed, for the one invariant no unit test reaches:
       # a usage limit must never reach hand_back.
       - name: Ticket driver forced-limit rehearsal
-        run: caffeinate -i bash ticket-afk.test.sh
+        run: bash ticket-afk.test.sh
 
       # The production deploy's failure paths act on a live host, so they are
       # rehearsed against a throwaway release layout with systemctl, curl and
       # the backup stubbed.
       - name: Production deploy script tests
         run: |
-          caffeinate -i bash deploy/deploy-release.test.sh
-          caffeinate -i bash deploy/pin-upgrade.test.sh
-          caffeinate -i bash deploy/shipped-changes.test.sh
-          caffeinate -i bash deploy/deploy-workflow.test.sh
-          caffeinate -i python3 deploy/deploy-workflow-ssh.test.py
+          bash deploy/deploy-release.test.sh
+          bash deploy/pin-upgrade.test.sh
+          bash deploy/shipped-changes.test.sh
+          bash deploy/deploy-workflow.test.sh
+          python3 deploy/deploy-workflow-ssh.test.py
 
       # Staging writes the administrator's credentials onto the production
       # host, and the run stops its backup timer, so both are rehearsed against
       # a throwaway directory with ssh and systemctl stubbed.
       - name: Production load staging tests
         run: |
-          caffeinate -i bash e2e/tools/load/production/stage.test.sh
-          caffeinate -i bash e2e/tools/load/production/run.test.sh
+          bash e2e/tools/load/production/stage.test.sh
+          bash e2e/tools/load/production/run.test.sh
