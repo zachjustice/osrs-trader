@@ -79,8 +79,8 @@ ALL_PROXY=http://127.0.0.1:1 HTTPS_PROXY=http://127.0.0.1:1 \
 `tools/qa` deployment with a fresh journal and mail capture. Each spec
 describes what its journey checks.
 
-- At most one journey per two CPUs runs at once, whatever `-parallel` says:
-  more slow sign-ins and rendering past the pages' 5s assertions. CI runs
+- At most one journey per two CPUs runs at once, whatever `-parallel` says;
+  more slows sign-ins and rendering past the pages' 5s assertions. CI runs
   each viewport on its own runner.
 - A spec named `billing*` gets fake Stripe. A spec that needs the mutable QA
   clock must be added to the clock list in `cli_web_production_browser_test.go`.

@@ -157,9 +157,8 @@ jobs:
         run: go test ./internal/... ./cmd/...
 
   # e2e runs beside the unit tests rather than after them, on runners of its
-  # own: on a 4-vCPU hosted runner the race suite alone takes about 14
-  # minutes. The browser journeys get runners to themselves because each one
-  # runs a whole QA deployment and Chromium, and anything sharing their CPU
+  # own, since the race suite alone takes most of the job's budget. The
+  # browser journeys get runners to themselves: anything sharing their CPU
   # slows Argon2id sign-ins past the pages' 5s assertions.
   e2e:
     needs: changes
@@ -173,8 +172,8 @@ jobs:
           - suite: cli
             # One package, so -parallel alone sets how many tests share the runner.
             args: -parallel 8 -skip '^TestProductionBrowserJourneysUseQAHTTPSDeployment$' ./...
-          # One viewport per runner: the journeys cap their own concurrency
-          # at one per two CPUs, so a single runner would take over 10 minutes.
+          # One viewport per runner: the journeys cap their own concurrency,
+          # so one runner for all three would be the slowest job.
           - suite: journeys-phone
             args: -parallel 8 -run '^TestProductionBrowserJourneysUseQAHTTPSDeployment$/.*/^phone-390$' .
           - suite: journeys-tablet
@@ -237,10 +236,10 @@ jobs:
           deploy/validate-caddy.sh
           echo "FLIP_CADDY_BIN=$(deploy/validate-caddy.sh --bin)" >> "$GITHUB_ENV"
 
-      # Each journey's deployment writes about 85 MB to TMPDIR, most of it as
-      # its scorer finishes. On a hosted runner's disk, journal commits behind
-      # that burst took up to 9 s and failed a page's 5 s assertion; tmpfs keeps
-      # disk latency out of journeys that test the pages.
+      # Each journey's deployment writes its scorer's market data and journal
+      # to TMPDIR. On a hosted runner's disk, journal commits queued behind the
+      # scorer's writes outlast a page's 5s assertion; tmpfs keeps disk latency
+      # out of journeys that test the pages.
       - name: Keep journey deployments in memory
         if: runner.os == 'Linux' && startsWith(matrix.suite, 'journeys-')
         run: echo "TMPDIR=$(mktemp -d /dev/shm/e2e.XXXXXX)" >> "$GITHUB_ENV"

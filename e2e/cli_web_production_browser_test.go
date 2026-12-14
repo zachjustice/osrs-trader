@@ -31,10 +31,7 @@ type qaEvent struct {
 //
 // Sharing no deployment, the journeys run concurrently. Each Playwright run
 // empties its output directory when it starts, so each project gets its own.
-//
-// At most journeyConcurrency() run at once, whatever -parallel says: past
-// that, CPU contention slows Argon2id sign-ins and rendering beyond the pages'
-// 5s assertions, and the suite fails intermittently instead of finishing sooner.
+// At most journeyConcurrency() run at once, whatever -parallel says.
 func TestProductionBrowserJourneysUseQAHTTPSDeployment(t *testing.T) {
 	root, err := filepath.Abs("..")
 	if err != nil {
@@ -117,11 +114,11 @@ func TestProductionBrowserJourneysUseQAHTTPSDeployment(t *testing.T) {
 	}
 }
 
-// journeyConcurrency is one journey per two CPUs. Each journey is a QA
-// deployment plus Chromium; on a 4-vCPU hosted runner, throughput stopped
-// rising at two concurrent journeys, and four already failed assertions.
+// journeyConcurrency is one journey per two usable CPUs. Each journey is a QA
+// deployment plus Chromium; more than that finishes no sooner, and contention
+// slows Argon2id sign-ins and rendering past the pages' 5s assertions.
 func journeyConcurrency() int {
-	return max(1, runtime.NumCPU()/2)
+	return max(1, runtime.GOMAXPROCS(0)/2)
 }
 
 // startQA starts one launcher, waits for its ready event, and keeps copying

@@ -39,7 +39,7 @@ func TestWebAnswersEveryRequestInFlightAtSIGTERM(t *testing.T) {
 	// SIGTERM waits until every Quote is written on a connection of its own:
 	// one still in the listener's backlog when Shutdown closes it is reset, a
 	// request the server never accepted.
-	quotes := &writeCounter{base: a.Transport.(*http.Transport).Clone()}
+	quotes := &quoteWriteCounter{base: a.Transport.(*http.Transport).Clone()}
 	quotes.base.DisableKeepAlives = true
 	a.Transport = quotes
 
@@ -73,13 +73,13 @@ func TestWebAnswersEveryRequestInFlightAtSIGTERM(t *testing.T) {
 	}
 }
 
-// writeCounter counts the Quote requests it has written in full.
-type writeCounter struct {
+// quoteWriteCounter counts the Quote requests it has written in full.
+type quoteWriteCounter struct {
 	base    *http.Transport
 	written atomic.Int32
 }
 
-func (c *writeCounter) RoundTrip(req *http.Request) (*http.Response, error) {
+func (c *quoteWriteCounter) RoundTrip(req *http.Request) (*http.Response, error) {
 	if !strings.Contains(req.URL.Path, "/quote/") {
 		return c.base.RoundTrip(req)
 	}
