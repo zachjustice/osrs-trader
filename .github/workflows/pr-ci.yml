@@ -175,11 +175,6 @@ jobs:
             args: -parallel 8 -skip '^TestProductionBrowserJourneysUseQAHTTPSDeployment$' ./...
           - suite: browser-journeys
             args: -parallel 4 -run '^TestProductionBrowserJourneysUseQAHTTPSDeployment$' .
-          # EXPERIMENT (#741): measure journey concurrency; revert before merge.
-          - suite: journeys-p2
-            args: -parallel 2 -run '^TestProductionBrowserJourneysUseQAHTTPSDeployment$' .
-          - suite: journeys-p8
-            args: -parallel 8 -run '^TestProductionBrowserJourneysUseQAHTTPSDeployment$' .
     name: e2e (${{ matrix.suite }})
     steps:
       - uses: actions/checkout@v6
@@ -240,15 +235,7 @@ jobs:
         working-directory: e2e
         env:
           FLIP_BIN: ${{ github.workspace }}/bin/flip
-        shell: bash
-        run: go test -json ${{ matrix.args }} | tee e2e.json | jq -rj 'select(.Action=="output").Output'
-
-      - name: Upload e2e results
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: e2e-${{ matrix.suite }}
-          path: e2e/e2e.json
+        run: go test ${{ matrix.args }}
 
   web:
     needs: changes
