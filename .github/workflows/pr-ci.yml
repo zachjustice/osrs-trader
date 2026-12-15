@@ -26,7 +26,11 @@ jobs:
       - name: Choose Ubuntu archive
         if: matrix.archive == 'ubuntu'
         run: |
-          sudo sed -i 's|http://azure.archive.ubuntu.com|https://archive.ubuntu.com|g' /etc/apt/sources.list.d/ubuntu.sources
-          grep '^URIs:' /etc/apt/sources.list.d/ubuntu.sources
+          mirrors=/etc/apt/apt-mirrors.txt
+          if [[ -f "$mirrors" ]]; then
+            cat "$mirrors"
+            sudo sed -i 's|http://azure.archive.ubuntu.com|https://archive.ubuntu.com|g' "$mirrors"
+            cat "$mirrors"
+          fi
       - name: Install browser engines
         run: npx playwright install --with-deps --only-shell chromium firefox webkit
