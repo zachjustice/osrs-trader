@@ -15,7 +15,8 @@ import (
 
 // Billing data belongs to the Account. A pending purchase and its fixed
 // Checkout parameters are durable before Stripe creation is attempted.
-// The partial index prevents a second payable Checkout for the same Account.
+// The partial indexes prevent a second pending purchase or increase;
+// reserveBillingMutation keeps the two from coexisting.
 const billingSchema = `
 CREATE TABLE billing_accounts (
  user_id TEXT PRIMARY KEY REFERENCES users(user_id) ON DELETE CASCADE,
@@ -91,7 +92,7 @@ CREATE TABLE billing_interval_mutations (user_id TEXT NOT NULL REFERENCES users(
 
 var (
 	ErrBillingMutationConflict    = errors.New("journal: billing mutation key used with different input")
-	ErrBillingPurchasePending     = errors.New("journal: another purchase is pending")
+	ErrBillingPurchasePending     = errors.New("journal: another billing mutation is pending")
 	ErrBillingAlreadyPaid         = errors.New("journal: Account already has a subscription")
 	ErrBillingPurchaseUnavailable = errors.New("journal: purchase unavailable")
 	ErrBillingTargetAssigned      = errors.New("journal: increase target already assigned")
@@ -139,13 +140,6 @@ func (b *BillingRepository) StartPurchase(ctx context.Context, key string, plan 
 		} else if !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
-		var exists int
-		if err := conn.QueryRowContext(ctx, `SELECT count(*) FROM billing_purchases WHERE user_id=? AND status='pending'`, b.userID).Scan(&exists); err != nil {
-			return err
-		}
-		if exists > 0 {
-			return ErrBillingPurchasePending
-		}
 		var active bool
 		if err := conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM users WHERE user_id=? AND status='active')`, b.userID).Scan(&active); err != nil {
 			return err
@@ -162,6 +156,9 @@ func (b *BillingRepository) StartPurchase(ctx context.Context, key string, plan 
 		// would bill twice, and paying the overdue invoice restores the plan.
 		if overdue {
 			return ErrBillingPaymentOverdue
+		}
+		if err := reserveBillingMutation(ctx, conn, b.userID); err != nil {
+			return err
 		}
 		if capacity > 0 {
 			return ErrBillingAlreadyPaid
@@ -414,6 +411,13 @@ func (b *BillingRepository) ApplyReconciliation(ctx context.Context, t Reconcili
 		// quantity is enough to finish that intent and grant its capacity.
 		if d.Paid && d.Current != nil {
 			if _, err := conn.ExecContext(ctx, `UPDATE billing_increases SET status='completed' WHERE user_id=? AND subscription_id=? AND status='pending' AND invoice_id='' AND characters=?`, b.userID, d.Current.SubscriptionID, billing.CapacityForQuantity(d.Current.Quantity)); err != nil {
+				return err
+			}
+		}
+		// Stripe never bills an ended Subscription again, so an intent on one
+		// can never settle. One still observed unended may yet be paid.
+		if inc := prior.PendingIncrease; inc != nil && retiredSubscription(d, inc.SubscriptionID) {
+			if _, err := conn.ExecContext(ctx, `UPDATE billing_increases SET status='failed' WHERE user_id=? AND subscription_id=? AND status='pending'`, b.userID, inc.SubscriptionID); err != nil {
 				return err
 			}
 		}
