@@ -79,21 +79,25 @@ function attempt(directory) {
   const input = execFileSync("tar", ["-C", directory, "-cf", "-", "."],
     { env: { ...process.env, COPYFILE_DISABLE: "1" }, maxBuffer: limit });
   const response = isolated(job, directory, input);
-  const { status, log, review, patch, report } = response;
+  const { status, log, review, patch, report, signedOut } = response;
   if (![log, review, patch, report].every(value => typeof value === "string")
       || !Number.isInteger(status) || status < 0 || status > 255) throw new Error("Invalid worker response.");
   write(join(process.env.RUNNER_TEMP, "agent-changes.json"), JSON.stringify({ patch, report }));
   if (mode === "review") write(output, review);
   process.stdout.write(log);
-  process.exitCode = status > 74 ? 1 : status;
+  // 79 tells run-agent.sh and ticket-afk.sh to stop for a sign-in, not swap or hand back.
+  process.exitCode = signedOut ? 79 : status > 74 ? 1 : status;
 }
 
 const directory = mkdtempSync(join(tmpdir(), "ticket-worker-"));
 try {
   attempt(directory);
 } catch (error) {
+  // The error can carry container output, so its detail stays in private scratch.
+  const detail = join(process.env.RUNNER_TEMP ?? tmpdir(), "worker-error.txt");
+  try { write(detail, `${error.stack || error}\n${error.stderr || ""}`); } catch { /* Keep the pause status. */ }
   console.error(error.message.startsWith("Supervised exchange") ? error.message
-    : "The isolated worker is unavailable or returned invalid output. Check Docker and run bash .github/scripts/agent-setup.sh.");
+    : `The isolated worker is unavailable or returned invalid output. See ${detail}, check Docker and run bash .github/scripts/agent-setup.sh.`);
   process.exitCode = 77;
 } finally {
   rmSync(directory, { recursive: true, force: true });

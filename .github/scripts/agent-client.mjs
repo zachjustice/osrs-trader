@@ -8,6 +8,21 @@ import { fileURLToPath } from "node:url";
 const shell = fileURLToPath(new URL("./agent-shell.mjs", import.meta.url));
 const schema = fileURLToPath(new URL("./review-findings.schema.json", import.meta.url));
 
+// A CLI that cannot sign in fails before its first tool call. The status check
+// covers wording these patterns miss. Only consulted when no shell call ran, so
+// an agent discussing authentication never matches.
+const SIGNED_OUT = [/\bfailed to authenticate\b/i, /\boauth session expired\b/i, /\bnot logged in\b/i,
+  /\bplease (?:run \/login|log ?in again|sign in again)\b/i, /\binvalid api key\b/i];
+
+export function signedOutMessage(text = "") {
+  return SIGNED_OUT.some(pattern => pattern.test(text));
+}
+
+function signedIn(executable, provider, env) {
+  const args = provider === "claude" ? ["auth", "status"] : ["login", "status"];
+  return spawnSync(executable, args, { env, stdio: "ignore", timeout: 30000 }).status === 0;
+}
+
 function codexArgs(job, server, executable) {
   const disabled = ["shell_tool", "unified_exec", "view_image", "browser_use", "computer_use",
     "apps", "plugins", "hooks", "multi_agent", "image_generation", "shell_snapshot", "code_mode"];
@@ -54,15 +69,18 @@ export function invoke(job, directory, container) {
 Read AGENTS.md there before working. Each Bash call starts in /tmp/work.
 Go and npm dependencies are cached offline. Use npm ci in web. Localhost works.
 Commit any changes in the worker. The driver handles all remote operations.\n\n${job.prompt}`;
+  const env = { HOME: process.env.HOME, TMPDIR: process.env.TMPDIR, USER: process.env.USER,
+    LOGNAME: process.env.LOGNAME, PATH: process.env.PATH, LANG: "en_US.UTF-8" };
   const { status, stdout, stderr } = spawnSync(executable, args, {
-    env: { HOME: process.env.HOME, TMPDIR: process.env.TMPDIR, USER: process.env.USER, LOGNAME: process.env.LOGNAME, PATH: process.env.PATH, LANG: "en_US.UTF-8" },
-    cwd, input, encoding: "utf8", timeout: 3600000, maxBuffer: 64 * 1024 * 1024,
+    env, cwd, input, encoding: "utf8", timeout: 3600000, maxBuffer: 64 * 1024 * 1024,
   });
   const used = existsSync(marker);
   // Codex writes its full prompt and transcript to stderr. Only parse the
   // final message for outcomes. Keep errors for quota detection on failure.
   const log = status === 0 && used ? stdout : (stderr || "") + (stdout || "");
-  if (!used) console.error("No successful ticket shell call. Check provider sign-in, MCP support and Docker.");
+  const signedOut = !used && (signedOutMessage(log) || !signedIn(executable, job.provider, env));
+  if (signedOut) console.error(`${job.provider} is signed out. Sign in again, then resume.`);
+  else if (!used) console.error("No successful ticket shell call. Check provider sign-in, MCP support and Docker.");
   let review = "";
   if (used && job.mode === "review" && status === 0) {
     if (!claude) review = stdout;
@@ -71,5 +89,5 @@ Commit any changes in the worker. The driver handles all remote operations.\n\n$
       catch { /* Driver validates results and detects provider limits. */ }
     }
   }
-  return { status: used ? status ?? 1 : 1, log, review };
+  return { status: used ? status ?? 1 : 1, log, review, signedOut };
 }

@@ -211,6 +211,13 @@ CODEX_SAYS="$LIMIT_LINE" CODEX_STATUS=1 CLAUDE_STATUS=77 \
 check "the split run pauses" "$STATUS" 77
 check "both workers requested" "$CALLS_SEEN" "codex claude"
 
+# A signed-out engine stops the run rather than swapping: the other engine could
+# hide that every later ticket will fail the same way.
+CLAUDE_STATUS=79 CODEX_SAYS="did the work" CODEX_STATUS=0 \
+  run_case "signed-out engine" claude "opus"
+check "the run stops for sign-in" "$STATUS" 79
+check "no swap happened" "$CALLS_SEEN" "claude"
+
 # ---------------------------------------------------------------------------
 # The other direction of the same invariant: work the agent actually delivered
 # must not be discarded because the transcript MENTIONS a limit. This repo's own
