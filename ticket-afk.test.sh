@@ -29,6 +29,7 @@ trap 'rm -rf "$WORK"' EXIT
 ORIGIN="$WORK/origin.git"
 REPO_DIR="$WORK/work"
 STUBS="$WORK/bin"
+export FIXTURE_PROVIDERS="$STUBS"
 RECORD="$WORK/gh-calls.log"
 STATE="$WORK/stub-state"
 mkdir -p "$STUBS" "$STATE"
@@ -42,6 +43,13 @@ cp "$SRC_DIR/.github/pull_request_template.md" "$REPO_DIR/.github/pull_request_t
 # As in the real repo, so the PR body an agent leaves in the worktree is not work.
 printf '.scratch/\n' > "$REPO_DIR/.gitignore"
 cp "$SRC_DIR/ticket-afk.sh" "$REPO_DIR/ticket-afk.sh"
+# Only the disposable driver uses in-process CLI stubs. The real Docker
+# boundary and digest checks have a separate rehearsal in agent-publisher.test.mjs.
+cp "$SRC_DIR/.github/scripts/fixtures/provider-stub.mjs" "$REPO_DIR/.github/scripts/agent-worker.mjs"
+cp "$SRC_DIR/.github/scripts/fixtures/publisher-stub.mjs" "$REPO_DIR/.github/scripts/agent-publisher.mjs"
+printf '#!/bin/sh\n[ "$1 $2" = "image inspect" ]\n' > "$STUBS/docker"
+chmod +x "$STUBS/docker"
+export AGENT_IMAGE="sha256:$(printf '%064d' 1)"
 git -C "$REPO_DIR" config user.email test@example.com
 git -C "$REPO_DIR" config user.name Test
 git -C "$REPO_DIR" add -A
