@@ -190,13 +190,20 @@ function prInput(source, inputs, state, round) {
   if (round?.fixes.some((fix) => !approvedFinding(fix.threadId, fix.body))) return null;
 
   const findings = state.threads.filter((thread) => thread.marker);
+  if (round && pin) {
+    for (const fix of round.fixes) {
+      const thread = findings.find(thread => thread.id === fix.threadId);
+      if (thread?.detail) fix.body = thread.detail;
+    }
+  }
   const previousSha = state.review?.sha;
-  const canReviewDelta = SHA.test(previousSha) && previousSha !== state.headSha
+  const canReviewDelta = (!process.env.TICKET_REVISION || state.review?.revision === process.env.TICKET_REVISION)
+    && SHA.test(previousSha) && previousSha !== state.headSha
     && inputs.comments.some((comment) => comment.id === state.review.id && comment.body === state.review.body)
     && findings.every((thread) => approvedFinding(thread.id, thread.body));
   const history = canReviewDelta
     ? { previousSha, threads: findings.map((thread) => ({
-      isResolved: thread.isResolved, marker: thread.marker, body: thread.body,
+      isResolved: thread.isResolved, marker: thread.marker, body: thread.detail ?? thread.body,
       comments: bodies.get(thread.id).map((body) => ({ body: body ?? "" })),
     })) }
     : null;

@@ -107,7 +107,8 @@ function execute() {
   if (command === "pr") {
     if (sub === "list") {
       if (flag("--head")) return state.filter(t => t.pr && branch(t) === flag("--head")).map(pr);
-      return state.filter(t => t.pr && !t.merged).map(t => t.number).join("\n");
+      // An unrelated ticket PR remains open throughout, including on restart.
+      return [757, ...state.filter(t => t.pr && !t.merged).map(t => t.number)].join("\n");
     }
     if (sub === "create") {
       const t = ticket(flag("--head").split("/")[1]);

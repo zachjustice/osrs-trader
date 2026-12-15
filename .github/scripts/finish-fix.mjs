@@ -191,8 +191,8 @@ export function runBatch(
       model,
       effort,
       outcome: isFixed(result.outcome) ? "fixed" : "failed",
-      note: result.note ?? "",
-      files: result.files ?? files,
+      note: process.env.TICKET_REVISION ? "" : result.note ?? "",
+      files: process.env.TICKET_REVISION ? [] : result.files ?? files,
       attempts,
     });
 

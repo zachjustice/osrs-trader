@@ -96,7 +96,7 @@ test("sensitive changes and unexpected PR heads prevent merge", context => {
   assert.equal(f.main(), base);
 });
 
-test("interruption after push resumes without duplicate publication", context => {
+test("interruption after push resumes with an unrelated PR open and no duplicate publication", context => {
   const f = epic(context, [{ number: 4, interrupt: true }]);
   const interrupted = f.run();
   assert.equal(interrupted.signal, "SIGTERM", interrupted.diagnostics);

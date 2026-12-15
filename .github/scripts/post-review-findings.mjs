@@ -163,13 +163,23 @@ function main() {
   const payload = JSON.parse(readFileSync(findingsPath, "utf8"));
   const schema = JSON.parse(readFileSync(new URL("./review-findings.schema.json", import.meta.url), "utf8"));
   if (validate(schema, payload) || payload.abortReason) throw new Error("Incomplete review");
-  const threads = payload.findings.map((finding) => ({
-    ...postFinding(state.identity, commitSha, finding),
+  // The public marker provides a receipt. Keep worker prose in the signed
+  // record so the next fixer gets the finding without publishing diagnostics.
+  const revision = process.env.TICKET_REVISION;
+  const threads = payload.findings.map((finding, index) => ({
+    ...postFinding(state.identity, commitSha, revision ? {
+      ...finding, file: null, line: null, summary: `Review finding ${index + 1}. Details are in the private review record.`,
+    } : finding),
+    ...(revision ? { detail: JSON.stringify(finding) } : {}),
     isResolved: false, marker: finding.disposition, model: finding.fixModel, effort: finding.fixEffort,
   }));
   const receipt = postGeneralComment(state.identity, buildReviewedComment({
     sha: commitSha, provider: process.env.AGENT_PROVIDER, count: threads.length,
   }));
+  if (revision) {
+    receipt.revision = revision;
+    receipt.base = JSON.parse(readFileSync(resolve(process.env.RUNNER_TEMP, "publication.json"))).base;
+  }
   recordReview(state, receipt, threads);
 }
 
