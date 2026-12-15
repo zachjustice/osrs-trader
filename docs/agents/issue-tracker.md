@@ -33,7 +33,7 @@ Use these rules in `to-spec` and `to-tickets` when preparing research for
 
 1. In the spec, state the research question, the evidence needed and how to
    interpret the results. 
-2. Publish each investigation as a **direct GitHub sub-issue** of the epic
+2. Publish each investigation as a sub-issue of the parent
    and add native `blocked_by` edges for prerequisites. Use the [relationships
    commands](#relationships). Include the relevant method and decisions from
    earlier issues in the body or approved discussion so the worker can run
