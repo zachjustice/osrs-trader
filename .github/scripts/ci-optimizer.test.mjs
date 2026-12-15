@@ -44,6 +44,10 @@ if (action === "graphql") {
   }]] : [[]])}));
 } else if (args.some(arg => arg.includes("/actions/workflows/"))) {
   console.log('{"workflow_runs":[]}');
+} else if (action === "user") {
+  console.log("operator");
+} else if (args.includes(".issue_dependencies_summary.blocked_by")) {
+  console.log("0");
 } else if (command === "api" && endpoint.endsWith("/issues/771")) {
   console.log('{"number":771,"state":"open"}');
 } else {
