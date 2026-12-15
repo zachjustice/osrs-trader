@@ -29,6 +29,8 @@ trap 'rm -rf "$WORK"' EXIT
 ORIGIN="$WORK/origin.git"
 REPO_DIR="$WORK/work"
 STUBS="$WORK/bin"
+# This suite exercises the supervised path. afk-epic.test.mjs drives automatic publication.
+export AGENT_EXCHANGE=1
 export FIXTURE_PROVIDERS="$STUBS"
 RECORD="$WORK/gh-calls.log"
 STATE="$WORK/stub-state"

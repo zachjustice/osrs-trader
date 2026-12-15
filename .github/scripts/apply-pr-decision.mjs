@@ -1,5 +1,6 @@
 // Apply bookkeeping separately from merging. A merge always derives a new
 // decision from authenticated state and fresh GitHub observations.
+import { requireChecks, requireDescription, routinePaths } from "./ticket-publication.mjs";
 import { gatherState } from "./gh-pr-state.mjs";
 import { derivePhase, PHASES } from "./derive-phase.mjs";
 import { execFileSync } from "node:child_process";
@@ -60,6 +61,16 @@ export function mergeReviewed({ repository, pr, branch, base, headSha, immediate
       state.identity.repository !== repository || state.identity.branch !== branch ||
       state.identity.base !== base || state.mergeable !== "MERGEABLE") {
     throw new Error("Current review and checks do not authorize this merge");
+  }
+  if (process.env.TICKET_REVISION) {
+    const record = JSON.parse(readFileSync(resolve(process.env.RUNNER_TEMP, "publication.json")));
+    if (record.revision !== process.env.TICKET_REVISION || record.head !== headSha ||
+        record.published !== headSha || record.id !== state.identity.id || record.pr !== String(pr) ||
+        state.review?.revision !== record.revision || state.review?.base !== record.base) {
+      throw new Error("Review authorization changed");
+    }
+    requireDescription(record.ticket, state);
+    requireChecks(routinePaths(record.base, headSha), state.checks);
   }
   if (immediate) {
     // A trial's timing verdict applies to this commit and authorizes only an immediate merge.
