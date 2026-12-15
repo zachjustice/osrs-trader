@@ -52,30 +52,7 @@ jobs:
               # integration, which only this job runs.
               - 'runelite-plugin/**'
               - 'web/**'
-              # Branch protection requires "go". A failed matrix must fail this check
-  # even when it still has partial results to publish.
-  go:
-    needs: [changes, go-tests]
-    if: "!cancelled() && needs.changes.outputs.go == 'true'"
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        if: needs.changes.outputs.go_src == 'true'
-        with:
-          pattern: race-part-*
-      - name: Collect race results
-        if: needs.changes.outputs.go_src == 'true'
-        run: cat race-part-*/race.json > race.json
-      - name: Upload race results
-        if: needs.changes.outputs.go_src == 'true'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: race-results
-          path: race.json
-      - name: Require every Go suite
-        run: test "${{ needs.go-tests.result }}" = success
-
-  # e2e runs the shipped Caddyfile in front of the compiled server.
+              # e2e runs the shipped Caddyfile in front of the compiled server.
               - 'deploy/**'
               - 'go.mod'
               - 'go.sum'
@@ -169,7 +146,7 @@ jobs:
         run: |
           if [[ "$SUITE" == rest ]]; then
             # Include new packages and children of the dedicated packages.
-            packages=$(go list -f '{{.Dir}}' ./internal/... ./cmd/... |
+            packages=$(go list -race -f '{{.Dir}}' ./internal/... ./cmd/... |
               grep -Fxv -e "$PWD/internal/backtest" -e "$PWD/internal/journal" -e "$PWD/internal/tradelog/web")
             mapfile -t targets <<< "$packages"
           else
@@ -191,6 +168,29 @@ jobs:
       - name: Unit tests
         if: needs.changes.outputs.go_src != 'true'
         run: go test ./internal/... ./cmd/...
+
+  # Branch protection requires "go". A failed matrix must fail this check
+  # even when it still has partial results to publish.
+  go:
+    needs: [changes, go-tests]
+    if: "!cancelled() && needs.changes.outputs.go == 'true'"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        if: needs.changes.outputs.go_src == 'true'
+        with:
+          pattern: race-part-*
+      - name: Collect race results
+        if: needs.changes.outputs.go_src == 'true'
+        run: cat race-part-*/race.json > race.json
+      - name: Upload race results
+        if: needs.changes.outputs.go_src == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: race-results
+          path: race.json
+      - name: Require every Go suite
+        run: test "${{ needs.go-tests.result }}" = success
 
   # e2e runs beside the unit tests rather than after them, on runners of its
   # own, since the race suite alone takes most of the job's budget. The
