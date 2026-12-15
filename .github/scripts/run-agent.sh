@@ -172,7 +172,7 @@ is_usage_limit() {
 # The caller keeps transcripts off the operator terminal.
 # ---------------------------------------------------------------------------
 # The driver retains provider selection and validation. Each attempt (including
-# fallback) receives a new disposable worker. Never invoke a provider on the host.
+# fallback) receives a new disposable worker. Only the restricted client can reach its shell.
 run_provider() {
   local engine="$1" model="$2" log="$3" status
   rm -f "$OUT_FILE" "$RUNNER_TEMP/agent-changes.json"

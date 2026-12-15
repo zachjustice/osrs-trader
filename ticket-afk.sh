@@ -68,9 +68,13 @@ Options:
   --requeue ISSUE       Instead of working the frontier, get one handed-back
                         ticket ready for the next run (see below)
 
-Each agent attempt runs offline in a disposable Docker container. The driver
-requires an operator-pinned AGENT_IMAGE and separate output approval before
-publication. See docs/agents/isolated-workers.md for setup and supervision.
+Install a local Linux Docker engine, Claude Code with --restricted and Codex
+CLI with --ignore-user-config. Run claude auth login and codex login once.
+bash .github/scripts/agent-setup.sh checks sign-in and builds cached tools
+from Docker Hub, nodejs.org, proxy.golang.org and npm. A normal run does this automatically.
+Each provider gets only a shell in an offline disposable container. Go modules
+and web npm packages from the driver lockfiles are available there. For
+supervised exchange or CI optimizer setup see docs/agents/isolated-workers.md.
 
 Unless --model/--effort are given, each ticket's own "## Model and effort"
 section selects them for the implement phase, which is the point of annotating
@@ -280,11 +284,8 @@ for cmd in gh git node jq; do
   }
 done
 if [[ -z "$REQUEUE" && $DRY_RUN -eq 0 ]]; then
-  if [[ ! "${AGENT_IMAGE:-}" =~ ^sha256:[0-9a-f]{64}$ ]] ||
-      ! docker image inspect "$AGENT_IMAGE" >/dev/null 2>&1; then
-    echo "Pin a locally available Docker image by ID in AGENT_IMAGE. See docs/agents/isolated-workers.md." >&2
-    exit 1
-  fi
+  AGENT_IMAGE="$(bash "$SCRIPTS_DIR/agent-setup.sh" "$CI_TRIAL")"
+  export AGENT_IMAGE CI_TRIAL
 fi
 
 RUN_AGENT_SAFE=0
