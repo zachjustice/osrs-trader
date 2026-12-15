@@ -221,9 +221,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # $JOURNEYS is set by the e2e step.
+          # The serial Gradle probes and Caddy restarts run away from
+          # the CLI tests' concurrent server processes.
           - suite: cli
-            args: -skip "$JOURNEYS" ./...
+            args: -skip "$JOURNEYS|$INTEGRATIONS" ./...
+          - suite: integrations
+            args: -run "$INTEGRATIONS" ./...
           # Separate account and billing specs from the rest. Complementary
           # filters include new journeys without raising the per-runner cap.
           - suite: journeys-phone
@@ -250,14 +253,14 @@ jobs:
           go-version-file: go.mod
 
       - name: Set up JDK for compiled-server Plugin integration
-        if: matrix.suite == 'cli'
+        if: matrix.suite == 'integrations'
         uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         with:
           distribution: temurin
           java-version: '11'
 
       - name: Set up Gradle for compiled-server Plugin integration
-        if: matrix.suite == 'cli'
+        if: matrix.suite == 'integrations'
         uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
 
       - name: Set up Node for compiled-server page tests
@@ -274,6 +277,7 @@ jobs:
           npm run build
 
       - name: Install Chromium for compiled-server page checks
+        if: matrix.suite != 'integrations'
         uses: ./.github/actions/install-browser
         with:
           browsers: chromium
@@ -285,7 +289,7 @@ jobs:
       # The pinned Caddy release validates deploy/Caddyfile; e2e then runs the
       # same file in front of the compiled server.
       - name: Validate Caddy configuration
-        if: matrix.suite == 'cli'
+        if: matrix.suite == 'cli' || matrix.suite == 'integrations'
         run: |
           deploy/validate-caddy.sh
           echo "FLIP_CADDY_BIN=$(deploy/validate-caddy.sh --bin)" >> "$GITHUB_ENV"
@@ -303,6 +307,7 @@ jobs:
         env:
           FLIP_BIN: ${{ github.workspace }}/bin/flip
           JOURNEYS: ^TestProductionBrowserJourneysUseQAHTTPSDeployment$
+          INTEGRATIONS: ^Test(Caddy.*|CompiledWebPluginSessionTransport|RuneLiteOkHttpKeyExchange)$
         # One package, so -parallel alone sets how many tests share the
         # runner. Journeys queued for a slot count against -timeout, which
         # stays under the job's limit rather than the 10m default.
