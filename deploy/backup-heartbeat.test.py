@@ -16,9 +16,12 @@ import unittest
 class Monitor(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         self.server.received.append(self.path)
+        body = self.path.encode()
         self.send_response(self.server.status)
+        # Frame the response so curl need not rely on a TLS close_notify.
+        self.send_header("Content-Length", str(len(body)))
         self.end_headers()
-        self.wfile.write(self.path.encode())
+        self.wfile.write(body)
 
     def log_message(self, *args):
         pass
