@@ -60,7 +60,9 @@ func SettleFuture(f Future, prior Account, t Transition, d Decision, nowMs int64
 	if matches && d.Paid && t.Account.PeriodEndMs > prior.PeriodEndMs && f.EffectiveAtMs <= nowMs {
 		return FutureCleared
 	}
-	if t.Account.SubscriptionID == f.SubscriptionID && t.Account.PeriodEndMs > f.EffectiveAtMs && t.Account.PeriodEndMs > prior.PeriodEndMs {
+	// An unpaid observation can be followed by payment for the same period;
+	// keep the original boundary until that renewal is settled.
+	if !matches && d.Paid && t.Account.SubscriptionID == f.SubscriptionID && t.Account.PeriodEndMs > f.EffectiveAtMs && t.Account.PeriodEndMs > prior.PeriodEndMs {
 		return FutureRescheduled
 	}
 	return FutureUnresolved
