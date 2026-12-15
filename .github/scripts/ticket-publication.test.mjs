@@ -55,7 +55,7 @@ test("missing, duplicated and skipped applicable checks cannot authorize a merge
   const e2e = ["cli", "integrations", "journeys-phone", "journeys-phone-ab",
     "journeys-tablet", "journeys-tablet-ab", "journeys-desktop", "journeys-desktop-ab"]
     .map(suite => success(`e2e (${suite})`));
-  const race = ["backtest", "journal", "tradelog/web", "rest"].map(suite => success(`go-tests (${suite})`));
+  const race = ["backtest", "journal", "tradelog/web", "long", "rest"].map(suite => success(`go-tests (${suite})`));
   const plain = success("go-tests (plain)");
   const web = ["frontend", "1/3", "2/3", "3/3"].map(suite => success(`web-tests (${suite})`));
   const scripts = ["release", "automation"].map(suite => success(`script-tests (${suite})`));

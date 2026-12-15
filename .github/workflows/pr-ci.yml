@@ -104,7 +104,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: ${{ fromJSON(needs.changes.outputs.go_src == 'true' && '["backtest","journal","tradelog/web","rest"]' || '["plain"]') }}
+        suite: ${{ fromJSON(needs.changes.outputs.go_src == 'true' && '["backtest","journal","tradelog/web","long","rest"]' || '["plain"]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -150,9 +150,11 @@ jobs:
             go test -race -gcflags=all=-d=checkptr=0 -json -timeout 10m "$@" | tee -a race.json
           }
 
-          # Run the longest replay alongside the shutdown drain and web
-          # pricing tests. Use one filter for both halves of the split.
-          extra='^Test(CompareTemporalReplaysWholePairedBlocks|ShutdownAnswersStalledBodyBeforeDrain|Quote.*|Recommend.*)$'
+          # The long comparisons can overlap the real shutdown drain.
+          # Follow the shorter packages with snapshots. Reuse each
+          # filter on both sides so new tests run exactly once.
+          long='^Test(Compare|Shutdown|Quote|Recommend)'
+          snapshots='^TestSnapshot'
           case "$SUITE" in
             rest)
               # Include new packages and children of the dedicated packages.
@@ -161,11 +163,12 @@ jobs:
               mapfile -t targets <<< "$packages"
               status=0
               race "${targets[@]}" || status=$?
-              race -run "$extra" ./internal/backtest ./internal/tradelog/web
+              race -run "$snapshots" ./internal/journal
               exit "$status"
               ;;
-            backtest|tradelog/web) race -skip "$extra" "./internal/$SUITE" ;;
-            journal) race ./internal/journal ;;
+            backtest|tradelog/web) race -skip "$long" "./internal/$SUITE" ;;
+            long) race -run "$long" ./internal/backtest ./internal/tradelog/web ;;
+            journal) race -skip "$snapshots" ./internal/journal ;;
             *) exit 1 ;;
           esac
 

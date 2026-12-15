@@ -2,7 +2,7 @@
 // report use the driver's list, never definitions from the candidate branch.
 const matrix = (job, suites) => suites.map(suite => `${job} (${suite})`);
 
-export const raceJobs = matrix("go-tests", ["backtest", "journal", "tradelog/web", "rest"]);
+export const raceJobs = matrix("go-tests", ["backtest", "journal", "tradelog/web", "long", "rest"]);
 export const plainJobs = matrix("go-tests", ["plain"]);
 export const webJobs = matrix("web-tests", ["frontend", "1/3", "2/3", "3/3"]);
 export const scriptJobs = matrix("script-tests", ["release", "automation"]);
