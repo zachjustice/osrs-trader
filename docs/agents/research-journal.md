@@ -40,8 +40,8 @@ rmdir "$stage"
 
 ## Give a research ticket access
 
-A fresh worktree checks out tracked files. For `ticket-afk.sh`, stage the
-compressed database and manifest in the driver's per-ticket directory.
+Run this in the `ticket-afk.sh` checkout for each research issue that needs
+the extract.
 
 ```bash
 umask 077
@@ -52,7 +52,8 @@ gzip -c data/research-journal.db > "$dest/research-journal.db.gz"
 cp data/research-journal.db.manifest.json "$dest/"
 ```
 
-In `## Data`, list `/tmp/task/data/research-journal.db.gz` and
+Under `## Data` in the research issue body, list
+`/tmp/task/data/research-journal.db.gz` and
 `/tmp/task/data/research-journal.db.manifest.json`. Have the worker run
 `gzip -dc /tmp/task/data/research-journal.db.gz > .scratch/research-journal.db`.
 The input, including the Git bundle, must fit within 128 MiB.
