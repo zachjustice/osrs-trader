@@ -355,6 +355,38 @@ public class EvidenceDeliveryTest
 	}
 
 	@Test
+	public void aPlacementCheckWaitsForBatchingAndRetriesInOrderWithItsOffer() throws Exception
+	{
+		immediateDelivery = true;
+		GrandExchangeOffer resting = offer(GrandExchangeOfferState.SELLING, 554, 0, 10);
+		change(0, offer(GrandExchangeOfferState.EMPTY, 0, 0, 0));
+		change(0, resting);
+		long postedAt = h.clock.now;
+		h.clock.now += 3_000;
+		change(0, resting);
+		change(0, resting);
+		assertNoDelivery();
+
+		List<OfferObservationOutbox.PendingEvent> recorded = queued();
+		assertEquals(List.of("posted", "snapshot"), recorded.stream().map(e -> e.observation.kind)
+			.collect(Collectors.toList()));
+		assertEquals(recorded.get(0).observation.offerUuid, recorded.get(1).observation.offerUuid);
+		assertEquals(postedAt + 3_000, recorded.get(1).observation.observedAtMs);
+		assertEquals(Integer.valueOf(0), recorded.get(1).observation.qtyFilled);
+
+		h.server.script(PATH, new Reply(503, "{}"));
+		assertEquals(Outcome.RETRY, pass().outcome());
+		assertEquals(ids(recorded), queuedIds());
+		scheduler.fireLast();
+		assertEquals(Outcome.DELIVERED, nextStatus().outcome());
+		assertTrue(queuedIds().isEmpty());
+		List<Seen> sent = h.server.requests(PATH);
+		assertEquals(recorded.stream().map(e -> e.observation.eventId).collect(Collectors.toList()),
+			eventIds(sent.get(sent.size() - 1)));
+		assertEquals(observationsText(sent.get(0)), observationsText(sent.get(sent.size() - 1)));
+	}
+
+	@Test
 	public void promptRetriesAreBoundedAndLeaveEvidenceDurable() throws Exception
 	{
 		recordOffers(1);

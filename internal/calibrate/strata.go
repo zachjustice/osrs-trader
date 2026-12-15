@@ -43,7 +43,8 @@ const (
 
 // The GE matches a crossing Offer as it is placed, and the client sees the
 // fill within a few 600 ms game ticks. A placement still unfilled five ticks
-// later was resting, not crossing.
+// later was resting, not crossing. The Plugin's placement check
+// (PartitionedOfferEvidence.PLACEMENT_CHECK_MS) records that observation.
 const restingEvidenceMillis int64 = 3_000
 
 // Repricing is cancel, collect and place again in one Grand Exchange visit.

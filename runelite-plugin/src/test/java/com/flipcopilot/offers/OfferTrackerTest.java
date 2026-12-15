@@ -615,6 +615,177 @@ public class OfferTrackerTest
 			.filter(i -> offers.get(i).getAsJsonObject().get("departed").getAsBoolean()).count());
 	}
 
+	/** One slot polled on a game tick, the rest unreported. */
+	private static GrandExchangeOffer[] polled(int slot, GrandExchangeOffer offer)
+	{
+		GrandExchangeOffer[] offers = new GrandExchangeOffer[8];
+		offers[slot] = offer;
+		return offers;
+	}
+
+	private List<OfferObservationOutbox.PendingEvent> recorded() throws IOException
+	{
+		return new OfferObservationOutbox().readAll(tracker.authenticatedOutboxPath());
+	}
+
+	/** A logged-in recording login with slot 0 seen EMPTY live, so the next Offer there is posted at {@code postedAt}. */
+	private void readyToPost(String root, long postedAt)
+	{
+		tracker.configureAuthenticated(tmp.getRoot().toPath().resolve(root));
+		tracker.connected("https://example.com", "account-a", "device-a");
+		tracker.clock = () -> postedAt;
+		login(tracker, A);
+	}
+
+	@Test
+	public void postedOfferStillUnfilledThreeSecondsLaterRecordsOneSnapshotForEitherSide() throws Exception
+	{
+		for (GrandExchangeOfferState side : List.of(GrandExchangeOfferState.BUYING, GrandExchangeOfferState.SELLING))
+		{
+			setUp();
+			readyToPost(side.name(), 10_000L);
+			GrandExchangeOffer resting = offer(side, 554, 5, 0, 10);
+			liveCallback(tracker, 0, resting);
+			tracker.onClockTick(10_600L, polled(0, resting));
+			tracker.onClockTick(12_999L, polled(0, resting));
+			assertEquals(side + ": earlier ticks never qualify", List.of("posted"), kinds(recorded()));
+
+			tracker.onClockTick(13_000L, polled(0, resting));
+			liveCallback(tracker, 0, resting);
+			tracker.onClockTick(13_800L, polled(0, resting));
+			tracker.onClockTick(60_000L, polled(0, resting));
+
+			List<OfferObservationOutbox.PendingEvent> events = recorded();
+			assertEquals(side + ": one placement check", List.of("posted", "snapshot"), kinds(events));
+			OfferObservationOutbox.PendingEvent check = events.get(1);
+			assertEquals(events.get(0).parent.uuid, check.parent.uuid);
+			assertEquals(13_000L, check.observation.observedAtMs);
+			assertEquals(1L, check.observation.offerSeq);
+			assertEquals(0, check.observation.qtyFilled.intValue());
+			assertEquals(0L, check.observation.spent.longValue());
+			assertEquals(side.name(), check.observation.state);
+			assertEquals("posted", check.parent.origin);
+			assertEquals(Long.valueOf(10_000L), check.parent.postedAtMs);
+		}
+	}
+
+	@Test
+	public void anyChangeBeforeTheCheckLeavesNoFalseZero() throws Exception
+	{
+		readyToPost("immediate-partial", 10_000L);
+		liveCallback(tracker, 0, offer(GrandExchangeOfferState.BUYING, 554, 5, 2, 10));
+		tracker.onClockTick(14_000L, polled(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 2, 10)));
+		assertEquals("posted already filling is marketable, not checked", List.of("posted"), kinds(recorded()));
+
+		setUp();
+		readyToPost("fill-then-wait", 10_000L);
+		liveCallback(tracker, 0, offer(GrandExchangeOfferState.SELLING, 554, 5, 0, 10));
+		tracker.onClockTick(11_000L, polled(0, offer(GrandExchangeOfferState.SELLING, 554, 5, 3, 10)));
+		tracker.onClockTick(14_000L, polled(0, offer(GrandExchangeOfferState.SELLING, 554, 5, 3, 10)));
+		assertEquals(List.of("posted", "fill_change"), kinds(recorded()));
+
+		setUp();
+		readyToPost("cancelled", 10_000L);
+		liveCallback(tracker, 0, offer(GrandExchangeOfferState.BUYING, 554, 5, 0, 10));
+		liveCallback(tracker, 0, offer(GrandExchangeOfferState.CANCELLED_BUY, 554, 5, 0, 10));
+		tracker.onClockTick(14_000L, polled(0, offer(GrandExchangeOfferState.CANCELLED_BUY, 554, 5, 0, 10)));
+		assertEquals(List.of("posted", "terminal"), kinds(recorded()));
+
+		setUp();
+		readyToPost("replaced", 10_000L);
+		liveCallback(tracker, 0, offer(GrandExchangeOfferState.BUYING, 554, 5, 0, 10));
+		liveCallback(tracker, 0, offer(GrandExchangeOfferState.BUYING, 555, 9, 0, 10));
+		tracker.onClockTick(14_000L, polled(0, offer(GrandExchangeOfferState.BUYING, 555, 9, 0, 10)));
+		assertEquals("a replacement seen without EMPTY is adopted, with no placement to check",
+			List.of("posted", "departed", "snapshot"), kinds(recorded()));
+		assertEquals(10_000L, recorded().get(2).observation.observedAtMs);
+	}
+
+	@Test
+	public void aHopOrLostConnectionBeforeTheCheckVouchesForNoWait() throws Exception
+	{
+		for (GameState interruption : List.of(GameState.HOPPING, GameState.CONNECTION_LOST))
+		{
+			setUp();
+			readyToPost(interruption.name(), 10_000L);
+			GrandExchangeOffer resting = offer(GrandExchangeOfferState.BUYING, 554, 5, 0, 10);
+			liveCallback(tracker, 0, resting);
+			tracker.onClockTick(11_000L, polled(0, resting));
+			gameState(tracker, interruption);
+			gameState(tracker, GameState.LOADING);
+			gameState(tracker, GameState.LOGGED_IN);
+			liveCallback(tracker, 0, resting);
+			tracker.onClockTick(14_000L, polled(0, resting));
+			assertEquals(interruption + ": the wait was not watched", List.of("posted"), kinds(recorded()));
+		}
+	}
+
+	@Test
+	public void aSceneLoadAloneKeepsTheCheck() throws Exception
+	{
+		readyToPost("loading", 10_000L);
+		GrandExchangeOffer resting = offer(GrandExchangeOfferState.SELLING, 554, 5, 0, 10);
+		liveCallback(tracker, 0, resting);
+		gameState(tracker, GameState.LOADING);
+		gameState(tracker, GameState.LOGGED_IN);
+		tracker.onClockTick(13_000L, polled(0, resting));
+		assertEquals(List.of("posted", "snapshot"), kinds(recorded()));
+	}
+
+	@Test
+	public void aReloginAdoptsWithoutAPlacementCheck() throws Exception
+	{
+		readyToPost("relogin", 10_000L);
+		GrandExchangeOffer resting = offer(GrandExchangeOfferState.BUYING, 554, 5, 0, 10);
+		liveCallback(tracker, 0, resting);
+		tracker.characterLogout();
+		login(tracker, A, resting);
+		tracker.onClockTick(14_000L, polled(0, resting));
+		tracker.onClockTick(15_000L, polled(0, resting));
+
+		List<OfferObservationOutbox.PendingEvent> events = recorded();
+		assertEquals("the login's continuation snapshot only", List.of("posted", "snapshot"), kinds(events));
+		assertEquals(10_000L, events.get(1).observation.observedAtMs);
+	}
+
+	@Test
+	public void aLostPluginSessionVouchesForNoWait() throws Exception
+	{
+		readyToPost("plugin-session", 10_000L);
+		GrandExchangeOffer resting = offer(GrandExchangeOfferState.SELLING, 554, 5, 0, 10);
+		liveCallback(tracker, 0, resting);
+		tracker.disconnected();
+		tracker.connected("https://example.com", "account-a", "device-a");
+		login(tracker, A, resting);
+		tracker.onClockTick(14_000L, polled(0, resting));
+
+		List<OfferObservationOutbox.PendingEvent> events = recorded();
+		assertEquals("the login's continuation snapshot only", List.of("posted", "snapshot"), kinds(events));
+		assertEquals(10_000L, events.get(1).observation.observedAtMs);
+	}
+
+	@Test
+	public void aNewOfferInTheSameSlotHasItsOwnClock() throws Exception
+	{
+		readyToPost("reuse", 10_000L);
+		liveCallback(tracker, 0, offer(GrandExchangeOfferState.BUYING, 554, 5, 0, 10));
+		liveCallback(tracker, 0, offer(GrandExchangeOfferState.CANCELLED_BUY, 554, 5, 0, 10));
+		liveCallback(tracker, 0, offer(GrandExchangeOfferState.EMPTY, 0, 0, 0, 0));
+		tracker.clock = () -> 12_000L;
+		GrandExchangeOffer second = offer(GrandExchangeOfferState.SELLING, 554, 6, 0, 10);
+		liveCallback(tracker, 0, second);
+		tracker.onClockTick(13_500L, polled(0, second));
+		assertEquals("three seconds from the first post is not enough for the second",
+			List.of("posted", "terminal", "departed", "posted"), kinds(recorded()));
+
+		tracker.onClockTick(15_000L, polled(0, second));
+		List<OfferObservationOutbox.PendingEvent> events = recorded();
+		assertEquals(List.of("posted", "terminal", "departed", "posted", "snapshot"), kinds(events));
+		assertEquals(events.get(3).parent.uuid, events.get(4).parent.uuid);
+		assertFalse(events.get(0).parent.uuid.equals(events.get(4).parent.uuid));
+		assertEquals(15_000L, events.get(4).observation.observedAtMs);
+	}
+
 	@Test
 	public void partitionsDoNotShareFiles() throws Exception
 	{
