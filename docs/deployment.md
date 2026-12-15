@@ -94,25 +94,25 @@ in the `production-deploy` queue. After a deploy that fails without rolling
 back, the symlink stays on the failed commit, so the next push compares with
 that commit: repair the host by hand first (see [failed deploys](#failed-deploys)).
 
-The manual run stays available, and always deploys the commit it is given
-without CI or the comparison:
+Dispatch the workflow on `main` to deploy without CI or the comparison:
 
 ```sh
 gh workflow run deploy.yml --ref main
 ```
 
-The self-hosted macOS ARM64 runner builds the release and runs
+The CI runner builds the release and runs
 [`deploy-release.sh`](../deploy/deploy-release.sh) as a transient root unit.
 Cancellation or a lost connection leaves that unit running. Before retrying,
-check public `/health` and its log, using the Actions run ID and attempt:
+check public `/health` and read the unit journal on the production host. The
+unit name includes the Actions run ID and attempt:
 
 ```sh
 journalctl -u flip-deploy-RUN-ATTEMPT --output=cat --no-pager
 ```
 
 Each attempt owns one SSH master in a private, short directory under `/tmp`
-so its control socket fits macOS's path limit. Directory creation, SCP upload,
-deployment, recovery probes, log collection and remote cleanup reuse that
+so its control socket fits Unix socket path limits. Directory creation, SCP upload,
+deployment, recovery probes and remote cleanup reuse that
 transport while it is healthy. Every connection, including the comparison's
 read, uses the pinned host key, the dedicated deploy identity and the
 [key exchange policy](#hybrid-ssh-key-exchange) from
@@ -136,7 +136,7 @@ The SSH rehearsal uses real SSH and SCP against a disposable loopback sshd,
 with only the host's systemd commands simulated; it also covers the key
 exchange policy and preflight against a hybrid and a classical-only host. Run it with
 `python3 deploy/deploy-workflow-ssh.test.py`; it needs Python 3 and OpenSSH's
-server and clients, available on the macOS runner. The separate
+server and clients. The separate
 `bash deploy/deploy-workflow.test.sh` covers disconnects before unit creation
 and delayed starts without waiting for a real deployment.
 `bash deploy/shipped-changes.test.sh` covers which changes count as shipping.

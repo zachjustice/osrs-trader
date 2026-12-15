@@ -6,6 +6,7 @@ package e2e
 
 import (
 	"net/http"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -22,7 +23,7 @@ func TestWebAnswersEveryRequestInFlightAtSIGTERM(t *testing.T) {
 	w := seedRecommendationsWorkdir(t)
 	fw := harness.NewFakeWiki(t, "testdata/wiki")
 	clock := harness.NewMutableClock(t, w, marketFixtureNow)
-	proc := startQuoteCacheWeb(t, w, fw, clock, nil)
+	proc := startQuoteCacheWeb(t, w, fw, clock, map[string]string{"FLIP_LOG_WORK_ADMISSIONS": "1"})
 	a := loginFollowing(t, proc, recEmailA)
 	waitForQuoteSnapshot(t, a, proc.BaseURL)
 
@@ -32,13 +33,22 @@ func TestWebAnswersEveryRequestInFlightAtSIGTERM(t *testing.T) {
 	}
 	cold = cold[:10]
 	fw.SetTimeseriesDelay(600 * time.Millisecond)
-	fw.ResetTimeseriesPeak()
 
+	// waitForQuoteSnapshot's own Quotes logged before these.
+	before := len(proc.Stderr())
 	replies := make(chan []quoteReply, 1)
 	go func() { replies <- quoteAllAtOnce(t, a, proc.BaseURL, cold, quoteOpen) }()
-	for deadline := time.Now().Add(10 * time.Second); fw.PeakTimeseriesItems() < 2; time.Sleep(10 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatal("the Quotes never reached their evaluations")
+	// SIGTERM waits until flip web reports every Quote in a work slot or
+	// queued for one. A request the server has not finished reading when
+	// Shutdown begins is dropped unanswered, however completely the client
+	// wrote it, so only the server can say a Quote was admitted.
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		running, queued := quoteAdmissions(proc.Stderr()[before:])
+		if running == 8 && queued == 2 {
+			break
+		}
+		if running+queued > len(cold) || time.Now().After(deadline) {
+			t.Fatalf("flip web admitted %d running and %d queued Quotes, want 8 and 2:\n%s", running, queued, proc.Output())
 		}
 	}
 	signaled := time.Now()
@@ -51,7 +61,7 @@ func TestWebAnswersEveryRequestInFlightAtSIGTERM(t *testing.T) {
 			t.Errorf("Quote for item %d in flight at SIGTERM = %d: %s", cold[i], reply.status, reply.raw)
 		}
 	}
-	if answered := time.Since(signaled); answered < 5*time.Second {
+	if answered := time.Since(signaled); answered <= 5*time.Second {
 		t.Errorf("the last Quote answered %s after SIGTERM; the test no longer drains past the old 5 s cap", answered)
 	}
 	select {
@@ -62,4 +72,11 @@ func TestWebAnswersEveryRequestInFlightAtSIGTERM(t *testing.T) {
 	if err := proc.ExitErr(); err != nil {
 		t.Errorf("flip web exited with %v, want a clean exit:\n%s", err, proc.Output())
 	}
+}
+
+// quoteAdmissions counts the Quotes flip web's log reports taking a work slot
+// at once and queueing for one (FLIP_LOG_WORK_ADMISSIONS).
+func quoteAdmissions(log string) (running, queued int) {
+	const quote = "flip web: work admission GET /api/characters/{character_id}/quote/{item_id} work="
+	return strings.Count(log, quote+"running"), strings.Count(log, quote+"queued")
 }

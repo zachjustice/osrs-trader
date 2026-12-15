@@ -18,6 +18,13 @@ package web
 // A request answered at the response deadline is logged when that answer
 // is written, while its handler may still run: a wait not yet finished is
 // counted as running.
+//
+// With Config.LogWorkAdmissions, each request also logs one
+// workAdmissionPrefix line as it takes a work slot or a place in the queue
+// for one. That is the only outside evidence a request was read and is
+// waiting: Shutdown drops a connection whose request it has not finished
+// reading, so the e2e drain test (FLIP_LOG_WORK_ADMISSIONS) signals only after
+// every request it counts on has logged (#748).
 
 import (
 	"context"
@@ -36,6 +43,9 @@ const slowRequestThreshold = 250 * time.Millisecond
 // reads the lines by it.
 const slowRequestPrefix = "flip web: slow request "
 
+// workAdmissionPrefix starts every work-admission line.
+const workAdmissionPrefix = "flip web: work admission "
+
 // requestTiming collects a request's waits. The bounds record into it from
 // the handler's goroutine while the response deadline may log it from
 // another, so its fields are atomic.
@@ -43,6 +53,9 @@ type requestTiming struct {
 	workWait      atomic.Int64
 	preflightWait atomic.Int64
 	preflight     atomic.Bool
+	// admitted logs the request's work admission; nil unless
+	// Server.logWorkAdmissions.
+	admitted func(queued bool)
 }
 
 type requestTimingKey struct{}
@@ -56,6 +69,14 @@ func timingOf(r *http.Request) *requestTiming {
 func recordWorkWait(r *http.Request, d time.Duration) {
 	if t := timingOf(r); t != nil {
 		t.workWait.Add(int64(d))
+	}
+}
+
+// recordWorkAdmission logs that the request took a work slot at once or,
+// when queued, a place in the queue for one.
+func recordWorkAdmission(r *http.Request, queued bool) {
+	if t := timingOf(r); t != nil && t.admitted != nil {
+		t.admitted(queued)
 	}
 }
 
@@ -74,6 +95,16 @@ func (s *Server) requestTimingMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
 		timing := &requestTiming{}
+		if s.logWorkAdmissions {
+			timing.admitted = func(queued bool) {
+				work := "running"
+				if queued {
+					work = "queued"
+				}
+				_, pattern := s.mux.Handler(r)
+				s.logger.Printf("%s%s work=%s", workAdmissionPrefix, pattern, work)
+			}
+		}
 		sw := &statusWriter{ResponseWriter: w}
 		next.ServeHTTP(sw, r.WithContext(context.WithValue(r.Context(), requestTimingKey{}, timing)))
 		total := time.Since(start)

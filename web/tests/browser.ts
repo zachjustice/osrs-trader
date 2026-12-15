@@ -25,7 +25,9 @@ export async function mockAccount(
     failIdentity: false,
     loginCount: 0,
   }
-  await page.route('**/api/**', (route) => {
+  // Include new documents and popups. A test's page routes can still
+  // override individual endpoints for that page.
+  await page.context().route('**/api/**', (route) => {
     const path = new URL(route.request().url()).pathname
     if (path === '/api/auth/csrf')
       return fulfill(route, getFixture(sessionFixtures, 'csrf'))

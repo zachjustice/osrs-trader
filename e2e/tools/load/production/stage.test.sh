@@ -72,7 +72,8 @@ printf 'FLIP_LOAD_ADMIN_EMAIL=a@example.com\n' > "$WORK/admin.env"
 
 failures=0
 fail() { echo "FAIL: $*"; failures=$((failures + 1)); }
-mode() { stat -f %Lp "$1" 2>/dev/null || stat -c %a "$1"; }
+# GNU first: GNU stat -f succeeds with filesystem status, BSD stat rejects -c.
+mode() { stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1"; }
 
 # stage runs stage.sh against a fresh host directory; extra env goes first.
 stage() {

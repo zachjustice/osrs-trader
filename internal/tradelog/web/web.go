@@ -80,7 +80,11 @@ type Config struct {
 	// selects MarketSnapshotIntervalSeconds; only cmd/flip's hermetic e2e seam
 	// (FLIP_MARKET_TICK_SECONDS) sets anything else.
 	MarketInterval time.Duration
-	Logger         *log.Logger
+	// LogWorkAdmissions logs each request as it takes a work slot or queues
+	// for one (request_timing.go). Only cmd/flip's hermetic e2e seam
+	// (FLIP_LOG_WORK_ADMISSIONS) sets it.
+	LogWorkAdmissions bool
+	Logger            *log.Logger
 
 	// Security is the deployment/transport configuration SecureHandler()
 	// enforces: canonical origin, CSRF/cookie keys, trusted proxies (see
@@ -199,6 +203,8 @@ type Server struct {
 	// (in_flight.go).
 	inFlight                *inFlightBound
 	recommendationPreflight *inFlightBound
+	// logWorkAdmissions is Config.LogWorkAdmissions.
+	logWorkAdmissions bool
 	// responseDeadline is how long SecureHandler gives a request to begin
 	// its response before answering it busy (response_deadline.go).
 	responseDeadline time.Duration
@@ -274,6 +280,7 @@ func NewServer(cfg Config) *Server {
 		inFlight:                newInFlightBound(inFlightRequests, inFlightQueue, inFlightWait),
 		recommendationPreflight: newInFlightBound(recommendationPreflightRequests, recommendationPreflightQueue, inFlightWait),
 		responseDeadline:        defaultResponseDeadline,
+		logWorkAdmissions:       cfg.LogWorkAdmissions,
 	}
 	var tiers []int
 	if cfg.Cfg != nil {

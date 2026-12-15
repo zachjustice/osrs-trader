@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -30,6 +31,7 @@ type qaEvent struct {
 //
 // Sharing no deployment, the journeys run concurrently. Each Playwright run
 // empties its output directory when it starts, so each project gets its own.
+// At most journeyConcurrency() run at once, whatever -parallel says.
 func TestProductionBrowserJourneysUseQAHTTPSDeployment(t *testing.T) {
 	root, err := filepath.Abs("..")
 	if err != nil {
@@ -75,11 +77,16 @@ func TestProductionBrowserJourneysUseQAHTTPSDeployment(t *testing.T) {
 		}
 	}
 
+	slots := make(chan struct{}, journeyConcurrency())
 	for _, spec := range specs {
 		name := strings.TrimSuffix(filepath.Base(spec), ".production.pw.ts")
 		for _, project := range []string{"phone-390", "tablet-768", "desktop-1440"} {
 			t.Run(name+"/"+project, func(t *testing.T) {
 				t.Parallel()
+				// Registered before startQA's cleanup, so the slot frees only
+				// once the deployment has stopped.
+				slots <- struct{}{}
+				t.Cleanup(func() { <-slots })
 				clockFile := ""
 				if name == "billing-boundary" || name == "billing-interval" || name == "billing-reduction" || name == "billing-grace" {
 					clockFile = filepath.Join(t.TempDir(), "clock")
@@ -105,6 +112,13 @@ func TestProductionBrowserJourneysUseQAHTTPSDeployment(t *testing.T) {
 			})
 		}
 	}
+}
+
+// journeyConcurrency is one journey per two usable CPUs. Each journey is a QA
+// deployment plus Chromium; more than that finishes no sooner, and contention
+// slows Argon2id sign-ins and rendering past the pages' 5s assertions.
+func journeyConcurrency() int {
+	return max(1, runtime.GOMAXPROCS(0)/2)
 }
 
 // startQA starts one launcher, waits for its ready event, and keeps copying

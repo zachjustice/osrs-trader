@@ -2,9 +2,9 @@ name: Deploy
 
 # Deploys a commit to the production host (docs/deployment.md, Pushed
 # deploys). A push to main runs the whole PR CI suite against the merged commit
-# and deploys only if every job passes; workflow_dispatch deploys the selected
-# ref without CI. The host runs deploy/deploy-release.sh as a transient root
-# systemd unit, so a runner that sleeps or disconnects mid-deploy does not stop
+# and deploys only if every job passes; workflow_dispatch deploys main without
+# CI. The host runs deploy/deploy-release.sh as a transient root
+# systemd unit, so a runner that disconnects mid-deploy does not stop
 # it.
 
 on:
@@ -29,8 +29,8 @@ jobs:
   deploy:
     needs: ci
     # A manual run skips ci, and a skipped dependency would skip this job too.
-    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || needs.ci.result == 'success') }}
-    runs-on: [self-hosted, macOS, ARM64]
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || needs.ci.result == 'success') }}
+    runs-on: ubuntu-latest
     environment: production
     # The publishing backup alone may take up to its 30-minute start timeout.
     timeout-minutes: 45
@@ -43,18 +43,17 @@ jobs:
       group: production-deploy
       cancel-in-progress: false
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
+          persist-credentials: false
           # The deployed commit may be many pushes behind.
           fetch-depth: 0
 
       # The comparison uses go list for the Linux build at both commits.
-      # These persistent runners share Go's local caches (pr-ci.yml).
       - name: Set up Go
-        uses: actions/setup-go@v6
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version-file: go.mod
-          cache: false
 
       # Compares with what the host runs, not the previous push. A manual run
       # always deploys, to redeploy the same commit when asked.
@@ -93,7 +92,7 @@ jobs:
 
       - name: Set up Node
         if: steps.plan.outputs.skip != 'true'
-        uses: actions/setup-node@v5
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: '22'
 
@@ -126,14 +125,11 @@ jobs:
           cp -R deploy/sysusers.d "$RUNNER_TEMP/release/deploy/sysusers.d"
           cp -R deploy/tmpfiles.d "$RUNNER_TEMP/release/deploy/tmpfiles.d"
 
-      # COPYFILE_DISABLE and --no-mac-metadata keep macOS metadata files out of
-      # an archive the host's tar unpacks.
       - name: Package the release
         if: steps.plan.outputs.skip != 'true'
-        env:
-          COPYFILE_DISABLE: '1'
+        shell: bash
         run: |
-          tar --no-xattrs --no-mac-metadata --uid 0 --gid 0 -czf "$RUNNER_TEMP/release.tar.gz" \
+          tar --owner=0 --group=0 --numeric-owner -czf "$RUNNER_TEMP/release.tar.gz" \
             -C "$RUNNER_TEMP/release" bin web deploy
 
       - name: Deploy
@@ -149,7 +145,7 @@ jobs:
         run: |
           set -euo pipefail
           umask 077
-          # macOS limits Unix socket paths; RUNNER_TEMP may be too long.
+          # Unix socket paths are length-limited; RUNNER_TEMP may be too long.
           ssh_dir="$(mktemp -d /tmp/flip-ssh.XXXXXXXX)"
           upload=""
           keep_upload=0
@@ -220,12 +216,9 @@ jobs:
             done
           fi
 
-          echo "::group::$unit log"
-          log="$(remote journalctl --unit="$unit" --output=cat --no-pager)" || log=""
-          printf '%s\n' "$log"
-          echo "::endgroup::"
-
           if [[ $status -eq 255 ]]; then
+            # Use the host journal to recover the result without publishing it.
+            log="$(remote journalctl --unit="$unit" --output=cat --no-pager 2>/dev/null)" || log=""
             if [[ "$(printf '%s\n' "$log" | grep '^deploy: ' | tail -n 1)" == "deploy: finished" ]]; then
               status=0
             else
@@ -233,6 +226,6 @@ jobs:
             fi
           fi
           if [[ $status -ne 0 ]]; then
-            echo "::error::The deploy of $COMMIT failed with exit status $status; see the $unit log above"
+            echo "::error::The deploy of $COMMIT failed with exit status $status. Inspect the $unit journal on the production host."
           fi
           exit "$status"
