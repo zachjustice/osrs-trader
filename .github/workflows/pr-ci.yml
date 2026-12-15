@@ -145,6 +145,8 @@ jobs:
         shell: bash
         env:
           SUITE: ${{ matrix.suite }}
+          # The dedicated runners can trade heap space for fewer GC cycles.
+          GOGC: ${{ (matrix.suite == 'backtest' || matrix.suite == 'tradelog/web') && '300' || '100' }}
         run: |
           if [[ "$SUITE" == rest ]]; then
             # Include new packages and children of the dedicated packages.
