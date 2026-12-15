@@ -2699,8 +2699,9 @@ public class FlipCopilotPlugin extends Plugin
 				newlyValidated = !unvalidated.isValidated() && unvalidated.validate().isValidated();
 			}
 		}
-		if (newlyValidated && apiClient.detectedCharacter() != null && offerTracker != null
-			&& !offerTracker.characterVerified())
+		// A login revalidated after its membership was lost still records,
+		// so a verified Character settles the new check without a restart.
+		if (newlyValidated && apiClient.detectedCharacter() != null && offerTracker != null)
 		{
 			long check = gameSession.get().check();
 			clientThread.invokeLater(() -> recordIfInGame(check));
