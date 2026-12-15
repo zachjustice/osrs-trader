@@ -29,6 +29,7 @@ trap 'rm -rf "$WORK"' EXIT
 ORIGIN="$WORK/origin.git"
 REPO_DIR="$WORK/work"
 STUBS="$WORK/bin"
+export FIXTURE_PROVIDERS="$STUBS"
 RECORD="$WORK/gh-calls.log"
 STATE="$WORK/stub-state"
 mkdir -p "$STUBS" "$STATE"
@@ -42,6 +43,13 @@ cp "$SRC_DIR/.github/pull_request_template.md" "$REPO_DIR/.github/pull_request_t
 # As in the real repo, so the PR body an agent leaves in the worktree is not work.
 printf '.scratch/\n' > "$REPO_DIR/.gitignore"
 cp "$SRC_DIR/ticket-afk.sh" "$REPO_DIR/ticket-afk.sh"
+# Only the disposable driver uses in-process CLI stubs. The real Docker
+# boundary and digest checks have a separate rehearsal in agent-publisher.test.mjs.
+cp "$SRC_DIR/.github/scripts/fixtures/provider-stub.mjs" "$REPO_DIR/.github/scripts/agent-worker.mjs"
+cp "$SRC_DIR/.github/scripts/fixtures/publisher-stub.mjs" "$REPO_DIR/.github/scripts/agent-publisher.mjs"
+printf '#!/bin/sh\n[ "$1 $2" = "image inspect" ]\n' > "$STUBS/docker"
+chmod +x "$STUBS/docker"
+export AGENT_IMAGE="sha256:$(printf '%064d' 1)"
 git -C "$REPO_DIR" config user.email test@example.com
 git -C "$REPO_DIR" config user.name Test
 git -C "$REPO_DIR" add -A
@@ -463,6 +471,22 @@ jq -r '.[] | select(.id == "IC_1" or .id == "IC_pr" or .id == "PRR_approved"
   or .id == "PRRC_root" or .id == "PRRC_reply") | .digest' "$PREVIEW" >> "$APPROVALS"
 cp "$APPROVALS" "$WORK/approvals"
 
+# The same ticket cannot have two publishers, even when parallel work on
+# different tickets is allowed. A rejected run must leave the owner's lock alone.
+LOCK="$REPO_DIR/.git/ticket-afk-87.lock"
+mkdir "$LOCK" || exit 1
+for args in "6 --parallel" "--requeue 87"; do
+  if "$REPO_DIR/ticket-afk.sh" $args --worktree-dir "$WORK/wt" > "$WORK/locked" 2>&1 ||
+      ! grep -q 'Cannot lock ticket #87' "$WORK/locked" || [[ ! -d "$LOCK" ]]; then
+    cat "$WORK/locked"
+    echo "FAIL concurrent ticket publisher was not refused"
+    exit 1
+  fi
+done
+rmdir "$LOCK" || exit 1
+echo "ok   parallel and requeue respect the ticket publication lock"
+: > "$RECORD"
+
 # LIMIT_RETRY_INTERVAL=2 so the wait is observable but the test is not. It is
 # used only because the stub names no reset time; a real reset stamp is floored
 # at parse-limit-reset.mjs's MIN_WAIT_SECONDS.
@@ -496,6 +520,7 @@ check "the implement phase ran" in_out "implement"
 check "claude was tried first" grep -q '^claude invocation 1$' "$STATE/order"
 check "codex picked the phase up after claude's limit" grep -q '^codex invocation 1$' "$STATE/order"
 check "the swap was announced" in_out "retrying the same prompt on codex"
+check "unapproved worker output stays off the terminal" not_in_out "You've hit your usage limit."
 check "both engines limited was detected" in_out "both engines reported a usage limit"
 check "the driver waited in process" in_out "usage limit wait is over"
 check "a log that is not a terminal gets no progress line per interval" \
@@ -657,7 +682,10 @@ BLOCK_STATUS=$?
 
 OUT="$WORK/block-out.txt"
 check "the explicit blocker hands the ticket back" test "$BLOCK_STATUS" -ne 0
-check "the hand-back retains the blocker reason" in_out "Needs an operator decision."
+check "the private hand-back retains the blocker reason" in_out "Needs an operator decision."
+check "the public hand-back excludes worker logs and reasons" \
+  bash -c 'test -s "$1" && ! grep -qE "Needs an operator decision|Partial implementation" "$1"' \
+    _ "$REPO_DIR/.scratch/afk-logs/handback-87.md"
 check "no PR is opened for partial work" not_in_rec "pr create"
 check "the ticket is labelled for a human" in_rec "--add-label ready-for-human"
 
