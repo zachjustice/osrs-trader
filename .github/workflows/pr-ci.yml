@@ -276,11 +276,11 @@ jobs:
           npm run build
 
       - name: Install Chromium for compiled-server page checks
-        if: matrix.suite != 'integrations'
+        if: startsWith(matrix.suite, 'journeys-')
         uses: ./.github/actions/install-browser
         with:
           browsers: chromium
-          seed: ${{ matrix.suite == 'cli' }}
+          seed: ${{ matrix.suite == 'journeys-phone' }}
 
       - name: Build flip
         run: go build -o bin/flip ./cmd/flip
