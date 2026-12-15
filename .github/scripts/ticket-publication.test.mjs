@@ -51,11 +51,31 @@ test("missing, duplicated and skipped applicable checks cannot authorize a merge
   assert.throws(() => requireChecks(["docs/model.md"], [...checks, checks[0]]));
   checks[0].conclusion = "success";
   assert.throws(() => requireChecks(["internal/a.go"], checks));
-  for (const suite of ["cli", "journeys-phone", "journeys-tablet", "journeys-desktop"]) {
-    checks.push({ name: `e2e (${suite})`, conclusion: "success" });
-  }
-  requireChecks(["internal/a.go"], checks);
-  assert.throws(() => requireChecks(["web/src/main.ts"], checks));
+  const success = name => ({ name, conclusion: "success" });
+  const e2e = ["cli", "integrations", "journeys-phone", "journeys-phone-ab",
+    "journeys-tablet", "journeys-tablet-ab", "journeys-desktop", "journeys-desktop-ab"]
+    .map(suite => success(`e2e (${suite})`));
+  const race = ["backtest", "journal", "tradelog/web", "rest"].map(suite => success(`go-tests (${suite})`));
+  const plain = success("go-tests (plain)");
+  const web = ["frontend", "1/3", "2/3", "3/3"].map(suite => success(`web-tests (${suite})`));
+  const scripts = ["release", "automation"].map(suite => success(`script-tests (${suite})`));
+
+  requireChecks(["internal/a.go"], [...checks, ...e2e, ...race]);
+  assert.throws(() => requireChecks(["internal/a.go"], [...checks, ...e2e, plain]));
+  assert.throws(() => requireChecks(["web/src/main.ts"], [...checks, ...e2e, plain, ...web]));
   checks[1].conclusion = "success";
-  requireChecks(["web/src/main.ts"], checks);
+  requireChecks(["web/src/main.ts"], [...checks, ...e2e, plain, ...web]);
+  assert.throws(() => requireChecks(["web/src/main.ts"], [...checks, ...e2e, ...web]));
+  checks[3].conclusion = "success";
+  const paths = ["cmd/flip/main.go", "web/src/main.ts", "e2e/tools/load/production/stage.sh"];
+  const suites = [...e2e, ...race, ...web, ...scripts];
+  requireChecks(paths, [...checks, ...suites]);
+  for (const suite of suites) {
+    const others = [...checks, ...suites.filter(item => item !== suite)];
+    assert.throws(() => requireChecks(paths, others), suite.name);
+    assert.throws(() => requireChecks(paths, [...others, suite, suite]), suite.name);
+    for (const conclusion of ["skipped", "failure"]) {
+      assert.throws(() => requireChecks(paths, [...others, { ...suite, conclusion }]), suite.name);
+    }
+  }
 });
