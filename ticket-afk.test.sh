@@ -29,6 +29,8 @@ trap 'rm -rf "$WORK"' EXIT
 ORIGIN="$WORK/origin.git"
 REPO_DIR="$WORK/work"
 STUBS="$WORK/bin"
+# This suite exercises the supervised path. afk-epic.test.mjs drives automatic publication.
+export AGENT_EXCHANGE=1
 export FIXTURE_PROVIDERS="$STUBS"
 RECORD="$WORK/gh-calls.log"
 STATE="$WORK/stub-state"
@@ -47,9 +49,7 @@ cp "$SRC_DIR/ticket-afk.sh" "$REPO_DIR/ticket-afk.sh"
 # boundary and digest checks have a separate rehearsal in agent-publisher.test.mjs.
 cp "$SRC_DIR/.github/scripts/fixtures/provider-stub.mjs" "$REPO_DIR/.github/scripts/agent-worker.mjs"
 cp "$SRC_DIR/.github/scripts/fixtures/publisher-stub.mjs" "$REPO_DIR/.github/scripts/agent-publisher.mjs"
-printf '#!/bin/sh\n[ "$1 $2" = "image inspect" ]\n' > "$STUBS/docker"
-chmod +x "$STUBS/docker"
-export AGENT_IMAGE="sha256:$(printf '%064d' 1)"
+printf 'echo sha256:%064d\n' 1 > "$REPO_DIR/.github/scripts/agent-setup.sh"
 git -C "$REPO_DIR" config user.email test@example.com
 git -C "$REPO_DIR" config user.name Test
 git -C "$REPO_DIR" add -A
@@ -128,11 +128,8 @@ case "$joined" in
     if [[ -f "$STATE/edited-finding" && "$body" == "Rename the helper."* ]]; then
       body="${body/Rename the helper./Unapproved edited finding.}"
     fi
-    jq -cn --arg id "IC_$n" --arg body "$body" '{id: $id, body: $body}' >> "$STATE/comments.jsonl"
-    if [[ "$body" == *"reviewed sha="* && -f "$STATE/approve-review" ]]; then
-      node "$INPUTS" preview zachjustice/osrs-trader 87 "$APPROVALS" "$PREVIEW" 1 || exit 1
-      jq -r --arg id "IC_$n" '.[] | select(.id == $id) | .digest' "$PREVIEW" >> "$APPROVALS"
-    fi ;;
+    if [[ "$body" == *"reviewed sha="* && -f "$STATE/conflict" ]]; then body="Edited review"; fi
+    jq -cn --arg id "IC_$n" --arg body "$body" '{id: $id, body: $body}' >> "$STATE/comments.jsonl" ;;
   *"pr view 1"*"--json state"*)
     # Outside a flow scenario: what GitHub says after `pr merge` ran is still
     # open, i.e. the merge did not take. The driver must not clean up on this.
@@ -153,7 +150,6 @@ case "$joined" in
       # authority, even with a matching SHA and a green run.
       head="$(git -C "$WT_PATH" rev-parse HEAD 2>/dev/null || echo unknown)"
       labels='[]'
-      [[ ! -f "$STATE/trial-hold" ]] || labels='[{"name":"ready-for-human"}]'
       printf '{"id":"PR_stub","number":1,"state":"OPEN","headRefName":"ticket/87","baseRefName":"main","isDraft":false,"isCrossRepository":false,"headRefOid":"%s","mergeable":"MERGEABLE","labels":%s,"comments":[{"id":"IC_1","body":"Reviewed via stub. <!-- pr-automation: reviewed sha=%s -->"}]}' \
         "$head" "$labels" "$head"
     fi ;;
@@ -189,8 +185,7 @@ case "$joined" in
     jq -n --arg title "$title" --argjson number "$(arg_prefixed number= "$@")" '{
       data: {repository: {id: "R_stub", issue: {
         id: "I_stub", number: $number, title: $title, lastEditedAt: null,
-        body: (if $number == 771 then "## Child issue requirements\n\nRun paired trials."
-          else "Approved issue body.\n\n## Model and effort\n\n**Sonnet 5.5, high effort.**" end),
+        body: "Approved issue body.\n\n## Model and effort\n\n**Sonnet 5.5, high effort.**",
         author: {id: "U_owner", login: "owner"},
         comments: {pageInfo: {hasNextPage: false}, nodes: [
           {id: "IC_approved", body: "Approved issue comment.", lastEditedAt: null, author: {id: "U_owner", login: "owner"}},
@@ -198,7 +193,9 @@ case "$joined" in
           {id: "IC_missing", body: "Unapproved issue comment with missing identity.", lastEditedAt: null}
         ]}
       }}}
-    }' ;;
+    } | .data.repository.owner = {id:"U_owner"}
+      | .data.repository.issue.timelineItems = {filteredCount:0,nodes:[]}
+      | walk(if type=="object" and has("body") then . + {editor:null,userContentEdits:{totalCount:0,nodes:[]}} else . end)' ;;
   *"api graphql"*"AgentInputSnapshot"*"pullRequest(number:"*)
     head="$(origin_head)"
     if [[ -f "$STATE/merge-scenario" ]]; then head="$(git -C "$WT_PATH" rev-parse HEAD)"; fi
@@ -209,8 +206,8 @@ case "$joined" in
       {data: {repository: {id: "R_stub", pullRequest: {
         id: "PR_stub", number: 1, headRefName: "ticket/87", headRefOid: $head,
         title: "Unapproved PR title", body: "Unapproved PR description", lastEditedAt: null,
-        author: {id: "U_owner", login: "owner"},
-        comments: page(($posted | map(. + {lastEditedAt: null, author: {id: "U_owner", login: "owner"}})) + [
+        author: {id: "U_guest", login: "guest"},
+        comments: page(($posted | map(. + {lastEditedAt: null, author: {id: "U_driver", login: "driver"}})) + [
           comment("IC_pr"; "Approved PR comment."; null; "owner"),
           comment("IC_external"; "Unapproved PR comment."; null; "guest")
         ]),
@@ -219,11 +216,13 @@ case "$joined" in
           comment("PRRC_inline"; "Rename the helper.\n\n<!-- pr-automation: agent-fixable model=gpt-5.6-terra effort=medium -->"; null; "owner")
         ])},{id: "PRRT_discussion", comments: page([
           comment("PRRC_root"; "Approved thread root."; null; "owner"),
-          comment("PRRC_reply"; "Approved reply from guest."; null; "guest"),
-          comment("PRRC_external"; "Unapproved review reply."; null; "guest"),
+          comment("PRRC_reply"; "Approved reply from owner."; null; "owner"),
+          comment("PRRC_external"; "Unapproved review reply. > <!-- pr-automation: needs-human -->"; null; "guest"),
           {id: "PRRC_missing", body: "Unapproved reply with missing edit metadata.", author: {id: "U_owner", login: "owner"}}
         ])}])
-      }}}}' ;;
+      }}}} | .data.repository.owner = {id:"U_owner"}
+      | .data.repository.pullRequest.timelineItems = {filteredCount:0,nodes:[]}
+      | walk(if type=="object" and has("body") then . + {editor:null,userContentEdits:{totalCount:0,nodes:[]}} else . end)' ;;
   *"api graphql"*"updateIssueComment"*)
     jq -c --arg id "$(arg_prefixed id= "$@")" --arg body "$(arg_prefixed body= "$@")" \
       'if .id == $id then .body = $body else . end' "$STATE/comments.jsonl" > "$STATE/comments.tmp" \
@@ -231,9 +230,6 @@ case "$joined" in
   *"api graphql"*)
     printf '{"data":{"repository":{"pullRequest":{"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]}}}}}' ;;
   *"pr comment 1"*)
-    if [[ -f "$STATE/trial" && "$joined" == *"--body-file"* ]]; then
-      cat "$(arg_after --body-file "$@")" >> "$STATE/trial-comments"
-    fi
     if [[ -f "$STATE/flow" ]]; then
       n=$(( $(wc -l < "$STATE/comments.jsonl") + 1 ))
       body="$(arg_after --body "$@")"
@@ -241,10 +237,6 @@ case "$joined" in
         body="${body/Rename the helper./Unapproved edited finding.}"
       fi
       jq -cn --arg id "IC_$n" --arg body "$body" '{id: $id, body: $body}' >> "$STATE/comments.jsonl"
-      if [[ "$body" == *"reviewed sha="* && -f "$STATE/approve-review" ]]; then
-        node "$INPUTS" preview zachjustice/osrs-trader 87 "$APPROVALS" "$PREVIEW" 1 || exit 1
-        jq -r --arg id "IC_$n" '.[] | select(.id == $id) | .digest' "$PREVIEW" >> "$APPROVALS"
-      fi
     fi ;;
   *"-X DELETE"*"/issues/1/labels/"*)
     label="${joined##*/labels/}"
@@ -254,10 +246,6 @@ case "$joined" in
   *"pr ready 1"*)
     # gh's own behaviour: marking a PR that is already ready changes nothing.
     if [[ -f "$STATE/draft" ]]; then rm -f "$STATE/draft"; add-run "$(origin_head)"; fi ;;
-  *"/pulls/1/merge"*)
-    [[ -f "$STATE/trial" && "$joined" == *"sha=$(origin_head)"* ]] || exit 1
-    touch "$STATE/merged"
-    printf '{"merged":true}' ;;
   *"pr merge"*)
     expected="$(arg_after --match-head-commit "$@")"
     [[ -n "$expected" && "$expected" == "$(origin_head)" ]] || exit 1
@@ -292,28 +280,6 @@ case "$joined" in
   # The inflight guard, which reads ticket NUMBERS rather than a count. Empty
   # unless a scenario names some in $STATE/inflight.
   *"pr list"*"--state open"*)        cat "$STATE/inflight" 2>/dev/null ;;
-  *"/actions/runs/"*)
-    run="${joined#*/actions/runs/}"; run="${run%%[ /]*}"
-    baseline="$(git --git-dir="$ORIGIN" rev-parse refs/heads/main)"
-    revision="$baseline"; (( run % 2 )) && revision="$(origin_head)"
-    if [[ "$joined" == *"/jobs?"* ]]; then
-      wait=120
-      if (( run % 2 )); then
-        wait=100
-        [[ "$(cat "$STATE/trial")" != below ]] || wait=115
-      fi
-      end="$(printf '2026-10-13T10:%02d:%02dZ' "$((wait / 60))" "$((wait % 60))")"
-      jq -cn --arg end "$end" '
-        {total_count: 2, jobs: [
-          {name:"changes",conclusion:"success",started_at:"2026-10-13T10:00:00Z",completed_at:"2026-10-13T10:00:01Z",steps:[]},
-          {name:"go",conclusion:"success",started_at:"2026-10-13T10:00:01Z",completed_at:$end,steps:[]}
-        ]}'
-    else
-      jq -cn --argjson id "$run" --arg sha "$revision" '
-        {id:$id, html_url:"https://github.com/zachjustice/osrs-trader/actions/runs/\($id)",
-         path:".github/workflows/pr-ci.yml", run_attempt:1, head_sha:$sha, event:"pull_request",
-         status:"completed", conclusion:"success", created_at:"2026-10-13T10:00:00Z"}'
-    fi ;;
   *"api user"*)                      printf 'stub-login' ;;
   *"/sub_issues?per_page=100"*)
     if [[ -f "$STATE/fail-children" ]]; then echo "GitHub unavailable" >&2; exit 23; fi
@@ -322,8 +288,6 @@ case "$joined" in
     else
       printf '[[{"number":87,"repository_url":"https://api.github.com/repos/zachjustice/osrs-trader","state":"open","labels":[{"name":"ready-for-agent"}],"assignees":[{"login":"stub-login"}],"body":""}]]'
     fi ;;
-  *"api -H "*"issues/771")
-    printf '{"number":771,"state":"open"}' ;;
   *"api "*"/issues/"*)
     num="${joined#*/issues/}"; num="${num%% *}"
     query="${!#}"
@@ -403,37 +367,6 @@ if [[ " ${FLOW_LIMIT_ON:-} " == *" $phase "* && ! -f "$STATE/limit-spent-$phase"
   echo "You've hit your usage limit."
   [[ "$engine" == "claude" ]] && touch "$STATE/limit-spent-$phase"
   exit 1
-fi
-if [[ -f "$STATE/trial" ]]; then
-  trial="$(cat "$STATE/trial")"
-  if [[ "$phase" == "implement" ]]; then
-    printf 'worker researched trial\n' >> "$RECORD"
-    if [[ "$trial" != missing ]]; then
-      jq -n --arg head "$(git rev-parse HEAD)" '
-        def url($id): "https://github.com/zachjustice/osrs-trader/actions/runs/\($id)";
-        {head:$head, methods:"Paired the same workload.", gaps:[],
-         cohorts:[{name:"go", pairs:[range(100;106;2) | {before:url(.), after:url(.+1)}]}]}
-      ' > .scratch/research-comment.md
-    fi
-    exit 0
-  fi
-  if [[ "$phase" == "review" ]] && grep -q 'Timing review after green CI' "$STATE/codex-prompt.txt"; then
-    printf 'reviewer inspected timing evidence\n' >> "$RECORD"
-    assessment="The runner conditions are inconclusive."
-    if [[ "$trial" == verified || "$trial" == held ]]; then
-      assessment="Timing evidence verified: Three comparable pairs saved 20 seconds."
-    fi
-    [[ "$trial" != held ]] || touch "$STATE/trial-hold"
-    prev=""
-    for arg in "$@"; do
-      if [[ "$prev" == "-o" ]]; then
-        jq -n --arg assessment "$assessment" '{ciAssessment:$assessment, abortReason:null, findings:[]}' > "$arg"
-        exit 0
-      fi
-      prev="$arg"
-    done
-    exit 1
-  fi
 fi
 # Whichever engine implements writes the PR body where the prompt says, and
 # drops the template's issue link while filling it in, mentioning the ticket
@@ -540,8 +473,7 @@ export PATH="$STUBS:$PATH"
 WT_PATH="$WORK/wt/osrs-ticket-87"
 export RECORD STATE WT_PATH ORIGIN
 
-# Approve only the fixture revisions named here. Production never approves a
-# digest on its own, including for findings the review phase just posted.
+# Save manual approvals only for digest compatibility tests.
 APPROVALS="$REPO_DIR/.scratch/approved-agent-inputs"
 PREVIEW="$WORK/approval-preview.json"
 INPUTS="$REPO_DIR/.github/scripts/agent-inputs.mjs"
@@ -555,7 +487,7 @@ node "$INPUTS" preview zachjustice/osrs-trader 87 "$APPROVALS" "$PREVIEW" 1 || e
 jq -e 'all(.[]; .id != "PRRC_missing")' "$PREVIEW" >/dev/null || exit 1
 jq -r '.[] | select(.id == "IC_1" or .id == "IC_pr" or .id == "PRR_approved"
   or .id == "PRRC_root" or .id == "PRRC_reply" or .id == "PRRC_inline") | .digest' "$PREVIEW" >> "$APPROVALS"
-cp "$APPROVALS" "$WORK/approvals"
+mv "$APPROVALS" "$WORK/approvals"
 
 # The same ticket cannot have two publishers, even when parallel work on
 # different tickets is allowed. A rejected run must leave the owner's lock alone.
@@ -894,7 +826,7 @@ printf '\n--- scenario 12: a ticket from draft to merge on one CI run ---\n'
 rm -rf "$STATE"; mkdir -p "$STATE"
 rm -rf "$REPO_DIR/.scratch/review-records"
 touch "$STATE/flow" "$STATE/comments.jsonl" "$STATE/labels" "$STATE/runs"
-touch "$STATE/ci-view-timeout-once" "$STATE/approve-review"
+touch "$STATE/ci-view-timeout-once"
 export INPUTS APPROVALS PREVIEW
 : > "$RECORD"
 WT_PATH="$WORK/wt11/osrs-ticket-87"
@@ -921,7 +853,7 @@ for expected in "A stub ticket" "Approved issue body." "Approved issue comment."
 done
 check "implementation excludes unapproved comments" \
   bash -c '! grep -qF Unapproved "$1"' _ "$STATE/claude-prompt.txt"
-for expected in "Approved PR comment." "Approved review summary." "Approved thread root." "Approved reply from guest."; do
+for expected in "Approved PR comment." "Approved review summary." "Approved thread root." "Approved reply from owner."; do
   check "review receives $expected" grep -qF "$expected" "$STATE/codex-prompt.txt"
 done
 check "review excludes unapproved title, descriptions, comments, and replies" \
@@ -930,7 +862,7 @@ check "approved follow-up review ends with the previous review" \
   awk '/^## Issue #87$/ { issue=NR } /^## Previous review$/ { history=NR }
     END { exit !(issue && history > issue) }' "$STATE/codex-prompt.txt"
 check "fix receives the approved finding" grep -qF "Rename the helper." "$STATE/fix-prompt.txt"
-check "fix receives the approved reply" grep -qF "Approved reply from guest." "$STATE/fix-prompt.txt"
+check "fix receives the approved reply" grep -qF "Approved reply from owner." "$STATE/fix-prompt.txt"
 check "fix excludes unapproved discussion" \
   bash -c '! grep -qF Unapproved "$1"' _ "$STATE/fix-prompt.txt"
 # Opened as a draft, the fix pushed onto a draft, and the one real run is the one
@@ -1016,7 +948,7 @@ AGENT_REPLY_MODE=flow CI_POLL_INTERVAL=1 CI_KICK_AFTER=3 CI_WAIT_LIMIT=6 \
 CONFLICT_STATUS=$?
 
 OUT="$WORK/conflict-out.txt"
-check "unapproved review history requires a full review" \
+check "edited review history requires a full review" \
   bash -c 'test -s "$1" && ! grep -qxF "## Previous review" "$1"' _ "$STATE/codex-prompt.txt"
 check "the conflicting ticket merges" test "$CONFLICT_STATUS" -eq 0
 check "conflict resolution precedes review and CI" \
@@ -1166,7 +1098,6 @@ rm -rf "$STATE"; mkdir -p "$STATE"
 touch "$STATE/research"
 : > "$RECORD"
 mkdir -p "$(dirname "$APPROVALS")"
-cp "$WORK/approvals" "$APPROVALS"
 WT_PATH="$WORK/wt18/osrs-ticket-87"
 export WT_PATH
 AGENT_REPLY_MODE=research PHASE_CAP=8 \
@@ -1190,7 +1121,7 @@ check "research receives the approved issue and discussion" \
 check "research excludes unapproved discussion" \
   bash -c '! grep -qF Unapproved "$1"' _ "$STATE/research-prompt.txt"
 
-printf '\n--- scenario 19: a changed issue requires fresh approval ---\n'
+printf '\n--- scenario 19: a changed issue is held on resume ---\n'
 rm -rf "$STATE"; mkdir -p "$STATE"
 touch "$STATE/edited-issue"
 : > "$RECORD"
@@ -1200,10 +1131,10 @@ AGENT_REPLY_MODE=stop PHASE_CAP=8 \
 EDITED_STATUS=$?
 
 OUT="$WORK/edited-input-out.txt"
-check "a changed issue pauses for approval" test "$EDITED_STATUS" -ne 0
+check "a changed issue allows independent work" test "$EDITED_STATUS" -eq 0
 check "the changed issue launches no agent" test ! -e "$STATE/claude-count"
 check "the changed issue opens no PR" not_in_rec "pr create"
-check "missing approval leaves the ticket ready to resume" not_in_rec "--add-label ready-for-human"
+check "changed instructions require human review" in_rec "--add-label ready-for-human"
 
 printf '\n--- scenario 20: an edited finding pauses a fix round ---\n'
 rm -rf "$STATE"; mkdir -p "$STATE"
@@ -1216,13 +1147,14 @@ AGENT_REPLY_MODE=flow PHASE_CAP=8 \
 EDITED_FIX_STATUS=$?
 
 OUT="$WORK/edited-finding-out.txt"
-check "the edited finding pauses the fix round" test "$EDITED_FIX_STATUS" -ne 0
-check "the driver requests approval for the finding" in_out "/fix-inputs.json"
+check "the edited finding holds only this ticket" test "$EDITED_FIX_STATUS" -eq 0
+check "the driver identifies the changed finding" in_out "/fix-inputs.json"
 check "the edited finding launches no fixer" test ! -e "$STATE/fix-prompt.txt"
 check "the approved issue and review still ran" test "$(phase_sequence)" = "implement,open-pr,review,fix"
 check "the unapproved finding stays pending" not_in_rec "updateIssueComment"
-check "the driver does not label the paused ticket as handed back" not_in_rec "--add-label ready-for-human"
+check "the driver hands back the changed finding" in_rec "--add-label ready-for-human"
 
+cp "$WORK/approvals" "$APPROVALS"
 printf '\n--- scenario 21: approvals stay scoped to the repository and ticket ---\n'
 rm -f "$STATE/edited-issue"
 node "$INPUTS" issue another/repository 87 "$APPROVALS" "$PREVIEW" > "$WORK/other-repo.json" 2>/dev/null
@@ -1257,86 +1189,6 @@ check "changed CI log produces no prompt" test ! -s "$WORK/ci-input.json"
 ci_input null
 check "missing CI identity stops prompt assembly" test "$?" -eq 1
 
-printf '\n--- scenario 23: green trials need a separate timing review ---\n'
-rm -rf "$STATE"; mkdir -p "$STATE"
-: > "$RECORD"
-git -C "$REPO_DIR" worktree list --porcelain | sed -n 's/^worktree //p' | while read -r tree; do
-  [[ "$tree" != "$REPO_DIR" ]] && git -C "$REPO_DIR" worktree remove --force "$tree"
-done
-git -C "$REPO_DIR" branch -D ticket/87 >/dev/null 2>&1 || true
-WT_PATH="$WORK/wt-trial/osrs-ticket-87"
-export WT_PATH
-git -C "$REPO_DIR" worktree add -q -b ticket/87 "$WT_PATH" origin/main
-git -C "$WT_PATH" commit --quiet --allow-empty -m "trial changes"
-git -C "$WT_PATH" push --quiet -f origin ticket/87
-trial_head="$(git -C "$WT_PATH" rev-parse HEAD)"
-touch "$STATE/merge-scenario" "$STATE/committed"
-rm -rf "$REPO_DIR/.scratch/review-records"
-node --input-type=module - "$REPO_DIR" "$trial_head" <<'JS'
-const [, , repo, headSha] = process.argv;
-const { readRecord, recordReview } = await import(repo + "/.github/scripts/review-records.mjs");
-const identity = { repository: "zachjustice/osrs-trader", pr: 1, id: "PR_stub", branch: "ticket/87", base: "main" };
-recordReview({ ...readRecord(identity), headSha }, { id: "IC_review", body: "Reviewed the trial." }, []);
-JS
-OUT="$WORK/trial-out.txt"
-"$REPO_DIR/ticket-afk.sh" 771 --worktree-dir "$WORK/wt-trial" > "$OUT" 2>&1
-check "the ordinary driver cannot queue optimizer trials" test "$?" -ne 0
-check "no unapproved trial was claimed" not_in_rec "--add-assignee @me"
-check "the approval requirement is visible" in_out "require an approved batch"
-
-node "$INPUTS" preview zachjustice/osrs-trader 87 "$APPROVALS" "$PREVIEW" || exit 1
-trial_issue_digest="$(jq -r '.[] | select(.kind == "Issue specification") | .digest' "$PREVIEW")"
-node "$INPUTS" preview zachjustice/osrs-trader 771 "$APPROVALS" "$PREVIEW" || exit 1
-parent_digest="$(jq -r '.[] | select(.kind == "Issue specification") | .digest' "$PREVIEW")"
-trial_scratch="$REPO_DIR/.scratch/ci-optimize"
-mkdir -p "$trial_scratch"
-trial_preview="$trial_scratch/preview.json"
-"$REPO_DIR/ticket-afk.sh" 771 --ci-trial 87 "$trial_preview" "$(printf '%064d' 1)" > "$OUT" 2>&1
-check "direct trial dispatch requires a matching applied batch" test "$?" -ne 0
-check "direct dispatch did not claim a trial" not_in_rec "--add-assignee @me"
-
-trial_base="$(git -C "$REPO_DIR" rev-parse origin/main)"
-for trial in missing below unreviewed held verified; do
-  printf '%s' "$trial" > "$STATE/trial"
-  : > "$STATE/trial-comments"
-  : > "$RECORD"
-  rm -f "$STATE/human" "$STATE/trial-hold" "$WT_PATH/.scratch/research-comment.md"
-  jq -n --arg digest "$trial_issue_digest" --arg parentDigest "$parent_digest" --arg case "$trial" --arg base "$trial_base" '
-    {version:2, repo:"zachjustice/osrs-trader", parent:771, fixture:$case, snapshot:{base:$base,briefs:[{digest:$parentDigest}]},
-     actions:[{type:"run-trial",issue:87,issueDigest:$digest}]}' > "$trial_preview"
-  approval="$(node -e 'const fs = require("node:fs"); const crypto = require("node:crypto");
-    console.log(crypto.createHash("sha256").update(fs.readFileSync(process.argv[1])).digest("hex"));' "$trial_preview")"
-  touch "$trial_scratch/applied-$approval"
-  AGENT_REPLY_MODE=flow "$REPO_DIR/ticket-afk.sh" 771 --ci-trial 87 "$trial_preview" "$approval" \
-    --worktree-dir "$WORK/wt-trial" > "$OUT" 2>&1
-  trial_status=$?
-  check "$trial: green CI reached the timing gate" in_out "phase=merge"
-  check "$trial: a scoped worker was used" in_rec "worker researched trial"
-  case "$trial" in
-    missing)
-      check "missing: specific handoff" in_out "Missing or invalid timing evidence" ;;
-    below)
-      check "below: specific handoff" in_out "below the required 10 s" ;;
-    unreviewed)
-      check "unreviewed: evidence reached the independent reviewer" in_rec "reviewer inspected timing evidence"
-      check "unreviewed: reviewer supplied a specific handoff" in_out "runner conditions are inconclusive" ;;
-    held)
-      check "held: a maintainer can block merge even after timing evidence passes" in_out "labelled ready-for-human" ;;
-    verified)
-      check "verified: trial merges" test "$trial_status" -eq 0
-      check "verified: run links and median are posted" grep -q "Median time saved: 20 s" "$STATE/trial-comments"
-      check "verified: only the verified head can merge" in_rec "/pulls/1/merge -f sha=$trial_head"
-      check "verified: timing review happened before merge" test \
-        "$(record_line 'reviewer inspected timing evidence')" -lt "$(record_line '/pulls/1/merge')" ;;
-  esac
-  if [[ "$trial" != verified ]]; then
-    check "$trial: the open PR was handed back" test "$trial_status" -ne 0
-    check "$trial: no immediate merge was attempted" not_in_rec "/pulls/1/merge"
-    check "$trial: no deferred merge was attempted" not_in_rec "pr merge"
-    check "$trial: PR worktree is retained" test -d "$WT_PATH"
-  fi
-done
-
 if [[ $FAILURES -ne 0 ]]; then
   printf '\n--- scenario 1 driver output ---\n'
   cat "$WORK/driver-out.txt"
@@ -1366,8 +1218,6 @@ if [[ $FAILURES -ne 0 ]]; then
   cat "$WORK/requeue-dry-out.txt" 2>/dev/null
   printf '\n--- scenario 18 driver output ---\n'
   cat "$WORK/research-out.txt" 2>/dev/null
-  printf '\n--- trial driver output ---\n'
-  cat "$WORK/trial-out.txt" 2>/dev/null
   printf '\n--- gh calls (last scenario) ---\n'
   cat "$RECORD"
   printf '\nticket-afk.sh: %s check(s) failed\n' "$FAILURES"

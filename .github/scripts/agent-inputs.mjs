@@ -1,18 +1,24 @@
-// The driver renders prompts from the same snapshot it checks. Only the local
-// operator's approval file grants trust. GitHub roles, labels and markers do not.
+// The driver renders prompts from the same snapshot it checks. Manual
+// previews keep their separate digest approval path.
+import { OWNER, edits, RENAMES, trustedRevision, pinIssue, ciFailures } from "./ticket-trust.mjs";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
+const pin = process.env.TICKET_INPUT_PIN;
 const AUTHOR = "author { login ... on Node { id } }";
 const BODY = `body lastEditedAt ${AUTHOR}`;
-const COMMENT = `id ${BODY}`;
-const HEADER = `id number title ${BODY}`;
+// Bound nested review-thread queries below GitHub's node limit. Incomplete
+// histories are ineligible even if the latest edit is by the owner.
+const COMMENT = `id ${BODY} ${pin ? edits(20) : ""}`;
+const HEADER = `id number title ${BODY} ${pin ? edits(100) + RENAMES : ""}`;
 const ID = /^[A-Za-z0-9_:+/=-]+$/;
 const SHA = /^[0-9a-f]{40}$/;
 const DATE = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/;
+
+class MissingEvidence extends Error {}
 
 function graphql(repository, query, fields) {
   const [owner, name] = repository.split("/");
@@ -30,33 +36,40 @@ function graphql(repository, query, fields) {
 
 function nodes(page, fetchNext) {
   const entries = [];
+  const seen = new Set();
   while (true) {
+    if (!Array.isArray(page?.nodes) || typeof page.pageInfo?.hasNextPage !== "boolean") {
+      throw new MissingEvidence("Incomplete GitHub discussion");
+    }
     entries.push(...page.nodes);
     if (page.pageInfo.hasNextPage === false) return entries;
-    if (!page.pageInfo.endCursor) throw new Error("GitHub did not return a discussion cursor");
+    if (!page.pageInfo.endCursor || seen.has(page.pageInfo.endCursor)) {
+      throw new MissingEvidence("Missing or repeated discussion cursor");
+    }
+    seen.add(page.pageInfo.endCursor);
     page = fetchNext(page.pageInfo.endCursor);
   }
 }
 
-function fetchDiscussion(repository, type, number, discussion = true) {
+function fetchDiscussion(repository, type, number) {
   const connection = (field, fields, after = "") =>
     `${field}(first: 100${after}) { pageInfo { hasNextPage endCursor } nodes { ${fields} } }`;
   const comments = connection("comments", COMMENT);
   const reviews = connection("reviews", COMMENT);
   const threads = connection("reviewThreads", `id ${comments}`);
   const extra = type === "pullRequest"
-    ? `headRefName headRefOid ${discussion ? `${reviews} ${threads}` : ""}` : "";
+    ? `headRefName headRefOid ${reviews} ${threads}` : "";
   const data = graphql(repository, `
     query AgentInputSnapshot($owner: String!, $name: String!, $number: Int!) {
       repository(owner: $owner, name: $name) {
-        id
-        ${type}(number: $number) { ${HEADER} ${discussion ? comments : ""} ${extra} }
+        id ${pin ? OWNER : ""}
+        ${type}(number: $number) { ${HEADER} ${comments} ${extra} }
       }
     }`, { number }).repository;
   const source = data?.[type];
   const repositoryId = data?.id;
   if (!isID(repositoryId) || !isID(source?.id) || source.number !== Number(number)) {
-    throw new Error("GitHub input source has missing or inconsistent identity");
+    throw new MissingEvidence("GitHub input source has missing or inconsistent identity");
   }
 
   function next(id, onType, field, fields, cursor) {
@@ -65,7 +78,7 @@ function fetchDiscussion(repository, type, number, discussion = true) {
         repository(owner: $owner, name: $name) { id }
         node(id: $id) { id ... on ${onType} { ${connection(field, fields, ", after: $cursor")} } }
       }`, { id, cursor });
-    if (data.repository?.id !== repositoryId || data.node?.id !== id) throw new Error("GitHub discussion page has inconsistent identity");
+    if (data.repository?.id !== repositoryId || data.node?.id !== id) throw new MissingEvidence("GitHub discussion page has inconsistent identity");
     return data.node[field];
   }
 
@@ -73,10 +86,10 @@ function fetchDiscussion(repository, type, number, discussion = true) {
   const onType = pr ? "PullRequest" : "Issue";
   return {
     ...source,
-    repositoryId,
-    comments: discussion ? nodes(source.comments, (cursor) => next(source.id, onType, "comments", COMMENT, cursor)) : [],
-    reviews: pr && discussion ? nodes(source.reviews, (cursor) => next(source.id, onType, "reviews", COMMENT, cursor)) : [],
-    threads: pr && discussion ? nodes(source.reviewThreads, (cursor) =>
+    repositoryId, ownerId: data.owner?.id,
+    comments: nodes(source.comments, (cursor) => next(source.id, onType, "comments", COMMENT, cursor)),
+    reviews: pr ? nodes(source.reviews, (cursor) => next(source.id, onType, "reviews", COMMENT, cursor)) : [],
+    threads: pr ? nodes(source.reviewThreads, (cursor) =>
       next(source.id, onType, "reviewThreads", `id ${comments}`, cursor)).filter((thread) => isID(thread?.id))
       .map((thread) => ({
         id: thread.id,
@@ -99,12 +112,12 @@ function approvedDigests(file) {
   }
 }
 
-function collectInputs(scope, source, approvals, log) {
+function collectInputs(scope, source, approvals, log, state) {
   const candidates = [];
-  function register(kind, fields) {
+  function register(kind, fields, eligible) {
     const content = { version: 1, ...scope, kind, ...fields };
     const digest = createHash("sha256").update(JSON.stringify(content)).digest("hex");
-    const approved = approvals.has(digest);
+    const approved = pin ? eligible : approvals.has(digest);
     candidates.push({ digest, approved, ...content });
     return approved;
   }
@@ -114,8 +127,16 @@ function collectInputs(scope, source, approvals, log) {
         || typeof entry.author.login !== "string" || !entry.author.login
         || (entry.lastEditedAt !== null && !(typeof entry.lastEditedAt === "string" && DATE.test(entry.lastEditedAt)))
         || Object.values(fields).some((value) => typeof value !== "string")) return false;
+    // A private authenticated receipt also proves the exact text of a
+    // driver-generated finding, even when the publisher is a service account.
+    const receipt = threadId
+      ? state?.threads.find((thread) => thread.id === threadId && kind === "Review finding")
+      : kind === "PR comment" && (state?.review?.id === entry.id ? state.review
+        : state?.threads.find((thread) => thread.id === `comment:${entry.id}`));
+    const eligible = pin && (receipt?.body === entry.body ||
+      trustedRevision(entry, source.ownerId, (process.env.TICKET_TRUSTED_USER_IDS ?? "").split(",")));
     return register(kind, { threadId, id: entry.id, authorId: entry.author.id,
-      author: entry.author.login, lastEditedAt: entry.lastEditedAt, ...fields });
+      author: entry.author.login, lastEditedAt: entry.lastEditedAt, ...fields }, eligible);
   }
 
   const header = approved(scope.pr ? "PR description" : "Issue specification",
@@ -169,13 +190,20 @@ function prInput(source, inputs, state, round) {
   if (round?.fixes.some((fix) => !approvedFinding(fix.threadId, fix.body))) return null;
 
   const findings = state.threads.filter((thread) => thread.marker);
+  if (round && pin) {
+    for (const fix of round.fixes) {
+      const thread = findings.find(thread => thread.id === fix.threadId);
+      if (thread?.detail) fix.body = thread.detail;
+    }
+  }
   const previousSha = state.review?.sha;
-  const canReviewDelta = SHA.test(previousSha) && previousSha !== state.headSha
+  const canReviewDelta = (!process.env.TICKET_REVISION || state.review?.revision === process.env.TICKET_REVISION)
+    && SHA.test(previousSha) && previousSha !== state.headSha
     && inputs.comments.some((comment) => comment.id === state.review.id && comment.body === state.review.body)
     && findings.every((thread) => approvedFinding(thread.id, thread.body));
   const history = canReviewDelta
     ? { previousSha, threads: findings.map((thread) => ({
-      isResolved: thread.isResolved, marker: thread.marker, body: thread.body,
+      isResolved: thread.isResolved, marker: thread.marker, body: thread.detail ?? thread.body,
       comments: bodies.get(thread.id).map((body) => ({ body: body ?? "" })),
     })) }
     : null;
@@ -190,16 +218,6 @@ function prInput(source, inputs, state, round) {
       reviewThreadsText(inputs.threads),
     ].filter(Boolean).join("\n\n"),
   };
-}
-
-// Optimizer previews reuse the same source identity and digest as ticket prompts.
-export function agentInputCandidates(repository, issue, pr, { discussion = false } = {}) {
-  const source = fetchDiscussion(repository, pr ? "pullRequest" : "issue", pr ?? issue, discussion);
-  if (pr && source.headRefName !== `ticket/${issue}`) {
-    throw new Error("GitHub PR input does not match the trial branch");
-  }
-  const inputs = collectInputs(inputScope(repository, issue, pr, source), source, new Set());
-  return inputs.candidates.map(({ approved, ...candidate }) => candidate);
 }
 
 function inputScope(repository, issue, pr, source) {
@@ -229,32 +247,36 @@ function main() {
   }
   const runId = String(state?.ciRun?.id ?? "");
   if (mode === "ci" && !/^[1-9][0-9]*$/.test(runId)) throw new Error("Missing CI run identity");
-  const log = mode === "ci"
+  const log = mode === "ci" && !pin
     ? { runId, body: readFileSync(extraFile, "utf8") } : null;
-  const trialDigest = mode === "issue" ? process.env.CI_TRIAL_ISSUE_DIGEST : "";
-  const approvals = approvedDigests(approvalFile);
-  if (trialDigest) approvals.add(trialDigest);
-  const inputs = collectInputs(scope, source, approvals, log);
-  if (trialDigest && inputs.candidates[0]?.digest !== trialDigest) inputs.header = false;
+  const approvals = pin ? new Set() : approvedDigests(approvalFile);
+  const inputs = collectInputs(scope, source, approvals, log, state);
   writeFileSync(previewFile, `${JSON.stringify(inputs.candidates, null, 2)}\n`, { mode: 0o600 });
   if (mode === "preview") return;
   const value = mode === "issue" ? issueInput(source, inputs)
     : prInput(source, inputs, state, mode === "fix" ? JSON.parse(readFileSync(extraFile, "utf8")) : null);
+  if (pin && mode === "issue" && value) value.digest = pinIssue(pin, scope, source, inputs.comments);
+  if (pin && (!value || (mode === "issue" && !value.digest))) {
+    console.error(`Untrusted, incomplete or changed ticket inputs for #${issue}. Inspect ${previewFile}.`);
+    process.exitCode = 78;
+    return;
+  }
   if (value === null || !inputs.logApproved) {
     console.error(`Approval required for ${repository} #${issue}. Inspect ${previewFile} and add approved digests to ${approvalFile}.`);
     process.exitCode = 77;
     return;
   }
-  if (mode === "ci") value.ciLog = log?.body ?? "";
+  if (mode === "ci" && pin) value.ciFailure = ciFailures(state);
+  else if (mode === "ci") value.ciLog = log?.body ?? "";
   process.stdout.write(`${JSON.stringify(value)}\n`);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   try {
     main();
-  } catch {
+  } catch (error) {
     // Do not echo API output, which can contain unapproved discussion.
     console.error("Could not verify agent inputs from GitHub or the local approval files.");
-    process.exitCode = 1;
+    process.exitCode = pin && error instanceof MissingEvidence ? 78 : 1;
   }
 }

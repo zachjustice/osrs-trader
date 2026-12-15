@@ -76,7 +76,6 @@ jobs:
             scripts:
               - '.github/scripts/**'
               - '.github/prompts/**'
-              - 'ci-optimize.sh'
               - 'ticket-afk.sh'
               - 'ticket-afk.test.sh'
               - 'deploy/systemd/flip-backup.service'
@@ -463,12 +462,14 @@ jobs:
 
       # Staging writes the administrator's credentials onto the production
       # host, and the run stops its backup timer, so both are rehearsed against
-      # a throwaway directory with ssh and systemctl stubbed.
+      # a throwaway directory with ssh and systemctl stubbed. The evidence
+      # script parses host logs, so it runs against fixtures.
       - name: Production load staging tests
         if: matrix.suite == 'automation'
         run: |
           bash e2e/tools/load/production/stage.test.sh
           bash e2e/tools/load/production/run.test.sh
+          bash e2e/tools/load/production/evidence.test.sh
 
   scripts:
     needs: [changes, script-tests]

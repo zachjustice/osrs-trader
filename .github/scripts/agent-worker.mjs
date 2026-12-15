@@ -1,10 +1,13 @@
 // Each provider attempt starts from the same immutable input. No bind mounts,
 // shared Git directory, inherited environment, Docker socket, or network.
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+
+import { options, command } from "./worker-runtime.mjs";
+import { invoke } from "./agent-client.mjs";
 
 const limit = 128 * 1024 * 1024;
 const text = file => readFileSync(file, "utf8");
@@ -23,6 +26,33 @@ function exchange(job, directory) {
     throw new Error(`Supervised exchange pending. Review ${out} and supply proposal.sh.`);
   }
   return text(proposal);
+}
+
+function docker(args, input) {
+  return execFileSync("docker", args, { input, encoding: "utf8", maxBuffer: limit,
+    timeout: 3600000, stdio: ["pipe", "pipe", "pipe"] });
+}
+
+function isolated(job, directory, input) {
+  const setup = "mkdir /tmp/home /tmp/task && cd /tmp/task && tar -xf -";
+  if (job.exchange) {
+    return JSON.parse(docker([...options, "-i", job.image, ...command, setup + " && exec python3 worker.py"], input));
+  }
+  // A fresh container lives for at most one attempt, including after a driver
+  // crash. No mounts, docker socket or provider credentials cross the boundary.
+  const id = docker([...options, "-d", job.image, ...command, "exec sleep 3700"]).trim();
+  if (!/^[0-9a-f]{64}$/.test(id)) throw new Error("Invalid worker");
+  try {
+    docker(["exec", "-i", id, "/usr/bin/env", ...command, setup +
+      " && if test -d /opt/npm; then cp -R /opt/npm /tmp/home/.npm; fi; exec python3 worker.py prepare"], input);
+    const result = invoke(job, directory, id);
+    const changes = result.status === 0 && job.mode !== "review"
+      ? JSON.parse(docker(["exec", "-w", "/tmp/task", id, "/usr/bin/env", ...command, "exec python3 worker.py collect"]))
+      : { patch: "", report: "" };
+    return { ...changes, ...result };
+  } finally {
+    docker(["rm", "-f", id]);
+  }
 }
 
 function attempt(directory) {
@@ -48,17 +78,7 @@ function attempt(directory) {
 
   const input = execFileSync("tar", ["-C", directory, "-cf", "-", "."],
     { env: { ...process.env, COPYFILE_DISABLE: "1" }, maxBuffer: limit });
-  const result = spawnSync("docker", [
-    "run", "--rm", "--pull=never", "-i", "--network=none", "--read-only",
-    "--cap-drop=ALL", "--security-opt=no-new-privileges", "--user=10001:10001",
-    "--pids-limit=512", "--memory=4g", "--cpus=2", "--tmpfs=/tmp:rw,exec,nosuid,nodev,size=3g,mode=1777",
-    "--entrypoint=/usr/bin/env", job.image, "-i", "HOME=/tmp/home",
-    "PATH=/usr/local/go/bin:/usr/local/bin:/usr/bin:/bin", "LANG=C.UTF-8",
-    "/bin/bash", "-euc", "mkdir /tmp/home /tmp/task && cd /tmp/task && tar -xf - && exec python3 worker.py",
-  ], { input, maxBuffer: limit, timeout: 3600000, encoding: "utf8" });
-  if (result.status !== 0 || result.error) throw new Error("Isolated worker failed. Check Docker, image tools and worker data.");
-
-  const response = JSON.parse(result.stdout);
+  const response = isolated(job, directory, input);
   const { status, log, review, patch, report } = response;
   if (![log, review, patch, report].every(value => typeof value === "string")
       || !Number.isInteger(status) || status < 0 || status > 255) throw new Error("Invalid worker response.");
@@ -73,7 +93,7 @@ try {
   attempt(directory);
 } catch (error) {
   console.error(error.message.startsWith("Supervised exchange") ? error.message
-    : "The isolated worker is unavailable or returned invalid output. Check Docker and the pinned image.");
+    : "The isolated worker is unavailable or returned invalid output. Check Docker and run bash .github/scripts/agent-setup.sh.");
   process.exitCode = 77;
 } finally {
   rmSync(directory, { recursive: true, force: true });

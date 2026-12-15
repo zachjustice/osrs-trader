@@ -67,84 +67,34 @@ gh api --method PATCH "repos/$repo/issues/$parent/sub_issues/priority" \
 
 ## Approve agent inputs
 
-Supervise `ticket-afk.sh` runs until the maintainer completes the disposable
-rehearsal in [#762](https://github.com/zachjustice/osrs-trader/issues/762).
-The driver uses the approved issue snapshot for one ticket run. It checks PR
-discussion again before review, fixes and CI fixes.
+For ordinary tickets the driver trusts the repository owner's GitHub User
+node ID. To authorize additional authors and editors, set
+`TICKET_TRUSTED_USER_IDS` in the operator shell to a comma-separated list of
+User node IDs. Verify each identity before adding it. Obtain the ID with
+`gh api users/LOGIN --jq .node_id`. Keep the driver's checkout and environment
+outside worker access.
 
-1. Preview the current issue from the driver checkout.
+The driver pins the issue and selected discussion in
+`.scratch/agent-input-previews/ticket-N/revision`. It rechecks the snapshot
+during work and on restart. If the revision changes or evidence is incomplete,
+inspect the saved previews, resolve the discrepancy and use
+`./ticket-afk.sh --requeue N` to start a new selection. Inspect any existing
+work against the revised instructions before requeueing. PR discussion is
+filtered per entry. Private review receipts authenticate findings. CI repair
+gets the selected run ID, head and failed checks.
 
-   ```sh
-   mkdir -p .scratch
-   node .github/scripts/agent-inputs.mjs preview zachjustice/osrs-trader 759 \
-     .scratch/approved-agent-inputs .scratch/input-preview.json
-   ```
+## Supervised exchange
 
-   To preview PR discussion, append the PR number. The PR must belong to the
-   issue's `ticket/<number>` branch. The driver also saves previews in
-   `.scratch/agent-input-previews/ticket-<number>/` when assembling prompts.
-2. Read the exact text and source in the preview. Append one line per approved
-   digest to `.scratch/approved-agent-inputs` in the driver checkout. Keep this
-   file under operator control. Removing a digest revokes that approval on the
-   next read.
-3. Start or rerun the driver. The issue title and body share a required
-   approval. Discussion is included item by item, including replies from
-   different authors. A fix round pauses until every selected finding is
-   approved. CI fixes pause for approval of any fetched failure log tail. A
-   follow-up review covers the full diff when the previous review record or a
-   past finding lacks approval.
+For manual proposals, choose a reviewed
+offline Linux image with Git, Bash, Python 3, tar and coreutils, usable by
+UID 10001. Keep credentials out of it. Set `AGENT_IMAGE` to the full local
+image ID from `docker image inspect --format '{{.Id}}' IMAGE`. Set
+`AGENT_EXCHANGE=1` for manual proposals.
 
-Approvals bind the repository, ticket, source identity, revision metadata and
-text. An edit requires approval of the new digest. Missing source metadata
-prevents approval. The approval file controls prompt assembly. Worker access
-to GitHub and the host is tracked in
-[#760](https://github.com/zachjustice/osrs-trader/issues/760).
-
-## Approve CI optimizer batches
-
-`./ci-optimize.sh 771 --plan` saves a local JSON preview of the issue inputs,
-timings, and actions. Inspect the preview, then run
-`./ci-optimize.sh 771 --apply PREVIEW DIGEST` with the printed digest. Creating
-and enrolling a trial and dispatching a ready trial are separate batches.
-A dispatch batch covers one child, since its merge can move the base. The
-optimizer confirms closure directly and waits briefly for GitHub to close a
-merged trial. An open child is shown by issue number. Run `--plan` again when
-ready for the next batch.
-
-If issue enrollment is interrupted, rerun the same `--apply PREVIEW DIGEST`
-from the same checkout. The optimizer looks for the issue from the approved
-preview and resumes at the pending link or label. An unconfirmed creation or
-a change to the reviewed inputs leaves the pending step visible for
-maintainer review. After resolving an enrollment manually or confirming
-that GitHub never created the issue, retire the interrupted preview with
-`touch .scratch/ci-optimize/applied-DIGEST`, using the pending preview's
-digest in place of `DIGEST`. Then generate a fresh preview.
-
-To include public research, use the `agent-inputs.mjs preview` command above
-to find its digest. Pass `--research FILE` to the planner. Each line of the
-file is `ISSUE PR|- DIGEST`, using `-` for issue discussion.
-
-The driver scopes each trial to the approved child issue and runs the usual
-code review and PR CI. A separate timing reviewer examines the trial once CI
-passes. The timing workers follow the [isolated worker workflow](isolated-workers.md).
-Stage sanitized Actions run and job metadata for both revisions in
-`.scratch/agent-data/ticket-N/` in the driver checkout. Review the timing
-research JSON and the timing verdict in the output previews. After approving
-each pending worker output or adding a supervised exchange proposal, plan
-and approve a fresh dispatch batch for the same child.
-
-The timing evidence includes the head SHA, methods, gaps and cohorts with
-GitHub Actions run links for each before-and-after pair. The target cohort
-comes first. Distinct first-attempt runs measure the full queue wait.
-
-If historical PR runs lack the required pairs, collect fresh runs at both
-revisions. For a check set that runs the entire workflow, the maintainer can
-dispatch PR CI on disposable refs pointing to the baseline and candidate
-commits. Compare those dispatches with each other and document how they
-represent the PR check set. Filtered check sets require comparable PR runs
-that exercise the relevant filters.
-
-The driver measures each pair from GitHub and posts the evidence and timing
-review on the PR. When evidence falls short, the driver leaves the PR and
-worktree open with the reason. After addressing the handoff, use the driver's
-usual requeue command and approve a fresh optimizer batch for the child.
+Inspect `job.json` under `.scratch/agent-output-previews/ticket-N/exchange/`.
+Work only in an isolated environment. The bundle includes reachable history.
+Write proposed Bash commands to `proposal.sh` beside the job, then rerun the
+same command. The offline worker runs the proposal in `/tmp/work`. Commit
+changes there, leave a clean checkout and follow the job's output format.
+Review each result as described in `./ticket-afk.sh --help`. Move rejected
+proposals and pending JSON out of the preview directory before retrying.

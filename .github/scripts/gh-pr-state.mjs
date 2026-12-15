@@ -145,7 +145,9 @@ function fetchCi(head, identity) {
 export function gatherState(prNumber, { owner, repo }) {
   const repository = `${owner}/${repo}`;
   const pr = ghJson(["pr", "view", String(prNumber), "--repo", repository, "--json",
-    "isDraft,isCrossRepository,labels,headRefOid,mergeable,id,number,state,headRefName,baseRefName"]);
+    "isDraft,isCrossRepository,labels,headRefOid,mergeable,id,number,state,headRefName,baseRefName" +
+    (process.env.TICKET_REVISION ? ",title,body" : "")]);
+
   if (pr.number !== Number(prNumber) || pr.state !== "OPEN" ||
       typeof pr.isDraft !== "boolean" || typeof pr.isCrossRepository !== "boolean" ||
       !/^[a-f0-9]{40}$/.test(pr.headRefOid)) {
@@ -156,6 +158,7 @@ export function gatherState(prNumber, { owner, repo }) {
   const { checks, ciRun } = fetchCi(pr.headRefOid, identity);
   return {
     ...record,
+    ...(process.env.TICKET_REVISION ? { title: pr.title, body: pr.body } : {}),
     headSha: pr.headRefOid,
     isDraft: pr.isDraft,
     isFork: pr.isCrossRepository,
@@ -164,7 +167,8 @@ export function gatherState(prNumber, { owner, repo }) {
     checks,
     ciRun,
     labels: pr.labels.map((label) => label.name),
-    reviewedShas: record.review && !record.review.spent ? [record.review.sha] : [],
+    reviewedShas: record.review && !record.review.spent &&
+      (!process.env.TICKET_REVISION || record.review.revision === process.env.TICKET_REVISION) ? [record.review.sha] : [],
   };
 }
 

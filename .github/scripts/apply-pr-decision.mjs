@@ -1,5 +1,6 @@
 // Apply bookkeeping separately from merging. A merge always derives a new
 // decision from authenticated state and fresh GitHub observations.
+import { requireChecks, requireDescription, routinePaths } from "./ticket-publication.mjs";
 import { gatherState } from "./gh-pr-state.mjs";
 import { derivePhase, PHASES } from "./derive-phase.mjs";
 import { execFileSync } from "node:child_process";
@@ -49,7 +50,7 @@ export function applyLabelsAndDraft(prNumber, decision, repository) {
   }
 }
 
-export function mergeReviewed({ repository, pr, branch, base, headSha, immediate = false }, gather = gatherState, run = gh) {
+export function mergeReviewed({ repository, pr, branch, base, headSha }, gather = gatherState, run = gh) {
   const [owner, repo] = repository.split("/");
   const state = gather(pr, { owner, repo });
   const phase = derivePhase({
@@ -61,11 +62,15 @@ export function mergeReviewed({ repository, pr, branch, base, headSha, immediate
       state.identity.base !== base || state.mergeable !== "MERGEABLE") {
     throw new Error("Current review and checks do not authorize this merge");
   }
-  if (immediate) {
-    // A trial's timing verdict applies to this commit and authorizes only an immediate merge.
-    run(["api", "--method", "PUT", `repos/${repository}/pulls/${pr}/merge`,
-      "-f", `sha=${headSha}`, "-f", "merge_method=squash"]);
-    return;
+  if (process.env.TICKET_REVISION) {
+    const record = JSON.parse(readFileSync(resolve(process.env.RUNNER_TEMP, "publication.json")));
+    if (record.revision !== process.env.TICKET_REVISION || record.head !== headSha ||
+        record.published !== headSha || record.id !== state.identity.id || record.pr !== String(pr) ||
+        state.review?.revision !== record.revision || state.review?.base !== record.base) {
+      throw new Error("Review authorization changed");
+    }
+    requireDescription(record.ticket, state);
+    requireChecks(routinePaths(record.base, headSha), state.checks);
   }
   run(["pr", "merge", String(pr), "--repo", repository, "--squash", "--delete-branch",
     "--match-head-commit", headSha]);
@@ -76,9 +81,9 @@ function main() {
   if (!prNumber || !repository) throw new Error("Expected PR and repository");
   if (mode === "labels-only") {
     applyLabelsAndDraft(prNumber, JSON.parse(readFileSync(0, "utf8")), repository);
-  } else if (mode === "merge" || mode === "merge-trial") {
-    mergeReviewed({ pr: Number(prNumber), repository, branch, base, headSha, immediate: mode === "merge-trial" });
-  } else throw new Error("Expected labels-only, merge or merge-trial");
+  } else if (mode === "merge") {
+    mergeReviewed({ pr: Number(prNumber), repository, branch, base, headSha });
+  } else throw new Error("Expected labels-only or merge");
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {

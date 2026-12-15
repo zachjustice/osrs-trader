@@ -45,8 +45,7 @@ def invoke(job):
                           stderr=subprocess.PIPE if review else subprocess.STDOUT)
 
 
-def run():
-    job = json.loads((TASK / "job.json").read_text())
+def prepare(job):
     WORK.mkdir()
     os.chdir(WORK)
     git("init", "-q", "-b", "ticket/" + job["ticket"])
@@ -62,7 +61,8 @@ def run():
         if merge.returncode and not git("ls-files", "-u"):
             raise RuntimeError("Unable to recreate the base merge")
 
-    result = invoke(job)
+
+def collect(job, result):
     response = {"status": result.returncode, "log": (result.stderr or "") + result.stdout,
                 "review": "", "patch": "", "report": ""}
     if result.returncode:
@@ -91,4 +91,12 @@ def run():
     return response
 
 
-print(json.dumps(run()))
+job = json.loads((TASK / "job.json").read_text())
+if sys.argv[1:] == ["prepare"]:
+    prepare(job)
+elif sys.argv[1:] == ["collect"]:
+    os.chdir(WORK)
+    print(json.dumps(collect(job, subprocess.CompletedProcess([], 0, stdout=""))))
+else:
+    prepare(job)
+    print(json.dumps(collect(job, invoke(job))))

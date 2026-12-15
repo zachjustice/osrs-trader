@@ -7,6 +7,9 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { description, routinePaths } from "./ticket-publication.mjs";
+
+const revision = process.env.TICKET_REVISION;
 const scripts = fileURLToPath(new URL(".", import.meta.url));
 const scratch = resolve(scripts, "../../.scratch");
 const read = path => readFileSync(path, "utf8");
@@ -67,6 +70,10 @@ function importChange(task, patch) {
         throw new Error("Disallowed tree entry.");
       }
     }
+    if (task.revision) {
+      routinePaths(task.head, tree);
+      routinePaths(task.base, tree);
+    }
     const parents = ["-p", task.head];
     if (task.phase === "conflict") parents.push("-p", task.base);
     const commit = git(["commit-tree", tree, ...parents, "-m", `Apply reviewed ${task.phase} changes for #${task.ticket}`]);
@@ -87,18 +94,24 @@ function publish() {
   const task = { repository, ticket, pr, phase, head: checkBranch(ticket),
     baseBranch, base: git(["rev-parse", `refs/remotes/origin/${baseBranch}`]) };
 
+  if (revision) {
+    if (phase === "research" || process.env.AGENT_EXCHANGE === "1" ||
+        baseBranch !== "main" || !/^[0-9a-f]{64}$/.test(revision)) throw new Error("Invalid unattended task");
+    task.revision = revision;
+  }
+
   // Also gate a resumed push and the final rendered PR text. A pre-existing
   // local commit or report does not prove prior publication approval.
   if (phase === "push" || phase === "open-pr") {
     const result = phase === "open-pr" ? { title: runner[0], body: read(runner[1]) } : {};
-    if (gate(directory, task, result)) console.log(task.head);
+    if (revision && phase === "open-pr") {
+      const expected = description(ticket);
+      if (result.title !== expected.title || result.body !== expected.body) throw new Error("Unexpected PR content");
+    }
+    if (revision || gate(directory, task, result)) console.log(task.head);
     return;
   }
-  const [mode, model, effort, prompt, output, engine, purpose] = runner;
-  if (purpose) {
-    if (purpose !== "ci-trial" || !["research", "review"].includes(phase)) throw new Error("Invalid task purpose.");
-    task.purpose = purpose;
-  }
+  const [mode, model, effort, prompt, output, engine] = runner;
   if (!["implement", "research", "review", "fix", "ci-fix", "conflict"].includes(phase)
       || !/^sha256:[0-9a-f]{64}$/.test(process.env.AGENT_IMAGE)) {
     throw new Error("Expected an agent phase and a pinned local AGENT_IMAGE.");
@@ -111,7 +124,7 @@ function publish() {
   const temp = process.env.RUNNER_TEMP;
   const pending = join(directory, `${phase}-${hash(task)}.json`);
   let result;
-  if (existsSync(pending)) {
+  if (!revision && existsSync(pending)) {
     const prior = JSON.parse(read(pending));
     if (hash(prior.task) !== hash(task)) throw new Error("Wrong task.");
     result = prior.result;
@@ -129,24 +142,29 @@ function publish() {
     result = { ...JSON.parse(read(join(temp, "agent-changes.json"))),
       output: read(draft), provider: read(join(temp, "agent-provider.txt")) };
   }
-  if (!gate(directory, task, result)) return;
+  if (!revision && !gate(directory, task, result)) return;
   if (checkBranch(ticket) !== task.head || git(["rev-parse", `origin/${baseBranch}`]) !== task.base) {
     throw new Error("Task changed while the worker ran.");
   }
   write(output, result.output);
   write(join(temp, "agent-provider.txt"), result.provider);
-  if (phase === "implement") write(join(temp, "pr-body.md"), result.report);
+  if (!revision && phase === "implement") write(join(temp, "pr-body.md"), result.report);
   if (phase === "research") write(join(temp, "research-comment.md"), result.report);
   const approvedHead = importChange(task, result.patch);
   if (checkBranch(ticket) !== approvedHead) throw new Error("Imported head changed.");
   write(join(temp, "approved-head"), approvedHead);
   // Timing review can pause for approval after the research task has completed.
-  if (purpose !== "ci-trial") rmSync(pending);
+  if (!revision) rmSync(pending);
 }
 
 try {
   publish();
 } catch {
-  console.error("Could not verify or import agent output. Check the pinned image, task, approval and clean branch.");
-  process.exitCode = 77;
+  if (revision) {
+    console.error("Sensitive, ambiguous or unverifiable worker change. Inspect the private ticket log.");
+    process.exitCode = 78;
+  } else {
+    console.error("Could not verify or import agent output. Check the pinned image, task, approval and clean branch.");
+    process.exitCode = 77;
+  }
 }

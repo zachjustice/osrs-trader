@@ -733,19 +733,33 @@ before starting Caddy.
    curl options out. Never put the URL on a command line. The service
    manager gives the unit a temporary read-only copy while it runs.
 
-   For upgrades, keep the old heartbeat setting in `backup.env` through
-   the pre-deploy backup. After the new unit is installed, remove
-   `FLIP_BACKUP_HEARTBEAT_URL` from that file. Check the next scheduled
-   publication, the monitor receipt and the unit result. A nonzero
-   `ExecStartPost` means delivery failed after publication. Check the file,
-   permissions and monitor privately. Missing configuration leaves the
-   backup itself intact. Test missed pings on a disposable monitor only.
+   The [backup unit](../deploy/systemd/flip-backup.service) publishes and
+   sends the heartbeat in one `ExecStart`. On systemd 255 a separate
+   `ExecStartPost` can lose access to the service credential. A publication
+   error stops the command before curl. A failure after the journal line
+   `backup: published, sending heartbeat` means the backup was published
+   but delivery needs investigation. Check the file, permissions and
+   monitor privately. Missing monitor configuration leaves the backup intact.
 
-   For a rollback to an older unit, retain `LoadCredential` and the
-   protected `ExecStartPost` as a systemd drop-in (clear the old directive with an empty
-   `ExecStartPost=` first), reload systemd and verify the active unit before
-   switching releases. Remove that override after upgrading again. Keep
-   the production timer and retention unchanged.
+   The installer runs the **existing** backup unit before switching releases.
+   If that unit cannot send a heartbeat, or for rollback to an older unit,
+   stage a temporary drop-in under `/run/systemd/system/flip-backup.service.d/`
+   before deploying. Use `/etc/systemd/system/flip-backup.service.d/` if
+   the override must survive a reboot. Under `[Service]`, clear both commands
+   with empty `ExecStart=` and `ExecStartPost=` directives. Include
+   `LoadCredential=flip-backup-heartbeat.curl` if the older unit lacks it.
+   Copy the complete single `ExecStart` from the linked backup unit,
+   preserving the matching backup binary and arguments. Run
+   `systemctl daemon-reload` and verify that the active unit has one
+   publisher and one sender. Remove only this
+   override once the installed unit has the same protections, then reload
+   systemd and check the active command again.
+
+   On upgrades from the old environment setting, remove
+   `FLIP_BACKUP_HEARTBEAT_URL` from `backup.env` once the protected command
+   is active. Check the next scheduled publication, monitor receipt and
+   unit result. Test missed pings on a disposable monitor only. Keep the
+   production timer and retention unchanged.
 
 7. **Start.**
 

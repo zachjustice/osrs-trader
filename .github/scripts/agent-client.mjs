@@ -1,0 +1,75 @@
+// Provider sign-in stays in the trusted client. Start outside every checkout
+// with no host editing, shell, plugin or connected app tools.
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
+import { delimiter, dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const shell = fileURLToPath(new URL("./agent-shell.mjs", import.meta.url));
+const schema = fileURLToPath(new URL("./review-findings.schema.json", import.meta.url));
+
+function codexArgs(job, server, executable) {
+  const disabled = ["shell_tool", "unified_exec", "view_image", "browser_use", "computer_use",
+    "apps", "plugins", "hooks", "multi_agent", "image_generation", "shell_snapshot", "code_mode"];
+  // The native sandbox helper must be able to execute Codex itself.
+  const roots = new Set([":minimal", ":workspace_roots", "/bin", "/usr", "/System",
+    dirname(executable), dirname(realpathSync(executable))]);
+  const filesystem = [...roots].map(path => JSON.stringify(path) + '="read"').join(",");
+  const args = ["exec", "--ignore-user-config", "--ignore-rules", "--strict-config",
+    "--skip-git-repo-check", "--ephemeral", "--model", job.model,
+    ...disabled.flatMap(feature => ["--disable", feature]), "--enable", "skip_host_skill_discovery",
+    "-c", 'approval_policy="never"', "-c", 'web_search="disabled"',
+    "-c", 'default_permissions="ticket"', "-c", `permissions.ticket.filesystem={${filesystem}}`,
+    "-c", "permissions.ticket.network.enabled=false",
+    "-c", "mcp_servers.ticket.command=" + JSON.stringify(server.command),
+    "-c", "mcp_servers.ticket.args=" + JSON.stringify(server.args),
+    "-c", 'mcp_servers.ticket.default_tools_approval_mode="approve"',
+    "-c", "mcp_servers.ticket.required=true", "-c", "mcp_servers.ticket.tool_timeout_sec=620"];
+  if (job.effort) args.push("-c", "model_reasoning_effort=" + JSON.stringify(job.effort));
+  if (job.mode === "review") args.push("--output-schema", schema);
+  return [...args, "-"];
+}
+
+function claudeArgs(job, server) {
+  const args = ["-p", "--restricted", "--tools", "", "--disable-slash-commands",
+    "--no-session-persistence", "--strict-mcp-config", "--permission-mode", "dontAsk",
+    "--mcp-config", JSON.stringify({ mcpServers: { ticket: server } }),
+    "--allowedTools", "mcp__ticket__shell", "--model", job.model];
+  if (job.effort) args.push("--effort", job.effort);
+  if (job.mode === "review") args.push("--output-format", "json", "--json-schema", readFileSync(schema, "utf8"));
+  return args;
+}
+
+export function invoke(job, directory, container) {
+  const cwd = join(directory, "client");
+  mkdirSync(cwd);
+  const marker = join(directory, "shell-used");
+  const server = { command: process.execPath, args: [shell, container, marker] };
+  const executable = process.env.PATH.split(delimiter).filter(path => path.startsWith("/"))
+    .map(path => join(path, job.provider)).find(existsSync);
+  if (!executable) throw new Error("Provider unavailable");
+  const claude = job.provider === "claude";
+  const args = claude ? claudeArgs(job, server) : codexArgs(job, server, executable);
+  const input = `Call the ticket MCP shell directly for ALL work. Do not use Code Mode. The actual repository is in that tool.
+Read AGENTS.md there before working. Each Bash call starts in /tmp/work.
+Go and npm dependencies are cached offline. Use npm ci in web. Localhost works.
+Commit any changes in the worker. The driver handles all remote operations.\n\n${job.prompt}`;
+  const { status, stdout, stderr } = spawnSync(executable, args, {
+    env: { HOME: process.env.HOME, TMPDIR: process.env.TMPDIR, USER: process.env.USER, LOGNAME: process.env.LOGNAME, PATH: process.env.PATH, LANG: "en_US.UTF-8" },
+    cwd, input, encoding: "utf8", timeout: 3600000, maxBuffer: 64 * 1024 * 1024,
+  });
+  const used = existsSync(marker);
+  // Codex writes its full prompt and transcript to stderr. Only parse the
+  // final message for outcomes. Keep errors for quota detection on failure.
+  const log = status === 0 && used ? stdout : (stderr || "") + (stdout || "");
+  if (!used) console.error("No successful ticket shell call. Check provider sign-in, MCP support and Docker.");
+  let review = "";
+  if (used && job.mode === "review" && status === 0) {
+    if (!claude) review = stdout;
+    else {
+      try { review = JSON.stringify(JSON.parse(stdout).structured_output) || ""; }
+      catch { /* Driver validates results and detects provider limits. */ }
+    }
+  }
+  return { status: used ? status ?? 1 : 1, log, review };
+}

@@ -84,7 +84,6 @@ export function ciVerdict({ checks = [], ciRun = null } = {}) {
  * @param {{number: number, state: string, headRefOid: string, baseRefName?: string}|null} observed.pr
  * @param {object|null} observed.state - gh-pr-state.mjs's gatherState output.
  * @param {number} observed.ciFixCap
- * @param {string} observed.trialBase - the required target for an optimizer trial.
  * @returns {{phase: string, reason: string}}
  */
 export function derivePhase({
@@ -96,7 +95,6 @@ export function derivePhase({
   pr = null,
   state = null,
   ciFixCap = 2,
-  trialBase = "",
 } = {}) {
   const short = headSha.slice(0, 12);
 
@@ -112,9 +110,6 @@ export function derivePhase({
   }
   if (!pr) return { phase: PHASES.OPEN_PR, reason: "commits with no PR" };
 
-  if (trialBase && pr.baseRefName !== trialBase) {
-    return { phase: PHASES.SKIP, reason: `Trial PR #${pr.number} must target ${trialBase}` };
-  }
   if (pr.state === "MERGED") return { phase: PHASES.DONE, reason: `PR #${pr.number} is merged` };
   if (pr.state === "CLOSED") {
     return { phase: PHASES.SKIP, reason: `PR #${pr.number} was closed without merging` };
