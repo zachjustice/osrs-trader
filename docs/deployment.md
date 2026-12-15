@@ -94,8 +94,7 @@ in the `production-deploy` queue. After a deploy that fails without rolling
 back, the symlink stays on the failed commit, so the next push compares with
 that commit: repair the host by hand first (see [failed deploys](#failed-deploys)).
 
-The manual run stays available, and always deploys the commit it is given
-without CI or the comparison:
+Dispatch the workflow on `main` to deploy without CI or the comparison:
 
 ```sh
 gh workflow run deploy.yml --ref main
@@ -104,7 +103,8 @@ gh workflow run deploy.yml --ref main
 The CI runner builds the release and runs
 [`deploy-release.sh`](../deploy/deploy-release.sh) as a transient root unit.
 Cancellation or a lost connection leaves that unit running. Before retrying,
-check public `/health` and its log, using the Actions run ID and attempt:
+check public `/health` and read the unit journal on the production host. The
+unit name includes the Actions run ID and attempt:
 
 ```sh
 journalctl -u flip-deploy-RUN-ATTEMPT --output=cat --no-pager
@@ -112,7 +112,7 @@ journalctl -u flip-deploy-RUN-ATTEMPT --output=cat --no-pager
 
 Each attempt owns one SSH master in a private, short directory under `/tmp`
 so its control socket fits Unix socket path limits. Directory creation, SCP upload,
-deployment, recovery probes, log collection and remote cleanup reuse that
+deployment, recovery probes and remote cleanup reuse that
 transport while it is healthy. Every connection, including the comparison's
 read, uses the pinned host key, the dedicated deploy identity and the
 [key exchange policy](#hybrid-ssh-key-exchange) from

@@ -230,7 +230,7 @@ fix ([schema recovery](deployment-recovery.md#restore-after-a-schema-upgrade)).
    Retired credentials: 14 Browser session(s), 3 Plugin session(s) with their access and refresh tokens, 0 refresh recovery result(s), 0 approved authorization code(s), 0 pending Plugin request(s), 2 Account action(s).
    Checks passed: integrity, foreign keys, schema version 35.
    Billing: 0 Stripe cancellation(s) pending; flip web attempts them when it starts.
-   Restored copy written to /Users/zach/flip-restore/journal.db. Promote it only with every journal writer stopped.
+   Restored copy written to /home/operator/flip-restore/journal.db. Promote it only with every journal writer stopped.
    ```
 
    It refuses, and writes nothing to the destination, when the destination
