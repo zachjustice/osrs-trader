@@ -416,49 +416,33 @@ jobs:
         with:
           node-version: '22'
 
-      # Every *.test.mjs, not one named file: post-review-findings,
-      # validate-review-findings and finish-fix all ship tests that no
-      # workflow was running.
-      - name: PR automation script tests
+      # These harnesses own separate throwaway repos and host layouts.
+      # Bash -e propagates each foreground failure and the explicit wait
+      # propagates the background suite's status.
+      - name: PR automation and ticket driver tests
         if: matrix.suite == 'automation'
-        run: node --test '.github/scripts/*.test.mjs'
-
-      # run-agent.sh's provider swap is process wiring -- which engine ran, with
-      # which model, and what exit status a usage limit produces -- so it is
-      # covered by a bash harness with both CLIs stubbed, not by node --test.
-      - name: Agent runner tests
-        if: matrix.suite == 'automation'
-        run: bash .github/scripts/run-agent.test.sh
-
-      # The limit-wait spinner is terminal behaviour -- one redrawn line, a
-      # cursor that always comes back -- so it is driven through a real pty.
-      - name: Wait spinner tests
-        if: matrix.suite == 'automation'
-        run: bash .github/scripts/wait-spinner.test.sh
-
-      # Drives ticket-afk.sh end to end against a throwaway git repo with `gh`
-      # and both agent CLIs stubbed, for the one invariant no unit test reaches:
-      # a usage limit must never reach hand_back.
-      - name: Ticket driver forced-limit rehearsal
-        if: matrix.suite == 'automation'
-        run: bash ticket-afk.test.sh
-
-      # The production deploy's failure paths act on a live host, so they are
-      # rehearsed against a throwaway release layout with systemctl, curl and
-      # the backup stubbed.
-      - name: Release rehearsals
-        if: matrix.suite == 'release'
-        run: bash deploy/deploy-release.test.sh
-
-      - name: Production deploy script tests
-        if: matrix.suite == 'release'
+        shell: bash
         run: |
+          node --test '.github/scripts/*.test.mjs' &
+          automation=$!
+          bash .github/scripts/run-agent.test.sh
+          bash .github/scripts/wait-spinner.test.sh
+          bash ticket-afk.test.sh
+          wait "$automation"
+
+      - name: Release rehearsals and deployment script tests
+        if: matrix.suite == 'release'
+        shell: bash
+        run: |
+          bash deploy/deploy-release.test.sh &
+          release=$!
           python3 deploy/backup-heartbeat.test.py
           bash deploy/pin-upgrade.test.sh
           bash deploy/shipped-changes.test.sh
           python3 deploy/assemble-release.test.py
           bash deploy/deploy-workflow.test.sh
           python3 deploy/deploy-workflow-ssh.test.py
+          wait "$release"
 
       # Staging writes the administrator's credentials onto the production
       # host, and the run stops its backup timer, so both are rehearsed against
