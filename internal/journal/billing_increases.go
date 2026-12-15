@@ -80,7 +80,11 @@ func (b *BillingRepository) StartIncrease(ctx context.Context, key string, chara
 }
 
 func (b *BillingRepository) Increases(ctx context.Context) ([]BillingIncrease, error) {
-	rows, err := b.db.QueryContext(ctx, `SELECT increase_id,mutation_key,characters,coalesce(target_character_id,''),subscription_id,invoice_id,status,created_at_ms,proration_date,target_superseded FROM billing_increases WHERE user_id=? ORDER BY created_at_ms,increase_id`, b.userID)
+	return b.increases(ctx, b.db)
+}
+
+func (b *BillingRepository) increases(ctx context.Context, q rowQuerier) ([]BillingIncrease, error) {
+	rows, err := q.QueryContext(ctx, `SELECT increase_id,mutation_key,characters,coalesce(target_character_id,''),subscription_id,invoice_id,status,created_at_ms,proration_date,target_superseded FROM billing_increases WHERE user_id=? ORDER BY created_at_ms,increase_id`, b.userID)
 	if err != nil {
 		return nil, err
 	}

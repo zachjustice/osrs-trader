@@ -77,38 +77,24 @@ func (s *Server) handleBilling(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if !s.settleRenewalGrace(w, r, j, "could not read billing") {
+	now := nowMS()
+	if !s.settleRenewalGraceAt(w, r, j, "could not read billing", now) {
 		return
 	}
-	listed, err := j.Characters().List(r.Context(), nowMS())
+	view, err := j.Billing().View(r.Context(), now, s.billingViewRead)
 	if err != nil {
 		s.logger.Printf("flip web: read billing: %v", err)
 		writeError(w, http.StatusInternalServerError, "could not read billing")
 		return
 	}
+	listed, account := view.Characters, view.Account
 	response := billingResponse{Plan: "free", Allowance: allowanceOf(&listed.FreeUsage)}
 	if s.billing != nil {
-		account, err := j.Billing().Snapshot(r.Context())
-		if err != nil {
-			s.logger.Printf("flip web: read billing state: %v", err)
-			writeError(w, http.StatusInternalServerError, "could not read billing")
-			return
-		}
 		response.Capacity = account.Capacity
 		response.Interval = string(account.Interval)
 		response.PeriodEndMs = account.PeriodEndMs
-		revision, err := j.Billing().FutureRevision(r.Context())
-		if err != nil {
-			s.writeBillingFailure(w, err)
-			return
-		}
-		response.FutureRevision = revision
-		future, err := j.Billing().Future(r.Context())
-		if err != nil {
-			s.writeBillingFailure(w, err)
-			return
-		}
-		if future.SubscriptionID == account.SubscriptionID && future.SubscriptionID != "" {
+		response.FutureRevision = view.FutureRevision
+		if future := view.Future; future.SubscriptionID == account.SubscriptionID && future.SubscriptionID != "" {
 			kept := make([]reductionCharacter, 0, len(future.KeptCharacterIDs))
 			for _, id := range future.KeptCharacterIDs {
 				for _, ch := range listed.Characters {
@@ -136,12 +122,7 @@ func (s *Server) handleBilling(w http.ResponseWriter, r *http.Request) {
 				break
 			}
 		}
-		increases, err := j.Billing().Increases(r.Context())
-		if err != nil {
-			s.logger.Printf("flip web: read increases: %v", err)
-			writeError(w, http.StatusInternalServerError, "could not read billing")
-			return
-		}
+		increases := view.Increases
 		for i := len(increases) - 1; i >= 0; i-- {
 			if increases[i].Status == "pending" {
 				response.PendingIncreaseID = increases[i].ID
@@ -156,12 +137,7 @@ func (s *Server) handleBilling(w http.ResponseWriter, r *http.Request) {
 		if grace := listed.RenewalGrace; grace != nil {
 			response.RenewalGrace = &billingGraceResponse{DeadlineMs: grace.DeadlineMs, Expired: grace.ExpiredAtMs != nil}
 		}
-		restored, err := j.Billing().Restored(r.Context())
-		if err != nil {
-			s.writeBillingFailure(w, err)
-			return
-		}
-		if restored != nil {
+		if restored := view.Restored; restored != nil {
 			response.Restored = &billingRestoredResponse{RestoredAtMs: restored.AtMs, Characters: make([]reductionCharacter, 0, len(restored.CharacterIDs))}
 			for _, id := range restored.CharacterIDs {
 				for _, ch := range listed.Characters {
