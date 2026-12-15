@@ -447,8 +447,8 @@ check_match() {
 
 host_units() { (cd "$FLIP_DEPLOY_UNIT_DIR" && cat $(ls | sort)) | cksum; }
 
-# The release, unit and scorer scenarios share only read-only stubs. Give
-# each its own scratch tree and keep dependent retries in the same group.
+# Each group has its own scratch tree and shares only read-only stubs.
+# Keep dependent retries in the same group.
 start_group() {
   WORK="$(mktemp -d "$WORK/group.XXXXXX")" || exit 1
 }
@@ -648,6 +648,12 @@ check "exit status" "$STATUS" 0
 check "symlink is on the new release" "$(target)" "$NEW"
 check "keeps the release it rolled back to" "$(releases)" "$CUR $NEW"
 
+finish_group
+) &
+release_pid=$!
+
+(
+start_group
 new_host
 stage_upload
 UNHEALTHY_RELEASES="$NEW $CUR" CURL_CODES=200 run_deploy "rollback also unhealthy"
@@ -947,7 +953,7 @@ check "temporary directory removed" "$(exists "$UPLOAD")" "no"
 
 finish_group
 ) &
-release_pid=$!
+recovery_pid=$!
 
 (
 start_group
@@ -1516,7 +1522,7 @@ scorer_pid=$!
 # A bare wait loses child exit codes. Always reap every group before the
 # EXIT trap removes their scratch trees.
 status=0
-for pid in "$release_pid" "$units_pid" "$scorer_pid"; do
+for pid in "$release_pid" "$recovery_pid" "$units_pid" "$scorer_pid"; do
   wait "$pid" || status=1
 done
 if ((status)); then exit 1; fi
