@@ -36,7 +36,6 @@ function fixture(t) {
   function run(phase, expected, options = {}) {
     const mode = phase === "review" ? "review" : phase === "research" || phase === "implement" ? "implement" : "fix";
     const args = phase === "open-pr" ? ["title", prompt] : [mode, "opus", "high", prompt, join(runner, "out"), "claude"];
-    if (options.purpose) args.push(options.purpose);
     const result = spawnSync(process.execPath, [join(scripts, "agent-publisher.mjs"), phase, "test/repo", "42",
       options.pr ?? "", "main", ...args], {
       cwd: work, encoding: "utf8", env: { ...process.env, AGENT_IMAGE: selectedImage ?? "sha256:" + "1".repeat(64),
@@ -141,18 +140,13 @@ test("supervised Docker exchange covers research, reviews, fixes and merge resol
     const file = preview(phase);
     approve(file);
     run(phase, 0, options);
-    return join(exchange, id, "proposal.sh");
   }
-  const timingTask = { pr: "9", purpose: "ci-trial" };
-  const proposal = supervise("research", `test "$(cat /tmp/task/data/sample)" = aggregate
+  supervise("research", `test "$(cat /tmp/task/data/sample)" = aggregate
 printf 'sanitized results' > .scratch/research-comment.md
-echo 'OUTCOME: complete'`, timingTask);
-  rmSync(proposal);
-  rmSync(join(runner, "research-comment.md"));
-  run("research", 0, timingTask);
+echo 'OUTCOME: complete'`, { pr: "9" });
   assert.equal(read(join(runner, "research-comment.md")), "sanitized results");
   writeFileSync(join(data, "sample"), "updated");
-  run("research", 77, timingTask);
+  run("research", 77, { pr: "9" });
 
   supervise("review", `echo 'overwritten' > hello
 echo '{"ciAssessment":"Draft","findings":[]}' > /tmp/review.json`);

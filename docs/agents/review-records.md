@@ -3,7 +3,7 @@
 Keep the driver checkout under the operator's control and use one driver per
 ticket. Run `./ticket-afk.sh --check` before the first unattended epic.
 See [trusted inputs](issue-tracker.md#approve-agent-inputs) for the identity
-policy and supervised optimizer approvals.
+policy.
 
 On first publication the driver creates a private `.scratch/review-records/`
 directory with a random local key. It authenticates each PR record with

@@ -95,7 +95,7 @@ function publish() {
     baseBranch, base: git(["rev-parse", `refs/remotes/origin/${baseBranch}`]) };
 
   if (revision) {
-    if (phase === "research" || process.env.CI_TRIAL || process.env.AGENT_EXCHANGE === "1" ||
+    if (phase === "research" || process.env.AGENT_EXCHANGE === "1" ||
         baseBranch !== "main" || !/^[0-9a-f]{64}$/.test(revision)) throw new Error("Invalid unattended task");
     task.revision = revision;
   }
@@ -111,11 +111,7 @@ function publish() {
     if (revision || gate(directory, task, result)) console.log(task.head);
     return;
   }
-  const [mode, model, effort, prompt, output, engine, purpose] = runner;
-  if (purpose) {
-    if (purpose !== "ci-trial" || !["research", "review"].includes(phase)) throw new Error("Invalid task purpose.");
-    task.purpose = purpose;
-  }
+  const [mode, model, effort, prompt, output, engine] = runner;
   if (!["implement", "research", "review", "fix", "ci-fix", "conflict"].includes(phase)
       || !/^sha256:[0-9a-f]{64}$/.test(process.env.AGENT_IMAGE)) {
     throw new Error("Expected an agent phase and a pinned local AGENT_IMAGE.");
@@ -158,7 +154,7 @@ function publish() {
   if (checkBranch(ticket) !== approvedHead) throw new Error("Imported head changed.");
   write(join(temp, "approved-head"), approvedHead);
   // Timing review can pause for approval after the research task has completed.
-  if (!revision && purpose !== "ci-trial") rmSync(pending);
+  if (!revision) rmSync(pending);
 }
 
 try {
