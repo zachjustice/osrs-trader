@@ -451,7 +451,7 @@ jobs:
         run: bash deploy/deploy-release.test.sh
 
       - name: Production deploy script tests
-        if: matrix.suite == 'automation'
+        if: matrix.suite == 'release'
         run: |
           python3 deploy/backup-heartbeat.test.py
           bash deploy/pin-upgrade.test.sh
@@ -465,7 +465,7 @@ jobs:
       # a throwaway directory with ssh and systemctl stubbed. The evidence
       # script parses host logs, so it runs against fixtures.
       - name: Production load staging tests
-        if: matrix.suite == 'automation'
+        if: matrix.suite == 'release'
         run: |
           bash e2e/tools/load/production/stage.test.sh
           bash e2e/tools/load/production/run.test.sh
