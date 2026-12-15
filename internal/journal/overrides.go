@@ -1,7 +1,6 @@
 package journal
 
 import (
-	"database/sql"
 	"fmt"
 )
 
@@ -22,7 +21,7 @@ func isValidOverride(v string) bool {
 // Offers so that import code (Offers-only) can never touch
 // overrides -- they persist across re-imports and server restarts.
 type Overrides struct {
-	db        *sql.DB
+	db        *journalDB
 	owner     string
 	character string
 }

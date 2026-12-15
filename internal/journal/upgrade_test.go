@@ -190,7 +190,7 @@ func TestOpenEmptyFileCreatesTheSpecsSchemaWithoutBackup(t *testing.T) {
 	if got := userVersion(t, path); got != SchemaVersion+1 {
 		t.Errorf("user_version = %d, want %d", got, SchemaVersion+1)
 	}
-	if !slices.Contains(columnNames(t, j.db, "users"), "nickname") {
+	if !slices.Contains(columnNames(t, j.db.DB, "users"), "nickname") {
 		t.Error("fresh journal lacks the spec's schema")
 	}
 	if len(backupsOf(t, path)) != 0 || notice.String() != "" {
@@ -231,7 +231,7 @@ func TestOpenOlderJournalBacksUpThenUpgrades(t *testing.T) {
 	if got := userVersion(t, path); got != SchemaVersion+1 {
 		t.Errorf("user_version = %d, want %d", got, SchemaVersion+1)
 	}
-	if !slices.Contains(columnNames(t, j.db, "users"), "nickname") {
+	if !slices.Contains(columnNames(t, j.db.DB, "users"), "nickname") {
 		t.Error("step did not run")
 	}
 	var name string
@@ -781,7 +781,7 @@ func TestPluginRecoveryRejectsCrossAccountTokenReferences(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				seedV17Credentials(t, j.db)
+				seedV17Credentials(t, j.db.DB)
 			} else {
 				_, golden := readGolden(t, 17)
 				old, err := sql.Open("sqlite", journalPath+"?_foreign_keys=on")
@@ -990,13 +990,13 @@ func upgradeProblems(t *testing.T, spec schemaSpec) (problems []string) {
 		t.Fatal(err)
 	}
 	defer fresh.Close()
-	if got, want := schemaStructure(t, j.db), schemaStructure(t, fresh.db); got != want {
+	if got, want := schemaStructure(t, j.db.DB), schemaStructure(t, fresh.db.DB); got != want {
 		problems = append(problems, "upgraded structure differs from a fresh journal's: "+firstDifference(got, want))
 	}
-	if afterSeq := autoincrementCounters(t, j.db, nil); afterSeq != beforeSeq {
+	if afterSeq := autoincrementCounters(t, j.db.DB, nil); afterSeq != beforeSeq {
 		problems = append(problems, fmt.Sprintf("AUTOINCREMENT counters changed:\nbefore: %s\nafter:  %s", beforeSeq, afterSeq))
 	}
-	if after := rowDigest(t, j.db, oldColumns, renames); after != before {
+	if after := rowDigest(t, j.db.DB, oldColumns, renames); after != before {
 		problems = append(problems, fmt.Sprintf("rows did not survive the upgrade:\nbefore:\n%s\nafter:\n%s", before, after))
 	}
 	return problems

@@ -16,7 +16,7 @@ import (
 // provenance -- the central distinction between a
 // revocable access period and a durable installation identity.
 type PluginDevices struct {
-	db     *sql.DB
+	db     *journalDB
 	userID auth.UserID
 }
 
