@@ -140,9 +140,6 @@ func (b *BillingRepository) StartPurchase(ctx context.Context, key string, plan 
 		} else if !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
-		if err := reserveBillingMutation(ctx, conn, b.userID); err != nil {
-			return err
-		}
 		var active bool
 		if err := conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM users WHERE user_id=? AND status='active')`, b.userID).Scan(&active); err != nil {
 			return err
@@ -159,6 +156,9 @@ func (b *BillingRepository) StartPurchase(ctx context.Context, key string, plan 
 		// would bill twice, and paying the overdue invoice restores the plan.
 		if overdue {
 			return ErrBillingPaymentOverdue
+		}
+		if err := reserveBillingMutation(ctx, conn, b.userID); err != nil {
+			return err
 		}
 		if capacity > 0 {
 			return ErrBillingAlreadyPaid

@@ -140,3 +140,62 @@ func TestReconciliationKeepsIncreaseOnUnendedDuplicateSubscription(t *testing.T)
 		t.Fatalf("increase on duplicate Subscription: %+v, %v", increases, err)
 	}
 }
+
+func TestBillingPurchaseOverdueWithPendingIncrease(t *testing.T) {
+	j := newTestJournal(t)
+	account := newTestAccount(t, j, "buyer")
+	detectFirst(t, account, "1001")
+	repo := account.Billing()
+	reconcile := func(d billing.Decision, nowMs int64) {
+		t.Helper()
+		ticket, err := repo.BeginReconciliation(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if applied, err := repo.ApplyReconciliation(t.Context(), ticket, d, "", nowMs); err != nil || !applied {
+			t.Fatalf("reconcile at %d: applied %v, %v", nowMs, applied, err)
+		}
+	}
+	increaseStatus := func(key string) string {
+		t.Helper()
+		increases, err := repo.Increases(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, inc := range increases {
+			if inc.MutationKey == key {
+				return inc.Status
+			}
+		}
+		t.Fatalf("increase %q missing: %+v", key, increases)
+		return ""
+	}
+	one, _ := billing.ParsePlan(1, "monthly")
+	first, err := repo.StartPurchase(t.Context(), "first-purchase", one, "", "https://example.com", 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.SetCustomer(t.Context(), "cus_test_buyer"); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.SetCheckout(t.Context(), first.ID, "cs_test_first", "https://checkout.example"); err != nil {
+		t.Fatal(err)
+	}
+	reconcile(billing.Decision{Marker: billing.Marker{PeriodEndMs: 1000, InvoiceCreatedUnix: 1, InvoiceID: "in_first", Stage: 2}, Current: &billing.Current{SubscriptionID: "sub_old", Status: "active", Interval: billing.Monthly, Quantity: 1, CurrentPeriodEndMs: 1000}, Paid: true, Capacity: 1, Outcomes: map[string]billing.Outcome{"cs_test_first": billing.OutcomeCompleted}}, 200)
+
+	old, err := repo.StartIncrease(t.Context(), "old-increase", 3, "", 1, 300)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.SetIncreaseInvoice(t.Context(), old.ID, "in_old_increase"); err != nil {
+		t.Fatal(err)
+	}
+	// A renewal can fail after the increase has reserved the billing mutation.
+	reconcile(billing.Decision{Marker: billing.Marker{PeriodEndMs: 1000, InvoiceCreatedUnix: 2, InvoiceID: "in_failed_renewal", Stage: 1}, Current: &billing.Current{SubscriptionID: "sub_old", Status: "past_due", Interval: billing.Monthly, Quantity: 1, CurrentPeriodEndMs: 1000, LatestInvoiceID: "in_failed_renewal", LatestInvoiceStatus: "open", PendingUpdate: true}, Invoices: map[string]string{"in_old_increase": "open"}}, 400)
+	if got := increaseStatus("old-increase"); got != "pending" {
+		t.Fatalf("increase during grace = %q, want pending", got)
+	}
+	if _, err := repo.StartPurchase(t.Context(), "overdue-purchase", one, "", "https://example.com", 500); !errors.Is(err, ErrBillingPaymentOverdue) {
+		t.Fatalf("Checkout during grace beside a pending increase: %v, want ErrBillingPaymentOverdue", err)
+	}
+}
