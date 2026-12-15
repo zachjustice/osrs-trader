@@ -205,6 +205,11 @@ test("ready children are dispatched only in an approved queue batch", (t) => {
   const approved = run("--apply", file, digest);
   assert.equal(approved.status, 0, approved.stderr);
   assert.match(readFileSync(calls, "utf8"), /ticket-afk 771 --ci-trial 42 /);
+  assert.notEqual(run("--apply", file, digest).status, 0);
+  const fresh = plan();
+  assert.notEqual(fresh.digest, digest);
+  const resumed = run("--apply", fresh.file, fresh.digest);
+  assert.equal(resumed.status, 0, resumed.stderr);
 });
 
 test("selected research appears in the preview and editing it invalidates approval", (t) => {

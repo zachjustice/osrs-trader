@@ -29,11 +29,11 @@ function readRun(url, revision, side, seen) {
     throw new Error(`Run ${id} could not be verified as a successful first-attempt PR CI run with complete job timings.`);
   }
   if (run.head_sha !== revision) throw new Error(`Run ${id} does not match the ${side}.`);
-  const jobs = sample.jobs.map(({ name }) => name).sort();
-  if (!jobs.includes("changes")) {
+  if (!sample.jobs.some(({ name }) => name === "changes")) {
     throw new Error(`Run ${id} did not exercise a PR check set.`);
   }
-  return { ...sample, jobs, event: run.event };
+  const jobs = [...sample.jobs].sort((left, right) => left.name.localeCompare(right.name));
+  return { ...sample, jobs, checkSet: JSON.stringify(jobs.map(({ name }) => name)), event: run.event };
 }
 
 function measure(evidence, head, base) {
@@ -56,12 +56,12 @@ function measure(evidence, head, base) {
     const measurements = pairs.map(({ before, after }) => {
       const left = readRun(before, base, "baseline revision", seen);
       const right = readRun(after, head, "reviewed head", seen);
-      checkSet ??= JSON.stringify(left.jobs);
+      checkSet ??= left.checkSet;
       event ??= left.event;
       if (left.event !== event || right.event !== event) {
         throw new Error(`Check set ${markdown(name)} mixes workflow triggers.`);
       }
-      if (JSON.stringify(left.jobs) !== checkSet || JSON.stringify(right.jobs) !== checkSet) {
+      if (left.checkSet !== checkSet || right.checkSet !== checkSet) {
         throw new Error(`Check set ${markdown(name)} has incomparable jobs in runs ${left.id} and ${right.id}.`);
       }
       return { left, right, saved: left.wait - right.wait };
@@ -114,8 +114,13 @@ try {
     console.log(`${workerReport(evidence, head)}\n\nBaseline revision: \`${base}\`\n`);
     for (const { name, measurements: pairs, saved, required } of measurements) {
       console.log(`### Measured results for ${markdown(name)}\n`);
+      console.log(`Trigger: ${pairs[0].left.event}. Job times are relative to run creation.\n`);
       for (const { left, right } of pairs) {
         console.log(`- [Before](${left.url}) ${left.wait} s → [after](${right.url}) ${right.wait} s`);
+        for (const [side, run] of [["Before", left], ["After", right]]) {
+          const windows = run.jobs.map(({ start, end }) => `${start}–${end} s`).join(", ");
+          console.log(`  - ${side}: ${new Date(run.created).toISOString()}, job windows ${windows}`);
+        }
       }
       console.log(`\nMedian time saved: ${saved} s. Required savings: ${required} s.\n`);
     }

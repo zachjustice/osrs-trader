@@ -118,7 +118,7 @@ type BillingAccount struct {
 }
 
 type BillingRepository struct {
-	db     *sql.DB
+	db     *journalDB
 	userID auth.UserID
 }
 

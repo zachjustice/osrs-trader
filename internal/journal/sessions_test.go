@@ -38,11 +38,11 @@ var expectedSessionForeignKeys = map[string][]foreignKeySpec{
 func TestFreshSchemaSessionConstraints(t *testing.T) {
 	j := newTestJournal(t)
 	for table, wantColumns := range expectedSessionColumns {
-		gotColumns := tableColumns(t, j.db, table)
+		gotColumns := tableColumns(t, j.db.DB, table)
 		if !slices.Equal(gotColumns, wantColumns) {
 			t.Errorf("%s columns = %+v, want %+v", table, gotColumns, wantColumns)
 		}
-		gotForeignKeys := tableForeignKeys(t, j.db, table)
+		gotForeignKeys := tableForeignKeys(t, j.db.DB, table)
 		wantForeignKeys := append([]foreignKeySpec(nil), expectedSessionForeignKeys[table]...)
 		sortForeignKeys(gotForeignKeys)
 		sortForeignKeys(wantForeignKeys)
@@ -50,10 +50,10 @@ func TestFreshSchemaSessionConstraints(t *testing.T) {
 			t.Errorf("%s foreign keys = %+v, want %+v", table, gotForeignKeys, wantForeignKeys)
 		}
 	}
-	if got := indexColumns(t, j.db, "browser_sessions_user_expiry"); !slices.Equal(got, []string{"user_id", "expires_at_ms"}) {
+	if got := indexColumns(t, j.db.DB, "browser_sessions_user_expiry"); !slices.Equal(got, []string{"user_id", "expires_at_ms"}) {
 		t.Errorf("browser_sessions_user_expiry columns = %v, want [user_id expires_at_ms]", got)
 	}
-	if got := indexColumns(t, j.db, "browser_sessions_expiry"); !slices.Equal(got, []string{"expires_at_ms"}) {
+	if got := indexColumns(t, j.db.DB, "browser_sessions_expiry"); !slices.Equal(got, []string{"expires_at_ms"}) {
 		t.Errorf("browser_sessions_expiry columns = %v, want [expires_at_ms]", got)
 	}
 

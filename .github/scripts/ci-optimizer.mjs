@@ -179,7 +179,8 @@ function plan(parent, { maxTrials, limit, selections }) {
     actions.push({ type: "comment", issue: parent, body: `${report}\n\nOptimizer assessment: **${action}**.\n` });
   }
   const preview = join(dir, "preview.json");
-  const bytes = json({ version: previewVersion, repo, parent, snapshot, timings, actions });
+  // Each dispatch approval is single-use, including when an isolated worker pauses.
+  const bytes = json({ version: previewVersion, id: randomUUID(), repo, parent, snapshot, timings, actions });
   writeFileSync(preview, bytes, { mode: 0o600 });
   console.log(`Preview: ${preview}\nApproval digest: ${digest(bytes)}`);
 }

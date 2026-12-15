@@ -1,8 +1,8 @@
 Collect timing evidence for the approved CI trial. This is a separate worker
-task after green PR CI. Read GitHub Actions runs for this repository and inspect
-the exact candidate and baseline revisions. Write only the local JSON report.
-The driver will post it on the trial PR. Do not push, dispatch workflows, or
-modify any GitHub state.
+task after green PR CI. Inspect the candidate and baseline revisions and use
+the Actions data staged in `/tmp/task/data/`. Write only the local JSON report
+to `.scratch/research-comment.md`. If the staged data is missing or incomplete,
+list the specific gaps in the report.
 
 Time from the run's creation until its last applicable check completes. Use
 distinct successful first-attempt runs of PR CI for both sides. Pair comparable

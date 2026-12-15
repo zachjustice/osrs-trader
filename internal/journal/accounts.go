@@ -50,7 +50,7 @@ type User struct {
 // fields are the five an operator picking an owner needs; credential
 // material has no accessor to be printed through.
 type Accounts struct {
-	db *sql.DB
+	db *journalDB
 }
 
 // Accounts returns a fresh repository over the identity tables.

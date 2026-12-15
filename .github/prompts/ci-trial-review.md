@@ -1,9 +1,9 @@
 ## Timing review after green CI
 
 The existing code review has completed. This pass verifies the timing trial
-against the approved child issue and the worker's report below. Open every
-cited Actions run and examine its revision, workflow, jobs, queue and completion
-timestamps. Check that the pairs exercise comparable work under comparable
+against the approved child issue and the worker's report below. Use the
+driver-verified run metadata and timings below. Check that the pairs exercise
+comparable work under comparable
 conditions, the change preserves the child issue's correctness criteria, and
 the report covers the relevant PR check sets. Recompute the paired median time
 saved and check that the target set saves at least 10 seconds or 5% of its

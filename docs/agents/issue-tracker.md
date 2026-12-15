@@ -126,8 +126,14 @@ file is `ISSUE PR|- DIGEST`, using `-` for issue discussion.
 
 The driver scopes each trial to the approved child issue and runs the usual
 code review and PR CI. A separate timing reviewer examines the trial once CI
-passes. The worker's evidence is in `.scratch/ci-trial-evidence.json` in the
-ticket worktree. It includes the head SHA, methods, gaps and cohorts with
+passes. The timing workers follow the [isolated worker workflow](isolated-workers.md).
+Stage sanitized Actions run and job metadata for both revisions in
+`.scratch/agent-data/ticket-N/` in the driver checkout. Review the timing
+research JSON and the timing verdict in the output previews. After approving
+each pending worker output or adding a supervised exchange proposal, plan
+and approve a fresh dispatch batch for the same child.
+
+The timing evidence includes the head SHA, methods, gaps and cohorts with
 GitHub Actions run links for each before-and-after pair. The target cohort
 comes first. Distinct first-attempt runs measure the full queue wait.
 
