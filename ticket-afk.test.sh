@@ -933,7 +933,9 @@ import sys
 
 # Python 3.9's pty.spawn can wait forever after both stdin and the PTY reach
 # EOF. The fixture sends no input, so drain only the PTY and reap its child.
-signal.alarm(60)
+# This is a deadlock guard, not a timing assertion. Two provider retries
+# and the full review, fix and CI cycle can exceed a minute on a busy host.
+signal.alarm(240)
 pid, fd = pty.fork()
 if pid == 0:
     os.execvp(sys.argv[2], sys.argv[2:])
