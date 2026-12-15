@@ -195,7 +195,7 @@ sys.exit(status)
             (adapters / name).chmod(0o700)
         (adapters / "sleep").write_text("#!/bin/sh\nexec /bin/sleep 0.05\n")
         (adapters / "sleep").chmod(0o700)
-        workflow = (REPO / ".github/workflows/deploy.yml").read_text()
+        workflow = (REPO / ".github/workflows/release.yml").read_text()
         step = workflow.split("      - name: Deploy\n", 1)[1].split("        run: |\n", 1)[1]
         self.script = self.work / "deploy-step.sh"
         self.script.write_text("\n".join(line[10:] for line in step.splitlines()) + "\n")
