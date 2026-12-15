@@ -1,0 +1,273 @@
+name: Release
+
+# deploy.yml owns the CI gate and the production-deploy queue. Only the two
+# SSH jobs enter production. Neither runs build tools or restores build caches.
+on:
+  workflow_call:
+    secrets:
+      DEPLOY_HOST:
+        required: true
+      DEPLOY_HOST_KEY:
+        required: true
+      DEPLOY_SSH_KEY:
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  current:
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 5
+    outputs:
+      revision: ${{ steps.host.outputs.revision }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+
+      - name: Read the deployed commit
+        id: host
+        shell: bash
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_HOST_KEY: ${{ secrets.DEPLOY_HOST_KEY }}
+          # Unset means preferred (deploy/ssh-policy.sh).
+          DEPLOY_SSH_KEX: ${{ vars.DEPLOY_SSH_KEX }}
+        run: |
+          set -euo pipefail
+          : "${DEPLOY_HOST:?}" "${DEPLOY_HOST_KEY:?}" "${DEPLOY_SSH_KEY:?}"
+          umask 077
+          ssh_dir="$(mktemp -d /tmp/flip-ssh.XXXXXXXX)"
+          trap 'rm -rf "$ssh_dir"' EXIT
+          printf '%s\n' "$DEPLOY_SSH_KEY" > "$ssh_dir/key"
+          printf '%s %s\n' "$DEPLOY_HOST" "$DEPLOY_HOST_KEY" > "$ssh_dir/known_hosts"
+          # The same SSH policy as the Deploy step. A host that cannot be read
+          # fails this step: never deploy blind.
+          . deploy/ssh-policy.sh
+          deploy_ssh_opts "$ssh_dir"
+          release="$(ssh "${ssh_opts[@]}" -o ConnectTimeout=30 "deploy@$DEPLOY_HOST" readlink /opt/flip)"
+          revision="$(basename "$release")"
+          # Hand-installed releases can lack a comparable git revision.
+          [[ "$revision" =~ ^[0-9a-f]{7,40}$ ]] || revision=unknown
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: current
+    if: >-
+      !cancelled() && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' || needs.current.result == 'success')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      skip: ${{ steps.plan.outputs.skip }}
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+      digest: ${{ steps.upload.outputs.artifact-digest }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+          # The deployed commit may be many pushes behind.
+          fetch-depth: 0
+
+      # The comparison uses go list for the Linux build at both commits.
+      - name: Set up Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+
+      # Compares with what the host runs, not the previous push. A manual run
+      # always deploys, to redeploy the same commit when asked.
+      - name: Compare with the commit the host is running
+        id: plan
+        shell: bash
+        env:
+          DEPLOYED: ${{ needs.current.outputs.revision }}
+          COMMIT: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          [[ "$(git rev-parse HEAD)" == "$COMMIT" ]] || exit 1
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          [[ -n "$DEPLOYED" ]] || exit 1
+          set +e
+          deploy/shipped-changes.sh "$DEPLOYED" "$COMMIT"
+          changes_status=$?
+          set -e
+          case "$changes_status" in
+            0) echo "skip=false" >> "$GITHUB_OUTPUT" ;;
+            1) echo "skip=true" >> "$GITHUB_OUTPUT" ;;
+            *) exit "$changes_status" ;;
+          esac
+
+      - name: Set up Node
+        if: steps.plan.outputs.skip == 'false'
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: '22'
+
+      - name: Build flip for the host
+        if: steps.plan.outputs.skip == 'false'
+        env:
+          GOOS: linux
+          GOARCH: amd64
+          CGO_ENABLED: '0'
+        run: go build -trimpath -o "$RUNNER_TEMP/release/bin/flip" ./cmd/flip
+
+      - name: Build the website
+        if: steps.plan.outputs.skip == 'false'
+        working-directory: web
+        run: |
+          npm ci
+          npm run build
+          mkdir -p "$RUNNER_TEMP/release/web"
+          cp -R dist "$RUNNER_TEMP/release/web/dist"
+
+      - name: Record the source revision
+        if: steps.plan.outputs.skip == 'false'
+        run: printf '%s\n' "$GITHUB_SHA" > "$RUNNER_TEMP/release/COMMIT"
+
+      - name: Upload the application only
+        if: steps.plan.outputs.skip == 'false'
+        id: upload
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: flip-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
+          path: ${{ runner.temp }}/release/
+          if-no-files-found: error
+          include-hidden-files: true
+          retention-days: 1
+
+  deploy:
+    needs: build
+    if: >-
+      !cancelled() && github.ref == 'refs/heads/main' &&
+      needs.build.result == 'success' && needs.build.outputs.skip != 'true'
+    runs-on: ubuntu-latest
+    environment: production
+    permissions:
+      contents: read
+      actions: read
+    timeout-minutes: 45
+    steps:
+      # Installer, SSH policy and host configuration come from the release
+      # commit on this fresh runner. Never extract the build over the checkout.
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+
+      - name: Verify the application and assemble the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ needs.build.outputs.artifact_id }}
+          ARTIFACT_DIGEST: ${{ needs.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]] || exit 1
+          python3 -I deploy/assemble-release.py
+
+      - name: Deploy
+        shell: bash
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_HOST_KEY: ${{ secrets.DEPLOY_HOST_KEY }}
+          # Unset means preferred (deploy/ssh-policy.sh).
+          DEPLOY_SSH_KEX: ${{ vars.DEPLOY_SSH_KEX }}
+          COMMIT: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          : "${DEPLOY_HOST:?}" "${DEPLOY_HOST_KEY:?}" "${DEPLOY_SSH_KEY:?}"
+          umask 077
+          # Unix socket paths are length-limited; RUNNER_TEMP may be too long.
+          ssh_dir="$(mktemp -d /tmp/flip-ssh.XXXXXXXX)"
+          upload=""
+          keep_upload=0
+          # The host script removes the upload itself. After an SSH disconnect,
+          # keep it until the unit has stopped or is absent.
+          cleanup() {
+            if [[ -n "$upload" && $keep_upload -eq 0 ]]; then
+              remote rm -rf "$upload" || true
+            fi
+            if [[ -S "$ssh_dir/control" ]]; then
+              ssh "${ssh_opts[@]}" -O exit "deploy@$DEPLOY_HOST" >/dev/null 2>&1 || true
+            fi
+            rm -rf "$ssh_dir"
+          }
+          trap cleanup EXIT
+          printf '%s\n' "$DEPLOY_SSH_KEY" > "$ssh_dir/key"
+          printf '%s %s\n' "$DEPLOY_HOST" "$DEPLOY_HOST_KEY" > "$ssh_dir/known_hosts"
+          # The pinned host key, the deploy identity and the key exchange
+          # policy, for ssh and scp alike.
+          . deploy/ssh-policy.sh
+          deploy_ssh_opts "$ssh_dir"
+          ssh_opts+=(-o ServerAliveInterval=15 -o ServerAliveCountMax=4
+            -o ControlMaster=auto -o ControlPersist=60 -o ControlPath="$ssh_dir/control")
+          remote() { ssh "${ssh_opts[@]}" "deploy@$DEPLOY_HOST" "$@"; }
+
+          upload="$(remote mktemp -d /tmp/flip-deploy.XXXXXXXX)"
+          scp "${ssh_opts[@]}" -q "$RUNNER_TEMP/release.tar.gz" deploy/deploy-release.sh \
+            "deploy@$DEPLOY_HOST:$upload/"
+
+          # One unit name per attempt, so its journal is this deploy's alone.
+          unit="flip-deploy-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          echo "Deploying $COMMIT as $unit"
+          set +e
+          remote sudo -n systemd-run --unit="$unit" "--description='flip deploy $COMMIT'" \
+            --service-type=exec --wait --collect --quiet --property=RuntimeMaxSec=40min \
+            /bin/bash "$upload/deploy-release.sh" "$upload" "$COMMIT"
+          status=$?
+          set -e
+
+          # 255 is ssh's own failure: the session dropped, and the deploy goes
+          # on without it. Wait for the unit to finish, then judge it by the
+          # last line the script logs, since a collected unit keeps no result.
+          if [[ $status -eq 255 ]]; then
+            keep_upload=1
+            echo "::warning::Lost the SSH session; waiting for $unit on the host"
+            for _ in $(seq 240); do
+              sleep 10
+              if state="$(remote systemctl is-active "$unit")"; then
+                :
+              elif [[ $? -eq 255 ]]; then
+                continue
+              fi
+              case "$state" in
+                failed)
+                  keep_upload=0
+                  break
+                  ;;
+                inactive|unknown)
+                  # is-active can report inactive before systemd-run creates the unit.
+                  if remote pgrep -f "'[s]ystemd-run --unit=$unit'" >/dev/null; then
+                    continue
+                  elif [[ $? -eq 1 ]]; then
+                    keep_upload=0
+                    break
+                  fi
+                  ;;
+              esac
+            done
+          fi
+
+          if [[ $status -eq 255 ]]; then
+            # Use the host journal to recover the result without publishing it.
+            log="$(remote journalctl --unit="$unit" --output=cat --no-pager 2>/dev/null)" || log=""
+            if [[ "$(printf '%s\n' "$log" | grep '^deploy: ' | tail -n 1)" == "deploy: finished" ]]; then
+              status=0
+            else
+              status=1
+            fi
+          fi
+          if [[ $status -ne 0 ]]; then
+            echo "::error::The deploy of $COMMIT failed with exit status $status. Inspect the $unit journal on the production host."
+          fi
+          exit "$status"

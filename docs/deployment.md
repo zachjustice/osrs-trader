@@ -79,12 +79,20 @@ Accounts. That includes the unattended merges `ticket-afk.sh` makes. A push to
    with the previous push and GitHub keeps only the newest pending run, so a
    filtered run could skip a change nobody tested. PR CI on pull requests keeps
    its path filters. One failing job means no deploy.
-2. Reads the commit the host is running (where `/opt/flip` points) and runs
-   [`shipped-changes.sh`](../deploy/shipped-changes.sh). When no server or
-   website source, Go module file, Caddyfile, Caddy pin, unit or user and
-   directory declaration differs from that commit (tests and notes do not
-   count), the run ends before any backup or restart.
-3. Otherwise builds, uploads and deploys as below.
+2. Starts the [release workflow](../.github/workflows/release.yml). Its
+   `current` job reads where `/opt/flip` points using the production SSH
+   identity. It passes just the deployed revision to the next runner.
+3. On a fresh runner outside the production environment, `build` compares the
+   revisions with [`shipped-changes.sh`](../deploy/shipped-changes.sh).
+   If the server, website, Go modules, Caddyfile, Caddy pin, units and user
+   and directory declarations are unchanged, the run ends before any backup
+   or restart. A comparison error fails the run. An unknown hand-installed
+   release still triggers a build.
+4. The same build runner compiles the Linux binary, installs web dependencies
+   and builds the website. It uploads only the application and its revision.
+5. On another fresh runner, `deploy` verifies the artifact, assembles the
+   release and connects to the host. Both SSH jobs enter the `production`
+   environment. Neither installs dependencies or runs the application.
 
 The comparison is with the deployed commit, not the previous push, so a run
 GitHub dropped while it was pending never leaves a change undeployed: when a
@@ -100,7 +108,7 @@ Dispatch the workflow on `main` to deploy without CI or the comparison:
 gh workflow run deploy.yml --ref main
 ```
 
-The CI runner builds the release and runs
+The deployment runner uploads the release and runs
 [`deploy-release.sh`](../deploy/deploy-release.sh) as a transient root unit.
 Cancellation or a lost connection leaves that unit running. Before retrying,
 check public `/health` and read the unit journal on the production host. The
@@ -140,6 +148,50 @@ server and clients. The separate
 `bash deploy/deploy-workflow.test.sh` covers disconnects before unit creation
 and delayed starts without waiting for a real deployment.
 `bash deploy/shipped-changes.test.sh` covers which changes count as shipping.
+
+### Release verification and rollout
+
+The deploy job checks out the triggering commit independently. It takes
+the SSH policy, installer, service units, declarations and Caddy files from
+that checkout. [`assemble-release.py`](../deploy/assemble-release.py)
+checks the build's artifact ID and SHA-256 against the
+[GitHub artifact record](https://docs.github.com/en/rest/actions/artifacts#get-an-artifact)
+and the downloaded bytes. The repository, branch, workflow run, attempt
+(in the artifact name) and commit must match. Only regular application files
+under `web/dist/` and the `bin/flip` executable enter the release from the
+artifact. These checks bind the bytes to this run. Continue reviewing changes
+to build dependencies and to `main`, which controls the code that runs on the host.
+
+Before merging the release workflow change, complete these steps in order.
+
+1. Confirm the [production environment](#configure-ssh-and-the-production-environment)
+   permits only the `main` branch. Keep the three SSH secrets there exclusively.
+   Remove any repository or organization copies available to this repository.
+   The [reusable workflow](https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows#using-inputs-and-secrets-in-a-reusable-workflow)
+   declares each environment secret by name. The caller passes empty
+   defaults. Each SSH step fails if its environment omits a value.
+   Allow `actions: read` for
+   artifact verification and the pinned upload action. Artifacts are public
+   to readers for one day. Keep private data out of application builds.
+2. Run `python3 deploy/assemble-release.test.py`, the comparison and SSH
+   rehearsals above and `bash deploy/deploy-release.test.sh`. Confirm earlier
+   deploys have finished before changing the workflow. The host needs no
+   migration.
+3. After merge, verify the job sequence and environment assignments in Actions.
+   If the comparison skips deployment, use the manual dispatch above for an
+   authorized rollout. Check the installed revision and public `/health` and
+   record the sanitized outcome in [#764](https://github.com/zachjustice/osrs-trader/issues/764).
+
+If verification fails, leave the running release in place. Fix the cause
+and rerun all jobs or dispatch a fresh release on `main`. Retrying only
+the deploy job cannot reuse an earlier attempt's artifact. For workflow
+rollback, pause Deploy in Actions, restore the last reviewed workflow and
+matching scripts together, and review the production access boundary before
+re-enabling it. Keep deployment paused if the previous workflow shares a
+runner with dependency installation. For a release already installed, use
+[failed deploy recovery](deployment-recovery.md#failed-deploys).
+
+### Host installation
 
 `/opt/flip` links to `/opt/flip-releases/COMMIT/`, containing `bin/flip`,
 `web/dist` and `deploy/`. Deployment validates Caddy and the units, takes an

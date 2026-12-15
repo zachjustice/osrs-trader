@@ -87,6 +87,8 @@ jobs:
               - 'deploy/ssh-kex-preflight.sh'
               - 'e2e/tools/load/production/**'
               - '.github/workflows/deploy.yml'
+              - '.github/workflows/release.yml'
+              - 'deploy/assemble-release*.py'
               - '.github/workflows/ssh-preflight.yml'
               - '.github/workflows/pr-ci.yml'
 
@@ -348,6 +350,7 @@ jobs:
           bash deploy/deploy-release.test.sh
           bash deploy/pin-upgrade.test.sh
           bash deploy/shipped-changes.test.sh
+          python3 deploy/assemble-release.test.py
           bash deploy/deploy-workflow.test.sh
           python3 deploy/deploy-workflow-ssh.test.py
 
