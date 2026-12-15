@@ -26,10 +26,27 @@ jobs:
       contents: read
       pull-requests: read
 
+  scope:
+    if: github.ref == 'refs/heads/main'
+    permissions: {}
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      # Outside production these names must all be absent. Pass only the
+      # result to the shell, even if a broader credential exists by mistake.
+      - name: Check deployment secret scope
+        env:
+          ENVIRONMENT_ONLY: ${{ secrets.DEPLOY_HOST == '' && secrets.DEPLOY_HOST_KEY == '' && secrets.DEPLOY_SSH_KEY == '' }}
+        run: |
+          if [[ "$ENVIRONMENT_ONLY" != true ]]; then
+            echo "::error::Keep deployment credentials in the production environment only."
+            exit 1
+          fi
+
   deploy:
-    needs: ci
+    needs: [ci, scope]
     # A manual run skips ci, and a skipped dependency would skip this job too.
-    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || needs.ci.result == 'success') }}
+    if: ${{ !cancelled() && needs.scope.result == 'success' && github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || needs.ci.result == 'success') }}
     # Hold the queue from reading the deployed commit through installing its
     # successor. Later pushes can still test while this release is in flight.
     concurrency:
@@ -39,10 +56,9 @@ jobs:
       contents: read
       actions: read
     uses: ./.github/workflows/release.yml
-    # The reusable workflow needs each secret name. Give it empty defaults
-    # so only jobs entering production can resolve a value. An absent
-    # environment secret must never fall back to a repository credential.
+    # GitHub requires direct named references even for environment-only
+    # secrets. Only the two SSH jobs enter production and resolve values.
     secrets:
-      DEPLOY_HOST: ''
-      DEPLOY_HOST_KEY: ''
-      DEPLOY_SSH_KEY: ''
+      DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+      DEPLOY_HOST_KEY: ${{ secrets.DEPLOY_HOST_KEY }}
+      DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
