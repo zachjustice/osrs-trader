@@ -150,9 +150,9 @@ jobs:
             go test -race -gcflags=all=-d=checkptr=0 -json -timeout 10m "$@" | tee -a race.json
           }
 
-          # Run the longest replay and the real shutdown drain on the
-          # shortest runner. The same anchored filter selects both halves.
-          long='^(TestCompareTemporalReplaysWholePairedBlocks|TestShutdownAnswersStalledBodyBeforeDrain)$'
+          # Run the longest replay alongside the shutdown drain and web
+          # pricing tests. Use one filter for both halves of the split.
+          extra='^Test(CompareTemporalReplaysWholePairedBlocks|ShutdownAnswersStalledBodyBeforeDrain|Quote.*|Recommend.*)$'
           case "$SUITE" in
             rest)
               # Include new packages and children of the dedicated packages.
@@ -161,10 +161,10 @@ jobs:
               mapfile -t targets <<< "$packages"
               status=0
               race "${targets[@]}" || status=$?
-              race -run "$long" ./internal/backtest ./internal/tradelog/web
+              race -run "$extra" ./internal/backtest ./internal/tradelog/web
               exit "$status"
               ;;
-            backtest|tradelog/web) race -skip "$long" "./internal/$SUITE" ;;
+            backtest|tradelog/web) race -skip "$extra" "./internal/$SUITE" ;;
             journal) race ./internal/journal ;;
             *) exit 1 ;;
           esac
