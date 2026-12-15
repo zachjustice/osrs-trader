@@ -25,9 +25,18 @@ extract_step() {
       sub(/^          /, "")
       print
     }
-  ' "$repo/.github/workflows/release.yml" > "$work/$2-step.sh"
+  ' "$repo/.github/workflows/${3:-release}.yml" > "$work/$2-step.sh"
   [[ -s "$work/$2-step.sh" ]]
 }
+extract_step 'Check deployment secret scope' scope deploy
+ENVIRONMENT_ONLY=true bash "$work/scope-step.sh"
+for flag in false ""; do
+  if ENVIRONMENT_ONLY="$flag" bash "$work/scope-step.sh" >/dev/null; then
+    printf 'FAIL broad or unknown credential scope allowed a release\n'
+    exit 1
+  fi
+done
+printf 'ok   only confirmed environment scope permits release\n'
 extract_step 'Read the deployed commit' current
 extract_step 'Compare with the commit the host is running' plan
 extract_step 'Deploy' deploy
