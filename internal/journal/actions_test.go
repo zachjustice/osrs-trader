@@ -88,11 +88,11 @@ func TestBrowserBoundActionIssueAfterSignOut(t *testing.T) {
 func TestFreshSchemaAccountActionConstraints(t *testing.T) {
 	j := newTestJournal(t)
 	for table, wantColumns := range expectedActionColumns {
-		gotColumns := tableColumns(t, j.db, table)
+		gotColumns := tableColumns(t, j.db.DB, table)
 		if !slices.Equal(gotColumns, wantColumns) {
 			t.Errorf("%s columns = %+v, want %+v", table, gotColumns, wantColumns)
 		}
-		gotForeignKeys := tableForeignKeys(t, j.db, table)
+		gotForeignKeys := tableForeignKeys(t, j.db.DB, table)
 		wantForeignKeys := append([]foreignKeySpec(nil), expectedActionForeignKeys[table]...)
 		sortForeignKeys(gotForeignKeys)
 		sortForeignKeys(wantForeignKeys)
@@ -101,7 +101,7 @@ func TestFreshSchemaAccountActionConstraints(t *testing.T) {
 		}
 	}
 	want := []string{"user_id", "purpose", "expires_at_ms"}
-	if got := indexColumns(t, j.db, "account_actions_user_purpose_expiry"); !slices.Equal(got, want) {
+	if got := indexColumns(t, j.db.DB, "account_actions_user_purpose_expiry"); !slices.Equal(got, want) {
 		t.Errorf("account_actions_user_purpose_expiry columns = %v, want %v", got, want)
 	}
 }

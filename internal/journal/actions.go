@@ -32,7 +32,7 @@ import (
 // and persists only auth.ActionToken.Hash(); Redeem takes a presented
 // string and returns only the safe Action projection.
 type AccountActions struct {
-	db *sql.DB
+	db *journalDB
 }
 
 // AccountActions returns a fresh repository over account_actions.

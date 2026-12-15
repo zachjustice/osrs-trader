@@ -84,7 +84,7 @@ func assertIdentitySchema(t *testing.T, db *sql.DB) {
 
 func TestFreshSchemaIdentityConstraints(t *testing.T) {
 	j := newTestJournal(t)
-	assertIdentitySchema(t, j.db)
+	assertIdentitySchema(t, j.db.DB)
 
 	nullPrimaryKeys := map[string]string{
 		"users.user_id": `INSERT INTO users

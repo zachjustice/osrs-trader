@@ -615,6 +615,352 @@ public class OfferTrackerTest
 			.filter(i -> offers.get(i).getAsJsonObject().get("departed").getAsBoolean()).count());
 	}
 
+	/** One slot polled on a game tick, the rest unreported. */
+	private static GrandExchangeOffer[] polled(int slot, GrandExchangeOffer offer)
+	{
+		GrandExchangeOffer[] offers = new GrandExchangeOffer[8];
+		offers[slot] = offer;
+		return offers;
+	}
+
+	private List<OfferObservationOutbox.PendingEvent> recorded() throws IOException
+	{
+		return new OfferObservationOutbox().readAll(tracker.authenticatedOutboxPath());
+	}
+
+	/** A logged-in recording login with slot 0 seen EMPTY live, so the next Offer there is posted at {@code postedAt}. */
+	private void readyToPost(String root, long postedAt)
+	{
+		tracker.configureAuthenticated(tmp.getRoot().toPath().resolve(root));
+		tracker.connected("https://example.com", "account-a", "device-a");
+		tracker.clock = () -> postedAt;
+		login(tracker, A);
+	}
+
+	@Test
+	public void postedOfferStillUnfilledThreeSecondsLaterRecordsOneSnapshotForEitherSide() throws Exception
+	{
+		for (GrandExchangeOfferState side : List.of(GrandExchangeOfferState.BUYING, GrandExchangeOfferState.SELLING))
+		{
+			setUp();
+			readyToPost(side.name(), 10_000L);
+			GrandExchangeOffer resting = offer(side, 554, 5, 0, 10);
+			liveCallback(tracker, 0, resting);
+			tracker.onClockTick(10_600L, polled(0, resting));
+			tracker.onClockTick(12_999L, polled(0, resting));
+			assertEquals(side + ": earlier ticks never qualify", List.of("posted"), kinds(recorded()));
+
+			tracker.onClockTick(13_000L, polled(0, resting));
+			liveCallback(tracker, 0, resting);
+			tracker.onClockTick(13_800L, polled(0, resting));
+			tracker.onClockTick(60_000L, polled(0, resting));
+
+			List<OfferObservationOutbox.PendingEvent> events = recorded();
+			assertEquals(side + ": one placement check", List.of("posted", "snapshot"), kinds(events));
+			OfferObservationOutbox.PendingEvent check = events.get(1);
+			assertEquals(events.get(0).parent.uuid, check.parent.uuid);
+			assertEquals(13_000L, check.observation.observedAtMs);
+			assertEquals(1L, check.observation.offerSeq);
+			assertEquals(0, check.observation.qtyFilled.intValue());
+			assertEquals(0L, check.observation.spent.longValue());
+			assertEquals(side.name(), check.observation.state);
+			assertEquals("posted", check.parent.origin);
+			assertEquals(Long.valueOf(10_000L), check.parent.postedAtMs);
+		}
+	}
+
+	@Test
+	public void anyChangeBeforeTheCheckLeavesNoFalseZero() throws Exception
+	{
+		readyToPost("immediate-partial", 10_000L);
+		liveCallback(tracker, 0, offer(GrandExchangeOfferState.BUYING, 554, 5, 2, 10));
+		tracker.onClockTick(14_000L, polled(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 2, 10)));
+		assertEquals("posted already filling is marketable, not checked", List.of("posted"), kinds(recorded()));
+
+		setUp();
+		readyToPost("fill-then-wait", 10_000L);
+		liveCallback(tracker, 0, offer(GrandExchangeOfferState.SELLING, 554, 5, 0, 10));
+		tracker.onClockTick(11_000L, polled(0, offer(GrandExchangeOfferState.SELLING, 554, 5, 3, 10)));
+		tracker.onClockTick(14_000L, polled(0, offer(GrandExchangeOfferState.SELLING, 554, 5, 3, 10)));
+		assertEquals(List.of("posted", "fill_change"), kinds(recorded()));
+
+		setUp();
+		readyToPost("cancelled", 10_000L);
+		liveCallback(tracker, 0, offer(GrandExchangeOfferState.BUYING, 554, 5, 0, 10));
+		liveCallback(tracker, 0, offer(GrandExchangeOfferState.CANCELLED_BUY, 554, 5, 0, 10));
+		tracker.onClockTick(14_000L, polled(0, offer(GrandExchangeOfferState.CANCELLED_BUY, 554, 5, 0, 10)));
+		assertEquals(List.of("posted", "terminal"), kinds(recorded()));
+
+		setUp();
+		readyToPost("replaced", 10_000L);
+		liveCallback(tracker, 0, offer(GrandExchangeOfferState.BUYING, 554, 5, 0, 10));
+		liveCallback(tracker, 0, offer(GrandExchangeOfferState.BUYING, 555, 9, 0, 10));
+		tracker.onClockTick(14_000L, polled(0, offer(GrandExchangeOfferState.BUYING, 555, 9, 0, 10)));
+		assertEquals("a replacement seen without EMPTY is adopted, with no placement to check",
+			List.of("posted", "departed", "snapshot"), kinds(recorded()));
+		assertEquals(10_000L, recorded().get(2).observation.observedAtMs);
+	}
+
+	@Test
+	public void aHopOrLostConnectionBeforeTheCheckVouchesForNoWait() throws Exception
+	{
+		for (GameState interruption : List.of(GameState.HOPPING, GameState.CONNECTION_LOST))
+		{
+			setUp();
+			readyToPost(interruption.name(), 10_000L);
+			GrandExchangeOffer resting = offer(GrandExchangeOfferState.BUYING, 554, 5, 0, 10);
+			liveCallback(tracker, 0, resting);
+			tracker.onClockTick(11_000L, polled(0, resting));
+			gameState(tracker, interruption);
+			gameState(tracker, GameState.LOADING);
+			gameState(tracker, GameState.LOGGED_IN);
+			liveCallback(tracker, 0, resting);
+			tracker.onClockTick(14_000L, polled(0, resting));
+			assertEquals(interruption + ": the wait was not watched", List.of("posted"), kinds(recorded()));
+		}
+	}
+
+	@Test
+	public void aSceneLoadAloneKeepsTheCheck() throws Exception
+	{
+		readyToPost("loading", 10_000L);
+		GrandExchangeOffer resting = offer(GrandExchangeOfferState.SELLING, 554, 5, 0, 10);
+		liveCallback(tracker, 0, resting);
+		gameState(tracker, GameState.LOADING);
+		gameState(tracker, GameState.LOGGED_IN);
+		tracker.onClockTick(13_000L, polled(0, resting));
+		assertEquals(List.of("posted", "snapshot"), kinds(recorded()));
+	}
+
+	@Test
+	public void aReloginAdoptsWithoutAPlacementCheck() throws Exception
+	{
+		readyToPost("relogin", 10_000L);
+		GrandExchangeOffer resting = offer(GrandExchangeOfferState.BUYING, 554, 5, 0, 10);
+		liveCallback(tracker, 0, resting);
+		tracker.characterLogout();
+		login(tracker, A, resting);
+		tracker.onClockTick(14_000L, polled(0, resting));
+		tracker.onClockTick(15_000L, polled(0, resting));
+
+		List<OfferObservationOutbox.PendingEvent> events = recorded();
+		assertEquals("the login's continuation snapshot only", List.of("posted", "snapshot"), kinds(events));
+		assertEquals(10_000L, events.get(1).observation.observedAtMs);
+	}
+
+	@Test
+	public void aLostPluginSessionVouchesForNoWait() throws Exception
+	{
+		readyToPost("plugin-session", 10_000L);
+		GrandExchangeOffer resting = offer(GrandExchangeOfferState.SELLING, 554, 5, 0, 10);
+		liveCallback(tracker, 0, resting);
+		tracker.disconnected();
+		tracker.connected("https://example.com", "account-a", "device-a");
+		login(tracker, A, resting);
+		tracker.onClockTick(14_000L, polled(0, resting));
+
+		List<OfferObservationOutbox.PendingEvent> events = recorded();
+		assertEquals("the login's continuation snapshot only", List.of("posted", "snapshot"), kinds(events));
+		assertEquals(10_000L, events.get(1).observation.observedAtMs);
+	}
+
+	@Test
+	public void aNewOfferInTheSameSlotHasItsOwnClock() throws Exception
+	{
+		readyToPost("reuse", 10_000L);
+		liveCallback(tracker, 0, offer(GrandExchangeOfferState.BUYING, 554, 5, 0, 10));
+		liveCallback(tracker, 0, offer(GrandExchangeOfferState.CANCELLED_BUY, 554, 5, 0, 10));
+		liveCallback(tracker, 0, offer(GrandExchangeOfferState.EMPTY, 0, 0, 0, 0));
+		tracker.clock = () -> 12_000L;
+		GrandExchangeOffer second = offer(GrandExchangeOfferState.SELLING, 554, 6, 0, 10);
+		liveCallback(tracker, 0, second);
+		tracker.onClockTick(13_500L, polled(0, second));
+		assertEquals("three seconds from the first post is not enough for the second",
+			List.of("posted", "terminal", "departed", "posted"), kinds(recorded()));
+
+		tracker.onClockTick(15_000L, polled(0, second));
+		List<OfferObservationOutbox.PendingEvent> events = recorded();
+		assertEquals(List.of("posted", "terminal", "departed", "posted", "snapshot"), kinds(events));
+		assertEquals(events.get(3).parent.uuid, events.get(4).parent.uuid);
+		assertFalse(events.get(0).parent.uuid.equals(events.get(4).parent.uuid));
+		assertEquals(15_000L, events.get(4).observation.observedAtMs);
+	}
+
+	/** A five-minute UTC boundary (2027-01-15T08:00:00Z); the boundary tests count from it. */
+	private static final long BOUNDARY = 1_800_000_000_000L;
+
+	/** One slot per entry polled on a game tick. */
+	private static GrandExchangeOffer[] polled(GrandExchangeOffer... offers)
+	{
+		return java.util.Arrays.copyOf(offers, 8);
+	}
+
+	/** {@code uuid}'s observations as kind@ms-after-BOUNDARY=filled. */
+	private static List<String> series(List<OfferObservationOutbox.PendingEvent> events, String uuid)
+	{
+		return events.stream().filter(e -> e.parent.uuid.equals(uuid))
+			.map(e -> e.observation.kind + "@" + (e.observation.observedAtMs - BOUNDARY) + "=" + e.observation.qtyFilled)
+			.collect(java.util.stream.Collectors.toList());
+	}
+
+	@Test
+	public void activeOffersRecordOneSnapshotAtEachFiveMinuteBoundaryForEitherSide() throws Exception
+	{
+		for (GrandExchangeOfferState side : List.of(GrandExchangeOfferState.BUYING, GrandExchangeOfferState.SELLING))
+		{
+			setUp();
+			GrandExchangeOffer active = offer(side, 555, 7, 4, 10);
+			tracker.configureAuthenticated(tmp.getRoot().toPath().resolve("boundary-" + side));
+			tracker.connected("https://example.com", "account-a", "device-a");
+			tracker.clock = () -> BOUNDARY + 60_000;
+			login(tracker, A, null, active);
+			GrandExchangeOffer resting = offer(side, 554, 5, 0, 10);
+			liveCallback(tracker, 0, resting);
+			tracker.onClockTick(BOUNDARY + 63_000, polled(resting, active));
+			tracker.onClockTick(BOUNDARY + 299_999, polled(resting, active));
+			tracker.onClockTick(BOUNDARY + 300_600, polled(resting, active));
+			tracker.onClockTick(BOUNDARY + 301_200, polled(resting, active));
+			liveCallback(tracker, 0, resting);
+			tracker.clock = () -> BOUNDARY + 301_500;
+			liveCallback(tracker, 1, active);
+			tracker.onClockTick(BOUNDARY + 600_600, polled(resting, active));
+
+			List<OfferObservationOutbox.PendingEvent> events = recorded();
+			String posted = events.stream().filter(e -> "posted".equals(e.observation.kind)).findFirst().get().parent.uuid;
+			String adopted = events.get(0).parent.uuid;
+			assertEquals(side + ": zero filled", List.of("posted@60000=0", "snapshot@63000=0",
+				"snapshot@300600=0", "snapshot@600600=0"), series(events, posted));
+			assertEquals(side + ": reconciled on login, partly filled", List.of("snapshot@60000=4",
+				"snapshot@300600=4", "snapshot@600600=4"), series(events, adopted));
+			OfferObservationOutbox.PendingEvent last = events.get(events.size() - 1);
+			assertEquals(side.name(), last.observation.state);
+			assertEquals(28L, last.observation.spent.longValue());
+			assertEquals(2L, last.observation.offerSeq);
+		}
+	}
+
+	/** A recording login at {@code atMs} with every slot seen EMPTY live, so the next Offer in one is posted. */
+	private void loggedInAt(String root, long atMs)
+	{
+		tracker.configureAuthenticated(tmp.getRoot().toPath().resolve(root));
+		tracker.connected("https://example.com", "account-a", "device-a");
+		tracker.clock = () -> atMs;
+		login(tracker, A);
+	}
+
+	@Test
+	public void anObservationRecordedInThePeriodStandsInForItsSnapshot() throws Exception
+	{
+		loggedInAt("coincident-fill", BOUNDARY + 290_000);
+		liveCallback(tracker, 0, offer(GrandExchangeOfferState.BUYING, 554, 5, 0, 10));
+		tracker.onClockTick(BOUNDARY + 293_000, polled(offer(GrandExchangeOfferState.BUYING, 554, 5, 0, 10)));
+		tracker.onClockTick(BOUNDARY + 300_600, polled(offer(GrandExchangeOfferState.BUYING, 554, 5, 3, 10)));
+		tracker.onClockTick(BOUNDARY + 301_200, polled(offer(GrandExchangeOfferState.BUYING, 554, 5, 3, 10)));
+		tracker.clock = () -> BOUNDARY + 450_000;
+		liveCallback(tracker, 0, offer(GrandExchangeOfferState.BUYING, 554, 5, 3, 10));
+		tracker.onClockTick(BOUNDARY + 600_000, polled(offer(GrandExchangeOfferState.BUYING, 554, 5, 3, 10)));
+		List<OfferObservationOutbox.PendingEvent> events = recorded();
+		assertEquals(List.of("posted@290000=0", "snapshot@293000=0", "fill_change@300600=3", "snapshot@600000=3"),
+			series(events, events.get(0).parent.uuid));
+
+		setUp();
+		loggedInAt("boundary-before-check", BOUNDARY + 299_000);
+		GrandExchangeOffer resting = offer(GrandExchangeOfferState.SELLING, 554, 5, 0, 10);
+		liveCallback(tracker, 0, resting);
+		tracker.onClockTick(BOUNDARY + 300_000, polled(resting));
+		tracker.onClockTick(BOUNDARY + 302_000, polled(resting));
+		tracker.onClockTick(BOUNDARY + 303_000, polled(resting));
+		events = recorded();
+		assertEquals("the boundary does not wait for the placement check, nor end it",
+			List.of("posted@299000=0", "snapshot@300000=0", "snapshot@302000=0"), series(events, events.get(0).parent.uuid));
+	}
+
+	@Test
+	public void aTerminalOfferRecordsNoBoundarySnapshot() throws Exception
+	{
+		loggedInAt("terminal", BOUNDARY + 60_000);
+		liveCallback(tracker, 0, offer(GrandExchangeOfferState.BUYING, 554, 5, 0, 10));
+		liveCallback(tracker, 1, offer(GrandExchangeOfferState.SELLING, 555, 7, 0, 10));
+		tracker.onClockTick(BOUNDARY + 100_000, polled(offer(GrandExchangeOfferState.BUYING, 554, 5, 0, 10),
+			offer(GrandExchangeOfferState.SELLING, 555, 7, 2, 10)));
+		tracker.onClockTick(BOUNDARY + 120_000, polled(offer(GrandExchangeOfferState.BOUGHT, 554, 5, 10, 10),
+			offer(GrandExchangeOfferState.SELLING, 555, 7, 2, 10)));
+		GrandExchangeOffer[] terminal = polled(offer(GrandExchangeOfferState.BOUGHT, 554, 5, 10, 10),
+			offer(GrandExchangeOfferState.CANCELLED_SELL, 555, 7, 2, 10));
+		tracker.onClockTick(BOUNDARY + 200_000, terminal);
+		tracker.onClockTick(BOUNDARY + 300_600, terminal);
+		tracker.onClockTick(BOUNDARY + 600_600, terminal);
+		tracker.clock = () -> BOUNDARY + 601_000;
+		liveCallback(tracker, 0, offer(GrandExchangeOfferState.EMPTY, 0, 0, 0, 0));
+		tracker.onClockTick(BOUNDARY + 900_600, polled(null, terminal[1]));
+
+		List<OfferObservationOutbox.PendingEvent> events = recorded();
+		assertEquals("the placement check, then nothing after completion",
+			List.of("posted@60000=0", "snapshot@100000=0", "terminal@120000=10", "departed@601000=10"),
+			series(events, events.get(0).parent.uuid));
+		assertEquals(List.of("posted@60000=0", "fill_change@100000=2", "terminal@200000=2"),
+			series(events, events.get(1).parent.uuid));
+	}
+
+	@Test
+	public void aHopOrLostConnectionResumesAtTheFirstObservationWithoutBackfilling() throws Exception
+	{
+		for (GameState interruption : List.of(GameState.HOPPING, GameState.CONNECTION_LOST))
+		{
+			for (int filledDuring : new int[]{0, 3})
+			{
+				setUp();
+				loggedInAt(interruption + "-" + filledDuring, BOUNDARY + 60_000);
+				liveCallback(tracker, 0, offer(GrandExchangeOfferState.SELLING, 554, 5, 0, 10));
+				tracker.onClockTick(BOUNDARY + 100_000, polled(offer(GrandExchangeOfferState.SELLING, 554, 5, 2, 10)));
+				tracker.onClockTick(BOUNDARY + 250_000, polled(offer(GrandExchangeOfferState.SELLING, 554, 5, 2, 10)));
+				gameState(tracker, interruption);
+				gameState(tracker, GameState.LOADING);
+				gameState(tracker, GameState.LOGGED_IN);
+				// The first tick polls the cleared slots before the client resends them.
+				tracker.onClockTick(BOUNDARY + 609_400, polled(offer(GrandExchangeOfferState.EMPTY, 0, 0, 0, 0)));
+				GrandExchangeOffer resumed = offer(GrandExchangeOfferState.SELLING, 554, 5, 2 + filledDuring, 10);
+				tracker.clock = () -> BOUNDARY + 610_000;
+				liveCallback(tracker, 0, resumed);
+				tracker.onClockTick(BOUNDARY + 610_600, polled(resumed));
+				tracker.onClockTick(BOUNDARY + 900_600, polled(resumed));
+
+				List<OfferObservationOutbox.PendingEvent> events = recorded();
+				String resumedAt = (filledDuring == 0 ? "snapshot" : "fill_change") + "@610000=" + (2 + filledDuring);
+				assertEquals(interruption + " filling " + filledDuring + ": once, at its own time, across two boundaries",
+					List.of("posted@60000=0", "fill_change@100000=2", resumedAt, "snapshot@900600=" + (2 + filledDuring)),
+					series(events, events.get(0).parent.uuid));
+			}
+		}
+	}
+
+	@Test
+	public void aLoginResumesFromTheReconciledStateWithoutBackfillingOrLeaking() throws Exception
+	{
+		loggedInAt("offline-gap", BOUNDARY + 60_000);
+		liveCallback(tracker, 0, offer(GrandExchangeOfferState.BUYING, 554, 5, 0, 10));
+		tracker.onClockTick(BOUNDARY + 100_000, polled(offer(GrandExchangeOfferState.BUYING, 554, 5, 2, 10)));
+		Path characterA = tracker.authenticatedOutboxPath();
+		tracker.characterLogout();
+
+		tracker.clock = () -> BOUNDARY + 200_000;
+		login(tracker, B, offer(GrandExchangeOfferState.SELLING, 556, 9, 1, 4));
+		tracker.onClockTick(BOUNDARY + 300_600, polled(offer(GrandExchangeOfferState.SELLING, 556, 9, 1, 4)));
+		List<OfferObservationOutbox.PendingEvent> other = recorded();
+		assertEquals("another Character's Offer in the same Slot", List.of("snapshot@200000=1", "snapshot@300600=1"),
+			series(other, other.get(0).parent.uuid));
+		tracker.characterLogout();
+
+		tracker.clock = () -> BOUNDARY + 1_000_000;
+		login(tracker, A, offer(GrandExchangeOfferState.BUYING, 554, 5, 6, 10));
+		tracker.onClockTick(BOUNDARY + 1_000_600, polled(offer(GrandExchangeOfferState.BUYING, 554, 5, 6, 10)));
+		tracker.onClockTick(BOUNDARY + 1_200_000, polled(offer(GrandExchangeOfferState.BUYING, 554, 5, 6, 10)));
+		List<OfferObservationOutbox.PendingEvent> events = new OfferObservationOutbox().readAll(characterA);
+		assertEquals(List.of("posted@60000=0", "fill_change@100000=2", "snapshot@1000000=6", "snapshot@1200000=6"),
+			series(events, events.get(0).parent.uuid));
+		assertEquals(4, events.size());
+	}
+
 	@Test
 	public void partitionsDoNotShareFiles() throws Exception
 	{

@@ -33,6 +33,48 @@ Read them before a change and record new behavior there.
   `com.jagex.launcher` defaults at it.
 - Local `flip web`: [`docs/local-https-runelite.md`](../docs/local-https-runelite.md).
 
+## Updating build inputs
+
+The default build uses JDK 11, the checked-in Gradle wrapper and the
+RuneLite client release pinned in `build.gradle`. `gradle.lockfile` fixes
+transitive versions and `gradle/verification-metadata.xml` checks the
+downloaded artifacts and their metadata. Use `-PuseLocalRuneLite=true`
+only for a deliberate local Maven lookup of `net.runelite`. Locks and
+verification still apply. Leave this flag off in CI and when refreshing pins.
+
+1. Check the target RuneLite release and API changes against the plugin's
+   widget IDs, varcs and event callbacks. Update `runeLiteVersion` once
+   for both client dependencies. For a Gradle update, check JDK 11 support
+   and verify the wrapper JAR and distribution against the
+   [Gradle release checksums](https://gradle.org/release-checksums/).
+   Change the distribution URL and `distributionSha256Sum` together.
+2. From this directory in a disposable checkout with a fresh Gradle home,
+   generate candidate [locks](https://docs.gradle.org/current/userguide/dependency_locking.html)
+   and digests.
+
+   ```sh
+   export GRADLE_USER_HOME="$(mktemp -d)"
+   ./gradlew dependencies --write-locks --write-verification-metadata sha256
+   git diff -- gradle.lockfile gradle/verification-metadata.xml
+   ```
+
+3. Review every changed version, classifier, metadata file and digest.
+   Compare SHA-256 with upstream checksums or a separate download from
+   the RuneLite repository or Maven Central. Remove obsolete entries.
+   Investigate a changed digest at the same version before accepting it.
+   A generated digest alone provides no independent verification.
+4. Run the checks below on the reviewed files. Use a new Gradle home to
+   exercise the wrapper download. The negative tests use disposable files
+   and reuse the build's dependencies offline.
+
+   ```sh
+   export GRADLE_USER_HOME="$(mktemp -d)"
+   ./gradlew clean build
+   bash verify-inputs.test.sh
+   (cd .. && go build -o bin/flip ./cmd/flip && cd e2e &&
+     FLIP_BIN="$PWD/../bin/flip" go test -count=1 -run '^TestCompiledWebPluginSessionTransport$' .)
+   ```
+
 ## Rules
 
 - **Fill and Focus are hotkey-only** (ADR-0004). Sidebar buttons talk only to
