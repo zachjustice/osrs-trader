@@ -76,6 +76,8 @@ jobs:
               - '.github/prompts/**'
               - 'ticket-afk.sh'
               - 'ticket-afk.test.sh'
+              - 'deploy/systemd/flip-backup.service'
+              - 'deploy/backup-heartbeat.test.py'
               - 'deploy/deploy-release.sh'
               - 'deploy/deploy-release.test.sh'
               - 'deploy/pin-upgrade.test.sh'
@@ -342,6 +344,7 @@ jobs:
       # the backup stubbed.
       - name: Production deploy script tests
         run: |
+          python3 deploy/backup-heartbeat.test.py
           bash deploy/deploy-release.test.sh
           bash deploy/pin-upgrade.test.sh
           bash deploy/shipped-changes.test.sh

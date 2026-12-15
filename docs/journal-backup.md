@@ -460,7 +460,8 @@ credential.
 | `FLIP_BACKUP_S3_ACCESS_KEY_ID` | The host credential's access key id. |
 | `FLIP_BACKUP_S3_SECRET_ACCESS_KEY` | The host credential's secret. |
 
-They go in `/etc/flip/backup.env` with `FLIP_BACKUP_HEARTBEAT_URL`
+They go in `/etc/flip/backup.env`. The HTTPS heartbeat URL lives separately in
+`/etc/credstore/flip-backup-heartbeat.curl`
 ([`deployment.md`](deployment.md#host-setup) steps 5–6), and
 `flip-backup.timer` runs the backup hourly. To run one now:
 

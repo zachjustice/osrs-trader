@@ -667,8 +667,30 @@ before starting Caddy.
 
 6. **The backup monitor.** Create a dead-man's-switch check (for example on
    healthchecks.io) expecting a ping every hour with a grace period of about
-   30 minutes, alerting you off-host. Set `FLIP_BACKUP_HEARTBEAT_URL` in
-   `backup.env` to its ping URL; only successful backups ping it.
+   30 minutes, alerting you off-host. **Before deploying the new unit**,
+   verify that the host supports
+   [named systemd credentials](https://man7.org/linux/man-pages/man5/systemd.exec.5.html#CREDENTIALS)
+   from `/etc/credstore/` and that this name is unused. Create
+   `/etc/credstore/flip-backup-heartbeat.curl` as `root:root` with mode
+   `0600`. Use a private editor to enter one line of curl config,
+   `url = "https://hc-ping.com/UUID"`, replacing the example with the
+   monitor's HTTPS URL. Keep it in the password manager. Leave other
+   curl options out. Never put the URL on a command line. The service
+   manager gives the unit a temporary read-only copy while it runs.
+
+   For upgrades, keep the old heartbeat setting in `backup.env` through
+   the pre-deploy backup. After the new unit is installed, remove
+   `FLIP_BACKUP_HEARTBEAT_URL` from that file. Check the next scheduled
+   publication, the monitor receipt and the unit result. A nonzero
+   `ExecStartPost` means delivery failed after publication. Check the file,
+   permissions and monitor privately. Missing configuration leaves the
+   backup itself intact. Test missed pings on a disposable monitor only.
+
+   For a rollback to an older unit, retain `LoadCredential` and the
+   protected `ExecStartPost` as a systemd drop-in (clear the old directive with an empty
+   `ExecStartPost=` first), reload systemd and verify the active unit before
+   switching releases. Remove that override after upgrading again. Keep
+   the production timer and retention unchanged.
 
 7. **Start.**
 
