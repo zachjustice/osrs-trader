@@ -6,7 +6,9 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -26,6 +28,7 @@ type graceFixture struct {
 	client                  *authClient
 	main, alt, third, spare string
 	subscription            string
+	provider                string
 	periodEndMs, deadlineMs int64
 	post                    func(path, body string) *httptest.ResponseRecorder
 }
@@ -38,7 +41,7 @@ func newGraceFixture(t *testing.T) *graceFixture {
 	fake.SetPublicURL(provider.URL)
 	s := mustNewServer(t, Config{JournalPath: journaltest.Fresh(t, createFreshJournal), Billing: billing.NewClient(billing.Config{SecretKey: "sk_test_flip", WebhookSecret: "whsec_test_flip", ProductID: "prod_test_flip", Prices: billing.Prices{Monthly: "price_test_monthly", Annual: "price_test_annual"}}, provider.URL)})
 	client := verifiedRenewalClient(t, s)
-	f := &graceFixture{s: s, fake: fake, client: client, main: characterOf(testOwnerID), alt: seedAlternateCharacter(t, s.journalPath, testOwnerID),
+	f := &graceFixture{s: s, fake: fake, client: client, provider: provider.URL, main: characterOf(testOwnerID), alt: seedAlternateCharacter(t, s.journalPath, testOwnerID),
 		third: "e3420000-0000-4000-8000-000000000003", spare: "e3420000-0000-4000-8000-000000000004"}
 	for i, id := range []string{f.third, f.spare} {
 		if _, err := openJournalFile(t, s.journalPath).Exec(`INSERT INTO characters(character_id,user_id,account_hash,display_name,membership,linked_at_ms) VALUES(?,?,?,?,'unknown',?)`, id, testOwnerID, 3420+i, []string{"Third", "Spare"}[i], 3+i); err != nil {
@@ -73,6 +76,56 @@ func (f *graceFixture) at(t *testing.T, ms int64) {
 	t.Helper()
 	t.Setenv("FLIP_NOW", fmt.Sprintf("%d.%03d", ms/1000, ms%1000))
 	f.fake.SetNow(time.UnixMilli(ms))
+}
+
+// replace cancels the Subscription and starts another for the same
+// Customer whose first payment is still processing, as the Dashboard could.
+// It returns the replacement's id.
+func (f *graceFixture) replace(t *testing.T) string {
+	t.Helper()
+	if err := f.fake.Cancel(f.subscription); err != nil {
+		t.Fatal(err)
+	}
+	form := url.Values{"mode": {"subscription"}, "customer": {f.fake.Snapshot().Sessions[0].Customer},
+		"line_items[0][price]": {"price_test_monthly"}, "line_items[0][quantity]": {"2"}}
+	req, err := http.NewRequest(http.MethodPost, f.provider+"/v1/checkout/sessions", strings.NewReader(form.Encode()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer sk_test_flip")
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var session struct {
+		ID string `json:"id"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&session); err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("replacement session: %d %v", resp.StatusCode, err)
+	}
+	if err := f.fake.Pay(session.ID, stripefake.Processing); err != nil {
+		t.Fatal(err)
+	}
+	for _, sub := range f.fake.Snapshot().Subscriptions {
+		if sub.Status == "incomplete" {
+			return sub.ID
+		}
+	}
+	t.Fatal("no replacement Subscription")
+	return ""
+}
+
+// lapse fails the renewal and lets the deadline pass unpaid.
+func (f *graceFixture) lapse(t *testing.T) {
+	t.Helper()
+	f.failRenewal(t)
+	f.at(t, f.deadlineMs)
+	f.s.reconcileAllBilling(t.Context())
+	if grace := billingOfRaw(t, f.s).RenewalGrace; grace == nil || !grace.Expired {
+		t.Fatalf("lapse: %+v", grace)
+	}
 }
 
 // failRenewal declines the renewal at the period boundary and lets a sweep
@@ -466,6 +519,84 @@ func TestOverdueRenewalPaidAfterGraceRestoresPaidAssignments(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// The restored notice belongs to the restored Subscription: it ends with
+// that Subscription, and a replacement describes only its own plan.
+func TestRestorationEndsWithItsSubscription(t *testing.T) {
+	for _, exit := range []string{"ended", "replaced"} {
+		t.Run(exit, func(t *testing.T) {
+			f := newGraceFixture(t)
+			f.lapse(t)
+			f.at(t, f.deadlineMs+60_000)
+			if err := f.fake.PayInvoice(f.subscription); err != nil {
+				t.Fatal(err)
+			}
+			f.s.reconcileAllBilling(t.Context())
+			if plan := billingOfRaw(t, f.s); plan.Restored == nil || plan.Capacity != 3 {
+				t.Fatalf("restored plan: %+v", plan)
+			}
+
+			f.at(t, f.deadlineMs+120_000)
+			var replacement string
+			if exit == "ended" {
+				if err := f.fake.Cancel(f.subscription); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				replacement = f.replace(t)
+			}
+			f.s.reconcileAllBilling(t.Context())
+			plan := billingOfRaw(t, f.s)
+			if plan.Plan != "free" || plan.Capacity != 0 || plan.Restored != nil || plan.RenewalGrace != nil || plan.BillingNotice != nil {
+				t.Fatalf("after the restored Subscription %s: %+v", exit, plan)
+			}
+			if exit == "ended" {
+				return
+			}
+			if err := f.fake.Settle(replacement, true); err != nil {
+				t.Fatal(err)
+			}
+			f.s.reconcileAllBilling(t.Context())
+			if plan := billingOfRaw(t, f.s); plan.Plan != "paid" || plan.Capacity != 3 || plan.Restored != nil || plan.RenewalGrace != nil {
+				t.Fatalf("paid replacement: %+v", plan)
+			}
+		})
+	}
+}
+
+// Grace belongs to the Subscription whose renewal failed. Paying a
+// replacement buys anew and restores none of the old paid assignments.
+func TestReplacementOfALapsedSubscriptionRestoresNothing(t *testing.T) {
+	f := newGraceFixture(t)
+	f.lapse(t)
+	f.at(t, f.deadlineMs+60_000)
+	replacement := f.replace(t)
+	f.s.reconcileAllBilling(t.Context())
+	plan := billingOfRaw(t, f.s)
+	if plan.Plan != "free" || plan.Capacity != 0 || plan.RenewalGrace != nil || plan.BillingNotice != nil || plan.Restored != nil {
+		t.Fatalf("unpaid replacement carried the old grace: %+v", plan)
+	}
+	var snapshot int
+	if err := openJournalFile(t, f.s.journalPath).QueryRow(`SELECT count(*) FROM billing_grace_assignments WHERE user_id=?`, testOwnerID).Scan(&snapshot); err != nil {
+		t.Fatal(err)
+	}
+	if snapshot != 0 {
+		t.Fatalf("the old Subscription's snapshot survived: %d rows", snapshot)
+	}
+
+	f.at(t, f.deadlineMs+120_000)
+	if err := f.fake.Settle(replacement, true); err != nil {
+		t.Fatal(err)
+	}
+	f.s.reconcileAllBilling(t.Context())
+	plan = billingOfRaw(t, f.s)
+	if plan.Plan != "paid" || plan.Capacity != 3 || plan.Restored != nil || plan.RenewalGrace != nil {
+		t.Fatalf("paid replacement: %+v", plan)
+	}
+	if c := f.characters(t)[f.alt]; slotKindOf(c) == "purchased" {
+		t.Fatalf("the old Subscription's assignment was restored: %+v", c)
 	}
 }
 
