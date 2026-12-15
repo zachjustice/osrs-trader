@@ -4,7 +4,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 docker info --format '{{.OSType}}' 2>/dev/null | grep -qx linux || {
-  echo "Start a local Linux Docker engine for isolated ticket workers." >&2
+  echo "Install Docker and start a local Linux engine for isolated ticket workers." >&2
   exit 1
 }
 if [[ "${AGENT_EXCHANGE:-}" == 1 || -n "${1:-}" ]]; then
@@ -45,6 +45,7 @@ cache=".scratch/agent-image-$key"
 if [[ -f "$cache" ]]; then
   image="$(cat "$cache")"
   if [[ "$image" =~ ^sha256:[0-9a-f]{64}$ ]] && docker image inspect "$image" >/dev/null 2>&1; then
+    node .github/scripts/worker-runtime.mjs "$image" >&2
     echo "$image"
     exit 0
   fi
@@ -55,5 +56,6 @@ docker build --iidfile "$context/image.id" "$context" >&2 || {
 }
 image="$(cat "$context/image.id")"
 [[ "$image" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo 'Docker returned no valid image ID.' >&2; exit 1; }
+node .github/scripts/worker-runtime.mjs "$image" >&2
 echo "$image" > "$cache"
 echo "$image"

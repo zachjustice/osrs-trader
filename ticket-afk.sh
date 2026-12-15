@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Work GitHub tickets under supervision, one phase at a time.
+# Work eligible GitHub tickets through independent review, CI and merge.
 #
 # It computes the unblocked frontier of an epic from GitHub's native dependency
 # edges, picks the next ticket, and then drives that ticket all the way to a
@@ -33,96 +33,81 @@ usage() {
   cat <<'EOF'
 Usage: ./ticket-afk.sh [epic-number] [options]
 
-Work the unblocked frontier of an epic until it is empty, one ticket at a time,
-each carried to a merged PR. The epic defaults to 36. A ticket is on the
-frontier when it is a direct native sub-issue in this repository, open,
-labelled ready-for-agent, unassigned or assigned to the authenticated operator,
-and has zero native open blockers. Operator-assigned tickets come first; GitHub
-sibling order is preserved within each assignment group.
+  ./ticket-afk.sh --check         Verify setup without claiming tickets
+  ./ticket-afk.sh 783 --dry-run   List eligible tickets without writing
+  ./ticket-afk.sh 783             Work the epic through merge on main
+  ./ticket-afk.sh 783 --no-merge  Stop at the first mergeable PR
 
-  ./ticket-afk.sh                        # epic 36, model read from each ticket
-  ./ticket-afk.sh 6 --base-branch user-login      # another epic, supervised
-  ./ticket-afk.sh --max-tickets 1        # just the next ticket
-  ./ticket-afk.sh --model opus --effort high      # override each ticket's choice
-  ./ticket-afk.sh --dry-run              # print the frontier, touch nothing
-  ./ticket-afk.sh --requeue 434          # ready a handed-back ticket again
-  ./ticket-afk.sh --requeue 434 --dry-run         # report its holds, change nothing
+One-time setup
+  Use a trusted driver checkout of zachjustice/osrs-trader with origin set to
+  that repository. Configure Git name, email and push access. Install Bash,
+  Git, gh, jq, tar, Node.js 22+, a Linux Docker engine with 2 CPUs and 4 GiB
+  memory, Claude Code with --restricted and Codex with --ignore-user-config.
+  Run gh auth login, claude auth login and codex login. Grant GitHub Actions
+  read and Contents, Issues and Pull requests write access. For unattended
+  work unset AGENT_EXCHANGE and run --check. Normal startup repeats these
+  checks and caches the worker image locally. Allow several minutes initially.
+  The initial build uses Docker Hub, nodejs.org, proxy.golang.org and npm.
+  Read-only checks verify repository access. Token writes and branch rules
+  are enforced when publishing.
 
-Options:
-  --tool claude|codex   Engine to try FIRST for the implement phase
-                        (default: claude). Either way the other engine picks
-                        the phase up if the first reports a usage limit.
-  --model MODEL         Override the per-ticket model from its body
-                        (default when the ticket names none: opus)
-  --effort LEVEL        Override the per-ticket effort from its body
-                        (default when the ticket names none: medium)
-  --epic N              Epic issue number (same as the positional form)
-  --max-tickets N       Stop after N tickets (default: until the frontier
-                        is empty)
-  --base-branch BRANCH  Branch tickets are cut from and PR'd into
-                        (default: main)
-  --worktree-dir DIR    Parent directory for per-ticket worktrees
-  --parallel            Allow unrelated open PRs in supervised mode too
-  --keep-going          Continue after handback in supervised mode too
-  --safe                Request extra permission checks inside the worker
-  --no-merge            Run every phase but stop short of merging
-  --dry-run             Show what would run; make no writes of any kind
-  --requeue ISSUE       Instead of working the frontier, get one handed-back
-                        ticket ready for the next run (see below)
+What a run authorizes
+  The driver takes open direct sub-issues labelled ready-for-agent with no
+  open blockers. Your assigned tickets come first, then unassigned tickets
+  in sibling order. The default epic is 36. Starting a run authorizes routine
+  publication. Merges to main can deploy to production. --no-merge still
+  pushes, opens PRs and runs CI.
 
-Install a local Linux Docker engine, Claude Code with --restricted and Codex
-CLI with --ignore-user-config. Run claude auth login and codex login once.
-bash .github/scripts/agent-setup.sh checks sign-in and builds cached tools
-from Docker Hub, nodejs.org, proxy.golang.org and npm. A normal run does this automatically.
-Each provider gets only a shell in an offline disposable container. Go modules
-and web npm packages from the driver lockfiles are available there. For
-supervised exchange or CI optimizer setup see docs/agents/isolated-workers.md.
+  GitHub User IDs control trust. The default is the repository owner. Set
+  TICKET_TRUSTED_USER_IDS in the operator shell to add comma-separated node
+  IDs from gh api users/LOGIN --jq .node_id. Verify each identity first.
+  The driver pins issue revisions and filters discussion. Each provider
+  works through an offline Docker shell with cached Go and npm dependencies.
+  Only the driver publishes. It requires independent review and passing
+  applicable CI on the same head. After both providers hit quota it waits
+  and retries. Runner, workflow, approval, deployment and unfamiliar changes
+  require a maintainer. Independent routine tickets continue after a hold.
 
-Unless --model/--effort are given, each ticket's own "## Model and effort"
-section selects them for the implement phase, which is the point of annotating
-them: one long-lived session cannot switch models per ticket, separate
-processes can. An unannotated ticket runs at opus / medium effort, not at the
-engine's own default, so the choice is always recorded somewhere. The review
-phase is pinned to gpt-6-sol at high effort, and a fix round runs at the
-deepest tier and highest effort any finding in it names.
+Recovery
+  Read the final summary and .scratch/afk-logs/ticket-N.log in this checkout.
+  Keep .scratch private and intact. After interruption confirm no other
+  driver or child is running, then repeat the same command and options.
+  Remove an empty stale ticket-afk-N.lock in the Git common directory only
+  after confirming its owner has stopped. Do not discard worktrees or
+  authorization records to clear a hold.
 
-The worker recreates a base merge in isolation. Once its resolution has
-approval, the driver imports a merge commit and reviews it before CI.
+  Inspect the ticket, worktree, PR and current instructions before requeue.
+  Run ./ticket-afk.sh --requeue N --dry-run to inspect remaining holds.
+  After resolving them run ./ticket-afk.sh --requeue N and restart the epic.
+  This spends needs-human findings and reselects inputs. Retry limits and
+  PR identity checks remain. A moved head or incompatible base needs manual
+  reconciliation. For a fresh start, preserve the old work for inspection
+  and create a new ticket. Keep private research reports supervised.
 
-Issue and discussion authors and editors must be the repository owner or in
-TICKET_TRUSTED_USER_IDS (comma-separated GitHub GraphQL User IDs).
-See docs/agents/issue-tracker.md#approve-agent-inputs for the local workflow.
+Options
+  --check               Check setup only. May build the cached image.
+  --epic N              Same as the positional epic number
+  --max-tickets N       Limit selected tickets, including holds
+  --tool claude|codex   Try this provider first for implementation (claude)
+  --model MODEL         Override the ticket model (default opus)
+  --effort LEVEL        Override the ticket effort (default medium)
+  --worktree-dir DIR    Parent of ticket worktrees (default checkout parent)
+  --base-branch BRANCH  Use a supervised target other than main
+  --parallel            Permit unrelated PRs in supervised mode too
+  --keep-going          Continue past holds in supervised mode too
+  --safe                Request extra checks in supervised image clients
+  --requeue N           Release resolved holds on one ticket
+  --dry-run             Read-only preview of selection or requeue
+  --no-merge            Publish through successful review and CI, then stop
 
-On main the driver publishes routine changes, verifies the reviewed commit
-and required PR CI jobs and continues past held tickets. The offline worker
-runs local tests. PR CI supplies browsers for applicable journeys and web tests. Runner, deployment,
-workflow, approval and unfamiliar paths need maintainer review. Research
-publication, non-main targets and AGENT_EXCHANGE=1 remain supervised.
+Supervised operations
+  Research, non-main targets and AGENT_EXCHANGE=1 require operator approval.
+  For research, stage only approved pseudonymized copies or market snapshots
+  in .scratch/agent-data/ticket-N/. Inspect the exact result and publication
+  target in .scratch/agent-output-previews/ticket-N/ before appending its
+  digest to .scratch/approved-agent-outputs and rerunning. For supervised
+  exchange and CI optimizer trials see docs/agents/issue-tracker.md.
 
-The loop stops when the frontier is empty, when everything left is blocked,
-after --max-tickets tickets,
-on --no-merge once a ticket is mergeable, and loudly on a GitHub error that
-outlives the retry wrapper. A
-usage limit is never a hand-back: when both engines report one,
-the driver waits in process and
-retries, showing a spinner and the time left when it is on a terminal. A
-review that says it could not read the code posts nothing to the PR and is
-retried on the other engine; only when every engine says so is the ticket
-handed back, naming why.
-
---requeue ISSUE is for after the operator has dealt with whatever made the
-driver hand ISSUE back. It reports everything holding the ticket: the labels on
-the issue and its PR, the PR's unresolved needs-human findings, the head the
-last review saw, fix attempts used against the cap, ci-fix rounds and the PR's
-CI state. It then resolves each needs-human finding the way a fix round does
-(a review thread is resolved, a general comment's marker is spent), removes
-ready-for-human from the PR and the issue, adds ready-for-agent to the issue,
-and prints the phase the next run starts in. Agent-fixable findings and the
-attempt count are left alone. When a hold remains that requeuing does not
-clear -- the attempt cap, red CI with its ci-fix rounds spent, a closed PR --
-it names the hold, changes nothing and exits 1. A
-ticket that is not handed back is left untouched. With --dry-run it prints what
-it would change and writes nothing.
 EOF
 }
 
@@ -152,6 +137,7 @@ KEEP_GOING=0
 YOLO=1
 NO_MERGE=0
 DRY_RUN=0
+CHECK_SETUP=0
 REQUEUE=""
 CI_TRIAL=""
 CI_TRIAL_ISSUE_DIGEST=""
@@ -229,6 +215,7 @@ while [[ $# -gt 0 ]]; do
     --yolo)       YOLO=1; shift ;;   # now the default; kept so it still parses
     --no-merge)   NO_MERGE=1; shift ;;
     --dry-run)    DRY_RUN=1; shift ;;
+    --check)      CHECK_SETUP=1; shift ;;
     --ci-trial)
       [[ $# -ge 4 && "$2" =~ ^[1-9][0-9]*$ ]] || { echo "Error: invalid optimizer trial arguments." >&2; exit 1; }
       CI_TRIAL="$2"; TRIAL_PREVIEW="$3"; TRIAL_APPROVAL="$4"; shift 4 ;;
@@ -284,15 +271,15 @@ fi
 # gh, git and node are hard requirements -- node runs the shared decision
 # scripts. The Go and frontend toolchains are NOT: the local gate that needed
 # them is gone, and the agent brings its own opinion about how to verify.
-for cmd in gh git node jq; do
+for cmd in gh git node jq tar; do
   command -v "$cmd" >/dev/null 2>&1 || {
-    echo "Error: $cmd is not installed or is not on PATH." >&2
+    echo "Install $cmd and put it on PATH, then rerun --check." >&2
     exit 1
   }
 done
-if [[ -z "$REQUEUE" && $DRY_RUN -eq 0 ]]; then
-  AGENT_IMAGE="$(bash "$SCRIPTS_DIR/agent-setup.sh" "$CI_TRIAL")"
-  export AGENT_IMAGE CI_TRIAL
+if [[ $CHECK_SETUP -eq 1 && ( $DRY_RUN -eq 1 || -n "$REQUEUE" || -n "$CI_TRIAL" ) ]]; then
+  echo "Run --check separately from dry runs, requeues and optimizer trials." >&2
+  exit 1
 fi
 
 RUN_AGENT_SAFE=0
@@ -300,7 +287,10 @@ RUN_AGENT_SAFE=0
 export RUN_AGENT_SAFE
 
 LOG_DIR="$ROOT_DIR/.scratch/afk-logs"
-if [[ $DRY_RUN -ne 1 ]]; then mkdir -p "$LOG_DIR"; fi
+if [[ $DRY_RUN -ne 1 ]] && ! mkdir -p "$LOG_DIR"; then
+  echo "Check write access to $LOG_DIR before retrying." >&2
+  exit 1
+fi
 
 say() { printf '%s\n' "$*"; }
 
@@ -399,8 +389,43 @@ gh_retry() {
 # claimed by a previous run of this same loop, which is what lets a killed run
 # resume; anyone else's assignment still means hands off.
 if ! GH_LOGIN="$(gh_retry api user --jq '.login')" || [[ -z "$GH_LOGIN" ]]; then
-  echo "Error: could not determine the authenticated GitHub login." >&2
+  echo "GitHub login unavailable. Run gh auth login for github.com and retry." >&2
   exit 1
+fi
+
+# Read-only permission checks cannot guarantee a future token write. The
+# publication path still verifies identity and fails closed on rejected writes.
+if [[ -z "$REQUEUE" && $DRY_RUN -eq 0 ]]; then
+  if [[ -z "$CI_TRIAL" && "${AGENT_EXCHANGE:-}" != 1 && "$BASE_BRANCH" == main ]]; then
+    if ! node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 22 ? 0 : 1)'; then
+      echo "Install Node.js 22 or newer, then rerun --check." >&2
+      exit 1
+    fi
+    if ! (cd "$ROOT_DIR" && node "$SCRIPTS_DIR/ticket-publication.mjs" origin "$REPO" &&
+        git var GIT_COMMITTER_IDENT >/dev/null && git var GIT_AUTHOR_IDENT >/dev/null &&
+        git ls-remote --exit-code origin refs/heads/main >/dev/null); then
+      echo "Check origin points to github.com/$REPO, Git authentication and user.name/user.email. Retry --check." >&2
+      exit 1
+    fi
+    if [[ "$(gh api "repos/$REPO" --jq '.permissions.push')" != true ]]; then
+      echo "Grant the signed-in gh account write access to $REPO and retry --check." >&2
+      exit 1
+    fi
+    if ! gh api "repos/$REPO/actions/runs?per_page=1" --silent; then
+      echo "Grant your gh token Actions read access for $REPO and retry --check." >&2
+      exit 1
+    fi
+  fi
+  AGENT_IMAGE="$(bash "$SCRIPTS_DIR/agent-setup.sh" "$CI_TRIAL")"
+  export AGENT_IMAGE CI_TRIAL
+  if [[ $CHECK_SETUP -eq 1 ]]; then
+    if [[ "${AGENT_EXCHANGE:-}" == 1 || "$BASE_BRANCH" != main ]]; then
+      say "Supervised worker setup passed. For unattended checks unset AGENT_EXCHANGE and use main."
+    else
+      say "Setup checks passed. Run ./ticket-afk.sh EPIC to start. No tickets were claimed."
+    fi
+    exit 0
+  fi
 fi
 
 # ---------------------------------------------------------------------------
@@ -495,6 +520,7 @@ NEXT_TICKET=""
 next_ticket() {
   local n candidates
   BLOCKED_SEEN=0
+  BLOCKED_TICKETS=""
   NEXT_TICKET=""
   if ! candidates="$(frontier_candidates)"; then
     echo "Error: could not list frontier candidates from GitHub." >&2
@@ -515,6 +541,7 @@ next_ticket() {
       return 0
     fi
     BLOCKED_SEEN=$((BLOCKED_SEEN + 1))
+    BLOCKED_TICKETS="$BLOCKED_TICKETS $n"
   done <<< "$candidates"
   return 1
 }
@@ -1560,8 +1587,35 @@ run_merge() {
 # ---------------------------------------------------------------------------
 # Outcomes
 # ---------------------------------------------------------------------------
+# Private progress survives an interrupted driver. These notes never authorize
+# work or replace a live GitHub observation.
+record_outcome() {
+  [[ -z "$CI_TRIAL" && "${AGENT_EXCHANGE:-}" != 1 && "$BASE_BRANCH" == main ]] || return 0
+  local path="$RUNNER_TEMP/outcome-$EPIC"
+  printf '#%s %s\n' "$NUM" "$(printf '%s' "$1" | tr -d '[:cntrl:]' | cut -c1-300)" > "$path.tmp"
+  mv "$path.tmp" "$path"
+}
+
+summarize_run() {
+  local file num
+  unlock_ticket
+  say ""
+  say "Epic #$EPIC · last recorded outcomes"
+  for file in "$LOG_DIR"/ticket-*/outcome-"$EPIC"; do
+    [[ -f "$file" ]] || continue
+    num="${file%/*}"
+    num="${num##*/ticket-}"
+    [[ "${BLOCKED_TICKETS:-} " == *" $num "* ]] || cat "$file"
+  done
+  for num in ${BLOCKED_TICKETS:-}; do
+    say "#$num blocked by open prerequisites"
+  done
+  say "Resume with ./ticket-afk.sh $EPIC and the same options. For holds, see --help."
+}
+
 hand_back() {
   local num="$1" reason="$2" log="$3" labels
+  record_outcome "held — $reason"
 
   # Idempotent: phase derivation routes an already-handed-back ticket straight
   # here every time the driver is relaunched, and without this each relaunch
@@ -1809,7 +1863,7 @@ lock_ticket() {
   common="$(git -C "$ROOT_DIR" rev-parse --path-format=absolute --git-common-dir)" || exit 1
   directory="$common/ticket-afk-$1.lock"
   if ! mkdir "$directory"; then
-    echo "Cannot lock ticket #$1. Check for another driver or a stale lock at $directory." >&2
+    echo "Cannot lock ticket #$1. Check for another driver or stale lock at $directory. See --help for recovery." >&2
     exit 1
   fi
   TICKET_LOCK="$directory"
@@ -1842,8 +1896,12 @@ OTHER_TOOL="claude"; [[ "$TOOL" == "claude" ]] && OTHER_TOOL="codex"
 say "Implement: $TOOL (swaps to $OTHER_TOOL on a usage limit)."
 say "Review:    $REVIEW_ENGINE $REVIEW_MODEL at $REVIEW_EFFORT effort."
 
-say "Permissions: offline Docker workers. Automatic publication for routine tickets on main."
-
+if [[ -z "$CI_TRIAL" && "${AGENT_EXCHANGE:-}" != 1 && "$BASE_BRANCH" == main ]]; then
+  say "Permissions: offline Docker workers. Automatic publication for routine tickets on main."
+  if [[ $DRY_RUN -eq 0 ]]; then trap summarize_run EXIT; fi
+else
+  say "Permissions: supervised publication. Inspect output previews before approval."
+fi
 i=0
 while [[ -z "$MAX_TICKETS" || $i -lt $MAX_TICKETS ]]; do
   i=$((i + 1))
@@ -1905,6 +1963,7 @@ while [[ -z "$MAX_TICKETS" || $i -lt $MAX_TICKETS ]]; do
   fi
   unset TICKET_REVISION TICKET_EPIC
   PHASE_FAILURE=""
+  PR_NUMBER=""
   NUM="$NEXT_TICKET"
   TAKEN="$TAKEN$NUM "
   lock_ticket "$NUM"
@@ -1929,6 +1988,7 @@ while [[ -z "$MAX_TICKETS" || $i -lt $MAX_TICKETS ]]; do
     TITLE="$(ticket_field "$NUM" title)"
   else
     mkdir -p "$RUNNER_TEMP" "$INPUT_DIR"
+    record_outcome "unfinished — inspect the private log before resuming"
     if APPROVED_ISSUE="$(agent_inputs issue "$NUM")"; then
       BODY="$(jq -r '.body' <<< "$APPROVED_ISSUE")"
       TITLE="$(jq -r '.title' <<< "$APPROVED_ISSUE")"
@@ -1980,6 +2040,7 @@ while [[ -z "$MAX_TICKETS" || $i -lt $MAX_TICKETS ]]; do
   ticket_status=$?
   set -e
   if [[ $ticket_status -eq $EXIT_INPUT_APPROVAL && -z "$CI_TRIAL" && "${AGENT_EXCHANGE:-}" != 1 ]]; then
+    record_outcome "paused — check supervised output approval or worker setup in $LOG"
     say "  #$NUM paused for supervised approval or worker setup. See $LOG."
     unlock_ticket
     continue
@@ -1989,6 +2050,10 @@ while [[ -z "$MAX_TICKETS" || $i -lt $MAX_TICKETS ]]; do
     unlock_ticket
     continue
   fi
+  case $ticket_status in
+    0) record_outcome "$finished${PR_NUMBER:+ PR #$PR_NUMBER}" ;;
+    2) record_outcome "ready — merge disabled by --no-merge" ;;
+  esac
   unlock_ticket
 
   case $ticket_status in

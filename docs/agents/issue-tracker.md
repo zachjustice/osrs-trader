@@ -122,7 +122,7 @@ file is `ISSUE PR|- DIGEST`, using `-` for issue discussion.
 
 The driver scopes each trial to the approved child issue and runs the usual
 code review and PR CI. A separate timing reviewer examines the trial once CI
-passes. The timing workers follow the [isolated worker workflow](isolated-workers.md).
+passes. The timing workers use [supervised exchange](#supervised-exchange).
 Stage sanitized Actions run and job metadata for both revisions in
 `.scratch/agent-data/ticket-N/` in the driver checkout. Review the timing
 research JSON and the timing verdict in the output previews. After approving
@@ -144,3 +144,21 @@ The driver measures each pair from GitHub and posts the evidence and timing
 review on the PR. When evidence falls short, the driver leaves the PR and
 worktree open with the reason. After addressing the handoff, use the driver's
 usual requeue command and approve a fresh optimizer batch for the child.
+
+
+## Supervised exchange
+
+For the separate optimizer and manual proposal workflow, choose a reviewed
+offline Linux image with Git, Bash, Python 3, tar and coreutils, usable by
+UID 10001. Keep credentials out of it. Set `AGENT_IMAGE` to the full local
+image ID from `docker image inspect --format '{{.Id}}' IMAGE`. Set
+`AGENT_EXCHANGE=1` for manual proposals. The optimizer can also use an
+offline image with compatible provider executables.
+
+Inspect `job.json` under `.scratch/agent-output-previews/ticket-N/exchange/`.
+Work only in an isolated environment. The bundle includes reachable history.
+Write proposed Bash commands to `proposal.sh` beside the job, then rerun the
+same command. The offline worker runs the proposal in `/tmp/work`. Commit
+changes there, leave a clean checkout and follow the job's output format.
+Review each result as described in `./ticket-afk.sh --help`. Move rejected
+proposals and pending JSON out of the preview directory before retrying.

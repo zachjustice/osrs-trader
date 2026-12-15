@@ -1,5 +1,10 @@
 // Run with node --test .github/scripts/afk-epic.test.mjs. No Docker, provider
 // account, GitHub access or remote deployment is used by this rehearsal.
+// Select just the multi-ticket run with --test-name-pattern="mixed epic".
+// The fixture creates and removes its own HOME, Git origin and driver. It
+// interrupts the real shell after a push and starts it again with the same
+// checkout. For container isolation checks run agent-publisher.test.mjs
+// separately with AGENT_TEST_IMAGE as documented alongside those tests.
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -22,7 +27,9 @@ function epic(t, tickets) {
     cpSync(new URL("../../" + path, import.meta.url), join(repo, path), { recursive: true });
   }
   cpSync(join(scripts, "fixtures/afk-epic-worker.mjs"), join(scripts, "agent-worker.mjs"));
-  writeFileSync(join(scripts, "agent-setup.sh"), `echo sha256:${"a".repeat(64)}\n`);
+  for (const name of ["go.mod", "go.sum", "web/package.json", "web/package-lock.json", "e2e/go.mod", "e2e/go.sum"]) {
+    cpSync(new URL("../../" + name, import.meta.url), join(repo, name));
+  }
   writeFileSync(join(repo, ".gitignore"), ".scratch/\n");
   writeFileSync(file, JSON.stringify(tickets.map(ticket => ({ work: [], comments: [], checks: [], ...ticket }))));
   const env = {
@@ -42,6 +49,25 @@ function epic(t, tickets) {
   git("push", "-qu", "origin", "main");
   const stub = (name, body) => writeFileSync(join(tools, name), "#!/bin/sh\n" + body, { mode: 0o700 });
   stub("gh", 'exec node "$EPIC_SCRIPTS/fixtures/afk-epic.mjs" "$@"\n');
+  // Exercise the real setup path including the cold image build, cache and
+  // runtime probe. Only the disposable executables can see this synthetic HOME.
+  stub("claude", `
+    [ ! -e "$HOME/no-claude" ] || exit 1
+    case "$*" in "auth status") exit 0 ;; --help) echo --restricted ;; *) exit 1 ;; esac
+  `);
+  stub("codex", `
+    [ ! -e "$HOME/no-codex" ] || exit 1
+    case "$*" in "login status") exit 0 ;; "exec --help") echo --ignore-user-config ;; *) exit 1 ;; esac
+  `);
+  stub("docker", `
+    case "$1" in
+      info) echo linux ;;
+      image) [ "$2" = inspect ] ;;
+      build) echo "sha256:${"a".repeat(64)}" > "$3" ;;
+      run) [ ! -e "$HOME/no-isolation" ] ;;
+      *) exit 1 ;;
+    esac
+  `);
   stub("git", `
 case " $* " in
   *" remote get-url "*" origin ") echo git@github.com:zachjustice/osrs-trader.git; exit 0 ;;
@@ -60,7 +86,7 @@ exec "$REAL_GIT" "$@"
     assert.equal(read(file + ".errors"), "", diagnostics);
     return { ...result, output, diagnostics };
   }
-  return { state, run, pushes: () => read(file + ".pushes").trim().split("\n").filter(Boolean),
+  return { state, run, deny: key => writeFileSync(join(dir, "no-" + key), ""), pushes: () => read(file + ".pushes").trim().split("\n").filter(Boolean),
     main: () => git("--git-dir", origin, "rev-parse", "main") };
 }
 
@@ -106,4 +132,69 @@ test("interruption after push resumes with an unrelated PR open and no duplicate
   assert.equal(t.interrupted, t.merged);
   assert.equal(f.pushes().length, 1);
   assert.deepEqual(t.work.map(w => w.phase), ["implement", "review"]);
+});
+
+test("a mixed epic retains holds across interruption and merges independent work", context => {
+  const f = epic(context, [
+    { number: 5, editDuringWork: true },
+    { number: 6, sensitive: true },
+    { number: 7, blockedBy: [6] },
+    { number: 8, ciFailure: true, interrupt: true },
+    { number: 9 },
+  ]);
+  const stopped = f.run();
+  assert.equal(stopped.signal, "SIGTERM", stopped.diagnostics);
+  const result = f.run();
+  assert.equal(result.status, 0, result.diagnostics);
+  const [edited, sensitive, blocked, repaired, independent] = f.state();
+  for (const held of [edited, sensitive]) {
+    assert.ok(held.hold && held.notice && !held.created, result.diagnostics);
+    assert.equal(held.work.length, 1);
+  }
+  assert.ok(!blocked.claimed && !blocked.pr && !blocked.work.length);
+  assertMerged(repaired, result.diagnostics);
+  assertMerged(independent, result.diagnostics);
+  assert.equal(repaired.interrupted, repaired.created);
+  assert.notEqual(repaired.created, repaired.merged);
+  assert.deepEqual(repaired.work.filter(w => w.phase === "review").map(w => w.head),
+    [repaired.created, repaired.merged]);
+  assert.equal(independent.work[0].head, repaired.merged);
+  assert.deepEqual(independent.work.map(w => w.engine), ["claude", "codex"]);
+  assert.equal(f.main(), independent.merged);
+  assert.equal(f.pushes().length, 3);
+  const summary = result.output.split("last recorded outcomes").at(-1);
+  assert.match(summary, /#5 held .*changed ticket inputs/);
+  assert.match(summary, /#6 held .*sensitive/);
+  assert.match(summary, /#7 blocked by open prerequisites/);
+  assert.match(summary, /#8 merged PR #1008/);
+  assert.match(summary, /#9 merged PR #1009/);
+  const again = f.run();
+  assert.equal(again.status, 0, again.diagnostics);
+  assert.deepEqual(f.state(), [edited, sensitive, blocked, repaired, independent]);
+  assert.equal(f.pushes().length, 3);
+});
+
+test("no-merge leaves a verified PR open and its base unchanged", context => {
+  const f = epic(context, [{ number: 10 }]);
+  const base = f.main();
+  const result = f.run("--no-merge");
+  const [t] = f.state();
+  assert.equal(result.status, 0, result.diagnostics);
+  assert.ok(!t.merged && !t.pr.isDraft && t.checks.at(-1).headSha === t.created);
+  assert.equal(f.main(), base);
+  assert.match(result.output, /#10 ready .*merge disabled by --no-merge/);
+});
+
+test("startup catches permissions, provider sign-in and unusable isolation before claim", context => {
+  const f = epic(context, [{ number: 11 }]);
+  const check = f.run("--check");
+  assert.equal(check.status, 0, check.diagnostics);
+  for (const [key, reason] of [["isolation", /isolation check failed/], ["codex", /codex login/],
+    ["claude", /claude auth login/], ["push", /write access/]]) {
+    f.deny(key);
+    const result = f.run();
+    assert.equal(result.status, 1, result.diagnostics);
+    assert.match(result.output, reason);
+  }
+  assert.ok(!f.state()[0].claimed && !f.pushes().length);
 });

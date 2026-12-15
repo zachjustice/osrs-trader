@@ -1,9 +1,9 @@
 # Resuming ticket reviews
 
 Keep the driver checkout under the operator's control and use one driver per
-ticket. Run the [input approval steps](issue-tracker.md#approve-agent-inputs)
-before starting a supervised run. Keep unattended operation paused until the
-maintainer completes [#762](https://github.com/zachjustice/osrs-trader/issues/762).
+ticket. Run `./ticket-afk.sh --check` before the first unattended epic.
+See [trusted inputs](issue-tracker.md#approve-agent-inputs) for the identity
+policy and supervised optimizer approvals.
 
 On first publication the driver creates a private `.scratch/review-records/`
 directory with a random local key. It authenticates each PR record with
@@ -13,10 +13,11 @@ directory outside worker access, out of Git and out of logs. Protect any
 backup like the original. Anyone who controls this directory can rewrite
 review decisions.
 
-Restart from the same driver checkout. GitHub comments and review threads
-carry published explanations. The driver uses them as prompt context after
-approval. Editing or copying one cannot grant review completion, release a
-hold or change a retry budget. Use the PR's `ready-for-human` label to stop
+Restart from the same driver checkout. The driver keeps review details
+in the signed local record and matches public receipts to that record.
+Only eligible discussion reaches prompts. Editing or copying a public
+comment cannot grant review completion, release a hold or change a retry
+budget. Use the PR's `ready-for-human` label to stop
 for operator input. Once the decision is made, inspect
 `./ticket-afk.sh --requeue ISSUE --dry-run` before requeuing.
 
