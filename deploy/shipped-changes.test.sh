@@ -168,6 +168,17 @@ else
   fi
 fi
 
+# A failed dependency lookup must never be reported as a successful skip.
+mkdir -p "$WORK/bin"
+printf '#!/bin/sh\nexit 1\n' > "$WORK/bin/go"
+chmod +x "$WORK/bin/go"
+PATH="$WORK/bin:$PATH" "$SCRIPT" "$base" "$head" >/dev/null 2>&1
+if [[ $? -gt 1 ]]; then
+  printf 'ok   failed go list: comparison failed\n'
+else
+  printf 'FAIL failed go list: expected comparison failure\n'; failures=$((failures + 1))
+fi
+
 if [[ $failures -ne 0 ]]; then
   printf '%d failure(s)\n' "$failures"
   exit 1
