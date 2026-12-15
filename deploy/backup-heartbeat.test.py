@@ -1,5 +1,6 @@
-"""Run curl against a disposable TLS monitor. Simulate systemd's credential
-directory and successful ExecStart gate, which require host verification.
+"""Run the unit command with a stub publisher and real curl on loopback.
+
+Only the main service invocation receives the simulated credential directory.
 """
 import http.server
 import os
@@ -31,7 +32,7 @@ class Heartbeat(unittest.TestCase):
     def test_publication(self):
         unit = Path(__file__).with_name("systemd") / "flip-backup.service"
         lines = unit.read_text().replace("\\\n", " ").splitlines()
-        post, = [line.split("=", 1)[1] for line in lines if line.startswith("ExecStartPost=")]
+        start, = [line.split("=", 1)[1] for line in lines if line.startswith("ExecStart=")]
         with tempfile.TemporaryDirectory() as work:
             cert = str(Path(work) / "cert.pem")
             key = str(Path(work) / "key.pem")
@@ -55,32 +56,38 @@ class Heartbeat(unittest.TestCase):
                     url = f"https://127.0.0.1:{server.server_port}/{secret}"
                     config.write_text(f'url = "{url}"\n')
                     config.chmod(0o600)
-                    command = shlex.split(post.replace("%d", work))
-                    self.assertNotIn(secret, " ".join(command))
+                    # Run the real success gate. Only the backup binary is replaced.
+                    publisher = Path(work) / "flip"
+                    publisher.write_text("""#!/bin/sh
+test "$1 $2" = "journal backup" || exit 80
+test "$7" = "--publish" || exit 81
+exit "$PUBLISH_STATUS"
+""")
+                    publisher.chmod(0o700)
+                    self.assertEqual(start.count("/opt/flip/bin/flip"), 1)
+                    command = shlex.split(start.replace("/opt/flip/bin/flip", "./flip").replace("%d", work))
+                    self.assertFalse(any(secret in arg for arg in command))
 
-                    def service(publish):
-                        # systemd runs ExecStartPost only on a successful ExecStart.
-                        result = subprocess.run([publish], check=False)
-                        if result.returncode:
-                            return result.returncode
-                        result = subprocess.run(command, capture_output=True, timeout=15,
+                    def service(publish_status=0):
+                        result = subprocess.run(command, cwd=work, capture_output=True, timeout=15,
                                                 env={"CURL_CA_BUNDLE": cert, "NO_PROXY": "*",
-                                                     "PATH": os.defpath})
-                        self.assertEqual(result.stdout + result.stderr, b"")
+                                                     "PUBLISH_STATUS": str(publish_status), "PATH": os.defpath})
+                        expected = b"" if publish_status else b"backup: published, sending heartbeat\n"
+                        self.assertEqual(result.stdout + result.stderr, expected)
                         return result.returncode
 
-                    self.assertNotEqual(service("false"), 0)
+                    self.assertEqual(service(42), 42)
                     self.assertEqual(server.received, [])
-                    self.assertEqual(service("true"), 0)
+                    self.assertEqual(service(), 0)
                     self.assertEqual(server.received, ["/" + secret])
                     server.status = 503
-                    self.assertNotEqual(service("true"), 0)
+                    self.assertEqual(service(), 22)  # curl --fail, after retries
                     self.assertEqual(len(server.received), 5)  # original, failure and three retries
                     config.write_text(f'url = "http://127.0.0.1:{server.server_port}/{secret}"\n')
-                    self.assertNotEqual(service("true"), 0)
+                    self.assertNotEqual(service(), 0)
                     self.assertEqual(len(server.received), 5)
                     config.unlink()
-                    self.assertNotEqual(service("true"), 0)
+                    self.assertNotEqual(service(), 0)
                     self.assertEqual(len(server.received), 5)
                 finally:
                     server.shutdown()

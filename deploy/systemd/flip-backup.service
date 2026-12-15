@@ -17,13 +17,14 @@ EnvironmentFile=/etc/flip/backup.env
 # A named credential can be absent, so backup publication still runs when
 # monitor configuration is missing. Only this unit needs its read-only copy.
 LoadCredential=flip-backup-heartbeat.curl
-ExecStart=/opt/flip/bin/flip journal backup --recipients /etc/flip/backup-recipients.txt \
-  --ledger /var/lib/flip/deletions/ledger.json --publish
-# ExecStartPost runs only when ExecStart exited 0.
-# Keep the URL out of argv and curl diagnostics. A nonzero post status
-# fails the unit, including if the file is missing after publication.
-ExecStartPost=/usr/bin/curl --disable --stderr /dev/null --silent --fail --globoff --proto =https \
-  --location --max-redirs 0 --max-time 10 --retry 3 --output /dev/null --config %d/flip-backup-heartbeat.curl
+# On systemd 255 a separate ExecStartPost can lose access to the credential.
+# Stop on publication failure, then keep curl's exit status and a safe phase marker.
+ExecStart=/bin/sh -ec ' \
+  /opt/flip/bin/flip journal backup --recipients /etc/flip/backup-recipients.txt \
+    --ledger /var/lib/flip/deletions/ledger.json --publish; \
+  echo "backup: published, sending heartbeat" >&2; \
+  exec /usr/bin/curl --disable --stderr /dev/null --silent --fail --globoff --proto =https \
+    --location --max-redirs 0 --max-time 10 --retry 3 --output /dev/null --config "%d/flip-backup-heartbeat.curl"'
 TimeoutStartSec=30min
 UMask=0077
 # On the host's one vCPU a backup at flip-web's priority shares the CPU equally
