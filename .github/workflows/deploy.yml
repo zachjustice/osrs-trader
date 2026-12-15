@@ -39,9 +39,10 @@ jobs:
       contents: read
       actions: read
     uses: ./.github/workflows/release.yml
-    # Pass only these environment secret names to the release workflow.
-    # Keep their values exclusively on the production environment.
+    # The reusable workflow needs each secret name. Give it empty defaults
+    # so only jobs entering production can resolve a value. An absent
+    # environment secret must never fall back to a repository credential.
     secrets:
-      DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
-      DEPLOY_HOST_KEY: ${{ secrets.DEPLOY_HOST_KEY }}
-      DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+      DEPLOY_HOST: ''
+      DEPLOY_HOST_KEY: ''
+      DEPLOY_SSH_KEY: ''

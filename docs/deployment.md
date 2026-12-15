@@ -168,7 +168,9 @@ Before merging the release workflow change, complete these steps in order.
    permits only the `main` branch. Keep the three SSH secrets there exclusively.
    Remove any repository or organization copies available to this repository.
    The [reusable workflow](https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows#using-inputs-and-secrets-in-a-reusable-workflow)
-   declares each environment secret by name. Allow `actions: read` for
+   declares each environment secret by name. The caller passes empty
+   defaults. Each SSH step fails if its environment omits a value.
+   Allow `actions: read` for
    artifact verification and the pinned upload action. Artifacts are public
    to readers for one day. Keep private data out of application builds.
 2. Run `python3 deploy/assemble-release.test.py`, the comparison and SSH

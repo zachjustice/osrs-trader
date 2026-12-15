@@ -105,6 +105,10 @@ expect_output() {
 export COMMIT="$(git -C "$repo" rev-parse HEAD)"
 export GITHUB_OUTPUT="$work/plan-output"
 export PLAN_RELEASE="/opt/flip-releases/$COMMIT"
+if (cd "$repo" && DEPLOY_SSH_KEY="" bash "$work/current-step.sh") 2>/dev/null; then
+  printf 'FAIL missing environment key allowed host access\n'
+  exit 1
+fi
 (cd "$repo" && bash "$work/current-step.sh")
 expect_output "revision=$COMMIT"
 : > "$GITHUB_OUTPUT"
