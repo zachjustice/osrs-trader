@@ -145,18 +145,30 @@ jobs:
         shell: bash
         env:
           SUITE: ${{ matrix.suite }}
-          # The dedicated runners can trade heap space for fewer GC cycles.
-          GOGC: ${{ (matrix.suite == 'backtest' || matrix.suite == 'tradelog/web') && '300' || '100' }}
         run: |
-          if [[ "$SUITE" == rest ]]; then
-            # Include new packages and children of the dedicated packages.
-            packages=$(go list -race -f '{{.Dir}}' ./internal/... ./cmd/... |
-              grep -Fxv -e "$PWD/internal/backtest" -e "$PWD/internal/journal" -e "$PWD/internal/tradelog/web")
-            mapfile -t targets <<< "$packages"
-          else
-            targets=("./internal/$SUITE")
-          fi
-          go test -race -gcflags=all=-d=checkptr=0 -json -timeout 10m "${targets[@]}" | tee race.json
+          : > race.json
+          race() {
+            go test -race -gcflags=all=-d=checkptr=0 -json -timeout 10m "$@" | tee -a race.json
+          }
+
+          # Run the longest replay and the real shutdown drain on the
+          # shortest runner. The same anchored filter selects both halves.
+          long='^(TestCompareTemporalReplaysWholePairedBlocks|TestShutdownAnswersStalledBodyBeforeDrain)$'
+          case "$SUITE" in
+            rest)
+              # Include new packages and children of the dedicated packages.
+              packages=$(go list -race -f '{{.Dir}}' ./internal/... ./cmd/... |
+                grep -Fxv -e "$PWD/internal/backtest" -e "$PWD/internal/journal" -e "$PWD/internal/tradelog/web")
+              mapfile -t targets <<< "$packages"
+              status=0
+              race "${targets[@]}" || status=$?
+              race -run "$long" ./internal/backtest ./internal/tradelog/web
+              exit "$status"
+              ;;
+            backtest|tradelog/web) race -skip "$long" "./internal/$SUITE" ;;
+            journal) race ./internal/journal ;;
+            *) exit 1 ;;
+          esac
 
       - name: Upload race results
         if: always() && steps.race.outcome != 'skipped'
