@@ -54,9 +54,10 @@ import net.runelite.client.game.ItemManager;
  * collecting or replacing an Offer requests prompt delivery. Posting and
  * continuing partial fills accumulate until the next scheduled upload
  * or another delivery trigger. Reconciliation delivers any discovered history
- * promptly, including fills. Unchanged callbacks request no delivery; the
- * one that completes an Offer's placement check (see
- * {@link PartitionedOfferEvidence}) records a snapshot for the next batch.
+ * promptly, including fills. Unchanged callbacks request no delivery; one
+ * that completes an Offer's placement check or first reaches a new
+ * five-minute UTC period (see {@link PartitionedOfferEvidence}) records a
+ * snapshot for the next batch.
  *
  * Thread-confinement: like every other RuneLite event-driven collaborator in
  * this plugin, `startUp()`/`shutDown()` and all {@code @Subscribe} callbacks

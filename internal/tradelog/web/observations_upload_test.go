@@ -319,3 +319,53 @@ func TestObservationBatchKeepsAnUnchangedPlacementCheck(t *testing.T) {
 		t.Errorf("offers = %v, want the two Offers at 4 filled", offers)
 	}
 }
+
+// TestObservationBatchKeepsUnchangedBoundarySnapshots: the Plugin's
+// five-minute boundary snapshots, zero and partly filled, arrive in one
+// ordinary batch, are stored in order under their Offer on either side, survive
+// a retried batch once and add no fill or Offer. The example matches the
+// Plugin's EvidenceDeliveryTest.
+func TestObservationBatchKeepsUnchangedBoundarySnapshots(t *testing.T) {
+	s := secureTestServer(t)
+	client, token, _ := uploadFixture(t, s, "b8b8b8b8-8888-4888-8888-888888888888", "obs-boundary@example.com")
+	at := func(ms int64) map[string]any { return map[string]any{"observed_at_ms": ms} }
+	owner, err := openJournal(t, s.journalPath).ForUser("b8b8b8b8-8888-4888-8888-888888888888")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const boundary = int64(1_800_000_000_000)
+	for _, side := range []struct {
+		uuid, state string
+		isBuy       bool
+		filled      int64
+	}{{"boundary-buy", "BUYING", true, 3}, {"boundary-sell", "SELLING", false, 0}} {
+		body := observationBatchBody("boundaries", []map[string]any{parentJSON(side.uuid, side.state, side.filled,
+			map[string]any{"posted_at_ms": boundary - 100_000, "slot": 0, "is_buy": side.isBuy, "item_id": 554,
+				"item_name": "Fire rune", "price": 5, "qty_total": 10})},
+			observationJSON(side.uuid+"-0", side.uuid, 0, side.filled, side.state, "posted", at(boundary-100_000)),
+			observationJSON(side.uuid+"-1", side.uuid, 1, side.filled, side.state, "snapshot", at(boundary+600)),
+			observationJSON(side.uuid+"-2", side.uuid, 2, side.filled, side.state, "snapshot", at(boundary+300_000)))
+		got := mustPostObservations(t, s, token, body)
+		retry := mustPostObservations(t, s, token, body)
+		want := []string{side.uuid + "-0", side.uuid + "-1", side.uuid + "-2"}
+		if !jsonEqual(got.AcknowledgedEventIDs, want) || !jsonEqual(retry.AcknowledgedEventIDs, want) {
+			t.Fatalf("%s: acknowledged %v then %v, want %v each time", side.uuid, got.AcknowledgedEventIDs, retry.AcknowledgedEventIDs, want)
+		}
+		rows, err := mustTestPortfolio(t, owner).Offers().ObservationsForOffer(side.uuid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var series []string
+		for _, r := range rows {
+			series = append(series, r.Kind+"@"+strconv.FormatInt(r.ObservedAtMs-boundary, 10)+"="+strconv.FormatInt(r.QtyFilled, 10))
+		}
+		f := strconv.FormatInt(side.filled, 10)
+		if want := []string{"posted@-100000=" + f, "snapshot@600=" + f, "snapshot@300000=" + f}; !jsonEqual(series, want) {
+			t.Fatalf("%s: ledger = %v, want %v", side.uuid, series, want)
+		}
+	}
+	offers := uploadedRows(t, client)
+	if len(offers) != 2 || offers["boundary-buy"]["qty_filled"] != float64(3) || offers["boundary-sell"]["qty_filled"] != float64(0) {
+		t.Errorf("offers = %v, want the two Offers at 3 and 0 filled", offers)
+	}
+}
