@@ -7,8 +7,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        archive: [default, ubuntu]
-        sample: [1, 2, 3]
+        archive: [default, cache]
+        sample: [1]
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -23,14 +23,21 @@ jobs:
           cache: npm
           cache-dependency-path: web/package-lock.json
       - run: npm ci
-      - name: Choose Ubuntu archive
-        if: matrix.archive == 'ubuntu'
-        run: |
-          mirrors=/etc/apt/apt-mirrors.txt
-          if [[ -f "$mirrors" ]]; then
-            cat "$mirrors"
-            sudo sed -i 's|http://azure.archive.ubuntu.com|https://archive.ubuntu.com|g' "$mirrors"
-            cat "$mirrors"
-          fi
+      - name: Restore Playwright archives
+        id: archives
+        if: matrix.archive == 'cache'
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: ~/playwright-apt
+          key: playwright-apt-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('web/package-lock.json') }}
+      - name: Prime APT
+        if: steps.archives.outputs.cache-hit == 'true'
+        run: sudo cp ~/playwright-apt/*.deb /var/cache/apt/archives/
       - name: Install browser engines
         run: npx playwright install --with-deps --only-shell chromium firefox webkit
+      - name: Keep archives
+        if: matrix.archive == 'cache' && steps.archives.outputs.cache-hit != 'true'
+        run: |
+          du -sh /var/cache/apt/archives
+          mkdir -p ~/playwright-apt
+          cp /var/cache/apt/archives/*.deb ~/playwright-apt/
