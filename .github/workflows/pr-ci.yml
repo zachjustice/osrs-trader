@@ -52,6 +52,7 @@ jobs:
               # integration, which only this job runs.
               - 'runelite-plugin/**'
               - 'web/**'
+              - '.github/actions/install-browser/**'
               # e2e runs the shipped Caddyfile in front of the compiled server.
               - 'deploy/**'
               - 'go.mod'
@@ -67,6 +68,7 @@ jobs:
               - '.github/workflows/pr-ci.yml'
             web:
               - 'web/**'
+              - '.github/actions/install-browser/**'
               - '.github/workflows/pr-ci.yml'
             runelite:
               - 'runelite-plugin/**'
@@ -252,8 +254,10 @@ jobs:
           npm run build
 
       - name: Install Chromium for compiled-server page checks
-        working-directory: web
-        run: npx playwright install --with-deps --only-shell chromium
+        uses: ./.github/actions/install-browser
+        with:
+          browsers: chromium
+          seed: ${{ matrix.suite == 'cli' }}
 
       - name: Build flip
         run: go build -o bin/flip ./cmd/flip
@@ -318,7 +322,10 @@ jobs:
 
       - name: Install browser engines
         if: matrix.suite != 'frontend'
-        run: npx playwright install --with-deps --only-shell chromium firefox webkit
+        uses: ./.github/actions/install-browser
+        with:
+          browsers: chromium firefox webkit
+          seed: ${{ matrix.suite == '1/3' }}
 
       - name: Browser tests
         if: matrix.suite != 'frontend'
