@@ -595,3 +595,98 @@ func TestAbandonedAndFailedInitialPaymentsLeaveFreeAccess(t *testing.T) {
 	}
 	reconcile(failed, "failed")
 }
+
+func TestCheckoutReplayResumesOnlyLivePurchases(t *testing.T) {
+	fake := stripefake.New(stripefake.Options{SecretKey: "sk_test_flip", WebhookSecret: "whsec_test_flip"})
+	provider := httptest.NewServer(fake.Handler())
+	defer provider.Close()
+	fake.SetPublicURL(provider.URL)
+	s := mustNewServer(t, Config{JournalPath: journaltest.Fresh(t, createFreshJournal), Billing: billing.NewClient(billing.Config{
+		SecretKey: "sk_test_flip", WebhookSecret: "whsec_test_flip", ProductID: "prod_test_flip",
+		Prices: billing.Prices{Monthly: "price_test_monthly", Annual: "price_test_annual"},
+	}, provider.URL)})
+	s.security = SecurityConfig{Origin: "https://example.com", scheme: "https", host: "example.com"}
+	hash, err := auth.HashPassword([]byte(authTestPassword))
+	if err != nil {
+		t.Fatal(err)
+	}
+	db := openJournalFile(t, s.journalPath)
+	if _, err := db.Exec(`UPDATE users SET email_verified_at_ms=1 WHERE user_id=?`, testOwnerID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO password_credentials(user_id,password_hash,changed_at_ms) VALUES(?,?,1)`, testOwnerID, string(hash)); err != nil {
+		t.Fatal(err)
+	}
+	client := loginAs(t, s, string(testOwnerID)+"@example.com")
+	checkout := func(key string) checkoutResponse {
+		t.Helper()
+		request := []byte(`{"characters":3,"interval":"monthly","mutation_key":"` + key + `"}`)
+		rr := client.do(http.MethodPost, "/api/billing/checkout", request, map[string]string{"Content-Type": "application/json", "X-CSRF-Token": client.csrfToken()})
+		if rr.Code != http.StatusOK {
+			t.Fatalf("checkout %s = %d: %s", key, rr.Code, rr.Body.String())
+		}
+		var out checkoutResponse
+		if err := json.Unmarshal(rr.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	reconcile := func(id, want string) {
+		t.Helper()
+		rr := client.postCSRF("/api/billing/purchases/"+id+"/reconcile", nil)
+		var p purchaseResponse
+		if rr.Code != http.StatusOK || json.Unmarshal(rr.Body.Bytes(), &p) != nil || p.Status != want {
+			t.Fatalf("reconcile = %d: %s, want %s", rr.Code, rr.Body.String(), want)
+		}
+	}
+	replayEnded := func(key string, first checkoutResponse) {
+		t.Helper()
+		sessions := len(fake.Snapshot().Sessions)
+		got := checkout(key)
+		want := checkoutResponse{PurchaseID: first.PurchaseID, Next: "status", URL: "https://example.com/billing?purchase=" + first.PurchaseID}
+		if got != want {
+			t.Fatalf("replay %s = %+v, want %+v", key, got, want)
+		}
+		if after := len(fake.Snapshot().Sessions); after != sessions {
+			t.Fatalf("replay %s created a Checkout: %d sessions, had %d", key, after, sessions)
+		}
+	}
+
+	live := checkout("live-purchase")
+	if live.Next != "checkout" || live.URL == "" {
+		t.Fatalf("live checkout = %+v", live)
+	}
+	if again := checkout("live-purchase"); again != live {
+		t.Fatalf("live replay = %+v, want %+v", again, live)
+	}
+	if err := fake.Expire(fake.Snapshot().Sessions[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	reconcile(live.PurchaseID, "abandoned")
+	replayEnded("live-purchase", live)
+
+	failed := checkout("failed-purchase")
+	if err := fake.Pay(fake.Snapshot().Sessions[1].ID, stripefake.Processing); err != nil {
+		t.Fatal(err)
+	}
+	if err := fake.Settle(fake.Snapshot().Subscriptions[0].ID, false); err != nil {
+		t.Fatal(err)
+	}
+	reconcile(failed.PurchaseID, "failed")
+	replayEnded("failed-purchase", failed)
+
+	// A pending purchase whose Checkout has passed its fixed expiry is not
+	// live, even before reconciliation records the outcome.
+	stale := checkout("stale-purchase")
+	if stale.Next != "checkout" {
+		t.Fatalf("stale checkout = %+v", stale)
+	}
+	t.Setenv("FLIP_NOW", strconv.FormatInt(time.Now().Add(41*time.Minute).Unix(), 10))
+	replayEnded("stale-purchase", stale)
+	t.Setenv("FLIP_NOW", "")
+	if err := fake.Pay(fake.Snapshot().Sessions[2].ID, stripefake.Paid); err != nil {
+		t.Fatal(err)
+	}
+	reconcile(stale.PurchaseID, "completed")
+	replayEnded("stale-purchase", stale)
+}

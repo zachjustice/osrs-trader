@@ -102,11 +102,14 @@ type checkoutRequest struct {
 }
 type checkoutResponse struct {
 	PurchaseID string `json:"purchase_id"`
-	URL        string `json:"url"`
+	// Next says what URL leads to: the purchase's Checkout while it is live,
+	// otherwise the purchase's status page.
+	Next string `json:"next" enums:"checkout,status"`
+	URL  string `json:"url"`
 }
 
 // @Summary Start hosted Stripe Checkout
-// @Description Verified Browser with CSRF. A mutation key is scoped to the Account and fixed input. A pending intent is saved before redirect; paid access waits for server reconciliation. Clients cannot supply a Stripe Customer, Price, quantity or amount. While a renewal is unpaid, in grace or after it, the answer is 409 payment_overdue: paying the overdue invoice through the portal restores the plan instead.
+// @Description Verified Browser with CSRF. A mutation key is scoped to the Account and fixed input. Replaying a key resumes the same Checkout only while that purchase is pending and its Checkout unexpired; otherwise next is status and url is the purchase's status page, and no replacement Checkout is created. A pending intent is saved before redirect; paid access waits for server reconciliation. Clients cannot supply a Stripe Customer, Price, quantity or amount. While a renewal is unpaid, in grace or after it, the answer is 409 payment_overdue: paying the overdue invoice through the portal restores the plan instead.
 // @Tags billing
 // @Accept json
 // @Produce json
@@ -187,8 +190,18 @@ func (s *Server) handleBillingCheckout(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "could not start purchase")
 		return
 	}
+	// A finished purchase, or one whose Session has passed its fixed expiry,
+	// has a dead Checkout. Send the replay to the purchase's outcome instead.
+	if p.Status != "pending" || (p.SessionID != "" && nowMS() >= p.CheckoutExpiresAtMs) {
+		origin := p.CheckoutOrigin
+		if origin == "" {
+			origin = s.security.Origin
+		}
+		writeJSON(w, http.StatusOK, checkoutResponse{PurchaseID: p.ID, Next: "status", URL: origin + "/billing?purchase=" + p.ID})
+		return
+	}
 	if p.CheckoutURL != "" {
-		writeJSON(w, http.StatusOK, checkoutResponse{PurchaseID: p.ID, URL: p.CheckoutURL})
+		writeJSON(w, http.StatusOK, checkoutResponse{PurchaseID: p.ID, Next: "checkout", URL: p.CheckoutURL})
 		return
 	}
 	checkout, err := s.ensureBillingCheckout(r.Context(), j, p)
@@ -196,7 +209,7 @@ func (s *Server) handleBillingCheckout(w http.ResponseWriter, r *http.Request) {
 		s.writeBillingFailure(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, checkoutResponse{PurchaseID: p.ID, URL: checkout.URL})
+	writeJSON(w, http.StatusOK, checkoutResponse{PurchaseID: p.ID, Next: "checkout", URL: checkout.URL})
 }
 
 func (s *Server) ensureBillingCheckout(ctx context.Context, j *journal.UserJournal, p journal.BillingPurchase) (billing.Checkout, error) {
