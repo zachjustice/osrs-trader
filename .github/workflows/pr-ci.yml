@@ -380,9 +380,13 @@ jobs:
           path: runelite-plugin/build/reports/tests
           retention-days: 7
 
-  scripts:
+  script-tests:
     needs: changes
     if: needs.changes.outputs.scripts == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [release, automation]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -398,32 +402,40 @@ jobs:
       # validate-review-findings and finish-fix all ship tests that no
       # workflow was running.
       - name: PR automation script tests
+        if: matrix.suite == 'automation'
         run: node --test '.github/scripts/*.test.mjs'
 
       # run-agent.sh's provider swap is process wiring -- which engine ran, with
       # which model, and what exit status a usage limit produces -- so it is
       # covered by a bash harness with both CLIs stubbed, not by node --test.
       - name: Agent runner tests
+        if: matrix.suite == 'automation'
         run: bash .github/scripts/run-agent.test.sh
 
       # The limit-wait spinner is terminal behaviour -- one redrawn line, a
       # cursor that always comes back -- so it is driven through a real pty.
       - name: Wait spinner tests
+        if: matrix.suite == 'automation'
         run: bash .github/scripts/wait-spinner.test.sh
 
       # Drives ticket-afk.sh end to end against a throwaway git repo with `gh`
       # and both agent CLIs stubbed, for the one invariant no unit test reaches:
       # a usage limit must never reach hand_back.
       - name: Ticket driver forced-limit rehearsal
+        if: matrix.suite == 'automation'
         run: bash ticket-afk.test.sh
 
       # The production deploy's failure paths act on a live host, so they are
       # rehearsed against a throwaway release layout with systemctl, curl and
       # the backup stubbed.
+      - name: Release rehearsals
+        if: matrix.suite == 'release'
+        run: bash deploy/deploy-release.test.sh
+
       - name: Production deploy script tests
+        if: matrix.suite == 'automation'
         run: |
           python3 deploy/backup-heartbeat.test.py
-          bash deploy/deploy-release.test.sh
           bash deploy/pin-upgrade.test.sh
           bash deploy/shipped-changes.test.sh
           python3 deploy/assemble-release.test.py
@@ -434,6 +446,15 @@ jobs:
       # host, and the run stops its backup timer, so both are rehearsed against
       # a throwaway directory with ssh and systemctl stubbed.
       - name: Production load staging tests
+        if: matrix.suite == 'automation'
         run: |
           bash e2e/tools/load/production/stage.test.sh
           bash e2e/tools/load/production/run.test.sh
+
+  scripts:
+    needs: [changes, script-tests]
+    if: "!cancelled() && needs.changes.outputs.scripts == 'true'"
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require both script suites
+        run: test "${{ needs.script-tests.result }}" = success
