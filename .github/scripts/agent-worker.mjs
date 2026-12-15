@@ -6,6 +6,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync,
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { options, command } from "./worker-runtime.mjs";
 import { invoke } from "./agent-client.mjs";
 
 const limit = 128 * 1024 * 1024;
@@ -33,12 +34,6 @@ function docker(args, input) {
 }
 
 function isolated(job, directory, input) {
-  const options = ["run", "--rm", "--pull=never", "--network=none", "--read-only",
-    "--cap-drop=ALL", "--security-opt=no-new-privileges", "--user=10001:10001",
-    "--pids-limit=512", "--memory=4g", "--cpus=2", "--tmpfs=/tmp:rw,exec,nosuid,nodev,size=3g,mode=1777",
-    "--entrypoint=/usr/bin/env"];
-  const command = ["-i", "HOME=/tmp/home", "PATH=/usr/local/go/bin:/usr/local/bin:/usr/bin:/bin",
-    "LANG=C.UTF-8", "/bin/bash", "-euc"];
   const setup = "mkdir /tmp/home /tmp/task && cd /tmp/task && tar -xf -";
   if (job.exchange || process.env.CI_TRIAL || job.purpose === "ci-trial") {
     return JSON.parse(docker([...options, "-i", job.image, ...command, setup + " && exec python3 worker.py"], input));

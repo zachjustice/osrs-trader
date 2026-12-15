@@ -64,12 +64,16 @@ export function requireChecks(names, checks) {
   }
 }
 
-function remoteHeads(repository, branch, base) {
+function checkOrigin(repository) {
   const urls = [`git@github.com:${repository}`, `https://github.com/${repository}`, `ssh://git@github.com/${repository}`];
   for (const flags of [[], ["--push"]]) {
     const url = git("remote", "get-url", ...flags, "--all", "origin");
     requireEvidence(urls.includes(url.replace(/\.git$/, "")), "unexpected origin repository");
   }
+}
+
+function remoteHeads(repository, branch, base) {
+  checkOrigin(repository);
   const refs = git("ls-remote", "--refs", "origin", "refs/heads/main", branch)
     .split("\n").map(line => line.split("\t"));
   const heads = new Map(refs.map(([sha, ref]) => [ref, sha]));
@@ -156,6 +160,7 @@ function guard() {
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   try {
     if (process.argv[2] === "render") process.stdout.write(description(process.argv[3]).body);
+    else if (process.argv[2] === "origin") checkOrigin(process.argv[3]);
     else guard();
   } catch (error) {
     console.error(error instanceof Hold ? error.message : "could not verify ticket publication");

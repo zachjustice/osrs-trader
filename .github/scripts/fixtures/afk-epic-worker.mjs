@@ -11,6 +11,7 @@ const { ticket, phase, head } = JSON.parse(readFileSync(join(temp, "agent-task.j
 const state = JSON.parse(readFileSync(file));
 const t = state.find(t => t.number === Number(ticket));
 const firstReview = !t.work.some(w => w.phase === "review");
+if (t.editDuringWork) t.body = "Revised specification";
 t.work.push({ phase, head, engine });
 writeFileSync(file, JSON.stringify(state));
 

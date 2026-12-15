@@ -2,7 +2,7 @@
 // EPIC_STATE and every branch head comes from a real local bare Git remote.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, appendFileSync, readFileSync, writeFileSync } from "node:fs";
 
 const { EPIC_STATE: file, EPIC_ORIGIN: origin } = process.env;
 const state = JSON.parse(readFileSync(file));
@@ -68,7 +68,7 @@ function execute() {
   if (command === "api") {
     if (sub === "user") return author.login;
     if (sub === "graphql") return graphql();
-    if (endpoint === "") return flag("--jq") ? "true" : { permissions: { push: true } };
+    if (endpoint === "") return !existsSync(process.env.HOME + "/no-push");
     if (endpoint?.startsWith("/actions/runs")) return { workflow_runs: [] };
     if (endpoint === "/issues/99/sub_issues?per_page=100") return [state.map(issue)];
     if (endpoint?.startsWith("/actions/workflows/pr-ci.yml/runs?")) {
