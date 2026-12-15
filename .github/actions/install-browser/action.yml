@@ -36,6 +36,14 @@ runs:
         if compgen -G "$HOME/playwright-apt/*.deb" > /dev/null; then
           sudo cp ~/playwright-apt/*.deb /var/cache/apt/archives/
         fi
+        # Playwright needs Ubuntu packages only. An unrelated vendor feed
+        # returning 403 otherwise aborts apt-get update on some runners.
+        if [[ -s /etc/apt/sources.list.d/ubuntu.sources ]]; then
+          conf=$(sudo mktemp /etc/apt/apt.conf.d/99playwright-XXXXXX)
+          trap 'sudo unlink "$conf"' EXIT
+          printf '%s\n' 'Dir::Etc::sourcelist "sources.list.d/ubuntu.sources";' \
+            'Dir::Etc::sourceparts "-";' | sudo tee "$conf"
+        fi
         read -ra engines <<< "$BROWSERS"
         npx playwright install --with-deps --only-shell "${engines[@]}"
 
