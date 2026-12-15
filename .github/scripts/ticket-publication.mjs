@@ -4,6 +4,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { e2eJobs, plainJobs, raceJobs, scriptJobs, webJobs } from "./pr-ci-jobs.mjs";
 
 const scratch = fileURLToPath(new URL("../../.scratch", import.meta.url));
 const execute = (cmd, ...args) => execFileSync(cmd, args, {
@@ -45,21 +46,27 @@ export function routinePaths(base, tree) {
 }
 
 export function requireChecks(names, checks) {
+  const changed = pattern => names.some(path => pattern.test(path));
   const required = {
-    go: /^(cmd|internal|web|runelite-plugin|e2e)\//,
-    web: /^web\//,
-    "runelite-plugin": /^runelite-plugin\//,
-    scripts: /^e2e\/tools\/load\/production\//,
+    go: changed(/^(cmd|internal|web|runelite-plugin|e2e)\//),
+    web: changed(/^web\//),
+    "runelite-plugin": changed(/^runelite-plugin\//),
+    scripts: changed(/^e2e\/tools\/load\/production\//),
   };
-  if (names.some(path => required.go.test(path))) {
-    for (const suite of ["cli", "journeys-phone", "journeys-tablet", "journeys-desktop"]) {
-      required["e2e (" + suite + ")"] = required.go;
-    }
+  if (required.go) {
+    const goJobs = changed(/^(cmd|internal)\//) ? raceJobs : plainJobs;
+    for (const name of [...goJobs, ...e2eJobs]) required[name] = true;
   }
-  for (const [name, filter] of Object.entries(required)) {
+  if (required.web) {
+    for (const name of webJobs) required[name] = true;
+  }
+  if (required.scripts) {
+    for (const name of scriptJobs) required[name] = true;
+  }
+  for (const [name, applicable] of Object.entries(required)) {
     const matching = checks.filter(check => check.name === name);
     requireEvidence(matching.length === 1 && (matching[0].conclusion === "success" ||
-      (!names.some(path => filter.test(path)) && matching[0].conclusion === "skipped")),
+      (!applicable && matching[0].conclusion === "skipped")),
     "missing or unsuccessful required PR CI job");
   }
 }
