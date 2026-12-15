@@ -203,6 +203,17 @@ test -z "$(ls /sys/class/net | grep -v '^lo$' || true)"
 if git push origin HEAD 2>/dev/null; then exit 1; fi
 CHECK
 bash /tmp/check.sh
+if test -d /opt/go-build; then
+    test ! -w /opt/go-build
+    test ! -e "$HOME/.cache/go-build"
+    cache=$(go env GOCACHE)
+    test -w "$cache"
+    test ! -e "$cache/previous-worker"
+    touch "$cache/previous-worker"
+    test ! -e /opt/go-build/previous-worker
+    go env GOCACHE >/dev/null
+    test -e "$cache/previous-worker"
+fi
 mkdir /tmp/mod
 cd /tmp/mod
 go mod init example.invalid/local
@@ -218,6 +229,14 @@ func main() { fmt.Println(local.Value) }
 GO
 go build -o /tmp/app .
 go test ./...
+cat > main_test.go <<'GO'
+package main
+import "testing"
+func TestLocal(t *testing.T) { t.Fatal("fresh test executed") }
+GO
+if go test -count=1 . >/tmp/test.log 2>&1; then exit 1; fi
+grep -q 'fresh test executed' /tmp/test.log
+rm main_test.go
 /tmp/app > hello
 python3 - <<'PY'
 import http.server, threading, urllib.request

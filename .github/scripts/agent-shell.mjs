@@ -17,7 +17,7 @@ function call({ name, arguments: args }) {
   if (name !== shell.name || typeof args?.script !== "string") throw new Error("Invalid tool");
   const result = spawnSync("docker", ["exec", "-i", "--workdir=/tmp/work", container,
     "/usr/bin/env", "-i", "HOME=/tmp/home", "LANG=C.UTF-8",
-    "PATH=/usr/local/go/bin:/usr/local/bin:/usr/bin:/bin", "GOPATH=/tmp/home/go",
+    "PATH=/opt/agent/bin:/usr/local/go/bin:/usr/local/bin:/usr/bin:/bin", "GOPATH=/tmp/home/go",
     "GOPROXY=file:///opt/go/pkg/mod/cache/download", "GOTOOLCHAIN=local",
     "npm_config_offline=true", "npm_config_cache=/tmp/home/.npm",
     "/usr/bin/timeout", "600", "/bin/bash", "-s"],
