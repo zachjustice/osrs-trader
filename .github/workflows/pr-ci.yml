@@ -52,7 +52,30 @@ jobs:
               # integration, which only this job runs.
               - 'runelite-plugin/**'
               - 'web/**'
-              # e2e runs the shipped Caddyfile in front of the compiled server.
+              # Branch protection requires "go". A failed matrix must fail this check
+  # even when it still has partial results to publish.
+  go:
+    needs: [changes, go-tests]
+    if: "!cancelled() && needs.changes.outputs.go == 'true'"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        if: needs.changes.outputs.go_src == 'true'
+        with:
+          pattern: race-part-*
+      - name: Collect race results
+        if: needs.changes.outputs.go_src == 'true'
+        run: cat race-part-*/race.json > race.json
+      - name: Upload race results
+        if: needs.changes.outputs.go_src == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: race-results
+          path: race.json
+      - name: Require every Go suite
+        run: test "${{ needs.go-tests.result }}" = success
+
+  # e2e runs the shipped Caddyfile in front of the compiled server.
               - 'deploy/**'
               - 'go.mod'
               - 'go.sum'
@@ -95,9 +118,15 @@ jobs:
               - '.github/workflows/ssh-preflight.yml'
               - '.github/workflows/pr-ci.yml'
 
-  go:
+  # Start the three longest packages together on independent runners. Keep
+  # plain tests together when the root Go sources haven't changed.
+  go-tests:
     needs: changes
     if: needs.changes.outputs.go == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: ${{ fromJSON(needs.changes.outputs.go_src == 'true' && '["backtest","journal","tradelog/web","rest"]' || '["plain"]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -111,6 +140,7 @@ jobs:
           go-version-file: go.mod
 
       - name: gofmt
+        if: matrix.suite == 'rest' || matrix.suite == 'plain'
         run: |
           unformatted="$(gofmt -l .)"
           if [[ -n "${unformatted}" ]]; then
@@ -120,7 +150,7 @@ jobs:
           fi
 
       - name: go vet
-        if: needs.changes.outputs.go_src == 'true'
+        if: matrix.suite == 'rest'
         run: go vet ./...
 
       # Unit tests run once: under the race detector when Go sources change,
@@ -134,13 +164,25 @@ jobs:
         id: race
         if: needs.changes.outputs.go_src == 'true'
         shell: bash
-        run: go test -race -gcflags=all=-d=checkptr=0 -json -timeout 10m ./internal/... ./cmd/... | tee race.json
+        env:
+          SUITE: ${{ matrix.suite }}
+        run: |
+          if [[ "$SUITE" == rest ]]; then
+            # Include new packages and children of the dedicated packages.
+            packages=$(go list -f '{{.Dir}}' ./internal/... ./cmd/... |
+              grep -Fxv -e "$PWD/internal/backtest" -e "$PWD/internal/journal" -e "$PWD/internal/tradelog/web")
+            mapfile -t targets <<< "$packages"
+          else
+            targets=("./internal/$SUITE")
+          fi
+          go test -race -gcflags=all=-d=checkptr=0 -json -timeout 10m "${targets[@]}" | tee race.json
 
       - name: Upload race results
         if: always() && steps.race.outcome != 'skipped'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: race-results
+          name: race-part-${{ strategy.job-index }}
+          retention-days: 1
           path: race.json
 
       # Internal tests read web/index.html, the Plugin contract fixtures under
