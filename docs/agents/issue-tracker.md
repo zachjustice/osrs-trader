@@ -26,8 +26,9 @@ may be a PR or an issue: try `gh pr view 42`, then `gh issue view 42`.
   `## Data` section, also counts as checkable by an agent.
 - **Research** (`ready-for-agent` + `research`): findings from the operator's
   local data, not code. `ticket-afk.sh` posts them on the issue and closes it;
-  no PR. The body gives absolute data paths (worktrees have no `data/`) and
-  says to work on a copy, since opening a journal upgrades it (ADR 0011).
+  no PR. In `## Data`, give absolute paths the worker can read. For production
+  trading history, follow [Research journal](research-journal.md) to stage the
+  export and name its paths. Work on a copy when opening a journal (ADR 0011).
 - **Human** (`ready-for-human`): needs the production host, live Stripe, real
   Accounts, or data not on the operator's machine.
 
