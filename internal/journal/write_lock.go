@@ -1,12 +1,63 @@
 package journal
 
 import (
+	"context"
+	"database/sql"
+	"errors"
 	"log"
 	"regexp"
 	"runtime"
 	"strings"
 	"time"
 )
+
+// journalDB is a journal's connection pool and the queue its write
+// transactions join before BEGIN IMMEDIATE.
+type journalDB struct {
+	*sql.DB
+	writes writeQueue
+}
+
+func newJournalDB(db *sql.DB) *journalDB {
+	return &journalDB{DB: db, writes: make(writeQueue, 1)}
+}
+
+// writeQueue admits one of this process's write transactions at a time to
+// SQLite's write lock, in arrival order. SQLite's busy handler is not a
+// queue: a waiter sleeps up to 100ms between attempts, and a writer that
+// commits and begins again at once usually takes the lock in between. Under
+// the race detector two such writers kept a third waiting through 300
+// commits until its busy timeout expired, although no hold lasted a second.
+// A Go channel's blocked senders are served first in, first out.
+type writeQueue chan struct{}
+
+// errWriteQueueBusy is what a writer that will not wait gets while another
+// writer in this process is queued for or holding the lock.
+var errWriteQueueBusy = errors.New("journal: write lock busy")
+
+// join waits for this writer's turn, or until ctx ends.
+func (q writeQueue) join(ctx context.Context) error {
+	select {
+	case q <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// tryJoin takes the turn only when no other writer holds or awaits it.
+func (q writeQueue) tryJoin() bool {
+	select {
+	case q <- struct{}{}:
+		return true
+	default:
+		return false
+	}
+}
+
+// leave hands the turn to the next writer. The holder calls it after COMMIT
+// or ROLLBACK has returned.
+func (q writeQueue) leave() { <-q }
 
 // A write that cannot get the lock fails with SQLITE_BUSY after the DSN's
 // five-second busy timeout, and only the waiter logs that failure. The holder

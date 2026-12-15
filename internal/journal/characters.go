@@ -384,7 +384,7 @@ type CharacterDetectionResult struct {
 
 // Characters is the Account repository's Character list and capacity.
 type Characters struct {
-	db     *sql.DB
+	db     *journalDB
 	userID auth.UserID
 }
 

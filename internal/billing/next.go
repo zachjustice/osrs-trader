@@ -84,7 +84,7 @@ const (
 	// GraceRestore: the overdue renewal was paid after the fallback.
 	GraceRestore
 	// GraceClear: the renewal was paid inside grace, or the Subscription
-	// ended, so the fallback snapshot is discarded.
+	// ended or was replaced, so the fallback snapshot is discarded.
 	GraceClear
 )
 
@@ -162,10 +162,12 @@ func Next(prior Prior, d Decision, nowMs int64) Transition {
 	}
 	next.Capacity = capacity
 
+	// The restored notice describes the restored Subscription, so it ends
+	// with that Subscription or its next paid period.
 	switch {
 	case t.Grace == GraceRestore:
 		next.RestoredAtMs = nowMs
-	case d.Paid && next.PeriodEndMs > p.PeriodEndMs:
+	case !sameSub, d.Paid && next.PeriodEndMs > p.PeriodEndMs:
 		next.RestoredAtMs = 0
 	}
 	if t.Fallback {
@@ -184,14 +186,10 @@ func Next(prior Prior, d Decision, nowMs int64) Transition {
 func nextGrace(next *Account, p Account, d Decision, sameSub bool, held int, nowMs int64) GraceAction {
 	cur := d.Current
 	switch {
-	case cur == nil:
-		if p.GraceDeadlineMs != 0 {
-			return GraceClear
-		}
-		return GraceNone
 	case !sameSub:
-		// A different paid Subscription replaces the one that lapsed.
-		if d.Paid && p.GraceDeadlineMs != 0 {
+		// Grace belongs to the Subscription whose renewal failed: once it
+		// ended or another replaced it, paying never restores its snapshot.
+		if p.GraceDeadlineMs != 0 {
 			return GraceClear
 		}
 		return GraceNone
