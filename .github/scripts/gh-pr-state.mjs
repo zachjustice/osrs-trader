@@ -311,6 +311,8 @@ export function gatherState(prNumber, { owner, repo }) {
     "pr",
     "view",
     String(prNumber),
+    "--repo",
+    `${owner}/${repo}`,
     "--json",
     "isDraft,isCrossRepository,labels,comments,headRefOid,mergeable",
   ]);
@@ -320,6 +322,7 @@ export function gatherState(prNumber, { owner, repo }) {
   const { checks, ciRun } = fetchCi(pr.headRefOid, `${owner}/${repo}`);
 
   return {
+    headSha: pr.headRefOid,
     isDraft: pr.isDraft,
     isFork: pr.isCrossRepository,
     // Forks are the only push-ineligibility this script detects up front.

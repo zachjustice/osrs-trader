@@ -91,6 +91,9 @@ If a PR conflicts with its base, the driver merges the latest base into the
 ticket branch, asks an agent to resolve any conflicted files, and reviews the
 new head before CI. An interrupted local merge resumes on relaunch.
 
+GitHub text requires exact content approval before it can enter a prompt.
+See docs/agents/issue-tracker.md#approve-agent-inputs for the local workflow.
+
 The loop stops when the frontier is empty, when everything left is blocked,
 after --max-tickets tickets, when a ticket is handed back to a human (pass
 --keep-going to move to the next ticket instead), on a non-limit agent failure,
@@ -184,6 +187,9 @@ LIMIT_RETRY_INTERVAL="${LIMIT_RETRY_INTERVAL:-600}"
 EXIT_USAGE_LIMIT=75
 # run-agent.sh's: every engine said it could not carry out the review.
 EXIT_REVIEW_ABORTED=76
+# Required inputs await operator approval. Leave the ticket ready to resume.
+EXIT_INPUT_APPROVAL=77
+APPROVAL_FILE="$ROOT_DIR/.scratch/approved-agent-inputs"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -785,44 +791,60 @@ run_phase_agent() {
   local wt="$1" mode="$2" model="$3" effort="$4"
   local prompt_file="$5" out_file="$6" engine="$7"
 
+  local approved_prompt="$RUNNER_TEMP/agent-prompt.md" history="${8:-}"
+  {
+    cat "$prompt_file" || return 1
+    cat <<'EOF'
+
+Use the approved GitHub context included with this prompt. Do not fetch issue,
+pull request or review discussion yourself.
+EOF
+    printf '\n'
+    jq -r '.context' <<< "$APPROVED_ISSUE" || return 1
+    # pr-review.md identifies follow-ups by the final section.
+    if [[ -n "$history" ]]; then
+      printf '\n'
+      cat "$history" || return 1
+    fi
+  } > "$approved_prompt" || return 1
+
   ensure_playwright_browser "$wt"
 
   if [[ "$mode" == "implement" ]]; then
     ( cd "$wt" && RUNNER_TEMP="$RUNNER_TEMP" \
         "$SCRIPTS_DIR/run-agent.sh" "$mode" "$model" "$effort" \
-          "$prompt_file" "$out_file" "$engine" ) 2>&1 | tee -a "$LOG"
+          "$approved_prompt" "$out_file" "$engine" ) 2>&1 | tee -a "$LOG"
     return "${PIPESTATUS[0]}"
   fi
 
   ( cd "$wt" && RUNNER_TEMP="$RUNNER_TEMP" \
       "$SCRIPTS_DIR/run-agent.sh" "$mode" "$model" "$effort" \
-        "$prompt_file" "$out_file" "$engine" ) >> "$LOG" 2>&1
+        "$approved_prompt" "$out_file" "$engine" ) >> "$LOG" 2>&1
   return $?
 }
 
-# The ticket as markdown: body, then every comment. Fetched as JSON because
-# `gh issue view --comments` prints only the comments when piped, so a ticket
-# without any would come back empty.
-ticket_text() {
-  local out
-  if ! out="$(gh_retry issue view "$1" --repo "$REPO" --json body,comments --jq \
-    '.body, (.comments[] | "\n---\nComment by \(.author.login):\n\n\(.body)")')"; then
-    echo "Error: could not fetch #$1 from GitHub." >&2
-    return 1
-  fi
-  printf '%s' "$out"
+# Keep candidates in the driver checkout. The agent receives only the rendered
+# prompt. Status 77 differs from a failed GitHub read: retrying cannot approve it.
+agent_inputs() {
+  local mode="$1" num="$2" attempt status
+  shift 2
+  for ((attempt=1; attempt<=GH_RETRIES; attempt++)); do
+    if node "$SCRIPTS_DIR/agent-inputs.mjs" "$mode" "$REPO" "$num" \
+        "$APPROVAL_FILE" "$INPUT_DIR/$mode-inputs.json" "$@"; then
+      return 0
+    else
+      status=$?
+    fi
+    if [[ $status -eq $EXIT_INPUT_APPROVAL ]]; then return "$status"; fi
+    if [[ $attempt -lt $GH_RETRIES ]]; then sleep "$GH_RETRY_DELAY"; fi
+  done
+  return "$status"
 }
 
 implement_prompt() {
-  local num="$1" title="$2" ticket="$3" body_file="$4"
+  local num="$1" body_file="$2"
   cat <<EOF
-Implement GitHub issue #$num in $REPO: "$title"
-
-The ticket follows; you do not need to fetch it.
-
---- TICKET #$num ---
-$ticket
---- END TICKET ---
+Implement GitHub issue #$num in $REPO using the approved issue context below.
 
 Implement ONLY this ticket. Its acceptance criteria are the definition of done,
 including any that ask for new e2e coverage. Use TDD at pre-agreed seams. Run
@@ -870,24 +892,14 @@ EOF
 }
 
 run_implement() {
-  local num="$1" wt="$2" title="$3" model="$4" effort="$5" status decision ticket
+  local num="$1" wt="$2" model="$3" effort="$4" status decision
   local has_commits=false clean=true
   local prompt_file="$RUNNER_TEMP/implement-prompt.md"
   local out_file="$RUNNER_TEMP/implement-out.txt"
   local body_file="$wt/$PR_BODY_PATH"
 
   banner "$num" "implement" "$TOOL ${model:-<default>} / ${effort:-<default>}"
-  # Do not let command substitution turn a failed GitHub read into an empty
-  # ticket section: the implement agent must only start with the real issue.
-  if ! ticket="$(ticket_text "$num")"; then
-    PHASE_FAILURE="could not fetch ticket #$num from GitHub"
-    return 1
-  fi
-  if [[ -z "$ticket" ]]; then
-    PHASE_FAILURE="ticket #$num from GitHub was empty; refusing to start the implement agent"
-    return 1
-  fi
-  implement_prompt "$num" "$title" "$ticket" "$body_file" > "$prompt_file"
+  implement_prompt "$num" "$body_file" > "$prompt_file"
   # A body left by an earlier attempt describes work this run may not keep.
   rm -f "$out_file" "$body_file"
   mkdir -p "$(dirname "$body_file")"
@@ -1030,7 +1042,7 @@ run_conflict() {
   {
     cat "$PROMPTS_DIR/merge-conflict.md"
     printf '\nPR #%s in %s merges origin/%s into ticket/%s.\n' "$pr" "$REPO" "$BASE_BRANCH" "$num"
-  } > "$prompt_file"
+  } > "$prompt_file" || return 1
   rm -f "$out_file"
   run_phase_agent "$wt" fix "$REVIEW_MODEL" "$REVIEW_EFFORT" \
     "$prompt_file" "$out_file" "$REVIEW_ENGINE"
@@ -1062,18 +1074,19 @@ run_ready() {
 }
 
 run_review() {
-  local num="$1" wt="$2" pr="$3" status head_sha provider previous_sha
+  local num="$1" wt="$2" pr="$3" status head_sha provider previous_sha context
   local prompt_file="$RUNNER_TEMP/review-prompt.md"
-  local findings="$RUNNER_TEMP/findings.json"
+  local findings="$RUNNER_TEMP/findings.json" history=""
 
   head_sha="$(git -C "$wt" rev-parse HEAD)"
+  context="$(agent_inputs pr "$num" "$pr" "$head_sha" "$STATE_FILE")" || return $?
   rm -f "$findings"
   banner "$num" "review" "PR #$pr @ ${head_sha:0:12} ($REVIEW_ENGINE $REVIEW_MODEL/$REVIEW_EFFORT)"
 
   # The head the last review round saw makes this a follow-up review
   # (pr-review.md's "Scope"). One that is not an ancestor of HEAD names no
   # usable delta, so that review covers the whole diff.
-  previous_sha="$(jq -r '.reviewedShas[-1] // empty' "$STATE_FILE" 2>/dev/null || true)"
+  previous_sha="$(jq -r '.history.previousSha // empty' <<< "$context")"
   if [[ -n "$previous_sha" ]] \
      && ! git -C "$wt" merge-base --is-ancestor "$previous_sha" HEAD 2>/dev/null; then
     previous_sha=""
@@ -1090,14 +1103,17 @@ run_review() {
 You are reviewing PR #$pr in $REPO, whose base branch is \`$BASE_BRANCH\`. Its
 diff is \`git diff origin/$BASE_BRANCH...HEAD\` in this checkout.
 EOF
-    if [[ -n "$previous_sha" ]]; then
-      echo
-      node "$SCRIPTS_DIR/review-context.mjs" "$STATE_FILE" "$previous_sha"
-    fi
-  } > "$prompt_file"
+    printf '\n'
+    jq -r '.context' <<< "$context"
+  } > "$prompt_file" || return 1
+  if [[ -n "$previous_sha" ]]; then
+    history="$RUNNER_TEMP/previous-review.md"
+    jq '.history' <<< "$context" > "$RUNNER_TEMP/review-history.json" || return 1
+    node "$SCRIPTS_DIR/review-context.mjs" "$RUNNER_TEMP/review-history.json" "$previous_sha" > "$history" || return 1
+  fi
 
   run_phase_agent "$wt" review "$REVIEW_MODEL" "$REVIEW_EFFORT" \
-    "$prompt_file" "$findings" "$REVIEW_ENGINE"
+    "$prompt_file" "$findings" "$REVIEW_ENGINE" "$history"
   status=$?
   if [[ $status -eq $EXIT_USAGE_LIMIT ]]; then return "$EXIT_USAGE_LIMIT"; fi
   # run-agent.sh already retried on the other engine. Nothing reaches the PR, so
@@ -1148,8 +1164,8 @@ EOF
 # One agent run answers every outstanding finding, then finish-fix.mjs's batch
 # mode replies in and resolves each thread and charges the round ONE attempt.
 run_fix() {
-  local num="$1" wt="$2" pr="$3" status model effort count
-  local round="$RUNNER_TEMP/round.json"
+  local num="$1" wt="$2" pr="$3" status model effort count context head_sha
+  local round="$INPUT_DIR/round.json"
   local ids="$RUNNER_TEMP/round-ids.json"
   local prompt_file="$RUNNER_TEMP/fix-prompt.md"
   local out_file="$RUNNER_TEMP/fix-out.txt"
@@ -1160,18 +1176,14 @@ run_fix() {
     PHASE_FAILURE="could not select this round's findings for PR #$pr"
     return 1
   fi
-  count="$(jq -r '.count' "$round")"
-  model="$(jq -r '.model' "$round")"
-  effort="$(jq -r '.effort' "$round")"
-  jq '[.fixes[].threadId]' "$round" > "$ids"
+  head_sha="$(git -C "$wt" rev-parse HEAD)" || return 1
+  context="$(agent_inputs fix "$num" "$pr" "$head_sha" "$STATE_FILE" "$round")" || return $?
+  count="$(jq -r '.round.count' <<< "$context")"
+  model="$(jq -r '.round.model' <<< "$context")"
+  effort="$(jq -r '.round.effort' <<< "$context")"
+  jq '[.round.fixes[].threadId]' <<< "$context" > "$ids" || return 1
 
   banner "$num" "fix" "PR #$pr, $count finding(s) at $model/$effort"
-  # Anything but a number here means the selection did not produce a round, not
-  # that the round was empty.
-  if [[ ! "$count" =~ ^[0-9]+$ ]]; then
-    PHASE_FAILURE="could not read this round's finding count for PR #$pr"
-    return 1
-  fi
   if [[ "$count" == "0" ]]; then
     log_say "  nothing selectable; leaving the PR to the next pass"
     return 0
@@ -1180,10 +1192,12 @@ run_fix() {
 
   {
     cat "$PROMPTS_DIR/pr-fix-round.md"
-    jq -r '.fixes | to_entries[]
+    jq -r '.round.fixes | to_entries[]
            | "\n### Finding \(.key + 1) (thread id: `\(.value.threadId)`)\n\n\(.value.body)"' \
-      "$round"
-  } > "$prompt_file"
+      <<< "$context" || return 1
+    printf '\n'
+    jq -r '.context' <<< "$context"
+  } > "$prompt_file" || return 1
 
   run_phase_agent "$wt" fix "$model" "$effort" \
     "$prompt_file" "$out_file" "$REVIEW_ENGINE"
@@ -1225,10 +1239,10 @@ run_fix() {
 }
 
 run_ci_fix() {
-  local num="$1" wt="$2" pr="$3" status run_id
+  local num="$1" wt="$2" pr="$3" status run_id head_sha context
   local prompt_file="$RUNNER_TEMP/ci-fix-prompt.md"
   local out_file="$RUNNER_TEMP/ci-fix-out.txt"
-  local ci_log="$RUNNER_TEMP/ci-failed.log"
+  local ci_log="$INPUT_DIR/ci-failed.log"
 
   local round=$((CI_FIX_ROUNDS + 1))
   banner "$num" "ci-fix" "PR #$pr, round $round/$CI_FIX_CAP at $CI_FIX_MODEL/$CI_FIX_EFFORT"
@@ -1243,7 +1257,11 @@ run_ci_fix() {
   fi
   # --log-failed is still thousands of lines on a Go suite; the tail is where
   # the failure itself is.
-  gh run view "$run_id" --repo "$REPO" --log-failed 2>/dev/null | tail -300 > "$ci_log" || true
+  if ! gh run view "$run_id" --repo "$REPO" --log-failed 2>/dev/null | tail -300 > "$ci_log"; then
+    : > "$ci_log"
+  fi
+  head_sha="$(git -C "$wt" rev-parse HEAD)" || return 1
+  context="$(agent_inputs ci "$num" "$pr" "$head_sha" "$STATE_FILE" "$ci_log")" || return $?
 
   {
     cat <<EOF
@@ -1252,7 +1270,7 @@ run_ci_fix() {
 PR CI is red on PR #$pr in $REPO (branch \`ticket/$num\`, base
 \`$BASE_BRANCH\`). Make CI green.
 
-The failing job's log tail is below. Reproduce the failure locally, fix the
+Use the failing job log if it is included below. Reproduce the failure locally, fix the
 cause, and verify with the same commands \`.github/workflows/pr-ci.yml\` runs:
 \`gofmt -l .\`, \`go vet ./...\`, \`go build -o bin/flip ./cmd/flip\`,
 \`go test ./internal/... ./cmd/...\`, and
@@ -1266,15 +1284,9 @@ not push; the driver pushes.
 
 If the failure needs a judgment call you cannot make, change nothing and say so.
 
----
-
-## Failing job log (tail)
-
-\`\`\`
 EOF
-    cat "$ci_log"
-    printf '```\n'
-  } > "$prompt_file"
+    jq -r '.context, (if .ciLog == "" then empty else "\n## Failing job log (tail)\n\n" + .ciLog end)' <<< "$context"
+  } > "$prompt_file" || return 1
 
   run_phase_agent "$wt" fix "$CI_FIX_MODEL" "$CI_FIX_EFFORT" \
     "$prompt_file" "$out_file" "$REVIEW_ENGINE"
@@ -1489,15 +1501,9 @@ requeue_ticket() {
 # findings, the driver posts them on the issue and closes it, which is what
 # unblocks the next ticket. A blocked or failed run is handed back as usual.
 research_prompt() {
-  local num="$1" title="$2" ticket="$3" comment_file="$4"
+  local num="$1" comment_file="$2"
   cat <<EOF
-Carry out research GitHub issue #$num in $REPO: "$title"
-
-The ticket follows; you do not need to fetch it.
-
---- TICKET #$num ---
-$ticket
---- END TICKET ---
+Carry out research GitHub issue #$num in $REPO using the approved issue context below.
 
 Do ONLY this ticket. Its acceptance criteria are the definition of done. Build
 the CLI with \`go build -o bin/flip ./cmd/flip\` and run whatever commands the
@@ -1517,17 +1523,13 @@ EOF
 }
 
 run_research() {
-  local num="$1" title="$2" model="$3" effort="$4" wt="$5" status ticket report
+  local num="$1" model="$2" effort="$3" wt="$4" status report
   local prompt_file="$RUNNER_TEMP/research-prompt.md"
   local out_file="$RUNNER_TEMP/research-out.txt"
   local comment_file="$wt/.scratch/research-comment.md"
 
   ensure_worktree "$num" "$wt"
-  if ! ticket="$(ticket_text "$num")" || [[ -z "$ticket" ]]; then
-    hand_back "$num" "could not fetch ticket #$num from GitHub" "$LOG"
-    return 1
-  fi
-  research_prompt "$num" "$title" "$ticket" "$comment_file" > "$prompt_file"
+  research_prompt "$num" "$comment_file" > "$prompt_file"
   rm -f "$out_file" "$comment_file"
   mkdir -p "$(dirname "$comment_file")"
 
@@ -1585,7 +1587,7 @@ work_ticket() {
 
     set +e
     case "$PHASE" in
-      implement) run_implement "$num" "$wt" "$title" "$model" "$effort" ;;
+      implement) run_implement "$num" "$wt" "$model" "$effort" ;;
       open-pr)   run_open_pr "$num" "$wt" "$title" ;;
       push)      run_push "$num" "$wt" "$PR_NUMBER" ;;
       conflict)  run_conflict "$num" "$wt" "$PR_NUMBER" ;;
@@ -1618,6 +1620,7 @@ work_ticket() {
       pass=$((pass - 1))
       continue
     fi
+    if [[ $status -eq $EXIT_INPUT_APPROVAL ]]; then return "$status"; fi
     if [[ $status -ne 0 ]]; then
       hand_back "$num" "${PHASE_FAILURE:-$PHASE phase failed with status $status}" "$LOG"
       return 1
@@ -1711,20 +1714,31 @@ while [[ -z "$MAX_TICKETS" || $i -lt $MAX_TICKETS ]]; do
   NUM="$NEXT_TICKET"
   TAKEN="$TAKEN$NUM "
 
-  BODY="$(ticket_field "$NUM" body)"
-  TITLE="$(ticket_field "$NUM" title)"
   LABELS="$(ticket_field "$NUM" labels)"
+  WT="$WORKTREE_PARENT/osrs-ticket-$NUM"
+  LOG="$LOG_DIR/ticket-$NUM.log"
+  # run-agent.sh's scratch space is scoped to one ticket.
+  RUNNER_TEMP="$LOG_DIR/ticket-$NUM"
+  INPUT_DIR="$ROOT_DIR/.scratch/agent-input-previews/ticket-$NUM"
+  export RUNNER_TEMP
+
+  if [[ $DRY_RUN -eq 1 ]]; then
+    BODY="$(ticket_field "$NUM" body)"
+    TITLE="$(ticket_field "$NUM" title)"
+  else
+    mkdir -p "$RUNNER_TEMP" "$INPUT_DIR"
+    if ! APPROVED_ISSUE="$(agent_inputs issue "$NUM")"; then
+      echo "Could not load approved inputs for #$NUM from GitHub." >&2
+      exit 1
+    fi
+    BODY="$(jq -r '.body' <<< "$APPROVED_ISSUE")"
+    TITLE="$(jq -r '.title' <<< "$APPROVED_ISSUE")"
+  fi
+
   TICKET_MODEL="${MODEL:-$(ticket_model "$BODY")}"
   TICKET_EFFORT="${EFFORT:-$(ticket_effort "$BODY")}"
   TICKET_MODEL="${TICKET_MODEL:-$DEFAULT_MODEL}"
   TICKET_EFFORT="${TICKET_EFFORT:-$DEFAULT_EFFORT}"
-  WT="$WORKTREE_PARENT/osrs-ticket-$NUM"
-  LOG="$LOG_DIR/ticket-$NUM.log"
-  # run-agent.sh's scratch space, per ticket rather than a shared /tmp, so
-  # findings, transcripts and the provider/limit files belong to one ticket.
-  RUNNER_TEMP="$LOG_DIR/ticket-$NUM"
-  export RUNNER_TEMP
-  mkdir -p "$RUNNER_TEMP"
 
   say "  ticket:   #$NUM $TITLE"
   say "  model:    $TICKET_MODEL / effort $TICKET_EFFORT"
@@ -1751,7 +1765,7 @@ while [[ -z "$MAX_TICKETS" || $i -lt $MAX_TICKETS ]]; do
   set +e
   if jq -e 'any(.[]; .name == "research")' <<< "$LABELS" >/dev/null; then
     finished="closed"
-    run_research "$NUM" "$TITLE" "$TICKET_MODEL" "$TICKET_EFFORT" "$WT"
+    run_research "$NUM" "$TICKET_MODEL" "$TICKET_EFFORT" "$WT"
   else
     finished="merged"
     work_ticket "$NUM" "$TITLE" "$TICKET_MODEL" "$TICKET_EFFORT" "$WT"
@@ -1762,6 +1776,7 @@ while [[ -z "$MAX_TICKETS" || $i -lt $MAX_TICKETS ]]; do
   case $ticket_status in
     0) say "  #$NUM $finished." ;;
     2) say "  #$NUM stopped short of merging."; exit 0 ;;
+    "$EXIT_INPUT_APPROVAL") exit 1 ;;
     *)
       if [[ $KEEP_GOING -eq 1 ]]; then
         say "  #$NUM handed back; --keep-going, moving on."

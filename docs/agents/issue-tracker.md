@@ -64,3 +64,38 @@ gh api --method PATCH "repos/$repo/issues/$parent/sub_issues/priority" \
 - **Claim**: `gh issue edit <n> --add-assignee @me`, the session's first write.
 - **Resolve**: comment the answer, close the child, then append a gist and link
   to the map's Decisions-so-far.
+
+## Approve agent inputs
+
+Supervise `ticket-afk.sh` runs until the maintainer completes the disposable
+rehearsal in [#762](https://github.com/zachjustice/osrs-trader/issues/762).
+The driver uses the approved issue snapshot for one ticket run. It checks PR
+discussion again before review, fixes and CI fixes.
+
+1. Preview the current issue from the driver checkout.
+
+   ```sh
+   mkdir -p .scratch
+   node .github/scripts/agent-inputs.mjs preview zachjustice/osrs-trader 759 \
+     .scratch/approved-agent-inputs .scratch/input-preview.json
+   ```
+
+   To preview PR discussion, append the PR number. The PR must belong to the
+   issue's `ticket/<number>` branch. The driver also saves previews in
+   `.scratch/agent-input-previews/ticket-<number>/` when assembling prompts.
+2. Read the exact text and source in the preview. Append one line per approved
+   digest to `.scratch/approved-agent-inputs` in the driver checkout. Keep this
+   file under operator control. Removing a digest revokes that approval on the
+   next read.
+3. Start or rerun the driver. The issue title and body share a required
+   approval. Discussion is included item by item, including replies from
+   different authors. A fix round pauses until every selected finding is
+   approved. CI fixes pause for approval of any fetched failure log tail. A
+   follow-up review covers the full diff when the previous review record or a
+   past finding lacks approval.
+
+Approvals bind the repository, ticket, source identity, revision metadata and
+text. An edit requires approval of the new digest. Missing source metadata
+prevents approval. The approval file controls prompt assembly. Worker access
+to GitHub and the host is tracked in
+[#760](https://github.com/zachjustice/osrs-trader/issues/760).
