@@ -24,7 +24,7 @@ runs:
       id: archives
       with:
         path: ~/playwright-apt
-        key: ${{ steps.image.outputs.prefix }}${{ steps.image.outputs.version }}
+        key: ${{ steps.image.outputs.prefix }}${{ steps.image.outputs.version }}-v2
         restore-keys: ${{ steps.image.outputs.prefix }}
 
     - name: Install browsers and system dependencies
@@ -34,7 +34,7 @@ runs:
         BROWSERS: ${{ inputs.browsers }}
       run: |
         if compgen -G "$HOME/playwright-apt/*.deb" > /dev/null; then
-          sudo cp ~/playwright-apt/*.deb /var/cache/apt/archives/
+          sudo mv ~/playwright-apt/*.deb /var/cache/apt/archives/
         fi
         # Playwright needs Ubuntu packages only. An unrelated vendor feed
         # returning 403 otherwise aborts apt-get update on some runners.
@@ -54,6 +54,9 @@ runs:
       id: collect
       shell: bash
       run: |
+        # An older image can contribute packages that Ubuntu no longer
+        # offers. Avoid copying those into each new image's cache.
+        sudo apt-get autoclean
         if compgen -G '/var/cache/apt/archives/*.deb' > /dev/null; then
           mkdir -p ~/playwright-apt
           cp /var/cache/apt/archives/*.deb ~/playwright-apt/
