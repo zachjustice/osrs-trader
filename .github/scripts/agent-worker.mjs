@@ -35,7 +35,7 @@ function docker(args, input) {
 
 function isolated(job, directory, input) {
   const setup = "mkdir /tmp/home /tmp/task && cd /tmp/task && tar -xf -";
-  if (job.exchange || process.env.CI_TRIAL || job.purpose === "ci-trial") {
+  if (job.exchange) {
     return JSON.parse(docker([...options, "-i", job.image, ...command, setup + " && exec python3 worker.py"], input));
   }
   // A fresh container lives for at most one attempt, including after a driver

@@ -7,10 +7,10 @@ docker info --format '{{.OSType}}' 2>/dev/null | grep -qx linux || {
   echo "Install Docker and start a local Linux engine for isolated ticket workers." >&2
   exit 1
 }
-if [[ "${AGENT_EXCHANGE:-}" == 1 || -n "${1:-}" ]]; then
+if [[ "${AGENT_EXCHANGE:-}" == 1 ]]; then
   if [[ ! "${AGENT_IMAGE:-}" =~ ^sha256:[0-9a-f]{64}$ ]] ||
       ! docker image inspect "$AGENT_IMAGE" >/dev/null 2>&1; then
-    echo "For supervised exchange and optimizer trials pin a local Docker image ID in AGENT_IMAGE." >&2
+    echo "For supervised exchange pin a local Docker image ID in AGENT_IMAGE." >&2
     exit 1
   fi
   echo "$AGENT_IMAGE"
