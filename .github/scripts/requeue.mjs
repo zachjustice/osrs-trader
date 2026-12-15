@@ -261,6 +261,7 @@ export function applyRequeue({ issue, prNumber, ownerRepo, plan }, deps = {}) {
       resolve_(finding.id);
     }
   }
+  if (actions.spend.length) deps.releaseHolds?.(actions.spend);
   if (actions.addIssueLabels.length) addLabels(issue, actions.addIssueLabels);
   for (const label of actions.removePrLabels) removeLabel(prNumber, label);
   for (const label of actions.removeIssueLabels) removeLabel(issue, label);
@@ -279,11 +280,9 @@ function main() {
     return;
   }
   if (command === "apply" && issue && rest[0]) {
-    if (input.ready && input.actions.spend.length > 0) {
-      const state = JSON.parse(readFileSync(rest[1], "utf8"));
-      releaseHolds(state, input.actions.spend);
-    }
-    applyRequeue({ issue, prNumber: input.report.pr?.number, ownerRepo: rest[0], plan: input });
+    applyRequeue({ issue, prNumber: input.report.pr?.number, ownerRepo: rest[0], plan: input }, {
+      releaseHolds: (findings) => releaseHolds(JSON.parse(readFileSync(rest[1], "utf8")), findings),
+    });
     return;
   }
   throw new Error(

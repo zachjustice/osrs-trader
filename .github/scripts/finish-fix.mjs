@@ -1,15 +1,5 @@
-// Finishes one batched fix round for ticket-afk.sh's local phase loop: the
-// ROUND is the unit, so one call
-// replies to every finding a single agent run answered, resolves fixed ones,
-// bumps the attempt counter once, and updates labels/draft from decideReview.
-// It never merges and never removes ready-for-human -- the driver runs the next
-// phase itself.
-//
-// The reply is posted as a reply *in the finding's own review thread*, not as
-// a top-level PR comment: "Fixed using <model>" is only meaningful next to
-// the finding it answers. The fixer-attempts marker rides along in that same
-// reply rather than being posted on its own, because a comment whose whole
-// body is an HTML comment renders as an empty box on the PR.
+// Publish results for the selection the driver charged before pushing.
+// This step updates labels and the draft flag and never merges.
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -42,12 +32,7 @@ export function resolveThread(threadId) {
   );
 }
 
-// A general-comment finding (gh-pr-state.mjs's parseGeneralFindings; issue
-// #66) has no thread and so nothing resolveReviewThread can resolve. It's
-// marked handled by editing its own marker to a spent form instead - which
-// keeps parseGeneralFindings/selectAllFixes's parseMarker-based scan from
-// picking it a second time, without needing a distinct "resolved" concept
-// for general comments.
+// Keep the public marker consistent with the operator's resolution.
 export function spendMarker(body) {
   return body.replace(MARKER_RE, "<!-- pr-automation: fixed -->");
 }
@@ -67,10 +52,7 @@ function postComment(prNumber, body, repository) {
   gh(["pr", "comment", String(prNumber), "--repo", repository, "--body", body]);
 }
 
-// Replies inside the review thread the finding lives in. Falls back to a
-// top-level comment so that a reply failure never silently drops the
-// attempts marker with it - losing the marker would reset the attempt cap
-// and let the review-fix cycle spin past it.
+// Prefer an in-thread reply, with a top-level note if the reply fails.
 function replyInThread(prNumber, threadId, body, repository) {
   try {
     execFileSync(

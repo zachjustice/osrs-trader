@@ -1085,11 +1085,8 @@ EOF
   provider="$(cat "$RUNNER_TEMP/agent-provider.txt" 2>/dev/null || echo 'unknown unknown')"
   log_say "  $(jq -r '.findings | length' "$findings") finding(s) from $provider"
 
-  # Posts each finding as its own review thread, then the reviewed marker that
-  # phase derivation reads back. Durable by construction: kill the driver after
-  # this and the next run knows this head was reviewed. A failure here leaves no
-  # marker, so the next pass re-reviews rather than treating the head as clean.
-  #
+  # A partial publication leaves no authenticated review, so the next pass
+  # must review the head again.
   # Log only: gh echoes back each stored comment, which is the reviewer's finding
   # text and diff hunk -- the review's own output, just not the engine's.
   if ! AGENT_PROVIDER="$provider" node "$SCRIPTS_DIR/post-review-findings.mjs" \
@@ -1508,9 +1505,7 @@ run_research() {
 }
 
 PHASE_FAILURE=""
-# Only the fallback for a ticket with no PR yet: once there is one, the
-# authoritative count is the PR's own ci-fix markers (derive_phase reads it out
-# of gh-pr-state.mjs's output).
+# A ticket without a PR starts at zero. Subsequent passes read the private record.
 CI_FIX_ROUNDS=0
 
 work_ticket() {

@@ -11,6 +11,7 @@ export const MARKER_RE = /<!--\s*pr-automation:\s*(agent-fixable model=(\S+) eff
 // the comment's GraphQL id for markGeneralCommentSpent - a single source of
 // truth for the id shape keeps producer and consumer from drifting apart.
 export const GENERAL_COMMENT_ID_PREFIX = "comment:";
+
 function gh(args) {
   return execFileSync("gh", args, { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 });
 }
@@ -74,7 +75,8 @@ export function ciFromRun(run) {
     run.conclusion === "skipped" ||
     jobs.some((job) => job.name === DRAFT_GATED_JOB && job.conclusion === "skipped");
   const ciRun = { id: run.databaseId, status: run.status, draft };
-  if (run.conclusion === "success" && !jobs.some((job) => job.name === DRAFT_GATED_JOB)) {
+  if (run.conclusion === "neutral" || (run.conclusion === "success" &&
+      !jobs.some((job) => job.name === DRAFT_GATED_JOB && job.conclusion === "success"))) {
     return { checks: noVerdict, ciRun };
   }
   if (draft) return { checks: noVerdict, ciRun };

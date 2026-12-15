@@ -119,3 +119,23 @@ test("merge checks live state and pins the reviewed commit during the request", 
   assert.throws(() => mergeReviewed(target, resume, github), /head changed at merge/);
   assert.equal(attempts.length, 1);
 });
+
+test("failed fixes preserve a human hold even if publication was interrupted", (t) => {
+  const { dir, resume } = fixture(t);
+  recordReview(resume(), receipt, [thread], dir);
+  recordFix(resume(), [{ threadId: thread.id, outcome: "failed" }], dir);
+  assert.equal(phase(resume()), "skip");
+  assert.throws(() => recordReview(resume(), receipt, [], dir), /human/);
+  releaseHolds(resume(), [thread], dir);
+  assert.equal(phase(resume()), "review");
+});
+
+test("a pending write or lost directory permissions stop resume", (t) => {
+  const { dir, path, resume } = fixture(t);
+  recordReview(resume(), receipt, [], dir);
+  writeFileSync(path + ".pending", "");
+  assert.throws(resume, /interrupted/);
+  rmSync(path + ".pending");
+  chmodSync(dir, 0o755);
+  assert.throws(resume, /private/);
+});

@@ -206,7 +206,10 @@ function main() {
   const scope = { repository, repositoryId: source.repositoryId, issue: Number(issue),
     ...(pr ? { pr: Number(pr), prId: source.id } : {}) };
   const state = stateFile ? JSON.parse(readFileSync(stateFile, "utf8")) : null;
-  if (state && (state.headSha !== head || state.identity.id !== source.id || state.identity.repository !== repository || state.identity.pr !== Number(pr))) throw new Error("PR state changed since phase selection");
+  if (state && (state.headSha !== head || state.identity.id !== source.id ||
+      state.identity.repository !== repository || state.identity.pr !== Number(pr))) {
+    throw new Error("PR state changed since phase selection");
+  }
   const runId = String(state?.ciRun?.id ?? "");
   if (mode === "ci" && !/^[1-9][0-9]*$/.test(runId)) throw new Error("Missing CI run identity");
   const log = mode === "ci"

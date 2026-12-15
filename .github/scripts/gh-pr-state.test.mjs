@@ -157,3 +157,11 @@ test("only PR workflow runs for this repository, PR, source, base and commit cou
   assert.equal(prRun(others, identity, sha), null);
   assert.equal(prRun([valid, ...others], identity, sha).databaseId, valid.id);
 });
+
+test("neutral or missing gate evidence cannot replace a successful workflow and gate", () => {
+  for (const candidate of [
+    run({ conclusion: "neutral", jobs: [] }),
+    run({ conclusion: "neutral" }),
+    run({ jobs: [job("changes", "neutral")] }),
+  ]) assert.equal(mergesOn(ciFromRun(candidate).checks), false);
+});

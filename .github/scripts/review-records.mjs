@@ -2,7 +2,7 @@
 // receipts used to match approved prompt text, never a source of authority.
 import { createHmac, randomBytes } from "node:crypto";
 import {
-  constants, closeSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync,
+  constants, closeSync, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync,
   renameSync, unlinkSync, writeFileSync,
 } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -51,10 +51,24 @@ function recordPath(dir, identity) {
   return resolve(dir, repository.replace("/", "@") + "-" + pr + ".json");
 }
 
+function privateDirectory(dir) {
+  const stat = lstatSync(resolve(dir));
+  if (!stat.isDirectory() || stat.uid !== process.getuid() || (stat.mode & 0o077)) {
+    throw new Error("Review storage requires an operator-owned private directory");
+  }
+}
+
 export function readRecord(identity, dir = directory) {
+  const path = recordPath(dir, identity);
+  if (existsSync(path + ".pending")) throw new Error("Review record update in progress or interrupted");
+  return loadRecord(identity, dir);
+}
+
+function loadRecord(identity, dir) {
   const path = recordPath(dir, identity);
   let envelope;
   try {
+    privateDirectory(dir);
     envelope = JSON.parse(readPrivate(path));
   } catch (error) {
     if (error.code !== "ENOENT") throw error;
@@ -68,18 +82,15 @@ export function readRecord(identity, dir = directory) {
   return record;
 }
 
-export function saveRecord(state, change, dir = directory) {
+function saveRecord(state, change, dir = directory) {
   const path = recordPath(dir, state.identity);
   mkdirSync(dir, { mode: 0o700, recursive: true });
-  const stat = lstatSync(dir);
-  if (!stat.isDirectory() || stat.uid !== process.getuid() || (stat.mode & 0o077)) {
-    throw new Error("Review storage requires an operator-owned private directory");
-  }
+  privateDirectory(dir);
   // Serialize publishers and reject a second decision made on stale evidence.
   const temporary = path + ".pending";
   const fd = openSync(temporary, "wx", 0o600);
   try {
-    const record = readRecord(state.identity, dir);
+    const record = loadRecord(state.identity, dir);
     if (state.generation !== record.generation || !sha.test(state.headSha)) {
       throw new Error("Review state changed during this phase");
     }
@@ -97,7 +108,8 @@ export function saveRecord(state, change, dir = directory) {
 }
 
 export function recordReview(state, receipt, threads, dir) {
-  if (!receipt.id || new Set(threads.map((thread) => thread.id)).size !== threads.length) {
+  if (!receipt.id || !receipt.body || threads.some((thread) => !thread.id || !thread.body) ||
+      new Set(threads.map((thread) => thread.id)).size !== threads.length) {
     throw new Error("Missing or duplicate finding receipt");
   }
   saveRecord(state, (record) => {
@@ -119,7 +131,10 @@ export function recordFix(state, results, dir) {
     if (!pending.length || pending.length !== results.length || pending.some((thread) => !outcomes.has(thread.id))) {
       throw new Error("Fix results do not match the selected review");
     }
-    for (const thread of pending) thread.isResolved = outcomes.get(thread.id) === "fixed";
+    for (const thread of pending) {
+      thread.isResolved = outcomes.get(thread.id) === "fixed";
+      if (!thread.isResolved) thread.marker = "needs-human";
+    }
     record.attempts++;
     record.review.spent = true;
   }, dir);
