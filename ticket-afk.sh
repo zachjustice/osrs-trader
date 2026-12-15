@@ -791,7 +791,7 @@ run_phase_agent() {
   local wt="$1" mode="$2" model="$3" effort="$4"
   local prompt_file="$5" out_file="$6" engine="$7"
 
-  local approved_prompt="$RUNNER_TEMP/agent-prompt.md"
+  local approved_prompt="$RUNNER_TEMP/agent-prompt.md" history="${8:-}"
   {
     cat "$prompt_file" || return 1
     cat <<'EOF'
@@ -800,7 +800,12 @@ Use the approved GitHub context included with this prompt. Do not fetch issue,
 pull request or review discussion yourself.
 EOF
     printf '\n'
-    jq -r '.context' <<< "$APPROVED_ISSUE"
+    jq -r '.context' <<< "$APPROVED_ISSUE" || return 1
+    # pr-review.md identifies follow-ups by the final section.
+    if [[ -n "$history" ]]; then
+      printf '\n'
+      cat "$history" || return 1
+    fi
   } > "$approved_prompt" || return 1
 
   ensure_playwright_browser "$wt"
@@ -1071,7 +1076,7 @@ run_ready() {
 run_review() {
   local num="$1" wt="$2" pr="$3" status head_sha provider previous_sha context
   local prompt_file="$RUNNER_TEMP/review-prompt.md"
-  local findings="$RUNNER_TEMP/findings.json"
+  local findings="$RUNNER_TEMP/findings.json" history=""
 
   head_sha="$(git -C "$wt" rev-parse HEAD)"
   context="$(agent_inputs pr "$num" "$pr" "$head_sha" "$STATE_FILE")" || return $?
@@ -1100,15 +1105,15 @@ diff is \`git diff origin/$BASE_BRANCH...HEAD\` in this checkout.
 EOF
     printf '\n'
     jq -r '.context' <<< "$context"
-    if [[ -n "$previous_sha" ]]; then
-      echo
-      jq '.history' <<< "$context" > "$RUNNER_TEMP/review-history.json"
-      node "$SCRIPTS_DIR/review-context.mjs" "$RUNNER_TEMP/review-history.json" "$previous_sha"
-    fi
   } > "$prompt_file" || return 1
+  if [[ -n "$previous_sha" ]]; then
+    history="$RUNNER_TEMP/previous-review.md"
+    jq '.history' <<< "$context" > "$RUNNER_TEMP/review-history.json" || return 1
+    node "$SCRIPTS_DIR/review-context.mjs" "$RUNNER_TEMP/review-history.json" "$previous_sha" > "$history" || return 1
+  fi
 
   run_phase_agent "$wt" review "$REVIEW_MODEL" "$REVIEW_EFFORT" \
-    "$prompt_file" "$findings" "$REVIEW_ENGINE"
+    "$prompt_file" "$findings" "$REVIEW_ENGINE" "$history"
   status=$?
   if [[ $status -eq $EXIT_USAGE_LIMIT ]]; then return "$EXIT_USAGE_LIMIT"; fi
   # run-agent.sh already retried on the other engine. Nothing reaches the PR, so

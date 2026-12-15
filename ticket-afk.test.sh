@@ -209,6 +209,10 @@ case "$joined" in
         body="${body/Rename the helper./Unapproved edited finding.}"
       fi
       jq -cn --arg id "IC_$n" --arg body "$body" '{id: $id, body: $body}' >> "$STATE/comments.jsonl"
+      if [[ "$body" == *"reviewed sha="* && -f "$STATE/approve-review" ]]; then
+        node "$INPUTS" preview zachjustice/osrs-trader 87 "$APPROVALS" "$PREVIEW" 1 || exit 1
+        jq -r --arg id "IC_$n" '.[] | select(.id == $id) | .digest' "$PREVIEW" >> "$APPROVALS"
+      fi
     fi ;;
   *"-X DELETE"*"/issues/1/labels/"*)
     label="${joined##*/labels/}"
@@ -776,7 +780,8 @@ printf '\n--- scenario 12: a ticket from draft to merge on one CI run ---\n'
 # ---------------------------------------------------------------------------
 rm -rf "$STATE"; mkdir -p "$STATE"
 touch "$STATE/flow" "$STATE/comments.jsonl" "$STATE/labels" "$STATE/runs"
-touch "$STATE/ci-view-timeout-once"
+touch "$STATE/ci-view-timeout-once" "$STATE/approve-review"
+export INPUTS APPROVALS PREVIEW
 : > "$RECORD"
 WT_PATH="$WORK/wt11/osrs-ticket-87"
 export WT_PATH
@@ -807,6 +812,9 @@ for expected in "Approved PR comment." "Approved review summary." "Approved thre
 done
 check "review excludes unapproved title, descriptions, comments, and replies" \
   bash -c '! grep -qF Unapproved "$1"' _ "$STATE/codex-prompt.txt"
+check "approved follow-up review ends with the previous review" \
+  awk '/^## Issue #87$/ { issue=NR } /^## Previous review$/ { history=NR }
+    END { exit !(issue && history > issue) }' "$STATE/codex-prompt.txt"
 check "fix receives the approved finding" grep -qF "Rename the helper." "$STATE/fix-prompt.txt"
 check "fix receives the approved reply" grep -qF "Approved reply from guest." "$STATE/fix-prompt.txt"
 check "fix excludes unapproved discussion" \
@@ -888,6 +896,8 @@ AGENT_REPLY_MODE=flow CI_POLL_INTERVAL=1 CI_KICK_AFTER=3 CI_WAIT_LIMIT=6 \
 CONFLICT_STATUS=$?
 
 OUT="$WORK/conflict-out.txt"
+check "unapproved review history requires a full review" \
+  bash -c 'test -s "$1" && ! grep -qxF "## Previous review" "$1"' _ "$STATE/codex-prompt.txt"
 check "the conflicting ticket merges" test "$CONFLICT_STATUS" -eq 0
 check "conflict resolution precedes review and CI" \
   test "$(phase_sequence)" = "conflict,conflict,review,fix,review,ready,wait-ci,merge"
@@ -1096,6 +1106,30 @@ check "another repository receives no issue context" test ! -s "$WORK/other-repo
 node "$INPUTS" issue zachjustice/osrs-trader 88 "$APPROVALS" "$PREVIEW" > "$WORK/other-ticket.json" 2>/dev/null
 check "an approval cannot be reused for another ticket" test "$?" -eq 77
 check "another ticket receives no issue context" test ! -s "$WORK/other-ticket.json"
+
+printf '\n--- scenario 22: CI log approvals bind the exact run and tail ---\n'
+ci_head="$(git --git-dir="$ORIGIN" rev-parse ticket/87)"
+ci_input() {
+  jq -n --arg head "$ci_head" --argjson run "$1" \
+    '{headSha: $head, ciRun: {id: $run}, threads: [], reviewedShas: []}' > "$WORK/ci-state.json"
+  node "$INPUTS" ci zachjustice/osrs-trader 87 "$APPROVALS" "$PREVIEW" 1 "$ci_head" \
+    "$WORK/ci-state.json" "$WORK/failed.log" > "$WORK/ci-input.json" 2>/dev/null
+}
+printf 'Failed test' > "$WORK/failed.log"
+ci_input 101
+check "CI log requires approval" test "$?" -eq 77
+check "pending CI approval produces no prompt" test ! -s "$WORK/ci-input.json"
+jq -r '.[] | select(.kind == "CI log") | .digest' "$PREVIEW" >> "$APPROVALS"
+check "approved CI log resumes" ci_input 101
+check "approved CI log is preserved" jq -e '.ciLog == "Failed test"' "$WORK/ci-input.json"
+ci_input 102
+check "another CI run requires approval" test "$?" -eq 77
+printf 'Different failure' > "$WORK/failed.log"
+ci_input 101
+check "changed CI log requires approval" test "$?" -eq 77
+check "changed CI log produces no prompt" test ! -s "$WORK/ci-input.json"
+ci_input null
+check "missing CI identity stops prompt assembly" test "$?" -eq 1
 
 if [[ $FAILURES -ne 0 ]]; then
   printf '\n--- scenario 1 driver output ---\n'

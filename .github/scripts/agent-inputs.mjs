@@ -190,8 +190,10 @@ function prInput(source, inputs, state, round) {
 }
 
 function main() {
-  const [, , mode, repository, issue, approvalFile, previewFile, pr, head, stateFile, extraFile] = process.argv;
-  if (!["preview", "issue", "pr", "fix", "ci"].includes(mode) || !/^[\w.-]+\/[\w.-]+$/.test(repository)
+  const [, , mode, repository, issue, approvalFile, previewFile, ...args] = process.argv;
+  const [pr, head, stateFile, extraFile] = args;
+  const expected = { preview: pr ? 1 : 0, issue: 0, pr: 3, fix: 4, ci: 4 };
+  if (args.length !== expected[mode] || args.some((value) => !value) || !/^[\w.-]+\/[\w.-]+$/.test(repository)
       || !/^[1-9][0-9]*$/.test(issue) || !approvalFile || !previewFile
       || (pr && !/^[1-9][0-9]*$/.test(pr))
       || (!["preview", "issue"].includes(mode) && (!pr || !SHA.test(head) || !stateFile))) {
@@ -206,7 +208,8 @@ function main() {
   const state = stateFile ? JSON.parse(readFileSync(stateFile, "utf8")) : null;
   if (state && state.headSha !== head) throw new Error("PR state changed since phase selection");
   const runId = String(state?.ciRun?.id ?? "");
-  const log = mode === "ci" && /^[1-9][0-9]*$/.test(runId)
+  if (mode === "ci" && !/^[1-9][0-9]*$/.test(runId)) throw new Error("Missing CI run identity");
+  const log = mode === "ci"
     ? { runId, body: readFileSync(extraFile, "utf8") } : null;
   const inputs = collectInputs(scope, source, approvedDigests(approvalFile), log);
   writeFileSync(previewFile, `${JSON.stringify(inputs.candidates, null, 2)}\n`, { mode: 0o600 });
