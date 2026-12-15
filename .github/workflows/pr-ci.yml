@@ -146,6 +146,13 @@ jobs:
         env:
           SUITE: ${{ matrix.suite }}
         run: |
+          # Keep the Go linker on executable storage and put only the
+          # dedicated suites' temporary databases on tmpfs.
+          if [[ "$SUITE" != rest ]]; then
+            export GOTMPDIR="$RUNNER_TEMP"
+            TMPDIR=$(mktemp -d /dev/shm/go-test.XXXXXX)
+            export TMPDIR
+          fi
           : > race.json
           race() {
             go test -race -gcflags=all=-d=checkptr=0 -json -timeout 10m "$@" | tee -a race.json
