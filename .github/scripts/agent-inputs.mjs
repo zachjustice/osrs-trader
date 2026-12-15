@@ -3,7 +3,6 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
-import { parseReviewedShas } from "./gh-pr-state.mjs";
 
 const AUTHOR = "author { login ... on Node { id } }";
 const BODY = `body lastEditedAt ${AUTHOR}`;
@@ -167,8 +166,9 @@ function prInput(source, inputs, state, round) {
   if (round?.fixes.some((fix) => !approvedFinding(fix.threadId, fix.body))) return null;
 
   const findings = state.threads.filter((thread) => thread.marker);
-  const previousSha = state.reviewedShas.at(-1);
-  const canReviewDelta = SHA.test(previousSha) && parseReviewedShas(inputs.comments).includes(previousSha)
+  const previousSha = state.review?.sha;
+  const canReviewDelta = SHA.test(previousSha) && previousSha !== state.headSha
+    && inputs.comments.some((comment) => comment.id === state.review.id && comment.body === state.review.body)
     && findings.every((thread) => approvedFinding(thread.id, thread.body));
   const history = canReviewDelta
     ? { previousSha, threads: findings.map((thread) => ({
@@ -206,7 +206,10 @@ function main() {
   const scope = { repository, repositoryId: source.repositoryId, issue: Number(issue),
     ...(pr ? { pr: Number(pr), prId: source.id } : {}) };
   const state = stateFile ? JSON.parse(readFileSync(stateFile, "utf8")) : null;
-  if (state && state.headSha !== head) throw new Error("PR state changed since phase selection");
+  if (state && (state.headSha !== head || state.identity.id !== source.id ||
+      state.identity.repository !== repository || state.identity.pr !== Number(pr))) {
+    throw new Error("PR state changed since phase selection");
+  }
   const runId = String(state?.ciRun?.id ?? "");
   if (mode === "ci" && !/^[1-9][0-9]*$/.test(runId)) throw new Error("Missing CI run identity");
   const log = mode === "ci"
