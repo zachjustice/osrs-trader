@@ -83,7 +83,8 @@ deepest tier and highest effort any finding in it names.
 The worker recreates a base merge in isolation. Once its resolution has
 approval, the driver imports a merge commit and reviews it before CI.
 
-GitHub text requires exact content approval before it can enter a prompt.
+Issue and discussion authors and editors must be the repository owner or in
+TICKET_TRUSTED_USER_IDS (comma-separated GitHub GraphQL User IDs).
 See docs/agents/issue-tracker.md#approve-agent-inputs for the local workflow.
 
 The loop stops when the frontier is empty, when everything left is blocked,
@@ -185,6 +186,7 @@ EXIT_USAGE_LIMIT=75
 EXIT_REVIEW_ABORTED=76
 # Required inputs await operator approval. Leave the ticket ready to resume.
 EXIT_INPUT_APPROVAL=77
+EXIT_INPUT_HOLD=78
 APPROVAL_FILE="$ROOT_DIR/.scratch/approved-agent-inputs"
 
 while [[ $# -gt 0 ]]; do
@@ -807,25 +809,34 @@ EOF
       say "  Agent paused. Inspect $LOG for the pending input or publication request."
     fi
   fi
+  verify_ticket_inputs "$NUM" || return $?
   return "$status"
 }
 
 # Keep candidates in the driver checkout. The agent receives only the rendered
 # prompt. Status 77 differs from a failed GitHub read: retrying cannot approve it.
 agent_inputs() {
-  local mode="$1" num="$2" attempt status
+  local mode="$1" num="$2" attempt status pin=""
+  if [[ -z "$CI_TRIAL" ]]; then pin="$INPUT_DIR/revision"; fi
   shift 2
   for ((attempt=1; attempt<=GH_RETRIES; attempt++)); do
-    if CI_TRIAL_ISSUE_DIGEST="$CI_TRIAL_ISSUE_DIGEST" node "$SCRIPTS_DIR/agent-inputs.mjs" "$mode" "$REPO" "$num" \
+    if TICKET_INPUT_PIN="$pin" CI_TRIAL_ISSUE_DIGEST="$CI_TRIAL_ISSUE_DIGEST" node "$SCRIPTS_DIR/agent-inputs.mjs" "$mode" "$REPO" "$num" \
         "$APPROVAL_FILE" "$INPUT_DIR/$mode-inputs.json" "$@"; then
       return 0
     else
       status=$?
     fi
-    if [[ $status -eq $EXIT_INPUT_APPROVAL ]]; then return "$status"; fi
+    if [[ $status -eq $EXIT_INPUT_APPROVAL || $status -eq $EXIT_INPUT_HOLD ]]; then return "$status"; fi
     if [[ $attempt -lt $GH_RETRIES ]]; then sleep "$GH_RETRY_DELAY"; fi
   done
   return "$status"
+}
+
+verify_ticket_inputs() {
+  local current
+  [[ -z "$CI_TRIAL" ]] || return 0
+  current="$(agent_inputs issue "$1")" || return "$EXIT_INPUT_HOLD"
+  [[ "$(jq -er '.digest' <<< "$current")" == "$(jq -er '.digest' <<< "$APPROVED_ISSUE")" ]] || return "$EXIT_INPUT_HOLD"
 }
 
 implement_prompt() {
@@ -895,7 +906,7 @@ run_implement() {
 
   run_phase_agent "$wt" implement "$model" "$effort" "$prompt_file" "$out_file" "$TOOL"
   status=$?
-  if [[ $status -eq $EXIT_USAGE_LIMIT || $status -eq $EXIT_INPUT_APPROVAL ]]; then return "$status"; fi
+  if [[ $status -eq $EXIT_USAGE_LIMIT || $status -eq $EXIT_INPUT_APPROVAL || $status -eq $EXIT_INPUT_HOLD ]]; then return "$status"; fi
 
   [[ -n "$(git -C "$wt" log --oneline "origin/$BASE_BRANCH..HEAD")" ]] && has_commits=true
   [[ -n "$(git -C "$wt" status --porcelain)" ]] && clean=false
@@ -1030,7 +1041,7 @@ run_conflict() {
   run_phase_agent "$wt" fix "$REVIEW_MODEL" "$REVIEW_EFFORT" \
     "$prompt_file" "$out_file" "$REVIEW_ENGINE"
   status=$?
-  if [[ $status -eq $EXIT_USAGE_LIMIT || $status -eq $EXIT_INPUT_APPROVAL ]]; then return "$status"; fi
+  if [[ $status -eq $EXIT_USAGE_LIMIT || $status -eq $EXIT_INPUT_APPROVAL || $status -eq $EXIT_INPUT_HOLD ]]; then return "$status"; fi
   if [[ $status -ne 0 ]]; then
     PHASE_FAILURE="conflict resolution agent failed (status $status); merge and worktree kept"
     return 1
@@ -1098,7 +1109,7 @@ EOF
   run_phase_agent "$wt" review "$REVIEW_MODEL" "$REVIEW_EFFORT" \
     "$prompt_file" "$findings" "$REVIEW_ENGINE" "$history"
   status=$?
-  if [[ $status -eq $EXIT_USAGE_LIMIT || $status -eq $EXIT_INPUT_APPROVAL ]]; then return "$status"; fi
+  if [[ $status -eq $EXIT_USAGE_LIMIT || $status -eq $EXIT_INPUT_APPROVAL || $status -eq $EXIT_INPUT_HOLD ]]; then return "$status"; fi
   # run-agent.sh already retried on the other engine. Nothing reaches the PR, so
   # its head still reads as unreviewed once the engines recover.
   if [[ $status -eq $EXIT_REVIEW_ABORTED ]]; then
@@ -1182,7 +1193,7 @@ run_fix() {
   run_phase_agent "$wt" fix "$model" "$effort" \
     "$prompt_file" "$out_file" "$REVIEW_ENGINE"
   status=$?
-  if [[ $status -eq $EXIT_USAGE_LIMIT || $status -eq $EXIT_INPUT_APPROVAL ]]; then return "$status"; fi
+  if [[ $status -eq $EXIT_USAGE_LIMIT || $status -eq $EXIT_INPUT_APPROVAL || $status -eq $EXIT_INPUT_HOLD ]]; then return "$status"; fi
 
   # Only a successful worker with approved output can publish a fix.
   if [[ $status -ne 0 ]]; then
@@ -1227,9 +1238,8 @@ run_ci_fix() {
     PHASE_FAILURE="CI is red but PR #$pr's state names no PR CI run"
     return 1
   fi
-  # --log-failed is still thousands of lines on a Go suite; the tail is where
-  # the failure itself is.
-  if ! gh run view "$run_id" --repo "$REPO" --log-failed 2>/dev/null | tail -300 > "$ci_log"; then
+  # Only the supervised optimizer supports manual approval of raw logs.
+  if [[ -n "$CI_TRIAL" ]] && ! gh run view "$run_id" --repo "$REPO" --log-failed 2>/dev/null | tail -300 > "$ci_log"; then
     : > "$ci_log"
   fi
   head_sha="$(git -C "$wt" rev-parse HEAD)" || return 1
@@ -1242,7 +1252,7 @@ run_ci_fix() {
 PR CI is red on PR #$pr in $REPO (branch \`ticket/$num\`, base
 \`$BASE_BRANCH\`). Make CI green.
 
-Use the failing job log if it is included below. Reproduce the failure locally, fix the
+Use the CI failure data below. Reproduce the failure locally, fix the
 cause, and verify with the same commands \`.github/workflows/pr-ci.yml\` runs:
 \`gofmt -l .\`, \`go vet ./...\`, \`go build -o bin/flip ./cmd/flip\`,
 \`go test ./internal/... ./cmd/...\`, and
@@ -1257,13 +1267,13 @@ not push; the driver pushes.
 If the failure needs a judgment call you cannot make, change nothing and say so.
 
 EOF
-    jq -r '.context, (if .ciLog == "" then empty else "\n## Failing job log (tail)\n\n" + .ciLog end)' <<< "$context"
+    jq -r '.context, (if .ciFailure then "\n## CI failure\n\n" + (.ciFailure | tojson) elif .ciLog == "" then empty else "\n## Failing job log (tail)\n\n" + .ciLog end)' <<< "$context"
   } > "$prompt_file" || return 1
 
   run_phase_agent "$wt" fix "$CI_FIX_MODEL" "$CI_FIX_EFFORT" \
     "$prompt_file" "$out_file" "$REVIEW_ENGINE"
   status=$?
-  if [[ $status -eq $EXIT_USAGE_LIMIT || $status -eq $EXIT_INPUT_APPROVAL ]]; then return "$status"; fi
+  if [[ $status -eq $EXIT_USAGE_LIMIT || $status -eq $EXIT_INPUT_APPROVAL || $status -eq $EXIT_INPUT_HOLD ]]; then return "$status"; fi
 
   if [[ $status -ne 0 || -z "$(git -C "$wt" log --oneline "origin/ticket/$num..HEAD")" ]]; then
     PHASE_FAILURE="ci-fix round produced no commit; CI is still red"
@@ -1361,7 +1371,7 @@ run_trial_review() {
   local PHASE=research
   run_phase_agent "$wt" implement "$model" "$effort" "$prompt" "$output" "$TOOL" "" ci-trial
   status=$?
-  if [[ $status -eq $EXIT_USAGE_LIMIT || $status -eq $EXIT_INPUT_APPROVAL ]]; then return "$status"; fi
+  if [[ $status -eq $EXIT_USAGE_LIMIT || $status -eq $EXIT_INPUT_APPROVAL || $status -eq $EXIT_INPUT_HOLD ]]; then return "$status"; fi
   if [[ $status -ne 0 ]]; then
     PHASE_FAILURE="the trial worker could not collect timing evidence (status $status)"
     return 1
@@ -1392,7 +1402,7 @@ run_trial_review() {
   PHASE=review
   run_phase_agent "$wt" review "$REVIEW_MODEL" "$REVIEW_EFFORT" "$prompt" "$findings" "$REVIEW_ENGINE" "" ci-trial
   status=$?
-  if [[ $status -eq $EXIT_USAGE_LIMIT || $status -eq $EXIT_INPUT_APPROVAL ]]; then return "$status"; fi
+  if [[ $status -eq $EXIT_USAGE_LIMIT || $status -eq $EXIT_INPUT_APPROVAL || $status -eq $EXIT_INPUT_HOLD ]]; then return "$status"; fi
   if [[ $status -ne 0 ]]; then
     PHASE_FAILURE="timing reviewer could not verify the evidence for PR #$pr (status $status)"
     return 1
@@ -1541,6 +1551,7 @@ requeue_ticket() {
     echo "Error: the requeue of #$num stopped partway; rerun it to finish." >&2
     return 1
   fi
+  rm -f "$ROOT_DIR/.scratch/agent-input-previews/ticket-$num/revision"
   derive_phase "$num" "$wt"
   say ""
   if [[ "$PHASE" == "skip" ]]; then
@@ -1603,7 +1614,7 @@ run_research() {
     wait_for_limit "$num" research
   done
 
-  if [[ $status -eq $EXIT_INPUT_APPROVAL ]]; then return "$status"; fi
+  if [[ $status -eq $EXIT_INPUT_APPROVAL || $status -eq $EXIT_INPUT_HOLD ]]; then return "$status"; fi
   report="$(tail -20 "$out_file" 2>/dev/null || true)"
   if grep -q '^BLOCKER: ' <<< "$report"; then
     hand_back "$num" "$(grep '^BLOCKER: ' <<< "$report" | tail -1 | cut -c10-)" "$LOG"
@@ -1646,7 +1657,7 @@ work_ticket() {
     derive_phase "$num" "$wt"
     log_say "  pass $pass: phase=$PHASE ($PHASE_REASON)"
 
-    set +e
+    verify_ticket_inputs "$num" || return $?
     case "$PHASE" in
       implement) run_implement "$num" "$wt" "$model" "$effort" ;;
       open-pr)   run_open_pr "$num" "$wt" "$title" ;;
@@ -1667,7 +1678,6 @@ work_ticket() {
         exit 1 ;;
     esac
     status=$?
-    set -e
 
     if [[ "$PHASE" == "merge" ]]; then
       if [[ $status -eq 0 ]]; then return 0; fi
@@ -1681,7 +1691,7 @@ work_ticket() {
       pass=$((pass - 1))
       continue
     fi
-    if [[ $status -eq $EXIT_INPUT_APPROVAL ]]; then return "$status"; fi
+    if [[ $status -eq $EXIT_INPUT_APPROVAL || $status -eq $EXIT_INPUT_HOLD ]]; then return "$status"; fi
     if [[ $status -ne 0 ]]; then
       hand_back "$num" "${PHASE_FAILURE:-$PHASE phase failed with status $status}" "$LOG"
       return 1
@@ -1817,12 +1827,17 @@ while [[ -z "$MAX_TICKETS" || $i -lt $MAX_TICKETS ]]; do
     TITLE="$(ticket_field "$NUM" title)"
   else
     mkdir -p "$RUNNER_TEMP" "$INPUT_DIR"
-    if ! APPROVED_ISSUE="$(agent_inputs issue "$NUM")"; then
+    if APPROVED_ISSUE="$(agent_inputs issue "$NUM")"; then
+      BODY="$(jq -r '.body' <<< "$APPROVED_ISSUE")"
+      TITLE="$(jq -r '.title' <<< "$APPROVED_ISSUE")"
+    elif [[ $? -eq $EXIT_INPUT_HOLD ]]; then
+      hand_back "$NUM" "untrusted, incomplete or changed ticket inputs" "$LOG"
+      unlock_ticket
+      continue
+    else
       echo "Could not load approved inputs for #$NUM from GitHub." >&2
       exit 1
     fi
-    BODY="$(jq -r '.body' <<< "$APPROVED_ISSUE")"
-    TITLE="$(jq -r '.title' <<< "$APPROVED_ISSUE")"
   fi
 
   TICKET_MODEL="${MODEL:-$(ticket_model "$BODY")}"
@@ -1862,6 +1877,11 @@ while [[ -z "$MAX_TICKETS" || $i -lt $MAX_TICKETS ]]; do
   fi
   ticket_status=$?
   set -e
+  if [[ $ticket_status -eq $EXIT_INPUT_HOLD ]]; then
+    hand_back "$NUM" "${PHASE_FAILURE:-untrusted, incomplete or changed ticket inputs}" "$LOG"
+    unlock_ticket
+    continue
+  fi
   unlock_ticket
 
   case $ticket_status in
