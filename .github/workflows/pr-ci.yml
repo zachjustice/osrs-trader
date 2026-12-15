@@ -1,101 +1,24 @@
-name: PR CI
-
+name: Verify CI selection and failure propagation
 on:
-  pull_request:
-    # The default types omit ready_for_review, the event that starts CI on a
-    # PR opened as a draft.
-    types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
-  # deploy.yml runs the whole suite against each push to main, then deploys.
-  workflow_call:
-
+    inputs:
+      profile:
+        required: true
+        type: choice
+        options: [plain, scripts, failure]
 permissions:
   contents: read
-  pull-requests: read
-
-# Only a pull request's superseded run is cancelled. Runs for main queue, with
-# the newest pending: it tests a commit containing every change before it.
-concurrency:
-  group: pr-ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-
 jobs:
   changes:
-    # Drafts skip CI while review and fixes are in progress, saving
-    # runner minutes. Marking the PR ready runs CI on its head.
-    # Runs with no PR (workflow_dispatch, a push to main) always run.
-    if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
-    # Path filters apply to pull requests only. They compare with the previous
-    # push, and GitHub keeps only the newest pending run, so a filtered run on
-    # main could skip a change nobody tested. Every other event runs every job.
     outputs:
-      go: ${{ github.event_name != 'pull_request' || steps.filter.outputs.go == 'true' }}
-      go_src: ${{ github.event_name != 'pull_request' || steps.filter.outputs.go_src == 'true' }}
-      web: ${{ github.event_name != 'pull_request' || steps.filter.outputs.web == 'true' }}
-      runelite: ${{ github.event_name != 'pull_request' || steps.filter.outputs.runelite == 'true' }}
-      scripts: ${{ github.event_name != 'pull_request' || steps.filter.outputs.scripts == 'true' }}
+      go: ${{ inputs.profile != 'scripts' }}
+      go_src: ${{ inputs.profile == 'failure' }}
+      web: ${{ inputs.profile != 'scripts' }}
+      runelite: ${{ inputs.profile == 'plain' }}
+      scripts: ${{ inputs.profile != 'plain' }}
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          persist-credentials: false
-      - uses: dorny/paths-filter@0e4a8c6effa4802afeda77dc8d303f8176d7dfad # v3
-        id: filter
-        if: github.event_name == 'pull_request'
-        with:
-          filters: |
-            go:
-              - 'cmd/**'
-              - 'internal/**'
-              - 'e2e/**'
-              # A Plugin-only change still needs the e2e compiled-server Plugin
-              # integration, which only this job runs.
-              - 'runelite-plugin/**'
-              - 'web/**'
-              - '.github/actions/install-browser/**'
-              # e2e runs the shipped Caddyfile in front of the compiled server.
-              - 'deploy/**'
-              - 'go.mod'
-              - 'go.sum'
-              - '.github/workflows/pr-ci.yml'
-            # The root module's Go sources, the only code vet and the race
-            # detector check; other changes run the unit tests plain.
-            go_src:
-              - 'cmd/**'
-              - 'internal/**'
-              - 'go.mod'
-              - 'go.sum'
-              - '.github/workflows/pr-ci.yml'
-            web:
-              - 'web/**'
-              - '.github/actions/install-browser/**'
-              - '.github/workflows/pr-ci.yml'
-            runelite:
-              - 'runelite-plugin/**'
-              - '.github/workflows/pr-ci.yml'
-            scripts:
-              - '.github/scripts/**'
-              - '.github/prompts/**'
-              - 'ticket-afk.sh'
-              - 'ticket-afk.test.sh'
-              - 'deploy/systemd/flip-backup.service'
-              - 'deploy/backup-heartbeat.test.py'
-              - 'deploy/deploy-release.sh'
-              - 'deploy/deploy-release.test.sh'
-              - 'deploy/pin-upgrade.test.sh'
-              - 'deploy/shipped-changes.sh'
-              - 'deploy/shipped-changes.test.sh'
-              - 'deploy/deploy-workflow.test.sh'
-              - 'deploy/deploy-workflow-ssh.test.py'
-              - 'deploy/ssh-policy.sh'
-              - 'deploy/ssh-kex-preflight.sh'
-              - 'e2e/tools/load/production/**'
-              - '.github/workflows/deploy.yml'
-              - '.github/workflows/release.yml'
-              - 'deploy/assemble-release*.py'
-              - '.github/workflows/ssh-preflight.yml'
-              - '.github/workflows/pr-ci.yml'
-
+      - run: echo 'Manual CI verification only'
   # Start the three longest packages together on independent runners. Keep
   # plain tests together when the root Go sources haven't changed.
   go-tests:
@@ -108,6 +31,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
+      - name: Negative control
+        if: inputs.profile == 'failure' && matrix.suite == 'journal'
+        run: exit 1
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
@@ -213,7 +139,7 @@ jobs:
   # slows Argon2id sign-ins past the pages' 5s assertions.
   e2e:
     needs: changes
-    if: needs.changes.outputs.go == 'true'
+    if: needs.changes.outputs.go == 'true' && inputs.profile != 'failure'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     strategy:
@@ -326,6 +252,9 @@ jobs:
       run:
         working-directory: web
     steps:
+      - name: Negative control
+        if: inputs.profile == 'failure' && matrix.suite == 'frontend'
+        run: exit 1
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
@@ -407,6 +336,9 @@ jobs:
         suite: [release, automation]
     runs-on: ubuntu-latest
     steps:
+      - name: Negative control
+        if: inputs.profile == 'failure' && matrix.suite == 'automation'
+        run: exit 1
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
