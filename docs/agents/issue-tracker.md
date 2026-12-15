@@ -32,8 +32,7 @@ Use these rules in `to-spec` and `to-tickets` when preparing research for
 `ticket-afk.sh`.
 
 1. In the spec, state the research question, the evidence needed and how to
-   interpret the results. Use the spec as the epic when it coordinates the
-   work. Even a single investigation needs an executable child under an epic.
+   interpret the results. 
 2. Publish each investigation as a **direct GitHub sub-issue** of the epic
    and add native `blocked_by` edges for prerequisites. Use the [relationships
    commands](#relationships). Include the relevant method and decisions from
