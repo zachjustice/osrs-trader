@@ -47,9 +47,7 @@ cp "$SRC_DIR/ticket-afk.sh" "$REPO_DIR/ticket-afk.sh"
 # boundary and digest checks have a separate rehearsal in agent-publisher.test.mjs.
 cp "$SRC_DIR/.github/scripts/fixtures/provider-stub.mjs" "$REPO_DIR/.github/scripts/agent-worker.mjs"
 cp "$SRC_DIR/.github/scripts/fixtures/publisher-stub.mjs" "$REPO_DIR/.github/scripts/agent-publisher.mjs"
-printf '#!/bin/sh\n[ "$1 $2" = "image inspect" ]\n' > "$STUBS/docker"
-chmod +x "$STUBS/docker"
-export AGENT_IMAGE="sha256:$(printf '%064d' 1)"
+printf 'echo sha256:%064d\n' 1 > "$REPO_DIR/.github/scripts/agent-setup.sh"
 git -C "$REPO_DIR" config user.email test@example.com
 git -C "$REPO_DIR" config user.name Test
 git -C "$REPO_DIR" add -A

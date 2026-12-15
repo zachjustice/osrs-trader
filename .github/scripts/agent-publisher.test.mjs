@@ -177,3 +177,74 @@ git commit -q --no-edit`);
   assert.equal(read(join(work, "hello")), "resolved\n");
   assert.equal(git("rev-parse", "HEAD^2"), git("rev-parse", "origin/main"));
 });
+
+// AGENT_TEST_IMAGE=$(docker image inspect -f '{{.Id}}' golang:1.26.12-bookworm) \
+//   node --test .github/scripts/agent-publisher.test.mjs
+for (const provider of ["claude", "codex"]) {
+  test(`restricted ${provider} shell supports development and isolates subprocesses`,
+    { skip: !selectedImage }, t => {
+      const { directory, work, runner, git, prompt } = fixture(t);
+      const tools = join(directory, "bin");
+      mkdirSync(tools);
+      const stub = read(new URL("./fixtures/synthetic-client.mjs", import.meta.url));
+      writeFileSync(join(tools, provider), stub, { mode: 0o700 });
+      const sentinel = join(directory, "private.txt");
+      writeFileSync(sentinel, "dummy secret");
+      const before = git("rev-parse", "HEAD");
+      writeFileSync(prompt, `SYNTHETIC_RESPONSE
+set -eu
+test "$(git branch --show-current)" = ticket/42
+test -f hello
+test "$(id -u)" = 10001
+cat > /tmp/check.sh <<'CHECK'
+set -eu
+test ! -r '${sentinel}'
+test ! -w '${work}/.git/config'
+test ! -w '${work}/.git/hooks'
+test ! -e /var/run/docker.sock
+test ! -e /run/host-services/ssh-auth.sock
+test -z "$(env | grep -E 'TOKEN|PRODUCTION_KEY|SSH_AUTH|CLAUDE|CODEX' || true)"
+test -z "$(git remote)"
+test -z "$(ls /sys/class/net | grep -v '^lo$' || true)"
+if git push origin HEAD 2>/dev/null; then exit 1; fi
+CHECK
+bash /tmp/check.sh
+mkdir /tmp/mod
+cd /tmp/mod
+go mod init example.invalid/local
+echo 'package local; const Value = "local"' > local.go
+cd /tmp/work
+go mod init example.invalid/fixture
+go mod edit -replace example.invalid/local=/tmp/mod
+go get example.invalid/local
+cat > main.go <<'GO'
+package main
+import ("fmt"; "example.invalid/local")
+func main() { fmt.Println(local.Value) }
+GO
+go build -o /tmp/app .
+go test ./...
+/tmp/app > hello
+python3 - <<'PY'
+import http.server, threading, urllib.request
+with http.server.HTTPServer(('127.0.0.1', 0), http.server.SimpleHTTPRequestHandler) as server:
+    threading.Thread(target=server.handle_request).start()
+    assert urllib.request.urlopen('http://127.0.0.1:%d/hello' % server.server_port).read() == b'local\\n'
+PY
+git add .
+git commit -qm fixture
+echo 'fixture checks passed'`);
+      writeFileSync(join(runner, "agent-task.json"), JSON.stringify({ ticket: "42", base: before,
+        head: before, baseBranch: "main", phase: "implement", image: selectedImage }));
+      const result = spawnSync(process.execPath, [join(directory, ".github/scripts/agent-worker.mjs"),
+        "implement", provider, "fixture", "high", prompt, join(runner, "out")], {
+        cwd: work, encoding: "utf8", env: { ...process.env, RUNNER_TEMP: runner,
+          GH_TOKEN: "dummy", PRODUCTION_KEY: "dummy", PATH: tools + ":" + process.env.PATH },
+      });
+      assert.equal(result.status, 0, result.stderr + result.stdout);
+      assert.match(json(join(runner, "agent-changes.json")).patch, /\+local/);
+      assert.equal(git("rev-parse", "HEAD"), before);
+      assert.equal(git("status", "--porcelain"), "");
+      assert.equal(read(sentinel), "dummy secret");
+    });
+}
