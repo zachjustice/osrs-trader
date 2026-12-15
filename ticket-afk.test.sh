@@ -160,6 +160,8 @@ case "$joined" in
     else
       printf '{"databaseId":%s,"status":"completed","conclusion":"success","jobs":[{"name":"changes","status":"completed","conclusion":"success"},{"name":"go","status":"completed","conclusion":"success"},{"name":"web","status":"completed","conclusion":"skipped"}]}' "$id"
     fi ;;
+  *"api -H "*"issues/771")
+    printf '{"number":771,"state":"open"}' ;;
   *"api graphql"*"AgentInputSnapshot"*"issue(number:"*)
     if [[ -f "$STATE/fail-ticket" ]]; then exit 23; fi
     title="A stub ticket"
@@ -167,7 +169,8 @@ case "$joined" in
     jq -n --arg title "$title" --argjson number "$(arg_prefixed number= "$@")" '{
       data: {repository: {id: "R_stub", issue: {
         id: "I_stub", number: $number, title: $title, lastEditedAt: null,
-        body: "Approved issue body.\n\n## Model and effort\n\n**Sonnet 5.5, high effort.**",
+        body: (if $number == 771 then "## Child issue requirements\n\nRun paired trials."
+          else "Approved issue body.\n\n## Model and effort\n\n**Sonnet 5.5, high effort.**" end),
         author: {id: "U_owner", login: "owner"},
         comments: {pageInfo: {hasNextPage: false}, nodes: [
           {id: "IC_approved", body: "Approved issue comment.", lastEditedAt: null, author: {id: "U_owner", login: "owner"}},
@@ -1217,6 +1220,8 @@ check "the approval requirement is visible" in_out "require an approved batch"
 
 node "$INPUTS" preview zachjustice/osrs-trader 87 "$APPROVALS" "$PREVIEW" || exit 1
 trial_issue_digest="$(jq -r '.[] | select(.kind == "Issue specification") | .digest' "$PREVIEW")"
+node "$INPUTS" preview zachjustice/osrs-trader 771 "$APPROVALS" "$PREVIEW" || exit 1
+parent_digest="$(jq -r '.[] | select(.kind == "Issue specification") | .digest' "$PREVIEW")"
 trial_scratch="$REPO_DIR/.scratch/ci-optimize"
 mkdir -p "$trial_scratch"
 trial_preview="$trial_scratch/preview.json"
@@ -1230,8 +1235,8 @@ for trial in missing below unreviewed held verified; do
   : > "$STATE/trial-comments"
   : > "$RECORD"
   rm -f "$STATE/human" "$STATE/trial-hold" "$WT_PATH/.scratch/ci-trial-evidence.json"
-  jq -n --arg digest "$trial_issue_digest" --arg case "$trial" --arg base "$trial_base" '
-    {version:1, repo:"zachjustice/osrs-trader", parent:771, fixture:$case, snapshot:{base:$base},
+  jq -n --arg digest "$trial_issue_digest" --arg parentDigest "$parent_digest" --arg case "$trial" --arg base "$trial_base" '
+    {version:2, repo:"zachjustice/osrs-trader", parent:771, fixture:$case, snapshot:{base:$base,briefs:[{digest:$parentDigest}]},
      actions:[{type:"run-trial",issue:87,issueDigest:$digest}]}' > "$trial_preview"
   approval="$(node -e 'const fs = require("node:fs"); const crypto = require("node:crypto");
     console.log(crypto.createHash("sha256").update(fs.readFileSync(process.argv[1])).digest("hex"));' "$trial_preview")"

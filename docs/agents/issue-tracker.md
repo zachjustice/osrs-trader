@@ -106,9 +106,19 @@ to GitHub and the host is tracked in
 timings, and actions. Inspect the preview, then run
 `./ci-optimize.sh 771 --apply PREVIEW DIGEST` with the printed digest. Creating
 and enrolling a trial and dispatching a ready trial are separate batches.
-A dispatch batch covers one child, since its merge can move the base. Replan after a change to an included GitHub input, the child queue, or the
-base revision. Inspect GitHub after a failed apply before approving more work.
-Queue recovery is tracked in [#774](https://github.com/zachjustice/osrs-trader/issues/774).
+A dispatch batch covers one child, since its merge can move the base. The
+optimizer confirms closure directly and waits briefly for GitHub to close a
+merged trial. An open child is shown by issue number. Run `--plan` again when
+ready for the next batch.
+
+If issue enrollment is interrupted, rerun the same `--apply PREVIEW DIGEST`
+from the same checkout. The optimizer looks for the issue from the approved
+preview and resumes at the pending link or label. An unconfirmed creation or
+a change to the reviewed inputs leaves the pending step visible for
+maintainer review. After resolving an enrollment manually or confirming
+that GitHub never created the issue, retire the interrupted preview with
+`touch .scratch/ci-optimize/applied-DIGEST`, using the pending preview's
+digest in place of `DIGEST`. Then generate a fresh preview.
 
 To include public research, use the `agent-inputs.mjs preview` command above
 to find its digest. Pass `--research FILE` to the planner. Each line of the

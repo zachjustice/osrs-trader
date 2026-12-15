@@ -9,7 +9,7 @@ export function api(path, ...args) {
   return JSON.parse(execFileSync("gh", [
     "api", "-H", "X-GitHub-Api-Version: 2026-03-10",
     `repos/${repo}/${path}`, ...args,
-  ], { encoding: "utf8", timeout: 60_000, maxBuffer: 16 * 1024 * 1024 }));
+  ], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 60_000, maxBuffer: 16 * 1024 * 1024 }));
 }
 
 function seconds(start, end) {
@@ -43,10 +43,10 @@ export function history(limit) {
   const samples = [];
   for (const run of list.workflow_runs) {
     if (run.run_attempt !== 1 || seen.has(run.head_sha)) continue;
-    seen.add(run.head_sha);
     const sample = timing(run);
     // Draft workflows report success with every job skipped.
     if (!sample.jobs.length) continue;
+    seen.add(run.head_sha);
     samples.push(sample);
     if (samples.length === limit) break;
   }
