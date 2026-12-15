@@ -210,14 +210,20 @@ jobs:
           # $JOURNEYS is set by the e2e step.
           - suite: cli
             args: -skip "$JOURNEYS" ./...
-          # One viewport per runner: the journeys cap their own concurrency,
-          # so one runner for all three would be the slowest job.
+          # Separate account and billing specs from the rest. Complementary
+          # filters include new journeys without raising the per-runner cap.
           - suite: journeys-phone
-            args: -run "$JOURNEYS/.*/^phone-390$" .
+            args: -run "$JOURNEYS/.*/^phone-390$" -skip "$JOURNEYS/^[ab]" .
+          - suite: journeys-phone-ab
+            args: -run "$JOURNEYS/^[ab]/^phone-390$" .
           - suite: journeys-tablet
-            args: -run "$JOURNEYS/.*/^tablet-768$" .
+            args: -run "$JOURNEYS/.*/^tablet-768$" -skip "$JOURNEYS/^[ab]" .
+          - suite: journeys-tablet-ab
+            args: -run "$JOURNEYS/^[ab]/^tablet-768$" .
           - suite: journeys-desktop
-            args: -run "$JOURNEYS/.*/^desktop-1440$" .
+            args: -run "$JOURNEYS/.*/^desktop-1440$" -skip "$JOURNEYS/^[ab]" .
+          - suite: journeys-desktop-ab
+            args: -run "$JOURNEYS/^[ab]/^desktop-1440$" .
     name: e2e (${{ matrix.suite }})
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
