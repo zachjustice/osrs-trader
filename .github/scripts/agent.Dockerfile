@@ -13,3 +13,22 @@ RUN set -eu; cd /opt/deps; \
   export GOPATH=/opt/go GOPROXY=https://proxy.golang.org GOTOOLCHAIN=local; \
   go mod download; (cd e2e && go mod download); \
   cd web; npm ci --ignore-scripts --no-audit --no-fund --cache /opt/npm; rm -rf node_modules
+
+# Seed common test dependencies using only this toolchain's standard library.
+# The image is read-only. Copy once on the first Go call in each fresh worker.
+RUN set -eu; \
+  GOTOOLCHAIN=local GOPROXY=off GOCACHE=/opt/go-build \
+    go build testing testing/internal/testdeps encoding/json crypto/sha256 net/http; \
+  mkdir -p /opt/agent/bin; \
+  printf '%s\n' '#!/bin/sh' \
+    'set -eu' \
+    'cache=/tmp/home/.cache/go-build' \
+    'if [ "${HOME:-}" = /tmp/home ] && [ -z "${GOCACHE:-}" ] && [ ! -d "$cache" ]; then' \
+    '  dir=$(mktemp -d)' \
+    '  mkdir -p /tmp/home/.cache' \
+    '  cp -R /opt/go-build "$dir/seed"' \
+    '  mv -Tn "$dir/seed" "$cache"' \
+    '  rm -rf "$dir"' \
+    'fi' \
+    'exec /usr/local/go/bin/go "$@"' > /opt/agent/bin/go; \
+  chmod 755 /opt/agent/bin/go
