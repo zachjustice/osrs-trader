@@ -476,7 +476,11 @@ A successful run prints:
 journal backup flip-journal-20261025T010000Z-3f9c2a1b7d04.tar.gz.age: 182733 bytes, schema version 35, 0 deletion receipt(s)
 published hourly/flip-journal-20261025T010000Z-3f9c2a1b7d04.tar.gz.age
 published daily/flip-journal-20261025.tar.gz.age
+backup: published, sending heartbeat
 ```
+
+The final line marks the start of the heartbeat attempt. Verify the service
+exit status and monitor receipt to confirm delivery.
 
 ### Restore from the bucket
 
