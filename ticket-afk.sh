@@ -11,11 +11,8 @@
 # marked ready, which starts its one CI run, and every push the driver makes
 # returns the PR to draft first.
 #
-# Each iteration re-derives its PHASE from git and GitHub at entry (see
-# derive_phase), so there is no state file and no resume protocol: kill the
-# driver mid-cycle, relaunch it, and it picks up at whatever phase the branch
-# and the PR say the ticket reached. That is also what makes waiting out a
-# usage limit safe (see wait_for_limit).
+# Each iteration re-derives its phase from git, GitHub and the authenticated
+# review record in the operator checkout. See docs/agents/review-records.md.
 #
 # It is deliberately NOT a gate. The implement agent runs the checks, pr-ci.yml
 # is the authority on the ones that matter, and a local agent review is the
@@ -565,7 +562,7 @@ drop_worktree() {
 # ---------------------------------------------------------------------------
 # Phase derivation
 #
-# The whole state machine, derived at ticket entry from git and GitHub only.
+# The whole state machine, derived at ticket entry from Git, GitHub and operator records.
 # Sets PHASE and PHASE_REASON; called directly (never in a command
 # substitution) so those assignments survive.
 # ---------------------------------------------------------------------------
@@ -637,6 +634,11 @@ observe_ticket() {
                  || "$(printf '%s' "$pr_json" | jq -r '.headRefOid')" == "$head_sha" ) ]]; then
         if ! state_json="$(node "$SCRIPTS_DIR/gh-pr-state.mjs" "$PR_NUMBER" "$REPO")"; then
           echo "Error: could not gather PR #$PR_NUMBER's state." >&2
+          exit 1
+        fi
+        if ! jq -e --arg branch "$branch" --arg base "$BASE_BRANCH" --arg head "$(jq -r '.headRefOid' <<< "$pr_json")" \
+          '.identity.branch == $branch and .identity.base == $base and .headSha == $head' <<< "$state_json" >/dev/null; then
+          echo "Error: PR #$PR_NUMBER changed during observation." >&2
           exit 1
         fi
         if [[ "$persist_state" == "true" ]]; then
@@ -1091,7 +1093,7 @@ EOF
   # Log only: gh echoes back each stored comment, which is the reviewer's finding
   # text and diff hunk -- the review's own output, just not the engine's.
   if ! AGENT_PROVIDER="$provider" node "$SCRIPTS_DIR/post-review-findings.mjs" \
-      "$pr" "$head_sha" "$findings" >> "$LOG" 2>&1; then
+      "$pr" "$head_sha" "$findings" "$STATE_FILE" >> "$LOG" 2>&1; then
     PHASE_FAILURE="could not post review findings to PR #$pr"
     return 1
   fi
@@ -1103,7 +1105,7 @@ EOF
   # deciding against it would read the PR as clean and label nothing.
   node "$SCRIPTS_DIR/gh-pr-state.mjs" "$pr" "$REPO" \
     | node "$SCRIPTS_DIR/pr-automation.mjs" decide-review \
-    | node "$SCRIPTS_DIR/apply-pr-decision.mjs" "$pr" labels-only 2>&1 | tee -a "$LOG"
+    | node "$SCRIPTS_DIR/apply-pr-decision.mjs" "$pr" labels-only "$REPO" 2>&1 | tee -a "$LOG"
   # Every stage, not just PIPESTATUS[0]: the label update is the LAST node here,
   # so reading only the first reported a failure to GATHER state and said
   # nothing when the decision or the apply itself failed. (Index 3 is tee.)
@@ -1168,15 +1170,14 @@ run_fix() {
     jq -r '.[] | "    \(.threadId): \(.outcome)"' "$results"
   } | tee -a "$LOG"
 
+  # A failed push or reply must not give the attempt back on relaunch.
+  node "$SCRIPTS_DIR/review-records.mjs" fix "$STATE_FILE" "$results" || return 1
   # Push before finishing the round: finish-fix re-reads the PR to decide
   # labels, and a decision computed against an un-pushed fix would be stale.
   push_to_draft "$wt" "$num" "$pr" "could not push the fix round to ticket/$num" || return $?
 
-  # Checked, because this is what charges the round its one attempt. Unchecked,
-  # a failure here returned 0 with no attempt spent, and the next pass re-derived
-  # `fix` and re-ran the agent on the same findings until PHASE_CAP.
   FIX_FILES="$(git -C "$wt" diff --name-only "origin/$BASE_BRANCH...HEAD")" \
-    node "$SCRIPTS_DIR/finish-fix.mjs" "$pr" "$REPO" --batch "$model" "$effort" "$results" \
+    node "$SCRIPTS_DIR/finish-fix.mjs" "$pr" "$REPO" --batch "$model" "$effort" "$results" "$STATE_FILE" \
     2>&1 | tee -a "$LOG"
   if [[ ${PIPESTATUS[0]} -ne 0 ]]; then
     PHASE_FAILURE="the fix round ran but could not be recorded on PR #$pr"
@@ -1243,13 +1244,11 @@ EOF
     PHASE_FAILURE="ci-fix round produced no commit; CI is still red"
     return 1
   fi
+  node "$SCRIPTS_DIR/review-records.mjs" ci-fix "$STATE_FILE" || return 1
   # Onto a draft like every other push: the fix is reviewed before it runs CI.
   push_to_draft "$wt" "$num" "$pr" "could not push the ci-fix round to ticket/$num" || return $?
 
-  # Recorded on the PR, not in a shell variable: the budget has to survive a
-  # relaunch or it bounds nothing (gh-pr-state.mjs's parseCiFixRounds reads it
-  # back). Posted only after the push, so a round that changed nothing is not
-  # charged.
+  # The public progress note is informational. The private budget is durable.
   gh_retry pr comment "$pr" --repo "$REPO" --body "$(printf '%s\n\n%s' \
     "Chased red CI (round $round/$CI_FIX_CAP) using \`$CI_FIX_MODEL\` at \`$CI_FIX_EFFORT\` effort." \
     "<!-- pr-automation: ci-fix round=$round -->")" >/dev/null 2>&1 \
@@ -1324,10 +1323,11 @@ run_merge() {
     return 2
   fi
   banner "$num" "merge" "PR #$pr"
-  jq -c . "$STATE_FILE" \
-    | node "$SCRIPTS_DIR/pr-automation.mjs" decide-review \
-    | PR_AUTOMATION_MERGE_ENABLED=true node "$SCRIPTS_DIR/apply-pr-decision.mjs" "$pr" \
+  local head_sha
+  head_sha="$(git -C "$wt" rev-parse HEAD)" || return 1
+  node "$SCRIPTS_DIR/apply-pr-decision.mjs" "$pr" merge "$REPO" "ticket/$num" "$BASE_BRANCH" "$head_sha" \
     2>&1 | tee -a "$LOG"
+  local merge_status="${PIPESTATUS[0]}"
 
   # Ask GitHub whether it actually merged, rather than trusting the exit status
   # of a pipeline. This is the only irreversible step the driver takes -- the
@@ -1335,8 +1335,8 @@ run_merge() {
   # branch protection, a conflict, or a network blip refused must hand the ticket
   # back with the work still on disk, not report success and destroy it.
   local merged
-  merged="$(gh_retry pr view "$pr" --repo "$REPO" --json state --jq '.state' || true)"
-  if [[ "$merged" != "MERGED" ]]; then
+  merged="$(gh_retry pr view "$pr" --repo "$REPO" --json state,headRefOid --jq '.state + " " + .headRefOid' || true)"
+  if [[ $merge_status -ne 0 || "$merged" != "MERGED $head_sha" ]]; then
     PHASE_FAILURE="PR #$pr did not merge (state: ${merged:-unknown}); branch and worktree kept"
     return 1
   fi
@@ -1418,7 +1418,7 @@ requeue_ticket() {
   if [[ "$(printf '%s' "$plan" | jq -r '.ready')" != "true" ]]; then return 1; fi
   if [[ $DRY_RUN -eq 1 ]]; then return 0; fi
 
-  if ! printf '%s' "$plan" | node "$SCRIPTS_DIR/requeue.mjs" apply "$num" "$REPO"; then
+  if ! printf '%s' "$plan" | node "$SCRIPTS_DIR/requeue.mjs" apply "$num" "$REPO" "$STATE_FILE"; then
     echo "Error: the requeue of #$num stopped partway; rerun it to finish." >&2
     return 1
   fi

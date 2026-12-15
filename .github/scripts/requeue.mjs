@@ -23,6 +23,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
+import { releaseHolds } from "./review-records.mjs";
 import { PHASES, ciVerdict, derivePhase } from "./derive-phase.mjs";
 import { markGeneralCommentSpent, resolveThread } from "./finish-fix.mjs";
 import { GENERAL_COMMENT_ID_PREFIX } from "./gh-pr-state.mjs";
@@ -278,6 +279,10 @@ function main() {
     return;
   }
   if (command === "apply" && issue && rest[0]) {
+    if (input.ready && input.actions.spend.length > 0) {
+      const state = JSON.parse(readFileSync(rest[1], "utf8"));
+      releaseHolds(state, input.actions.spend);
+    }
     applyRequeue({ issue, prNumber: input.report.pr?.number, ownerRepo: rest[0], plan: input });
     return;
   }

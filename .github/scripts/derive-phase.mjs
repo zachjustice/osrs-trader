@@ -1,6 +1,6 @@
 // Pure phase derivation for ticket-afk.sh's unattended loop.
 //
-// The driver keeps no state file. At every pass it observes git and GitHub, and
+// The driver observes git, GitHub and authenticated review records, and
 // this module turns those observations into the one phase to run next. Same
 // split as pr-automation.mjs: the driver gathers and executes, this decides, and
 // nothing about branch state, review markers, CI conclusions, the attempt cap or
@@ -124,6 +124,12 @@ export function derivePhase({
     return { phase: PHASES.SKIP, reason: `PR #${pr.number}'s state could not be read` };
   }
 
+  if (state.headSha !== headSha || state.identity?.pr !== pr.number) {
+    return { phase: PHASES.SKIP, reason: `PR #${pr.number} changed during observation` };
+  }
+  if (state.isFork || !state.canPush) {
+    return { phase: PHASES.SKIP, reason: `PR #${pr.number} is not a writable same-repository PR` };
+  }
   if ((state.labels ?? []).includes(LABEL_READY_FOR_HUMAN)) {
     return { phase: PHASES.SKIP, reason: `PR #${pr.number} is labelled ${LABEL_READY_FOR_HUMAN}` };
   }
@@ -146,7 +152,9 @@ export function derivePhase({
 
   // Review before CI is consulted at all: on a draft no CI runs, and a head that
   // review sends back to the fixer is replaced before any run could matter.
-  if (!(state.reviewedShas ?? []).includes(headSha)) {
+  if (state.reviewedShas?.at(-1) !== headSha) {
+    const hold = humanHold(state);
+    if (hold) return { phase: PHASES.SKIP, reason: `PR #${pr.number}: ${hold}` };
     return { phase: PHASES.REVIEW, reason: `PR #${pr.number} head ${short} has no review yet` };
   }
 
@@ -174,9 +182,6 @@ export function derivePhase({
 
   const ci = ciVerdict(state);
   if (ci.status === "failed") {
-    // The PR's own ci-fix markers are the only source. A count held in the
-    // driver's process would be handed back in full by every relaunch, and
-    // the no-state-file design makes relaunching routine.
     const spent = state.ciFixRounds ?? 0;
     if (spent < ciFixCap) {
       return {
