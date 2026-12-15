@@ -284,9 +284,15 @@ jobs:
         # stays under the job's limit rather than the 10m default.
         run: go test -parallel 8 -timeout 20m ${{ matrix.args }}
 
-  web:
+  web-tests:
     needs: changes
     if: needs.changes.outputs.web == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        # Let Playwright partition all projects, including new tests. Each
+        # runner keeps the two-worker limit in playwright.config.ts.
+        suite: [frontend, 1/3, 2/3, 3/3]
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -307,13 +313,24 @@ jobs:
         run: npm ci
 
       - name: Frontend checks
+        if: matrix.suite == 'frontend'
         run: npm run check
 
       - name: Install browser engines
+        if: matrix.suite != 'frontend'
         run: npx playwright install --with-deps --only-shell chromium firefox webkit
 
       - name: Browser tests
-        run: npm run test:browser
+        if: matrix.suite != 'frontend'
+        run: npm run test:browser -- --shard=${{ matrix.suite }}
+
+  web:
+    needs: [changes, web-tests]
+    if: "!cancelled() && needs.changes.outputs.web == 'true'"
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require frontend checks and every browser shard
+        run: test "${{ needs.web-tests.result }}" = success
 
   runelite-plugin:
     needs: changes
