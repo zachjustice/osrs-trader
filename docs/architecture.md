@@ -68,7 +68,8 @@ ids drawn fresh for each export, with a manifest beside it. An allowlist in
 `internal/journal` (`researchTables`) names every column that leaves; a test
 fails on a schema column neither listed nor excluded, so a new column stays
 out until someone decides. Personal commands run on the export with
-`--user <pseudonym>`.
+`--user <pseudonym>`. See the [research journal runbook](agents/research-journal.md)
+to refresh the extract and supply it to a ticket.
 
 ### One invariant, one transaction
 
