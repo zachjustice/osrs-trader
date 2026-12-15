@@ -49,7 +49,7 @@ export function applyLabelsAndDraft(prNumber, decision, repository) {
   }
 }
 
-export function mergeReviewed({ repository, pr, branch, base, headSha }, gather = gatherState, run = gh) {
+export function mergeReviewed({ repository, pr, branch, base, headSha, immediate = false }, gather = gatherState, run = gh) {
   const [owner, repo] = repository.split("/");
   const state = gather(pr, { owner, repo });
   const phase = derivePhase({
@@ -61,6 +61,12 @@ export function mergeReviewed({ repository, pr, branch, base, headSha }, gather 
       state.identity.base !== base || state.mergeable !== "MERGEABLE") {
     throw new Error("Current review and checks do not authorize this merge");
   }
+  if (immediate) {
+    // A trial's timing verdict applies to this commit and authorizes only an immediate merge.
+    run(["api", "--method", "PUT", `repos/${repository}/pulls/${pr}/merge`,
+      "-f", `sha=${headSha}`, "-f", "merge_method=squash"]);
+    return;
+  }
   run(["pr", "merge", String(pr), "--repo", repository, "--squash", "--delete-branch",
     "--match-head-commit", headSha]);
 }
@@ -70,9 +76,9 @@ function main() {
   if (!prNumber || !repository) throw new Error("Expected PR and repository");
   if (mode === "labels-only") {
     applyLabelsAndDraft(prNumber, JSON.parse(readFileSync(0, "utf8")), repository);
-  } else if (mode === "merge") {
-    mergeReviewed({ pr: Number(prNumber), repository, branch, base, headSha });
-  } else throw new Error("Expected labels-only or merge");
+  } else if (mode === "merge" || mode === "merge-trial") {
+    mergeReviewed({ pr: Number(prNumber), repository, branch, base, headSha, immediate: mode === "merge-trial" });
+  } else throw new Error("Expected labels-only, merge or merge-trial");
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {

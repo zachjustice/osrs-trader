@@ -94,7 +94,11 @@ function publish() {
     if (gate(directory, task, result)) console.log(task.head);
     return;
   }
-  const [mode, model, effort, prompt, output, engine] = runner;
+  const [mode, model, effort, prompt, output, engine, purpose] = runner;
+  if (purpose) {
+    if (purpose !== "ci-trial" || !["research", "review"].includes(phase)) throw new Error("Invalid task purpose.");
+    task.purpose = purpose;
+  }
   if (!["implement", "research", "review", "fix", "ci-fix", "conflict"].includes(phase)
       || !/^sha256:[0-9a-f]{64}$/.test(process.env.AGENT_IMAGE)) {
     throw new Error("Expected an agent phase and a pinned local AGENT_IMAGE.");
@@ -136,7 +140,8 @@ function publish() {
   const approvedHead = importChange(task, result.patch);
   if (checkBranch(ticket) !== approvedHead) throw new Error("Imported head changed.");
   write(join(temp, "approved-head"), approvedHead);
-  rmSync(pending);
+  // Timing review can pause for approval after the research task has completed.
+  if (purpose !== "ci-trial") rmSync(pending);
 }
 
 try {

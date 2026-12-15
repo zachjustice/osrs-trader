@@ -99,3 +99,52 @@ text. An edit requires approval of the new digest. Missing source metadata
 prevents approval. The approval file controls prompt assembly. Worker access
 to GitHub and the host is tracked in
 [#760](https://github.com/zachjustice/osrs-trader/issues/760).
+
+## Approve CI optimizer batches
+
+`./ci-optimize.sh 771 --plan` saves a local JSON preview of the issue inputs,
+timings, and actions. Inspect the preview, then run
+`./ci-optimize.sh 771 --apply PREVIEW DIGEST` with the printed digest. Creating
+and enrolling a trial and dispatching a ready trial are separate batches.
+A dispatch batch covers one child, since its merge can move the base. The
+optimizer confirms closure directly and waits briefly for GitHub to close a
+merged trial. An open child is shown by issue number. Run `--plan` again when
+ready for the next batch.
+
+If issue enrollment is interrupted, rerun the same `--apply PREVIEW DIGEST`
+from the same checkout. The optimizer looks for the issue from the approved
+preview and resumes at the pending link or label. An unconfirmed creation or
+a change to the reviewed inputs leaves the pending step visible for
+maintainer review. After resolving an enrollment manually or confirming
+that GitHub never created the issue, retire the interrupted preview with
+`touch .scratch/ci-optimize/applied-DIGEST`, using the pending preview's
+digest in place of `DIGEST`. Then generate a fresh preview.
+
+To include public research, use the `agent-inputs.mjs preview` command above
+to find its digest. Pass `--research FILE` to the planner. Each line of the
+file is `ISSUE PR|- DIGEST`, using `-` for issue discussion.
+
+The driver scopes each trial to the approved child issue and runs the usual
+code review and PR CI. A separate timing reviewer examines the trial once CI
+passes. The timing workers follow the [isolated worker workflow](isolated-workers.md).
+Stage sanitized Actions run and job metadata for both revisions in
+`.scratch/agent-data/ticket-N/` in the driver checkout. Review the timing
+research JSON and the timing verdict in the output previews. After approving
+each pending worker output or adding a supervised exchange proposal, plan
+and approve a fresh dispatch batch for the same child.
+
+The timing evidence includes the head SHA, methods, gaps and cohorts with
+GitHub Actions run links for each before-and-after pair. The target cohort
+comes first. Distinct first-attempt runs measure the full queue wait.
+
+If historical PR runs lack the required pairs, collect fresh runs at both
+revisions. For a check set that runs the entire workflow, the maintainer can
+dispatch PR CI on disposable refs pointing to the baseline and candidate
+commits. Compare those dispatches with each other and document how they
+represent the PR check set. Filtered check sets require comparable PR runs
+that exercise the relevant filters.
+
+The driver measures each pair from GitHub and posts the evidence and timing
+review on the PR. When evidence falls short, the driver leaves the PR and
+worktree open with the reason. After addressing the handoff, use the driver's
+usual requeue command and approve a fresh optimizer batch for the child.

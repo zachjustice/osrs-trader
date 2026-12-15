@@ -141,6 +141,10 @@ YOLO=1
 NO_MERGE=0
 DRY_RUN=0
 REQUEUE=""
+CI_TRIAL=""
+CI_TRIAL_ISSUE_DIGEST=""
+TRIAL_PREVIEW=""
+TRIAL_APPROVAL=""
 POSITIONAL=()
 
 # The review phase is pinned so that a model default changing elsewhere never
@@ -212,6 +216,9 @@ while [[ $# -gt 0 ]]; do
     --yolo)       YOLO=1; shift ;;   # now the default; kept so it still parses
     --no-merge)   NO_MERGE=1; shift ;;
     --dry-run)    DRY_RUN=1; shift ;;
+    --ci-trial)
+      [[ $# -ge 4 && "$2" =~ ^[1-9][0-9]*$ ]] || { echo "Error: invalid optimizer trial arguments." >&2; exit 1; }
+      CI_TRIAL="$2"; TRIAL_PREVIEW="$3"; TRIAL_APPROVAL="$4"; shift 4 ;;
     --requeue)
       [[ $# -ge 2 ]] || { echo "Error: --requeue requires an issue number." >&2; exit 1; }
       REQUEUE="$2"; shift 2 ;;
@@ -241,6 +248,21 @@ done
   echo "Error: --requeue must be an issue number." >&2
   exit 1
 }
+if [[ -n "$CI_TRIAL" ]]; then
+  [[ "$BASE_BRANCH" == "main" && $DRY_RUN -eq 0 && -z "$REQUEUE" ]] || {
+    echo "Error: optimizer trials run one approved child against main." >&2
+    exit 1
+  }
+  trial_inputs="$(node "$SCRIPTS_DIR/ci-optimizer.mjs" --dispatch \
+    "$EPIC" "$CI_TRIAL" "$TRIAL_PREVIEW" "$TRIAL_APPROVAL")"
+  CI_TRIAL_ISSUE_DIGEST="$(jq -er '.issueDigest | select(test("^[a-f0-9]{64}$"))' <<< "$trial_inputs")"
+  trial_base_sha="$(jq -er '.base | select(test("^[a-f0-9]{40}$"))' <<< "$trial_inputs")"
+  MAX_TICKETS=1
+elif [[ "$EPIC" == 771 && $DRY_RUN -eq 0 && -z "$REQUEUE" ]]; then
+  echo 'CI optimizer trials require an approved batch from ci-optimize.sh.' >&2
+  exit 1
+fi
+
 [[ "$TOOL" == "claude" || "$TOOL" == "codex" ]] || {
   echo "Error: --tool must be one of: claude, codex" >&2
   exit 1
@@ -379,8 +401,9 @@ frontier_candidates() {
       "repos/$REPO/issues/$EPIC/sub_issues?per_page=100")"; then
     return 1
   fi
-  jq -r --arg repo "https://api.github.com/repos/$REPO" --arg login "$GH_LOGIN" '
+  jq -r --arg repo "https://api.github.com/repos/$REPO" --arg login "$GH_LOGIN" --arg trial "$CI_TRIAL" '
     [ .[][] |
+      select($trial == "" or (.number | tostring) == $trial) |
       select(.repository_url == $repo and .state == "open") |
       select(any(.labels[]; .name == "ready-for-agent")) |
       {number, mine: any(.assignees[]; .login == $login),
@@ -575,7 +598,7 @@ pr_for_branch() {
   # --state all, so a merged or closed PR is recognized rather than looking
   # like a branch that never got one.
   gh_retry pr list --repo "$REPO" --head "ticket/$1" --state all \
-    --limit 1 --json number,state,headRefOid
+    --limit 1 --json number,state,headRefOid,baseRefName
 }
 
 OBSERVED=""
@@ -658,10 +681,11 @@ observe_ticket() {
     --argjson pr "$pr_json" \
     --argjson state "$state_json" \
     --argjson ciFixCap "$CI_FIX_CAP" \
+    --arg trialBase "${CI_TRIAL:+$BASE_BRANCH}" \
     '{hasBranch: $hasBranch, hasWorktree: $hasWorktree, hasCommits: $hasCommits,
       mergeInProgress: $mergeInProgress,
       headSha: $headSha, pr: $pr, state: $state,
-      ciFixCap: $ciFixCap}')"
+      ciFixCap: $ciFixCap, trialBase: $trialBase}')"
 }
 
 # Sets PHASE, PHASE_REASON, PR_NUMBER and STATE_FILE from observe_ticket.
@@ -752,7 +776,7 @@ run_phase_agent() {
   local wt="$1" mode="$2" model="$3" effort="$4"
   local prompt_file="$5" out_file="$6" engine="$7"
 
-  local approved_prompt="$RUNNER_TEMP/agent-prompt.md" history="${8:-}"
+  local approved_prompt="$RUNNER_TEMP/agent-prompt.md" history="${8:-}" purpose="${9:-}"
   {
     cat "$prompt_file" || return 1
     cat <<'EOF'
@@ -772,6 +796,7 @@ EOF
   local phase="$PHASE" status
   local publisher=(node "$SCRIPTS_DIR/agent-publisher.mjs" "$phase" "$REPO" "$NUM" "${pr:-}" "$BASE_BRANCH"
     "$mode" "$model" "$effort" "$approved_prompt" "$out_file" "$engine")
+  if [[ -n "$purpose" ]]; then publisher+=("$purpose"); fi
   if [[ "$mode" == "implement" ]]; then
     ( cd "$wt" && "${publisher[@]}" ) 2>&1 >> "$LOG" | tee -a "$LOG"
     status="${PIPESTATUS[0]}"
@@ -791,7 +816,7 @@ agent_inputs() {
   local mode="$1" num="$2" attempt status
   shift 2
   for ((attempt=1; attempt<=GH_RETRIES; attempt++)); do
-    if node "$SCRIPTS_DIR/agent-inputs.mjs" "$mode" "$REPO" "$num" \
+    if CI_TRIAL_ISSUE_DIGEST="$CI_TRIAL_ISSUE_DIGEST" node "$SCRIPTS_DIR/agent-inputs.mjs" "$mode" "$REPO" "$num" \
         "$APPROVAL_FILE" "$INPUT_DIR/$mode-inputs.json" "$@"; then
       return 0
     else
@@ -861,6 +886,9 @@ run_implement() {
 
   banner "$num" "implement" "$TOOL ${model:-<default>} / ${effort:-<default>}"
   implement_prompt "$num" ".scratch/pr-body.md" > "$prompt_file"
+  if [[ -n "$CI_TRIAL" ]]; then
+    cat "$PROMPTS_DIR/ci-trial-worker.md" >> "$prompt_file"
+  fi
   # A body left by an earlier attempt describes work this run may not keep.
   rm -f "$out_file" "$body_file"
   mkdir -p "$(dirname "$body_file")"
@@ -1313,16 +1341,110 @@ run_wait_ci() {
   done
 }
 
+run_trial_review() {
+  local wt="$1" pr="$2" head="$3" model="$4" effort="$5" base status result verdict
+  local evidence="$RUNNER_TEMP/research-comment.md"
+  local prompt="$RUNNER_TEMP/trial-prompt.md" output="$RUNNER_TEMP/trial-worker.txt"
+  local report="$RUNNER_TEMP/trial-evidence.md" findings="$RUNNER_TEMP/trial-review.json"
+  local evidence_tool="$SCRIPTS_DIR/ci-trial-evidence.mjs"
+
+  if ! base="$(git -C "$wt" merge-base "origin/$BASE_BRANCH" "$head")"; then
+    PHASE_FAILURE="could not resolve the baseline revision for timing review"
+    return 1
+  fi
+  banner "$CI_TRIAL" "timing research" "PR #$pr @ ${head:0:12}"
+  {
+    cat "$PROMPTS_DIR/ci-trial-evidence.md"
+    printf '\nThe candidate is PR #%s at %s and its baseline is %s.\n' "$pr" "$head" "$base"
+  } > "$prompt" || return 1
+  rm -f "$evidence"
+  local PHASE=research
+  run_phase_agent "$wt" implement "$model" "$effort" "$prompt" "$output" "$TOOL" "" ci-trial
+  status=$?
+  if [[ $status -eq $EXIT_USAGE_LIMIT || $status -eq $EXIT_INPUT_APPROVAL ]]; then return "$status"; fi
+  if [[ $status -ne 0 ]]; then
+    PHASE_FAILURE="the trial worker could not collect timing evidence (status $status)"
+    return 1
+  fi
+
+  if [[ "$(git -C "$wt" rev-parse HEAD)" != "$head" || -n "$(git -C "$wt" status --porcelain)" ]]; then
+    PHASE_FAILURE="trial research left changes in the reviewed worktree for PR #$pr"
+    return 1
+  fi
+  if ! result="$(node "$evidence_tool" "$evidence" "$head" "$base" 2>&1)"; then
+    PHASE_FAILURE="PR #$pr timing evidence: $result"
+    if node "$evidence_tool" "$evidence" "$head" "$base" worker-report > "$report"; then
+      printf '\n%s\n' "$PHASE_FAILURE" >> "$report"
+      gh_retry pr comment "$pr" --repo "$REPO" --body-file "$report" >> "$LOG" 2>&1
+    fi
+    return 1
+  fi
+  printf '%s\n' "$result" > "$report" || return 1
+  banner "$CI_TRIAL" "timing review" "PR #$pr @ ${head:0:12}"
+  {
+    cat "$PROMPTS_DIR/pr-review.md"
+    printf '\n'
+    cat "$PROMPTS_DIR/ci-trial-review.md"
+    printf '\nReview PR #%s at %s against origin/%s.\n\n' "$pr" "$head" "$BASE_BRANCH"
+    cat "$report"
+  } > "$prompt" || return 1
+  rm -f "$findings"
+  PHASE=review
+  run_phase_agent "$wt" review "$REVIEW_MODEL" "$REVIEW_EFFORT" "$prompt" "$findings" "$REVIEW_ENGINE" "" ci-trial
+  status=$?
+  if [[ $status -eq $EXIT_USAGE_LIMIT || $status -eq $EXIT_INPUT_APPROVAL ]]; then return "$status"; fi
+  if [[ $status -ne 0 ]]; then
+    PHASE_FAILURE="timing reviewer could not verify the evidence for PR #$pr (status $status)"
+    return 1
+  fi
+  verdict="$(jq -r '.ciAssessment | gsub("<!--"; "&lt;!--")' "$findings")" || return 1
+  if ! jq -e '.abortReason == null and (.findings | length == 0) and
+      (.ciAssessment | test("^Timing evidence verified: [^[:space:]]"))' "$findings" >/dev/null; then
+    PHASE_FAILURE="PR #$pr timing review did not verify the evidence: $verdict"
+    log_say "$(jq -r '.findings[].summary' "$findings")"
+    printf '\n%s\n' "$verdict" >> "$report" || return 1
+    gh_retry pr comment "$pr" --repo "$REPO" --body-file "$report" >> "$LOG" 2>&1
+    return 1
+  fi
+  printf '\nTiming review of `%s`\n\n%s\n' "$head" "$verdict" >> "$report" || return 1
+  if ! gh_retry pr comment "$pr" --repo "$REPO" --body-file "$report" >> "$LOG" 2>&1; then
+    PHASE_FAILURE="could not publish the timing review for PR #$pr"
+    return 1
+  fi
+}
+
 run_merge() {
-  local num="$1" wt="$2" pr="$3"
+  local num="$1" wt="$2" pr="$3" model="$4" effort="$5" head status state phase
+  local head_sha merge_mode=merge
   if [[ $NO_MERGE -eq 1 ]]; then
     banner "$num" "merge" "PR #$pr is mergeable; --no-merge, stopping here"
     return 2
   fi
+  head="$(jq -er '.headSha' "$STATE_FILE")" || return 1
+  if [[ -n "$CI_TRIAL" ]]; then
+    merge_mode=merge-trial
+    run_trial_review "$wt" "$pr" "$head" "$model" "$effort"
+    status=$?
+    if [[ $status -ne 0 ]]; then return "$status"; fi
+    if ! state="$(node "$SCRIPTS_DIR/gh-pr-state.mjs" "$pr" "$REPO")" \
+      || ! jq -e --arg head "$head" --arg base "$BASE_BRANCH" '.headSha == $head and .identity.base == $base' <<< "$state" >/dev/null \
+      || [[ "$(git -C "$wt" rev-parse HEAD)" != "$head" ]]; then
+      PHASE_FAILURE="PR #$pr head or base changed during timing review"
+      return 1
+    fi
+    phase="$(jq --argjson state "$state" '.state = $state' <<< "$OBSERVED" | node "$SCRIPTS_DIR/derive-phase.mjs")" || return 1
+    if [[ "$phase" != merge$'\t'* ]]; then
+      PHASE_FAILURE="PR #$pr is held after timing review: ${phase#*$'\t'}"
+      return 1
+    fi
+  fi
   banner "$num" "merge" "PR #$pr"
-  local head_sha
   head_sha="$(git -C "$wt" rev-parse HEAD)" || return 1
-  node "$SCRIPTS_DIR/apply-pr-decision.mjs" "$pr" merge "$REPO" "ticket/$num" "$BASE_BRANCH" "$head_sha" \
+  if [[ "$head_sha" != "$head" ]]; then
+    PHASE_FAILURE="PR #$pr worktree changed before merge"
+    return 1
+  fi
+  node "$SCRIPTS_DIR/apply-pr-decision.mjs" "$pr" "$merge_mode" "$REPO" "ticket/$num" "$BASE_BRANCH" "$head_sha" \
     2>&1 | tee -a "$LOG"
   local merge_status="${PIPESTATUS[0]}"
 
@@ -1535,7 +1657,7 @@ work_ticket() {
       ready)     run_ready "$num" "$PR_NUMBER" ;;
       ci-fix)    run_ci_fix "$num" "$wt" "$PR_NUMBER" ;;
       wait-ci)   run_wait_ci "$num" "$PR_NUMBER" ;;
-      merge)     run_merge "$num" "$wt" "$PR_NUMBER" ;;
+      merge)     run_merge "$num" "$wt" "$PR_NUMBER" "$model" "$effort" ;;
       done)      say "  #$num is already merged; nothing to do"; return 0 ;;
       skip)
         hand_back "$num" "$PHASE_REASON" "$LOG"
@@ -1595,6 +1717,10 @@ trap unlock_ticket EXIT
 # ---------------------------------------------------------------------------
 if [[ -z "$REQUEUE" || $DRY_RUN -ne 1 ]]; then
   git -C "$ROOT_DIR" fetch origin "$BASE_BRANCH" --quiet
+fi
+if [[ -n "$CI_TRIAL" && "$(git -C "$ROOT_DIR" rev-parse "origin/$BASE_BRANCH")" != "$trial_base_sha" ]]; then
+  echo "Optimizer base changed. Review a fresh preview before dispatching trial #$CI_TRIAL." >&2
+  exit 1
 fi
 
 if [[ -n "$REQUEUE" ]]; then
@@ -1675,6 +1801,10 @@ while [[ -z "$MAX_TICKETS" || $i -lt $MAX_TICKETS ]]; do
   lock_ticket "$NUM"
 
   LABELS="$(ticket_field "$NUM" labels)"
+  if [[ -n "$CI_TRIAL" ]] && jq -e 'any(.[]; .name == "research")' <<< "$LABELS" >/dev/null; then
+    echo "Trial #$NUM changed to a research-only ticket. Preview the work again." >&2
+    exit 1
+  fi
   WT="$WORKTREE_PARENT/osrs-ticket-$NUM"
   LOG="$LOG_DIR/ticket-$NUM.log"
   # run-agent.sh's scratch space is scoped to one ticket.

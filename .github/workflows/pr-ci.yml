@@ -74,6 +74,7 @@ jobs:
             scripts:
               - '.github/scripts/**'
               - '.github/prompts/**'
+              - 'ci-optimize.sh'
               - 'ticket-afk.sh'
               - 'ticket-afk.test.sh'
               - 'deploy/deploy-release.sh'

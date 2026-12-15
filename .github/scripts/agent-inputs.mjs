@@ -3,6 +3,8 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 
 const AUTHOR = "author { login ... on Node { id } }";
 const BODY = `body lastEditedAt ${AUTHOR}`;
@@ -36,18 +38,19 @@ function nodes(page, fetchNext) {
   }
 }
 
-function fetchDiscussion(repository, type, number) {
+function fetchDiscussion(repository, type, number, discussion = true) {
   const connection = (field, fields, after = "") =>
     `${field}(first: 100${after}) { pageInfo { hasNextPage endCursor } nodes { ${fields} } }`;
   const comments = connection("comments", COMMENT);
   const reviews = connection("reviews", COMMENT);
   const threads = connection("reviewThreads", `id ${comments}`);
-  const extra = type === "pullRequest" ? `headRefName headRefOid ${reviews} ${threads}` : "";
+  const extra = type === "pullRequest"
+    ? `headRefName headRefOid ${discussion ? `${reviews} ${threads}` : ""}` : "";
   const data = graphql(repository, `
     query AgentInputSnapshot($owner: String!, $name: String!, $number: Int!) {
       repository(owner: $owner, name: $name) {
         id
-        ${type}(number: $number) { ${HEADER} ${comments} ${extra} }
+        ${type}(number: $number) { ${HEADER} ${discussion ? comments : ""} ${extra} }
       }
     }`, { number }).repository;
   const source = data?.[type];
@@ -71,9 +74,9 @@ function fetchDiscussion(repository, type, number) {
   return {
     ...source,
     repositoryId,
-    comments: nodes(source.comments, (cursor) => next(source.id, onType, "comments", COMMENT, cursor)),
-    reviews: pr ? nodes(source.reviews, (cursor) => next(source.id, onType, "reviews", COMMENT, cursor)) : [],
-    threads: pr ? nodes(source.reviewThreads, (cursor) =>
+    comments: discussion ? nodes(source.comments, (cursor) => next(source.id, onType, "comments", COMMENT, cursor)) : [],
+    reviews: pr && discussion ? nodes(source.reviews, (cursor) => next(source.id, onType, "reviews", COMMENT, cursor)) : [],
+    threads: pr && discussion ? nodes(source.reviewThreads, (cursor) =>
       next(source.id, onType, "reviewThreads", `id ${comments}`, cursor)).filter((thread) => isID(thread?.id))
       .map((thread) => ({
         id: thread.id,
@@ -189,6 +192,21 @@ function prInput(source, inputs, state, round) {
   };
 }
 
+// Optimizer previews reuse the same source identity and digest as ticket prompts.
+export function agentInputCandidates(repository, issue, pr, { discussion = false } = {}) {
+  const source = fetchDiscussion(repository, pr ? "pullRequest" : "issue", pr ?? issue, discussion);
+  if (pr && source.headRefName !== `ticket/${issue}`) {
+    throw new Error("GitHub PR input does not match the trial branch");
+  }
+  const inputs = collectInputs(inputScope(repository, issue, pr, source), source, new Set());
+  return inputs.candidates.map(({ approved, ...candidate }) => candidate);
+}
+
+function inputScope(repository, issue, pr, source) {
+  return { repository, repositoryId: source.repositoryId, issue: Number(issue),
+    ...(pr ? { pr: Number(pr), prId: source.id } : {}) };
+}
+
 function main() {
   const [, , mode, repository, issue, approvalFile, previewFile, ...args] = process.argv;
   const [pr, head, stateFile, extraFile] = args;
@@ -203,8 +221,7 @@ function main() {
   if (pr && (source.headRefName !== `ticket/${issue}` || (head && source.headRefOid !== head))) {
     throw new Error("GitHub PR input does not match the current ticket branch and head");
   }
-  const scope = { repository, repositoryId: source.repositoryId, issue: Number(issue),
-    ...(pr ? { pr: Number(pr), prId: source.id } : {}) };
+  const scope = inputScope(repository, issue, pr, source);
   const state = stateFile ? JSON.parse(readFileSync(stateFile, "utf8")) : null;
   if (state && (state.headSha !== head || state.identity.id !== source.id ||
       state.identity.repository !== repository || state.identity.pr !== Number(pr))) {
@@ -214,7 +231,11 @@ function main() {
   if (mode === "ci" && !/^[1-9][0-9]*$/.test(runId)) throw new Error("Missing CI run identity");
   const log = mode === "ci"
     ? { runId, body: readFileSync(extraFile, "utf8") } : null;
-  const inputs = collectInputs(scope, source, approvedDigests(approvalFile), log);
+  const trialDigest = mode === "issue" ? process.env.CI_TRIAL_ISSUE_DIGEST : "";
+  const approvals = approvedDigests(approvalFile);
+  if (trialDigest) approvals.add(trialDigest);
+  const inputs = collectInputs(scope, source, approvals, log);
+  if (trialDigest && inputs.candidates[0]?.digest !== trialDigest) inputs.header = false;
   writeFileSync(previewFile, `${JSON.stringify(inputs.candidates, null, 2)}\n`, { mode: 0o600 });
   if (mode === "preview") return;
   const value = mode === "issue" ? issueInput(source, inputs)
@@ -228,10 +249,12 @@ function main() {
   process.stdout.write(`${JSON.stringify(value)}\n`);
 }
 
-try {
-  main();
-} catch {
-  // Do not echo API output, which can contain unapproved discussion.
-  console.error("Could not verify agent inputs from GitHub or the local approval files.");
-  process.exitCode = 1;
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  try {
+    main();
+  } catch {
+    // Do not echo API output, which can contain unapproved discussion.
+    console.error("Could not verify agent inputs from GitHub or the local approval files.");
+    process.exitCode = 1;
+  }
 }

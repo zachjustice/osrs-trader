@@ -11,7 +11,7 @@ if (phase === "open-pr" || phase === "push") {
 } else {
   mkdirSync(".scratch", { recursive: true });
   if (phase === "conflict") spawnSync("git", ["merge", "--no-edit", "origin/" + base]);
-  const result = spawnSync(fileURLToPath(new URL("./run-agent.sh", import.meta.url)), args, { stdio: "inherit" });
+  const result = spawnSync(fileURLToPath(new URL("./run-agent.sh", import.meta.url)), args.slice(0, 6), { stdio: "inherit" });
   for (const file of ["pr-body.md", "research-comment.md"]) {
     if (existsSync(".scratch/" + file)) copyFileSync(".scratch/" + file, join(process.env.RUNNER_TEMP, file));
   }
