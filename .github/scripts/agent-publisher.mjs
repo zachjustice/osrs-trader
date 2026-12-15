@@ -53,7 +53,7 @@ function gate(directory, task, result) {
 // traversal and index preimages. Reject links, submodules and driver paths.
 function importChange(task, patch) {
   if (checkBranch(task.ticket) !== task.head) throw new Error("Task head changed.");
-  if (!patch && task.phase !== "conflict") return;
+  if (!patch && task.phase !== "conflict") return task.head;
   if (["review", "research"].includes(task.phase)) throw new Error("Read-only phase returned a patch.");
   const temp = mkdtempSync(join(tmpdir(), "agent-index-"));
   const env = { ...process.env, GIT_INDEX_FILE: join(temp, "index") };
@@ -72,6 +72,7 @@ function importChange(task, patch) {
     const commit = git(["commit-tree", tree, ...parents, "-m", `Apply reviewed ${task.phase} changes for #${task.ticket}`]);
     if (checkBranch(task.ticket) !== task.head) throw new Error("Ticket changed during import.");
     git(["merge", "--ff-only", "--no-overwrite-ignore", commit]);
+    return commit;
   } finally {
     rmSync(temp, { recursive: true, force: true });
   }
@@ -112,7 +113,8 @@ function publish() {
     result = prior.result;
   } else {
     write(join(temp, "agent-task.json"), JSON.stringify(task));
-    const attempt = spawnSync(join(scripts, "run-agent.sh"), runner, {
+    const draft = join(temp, "worker-response");
+    const attempt = spawnSync(join(scripts, "run-agent.sh"), [mode, model, effort, prompt, draft, engine], {
       stdio: ["ignore", "inherit", "inherit"],
       env: { ...process.env, AGENT_DATA_DIR: data, AGENT_EXCHANGE_DIR: join(directory, "exchange") },
     });
@@ -121,7 +123,7 @@ function publish() {
       return;
     }
     result = { ...JSON.parse(read(join(temp, "agent-changes.json"))),
-      output: read(output), provider: read(join(temp, "agent-provider.txt")) };
+      output: read(draft), provider: read(join(temp, "agent-provider.txt")) };
   }
   if (!gate(directory, task, result)) return;
   if (checkBranch(ticket) !== task.head || git(["rev-parse", `origin/${baseBranch}`]) !== task.base) {
@@ -131,8 +133,9 @@ function publish() {
   write(join(temp, "agent-provider.txt"), result.provider);
   if (phase === "implement") write(join(temp, "pr-body.md"), result.report);
   if (phase === "research") write(join(temp, "research-comment.md"), result.report);
-  importChange(task, result.patch);
-  write(join(temp, "approved-head"), checkBranch(ticket));
+  const approvedHead = importChange(task, result.patch);
+  if (checkBranch(ticket) !== approvedHead) throw new Error("Imported head changed.");
+  write(join(temp, "approved-head"), approvedHead);
   rmSync(pending);
 }
 

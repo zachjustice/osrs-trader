@@ -123,3 +123,50 @@ echo 'OUTCOME: complete'`);
   assert.equal(git("status", "--porcelain"), "");
   assert.equal(existsSync(join(directory, "disposable.git")), false);
 });
+
+test("supervised Docker exchange covers research, reviews, fixes and merge resolution", { skip: !selectedImage }, t => {
+  const { directory, runner, work, run, approve, preview, previews, git } = fixture(t);
+  const data = join(directory, ".scratch/agent-data/ticket-42");
+  mkdirSync(data, { recursive: true });
+  writeFileSync(join(data, "sample"), "aggregate");
+  const exchange = join(previews, "exchange");
+  function supervise(phase, script) {
+    const options = { pr: phase === "research" ? "" : "9" };
+    run(phase, 77, options);
+    const id = readdirSync(exchange).find(name => json(join(exchange, name, "job.json")).phase === phase);
+    const check = phase === "research" ? "" : "test ! -d /tmp/task/data\n";
+    writeFileSync(join(exchange, id, "proposal.sh"), check + script);
+    const response = run(phase, 77, options);
+    assert.match(response.stderr, /Publication paused/);
+    const file = preview(phase);
+    approve(file);
+    run(phase, 0, options);
+  }
+  supervise("research", `test "$(cat /tmp/task/data/sample)" = aggregate
+printf 'sanitized results' > .scratch/research-comment.md
+echo 'OUTCOME: complete'`);
+  assert.equal(read(join(runner, "research-comment.md")), "sanitized results");
+
+  supervise("review", `echo 'overwritten' > hello
+echo '{"ciAssessment":"Draft","findings":[]}' > /tmp/review.json`);
+  assert.deepEqual(json(join(runner, "out")).findings, []);
+  assert.equal(read(join(work, "hello")), "before\n");
+
+  for (const phase of ["fix", "ci-fix"]) {
+    supervise(phase, `echo ${phase} > hello
+git commit -qam 'change'`);
+    assert.equal(read(join(work, "hello")), phase + "\n");
+  }
+
+  git("switch", "-qc", "main", "origin/main");
+  writeFileSync(join(work, "hello"), "base changed\n");
+  git("commit", "-qam", "base change");
+  git("update-ref", "refs/remotes/origin/main", "HEAD");
+  git("switch", "-q", "ticket/42");
+  supervise("conflict", `test -n "$(git ls-files -u)"
+echo 'resolved' > hello
+git add hello
+git commit -q --no-edit`);
+  assert.equal(read(join(work, "hello")), "resolved\n");
+  assert.equal(git("rev-parse", "HEAD^2"), git("rev-parse", "origin/main"));
+});

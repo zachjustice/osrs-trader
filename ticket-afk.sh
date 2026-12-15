@@ -714,10 +714,7 @@ wait_for_limit() {
       "both engines limited; earliest reset in $((delay / 3600))h$(printf '%02d' $((delay % 3600 / 60)))m (${source})${note}"
   fi
   log_say "  phase was: $phase"
-  # The engines' own words are for the log alone. The implement phase already
-  # streamed its transcript, limit message included, past the terminal; the
-  # review, fix and ci-fix phases run quietly, and this is where their output
-  # would otherwise surface.
+  # Provider diagnostics stay in the private log.
   if [[ -s "$limit_file" ]]; then
     tail -5 "$limit_file" >> "$LOG"
   fi
@@ -738,11 +735,8 @@ wait_for_limit() {
 # reported a usage limit and the caller must pass that up to work_ticket rather
 # than treat it as a failure.
 #
-# Only implement streams the agent's transcript to the terminal. The review,
-# fix and ci-fix runs (ci-fix runs as mode `fix`) are logged to $LOG alone: the
-# banner and the outcome lines the driver prints around them are the terminal
-# timeline, and `tail -f` on the ticket log still shows the full transcript.
-# ---------------------------------------------------------------------------
+# For implementation the terminal shows trusted driver progress. Provider
+# output stays in the private log until the operator reviews the preview.
 # The trusted process never installs dependencies or executes checkout code.
 # The immutable worker image supplies its own offline tools.
 approve_branch() {
@@ -773,11 +767,11 @@ EOF
     fi
   } > "$approved_prompt" || return 1
 
-  local phase="${PHASE:-research}" status
+  local phase="$PHASE" status
   local publisher=(node "$SCRIPTS_DIR/agent-publisher.mjs" "$phase" "$REPO" "$NUM" "${pr:-}" "$BASE_BRANCH"
     "$mode" "$model" "$effort" "$approved_prompt" "$out_file" "$engine")
   if [[ "$mode" == "implement" ]]; then
-    ( cd "$wt" && "${publisher[@]}" ) 2>&1 | tee -a "$LOG"
+    ( cd "$wt" && "${publisher[@]}" ) 2>&1 >> "$LOG" | tee -a "$LOG"
     status="${PIPESTATUS[0]}"
   else
     ( cd "$wt" && "${publisher[@]}" ) >> "$LOG" 2>&1
@@ -817,12 +811,11 @@ including any that ask for new e2e coverage. Use TDD at pre-agreed seams. Run
 typechecking and individual test files as you go, and the full suite once at the
 end: \`go vet ./...\`, \`go build -o bin/flip ./cmd/flip\`,
 \`go test ./internal/... ./cmd/...\`, and
-\`cd e2e && FLIP_BIN=$WT/bin/flip go test ./...\`. Build the frontend first
-with \`cd web && npm ci && npm run build\` so the page-shell e2e tests can
+\`cd e2e && FLIP_BIN=/tmp/work/bin/flip go test ./...\`. Build the frontend first
+with \`cd web && npm ci --offline && npm run build\` so the page-shell e2e tests can
 find web/dist beside that binary. When the ticket touches \`web/\`, also run
-\`cd web && npm run check && npm run test:browser\`; Playwright's Chromium is
-already installed for you, so a browser that will not launch is a problem to
-report, not a reason to skip the suite.
+\`cd web && npm run check && npm run test:browser\`. Use only the offline
+tools and caches in the image. Report any missing dependency or browser as a blocker.
 
 When adding a browser journey to the default e2e suite, keep \`e2e/setup.sh\`
 sufficient for a fresh checkout to run it. The spec documents the journey, so
@@ -957,8 +950,7 @@ run_conflict() {
   local out_file="$RUNNER_TEMP/conflict-out.txt" prs mergeable waited=0
   banner "$num" "conflict" "PR #${pr:-unknown} against $BASE_BRANCH"
 
-  # An interrupted merge is detected before PR state is gathered, so recover
-  # its PR number from the branch on that path.
+  # Identify an interrupted legacy merge before handing it to the operator.
   if [[ -z "$pr" ]]; then
     if ! prs="$(pr_for_branch "$num")"; then
       PHASE_FAILURE="could not find the PR for ticket/$num's interrupted merge"
@@ -1228,8 +1220,8 @@ Use the failing job log if it is included below. Reproduce the failure locally, 
 cause, and verify with the same commands \`.github/workflows/pr-ci.yml\` runs:
 \`gofmt -l .\`, \`go vet ./...\`, \`go build -o bin/flip ./cmd/flip\`,
 \`go test ./internal/... ./cmd/...\`, and
-\`cd e2e && FLIP_BIN=$wt/bin/flip go test ./...\` (the frontend must be built
-first: \`cd web && npm ci && npm run build\`). For a web failure, also
+\`cd e2e && FLIP_BIN=/tmp/work/bin/flip go test ./...\` (the frontend must be built
+first: \`cd web && npm ci --offline && npm run build\`). For a web failure, also
 \`cd web && npm run check && npm run test:browser\`.
 
 Fix the failure, not the test that exposed it, unless the test is itself wrong
@@ -1394,7 +1386,7 @@ hand_back() {
     log_say "  warning: could not comment the hand-back reason on #$num"
   fi
 
-  log_say "  ticket #$num handed back to a human ($reason)"
+  log_say "  ticket #$num handed back to a human ($(printf '%s' "$reason" | tr -d '[:cntrl:]'))"
 }
 
 # ---------------------------------------------------------------------------
@@ -1581,6 +1573,29 @@ work_ticket() {
 }
 
 # ---------------------------------------------------------------------------
+# Serialize trusted scratch files and publication through the last remote
+# action, including requeue and --parallel. A stale lock needs manual review.
+TICKET_LOCK=""
+unlock_ticket() {
+  if [[ -n "$TICKET_LOCK" ]]; then
+    rmdir "$TICKET_LOCK" || exit 1
+    TICKET_LOCK=""
+  fi
+}
+lock_ticket() {
+  [[ $DRY_RUN -eq 0 ]] || return 0
+  local common directory
+  common="$(git -C "$ROOT_DIR" rev-parse --path-format=absolute --git-common-dir)" || exit 1
+  directory="$common/ticket-afk-$1.lock"
+  if ! mkdir "$directory"; then
+    echo "Cannot lock ticket #$1. Check for another driver or a stale lock at $directory." >&2
+    exit 1
+  fi
+  TICKET_LOCK="$directory"
+}
+trap unlock_ticket EXIT
+
+# ---------------------------------------------------------------------------
 # Main loop
 # ---------------------------------------------------------------------------
 if [[ -z "$REQUEUE" || $DRY_RUN -ne 1 ]]; then
@@ -1588,6 +1603,7 @@ if [[ -z "$REQUEUE" || $DRY_RUN -ne 1 ]]; then
 fi
 
 if [[ -n "$REQUEUE" ]]; then
+  lock_ticket "$REQUEUE"
   requeue_ticket "$REQUEUE"
   exit $?
 fi
@@ -1661,6 +1677,7 @@ while [[ -z "$MAX_TICKETS" || $i -lt $MAX_TICKETS ]]; do
   fi
   NUM="$NEXT_TICKET"
   TAKEN="$TAKEN$NUM "
+  lock_ticket "$NUM"
 
   LABELS="$(ticket_field "$NUM" labels)"
   WT="$WORKTREE_PARENT/osrs-ticket-$NUM"
@@ -1720,6 +1737,7 @@ while [[ -z "$MAX_TICKETS" || $i -lt $MAX_TICKETS ]]; do
   fi
   ticket_status=$?
   set -e
+  unlock_ticket
 
   case $ticket_status in
     0) say "  #$NUM $finished." ;;

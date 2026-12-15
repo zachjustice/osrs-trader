@@ -168,10 +168,8 @@ is_usage_limit() {
 # ---------------------------------------------------------------------------
 # Engine invocations
 #
-# Each is responsible for making the agent's output visible live (the operator
-# watches a `tail -f` of the driver's per-ticket log) AND for leaving the same
-# text in $2, the per-engine log that limit detection reads. Review mode
-# additionally writes the findings payload to $OUT_FILE.
+# stdout is private transcript data. stderr carries runner progress.
+# The caller keeps transcripts off the operator terminal.
 # ---------------------------------------------------------------------------
 # The driver retains provider selection and validation. Each attempt (including
 # fallback) receives a new disposable worker. Never invoke a provider on the host.
