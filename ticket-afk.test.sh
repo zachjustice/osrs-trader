@@ -158,6 +158,43 @@ case "$joined" in
     else
       printf '{"databaseId":%s,"status":"completed","conclusion":"success","jobs":[{"name":"changes","status":"completed","conclusion":"success"},{"name":"go","status":"completed","conclusion":"success"},{"name":"web","status":"completed","conclusion":"skipped"}]}' "$id"
     fi ;;
+  *"api graphql"*"AgentInputSnapshot"*"issue(number:"*)
+    if [[ -f "$STATE/fail-ticket" ]]; then exit 23; fi
+    title="A stub ticket"
+    [[ -f "$STATE/edited-issue" ]] && title="Unapproved issue title"
+    jq -n --arg title "$title" --argjson number "$(arg_prefixed number= "$@")" '{
+      data: {repository: {id: "R_stub", issue: {
+        id: "I_stub", number: $number, title: $title, lastEditedAt: null,
+        body: "Approved issue body.\n\n## Model and effort\n\n**Sonnet 5.5, high effort.**",
+        author: {id: "U_owner", login: "owner"},
+        comments: {pageInfo: {hasNextPage: false}, nodes: [
+          {id: "IC_approved", body: "Approved issue comment.", lastEditedAt: null, author: {id: "U_owner", login: "owner"}},
+          {id: "IC_mixed", body: "Unapproved mixed-author issue comment.", lastEditedAt: null, author: {id: "U_guest", login: "guest"}},
+          {id: "IC_missing", body: "Unapproved issue comment with missing identity.", lastEditedAt: null}
+        ]}
+      }}}
+    }' ;;
+  *"api graphql"*"AgentInputSnapshot"*"pullRequest(number:"*)
+    jq -n --arg head "$(origin_head)" --slurpfile posted "$STATE/comments.jsonl" '
+      def page($nodes): {pageInfo: {hasNextPage: false}, nodes: $nodes};
+      def comment($id; $body; $edit; $author):
+        {id: $id, body: $body, lastEditedAt: $edit, author: {login: $author, id: ("U_" + $author)}};
+      {data: {repository: {id: "R_stub", pullRequest: {
+        id: "PR_stub", number: 1, headRefName: "ticket/87", headRefOid: $head,
+        title: "Unapproved PR title", body: "Unapproved PR description", lastEditedAt: null,
+        author: {id: "U_owner", login: "owner"},
+        comments: page(($posted | map(. + {lastEditedAt: null, author: {id: "U_owner", login: "owner"}})) + [
+          comment("IC_pr"; "Approved PR comment."; null; "owner"),
+          comment("IC_external"; "Unapproved PR comment."; null; "guest")
+        ]),
+        reviews: page([comment("PRR_approved"; "Approved review summary."; null; "owner")]),
+        reviewThreads: page([{id: "PRRT_discussion", comments: page([
+          comment("PRRC_root"; "Approved thread root."; null; "owner"),
+          comment("PRRC_reply"; "Approved reply from guest."; null; "guest"),
+          comment("PRRC_external"; "Unapproved review reply."; null; "guest"),
+          {id: "PRRC_missing", body: "Unapproved reply with missing edit metadata.", author: {id: "U_owner", login: "owner"}}
+        ])}])
+      }}}}' ;;
   *"api graphql"*"updateIssueComment"*)
     jq -c --arg id "$(arg_prefixed id= "$@")" --arg body "$(arg_prefixed body= "$@")" \
       'if .id == $id then .body = $body else . end' "$STATE/comments.jsonl" > "$STATE/comments.tmp" \
@@ -167,7 +204,11 @@ case "$joined" in
   *"pr comment 1"*)
     if [[ -f "$STATE/flow" ]]; then
       n=$(( $(wc -l < "$STATE/comments.jsonl") + 1 ))
-      jq -cn --arg id "IC_$n" --arg body "$(arg_after --body "$@")" '{id: $id, body: $body}' >> "$STATE/comments.jsonl"
+      body="$(arg_after --body "$@")"
+      if [[ -f "$STATE/edited-finding" && "$body" == "Rename the helper."* ]]; then
+        body="${body/Rename the helper./Unapproved edited finding.}"
+      fi
+      jq -cn --arg id "IC_$n" --arg body "$body" '{id: $id, body: $body}' >> "$STATE/comments.jsonl"
     fi ;;
   *"-X DELETE"*"/issues/1/labels/"*)
     label="${joined##*/labels/}"
@@ -225,12 +266,6 @@ case "$joined" in
       printf '{"issue_dependencies_summary":{"blocked_by":0}}' | jq -r "$query"
     fi
     exit $? ;;
-  *"issue view "*"--json body,comments"*)
-    if [[ -f "$STATE/fail-ticket" ]]; then
-      echo "GitHub unavailable" >&2
-      exit 23
-    fi
-    printf 'Body.\n\n## Model and effort\n\n**Sonnet 5.5, high effort.**\n' ;;
   *"issue view "*"--json body"*) printf 'Body.\n\n## Model and effort\n\n**Sonnet 5.5, high effort.**\n' ;;
   *"issue view "*"--json title"*) printf 'A stub ticket' ;;
   *"issue view 99"*"--json labels"*)  printf 'ready-for-agent' ;;
@@ -278,7 +313,12 @@ engine="$1"; shift
 # FLOW_LIMIT_ON="review fix": the first attempt at each named phase finds BOTH
 # engines out of quota. Each prints a transcript line first, which is the text
 # the driver must keep off the terminal for the phases it runs quietly.
-phase=""
+phase=implement
+if [[ "$engine" == "codex" && "${!#}" == "-" ]]; then
+  cat > "$STATE/codex-prompt.txt"
+else
+  printf '%s\n' "$*" > "$STATE/claude-prompt.txt"
+fi
 prev=""
 for arg in "$@"; do
   case "$arg" in
@@ -287,7 +327,10 @@ for arg in "$@"; do
   [[ "$prev" == "--output-format" && "$arg" == "text" ]] && phase=fix
   prev="$arg"
 done
-[[ "$engine" == "codex" && -z "$phase" ]] && phase=fix
+[[ "$engine" == "codex" && "$phase" == "implement" && "${!#}" == "-" ]] && phase=fix
+if [[ "$engine" == "codex" && "$phase" == "fix" ]]; then
+  cp "$STATE/codex-prompt.txt" "$STATE/fix-prompt.txt"
+fi
 if [[ " ${FLOW_LIMIT_ON:-} " == *" $phase "* && ! -f "$STATE/limit-spent-$phase" ]]; then
   printf '%s transcript line that must stay off the terminal\n' "$engine"
   echo "You've hit your usage limit."
@@ -315,7 +358,7 @@ if [[ "$phase" == "review" && -n "${FLOW_ABORT_REVIEW:-}" ]]; then
   for arg in "$@"; do [[ "$prev" == "-o" ]] && printf '%s' "$payload" > "$arg"; prev="$arg"; done
   exit 0
 fi
-if [[ "$engine" == "claude" ]]; then
+if [[ "$phase" == "implement" ]]; then
   git commit --quiet --allow-empty -m "stub implement" && touch "$STATE/committed"
   printf 'Implemented the ticket.\n\nOUTCOME: complete\n'
   exit 0
@@ -347,7 +390,7 @@ if git rev-parse -q --verify MERGE_HEAD >/dev/null 2>&1; then
   exit 0
 fi
 # A fix round: answer every finding the prompt on stdin names.
-ids="$(grep -o 'thread id: `[^`]*`' | sed 's/thread id: `\(.*\)`/\1/')"
+ids="$(grep -o 'thread id: `[^`]*`' "$STATE/codex-prompt.txt" | sed 's/thread id: `\(.*\)`/\1/')"
 git commit --quiet --allow-empty -m "stub fix"
 printf 'Fixed.\n\nOUTCOMES: ['
 sep=""
@@ -370,6 +413,7 @@ if [[ "\${AGENT_REPLY_MODE:-}" == "stop" && "$engine" == "claude" ]]; then
   exit 0
 fi
 if [[ "\${AGENT_REPLY_MODE:-}" == "research" && "$engine" == "claude" ]]; then
+  printf '%s\\n' "\$*" > "\$STATE/research-prompt.txt"
   comment_file="\$(printf '%s' "\$*" | grep -o '\`[^\`]*research-comment.md\`' | tr -d '\`')"
   printf 'Findings for the stub ticket.\\n' > "\$comment_file"
   printf 'Wrote the findings.\\n\\nOUTCOME: complete\\n'
@@ -397,6 +441,23 @@ export PATH="$STUBS:$PATH"
 # it reports back matches what derive-phase is comparing against.
 WT_PATH="$WORK/wt/osrs-ticket-87"
 export RECORD STATE WT_PATH ORIGIN
+
+# Approve only the fixture revisions named here. Production never approves a
+# digest on its own, including for findings the review phase just posted.
+APPROVALS="$REPO_DIR/.scratch/approved-agent-inputs"
+PREVIEW="$WORK/approval-preview.json"
+INPUTS="$REPO_DIR/.github/scripts/agent-inputs.mjs"
+mkdir -p "$(dirname "$APPROVALS")"
+node "$INPUTS" preview zachjustice/osrs-trader 87 "$APPROVALS" "$PREVIEW" || exit 1
+jq -e 'all(.[]; .id != "IC_missing")' "$PREVIEW" >/dev/null || exit 1
+jq -r '.[] | select(.id == "I_stub" or .id == "IC_approved") | .digest' "$PREVIEW" > "$APPROVALS"
+jq -n -c --arg body $'Rename the helper.\n\n<!-- pr-automation: agent-fixable model=gpt-5.6-terra effort=medium -->' \
+  '{id: "IC_1", body: $body}' > "$STATE/comments.jsonl"
+node "$INPUTS" preview zachjustice/osrs-trader 87 "$APPROVALS" "$PREVIEW" 1 || exit 1
+jq -e 'all(.[]; .id != "PRRC_missing")' "$PREVIEW" >/dev/null || exit 1
+jq -r '.[] | select(.id == "IC_1" or .id == "IC_pr" or .id == "PRR_approved"
+  or .id == "PRRC_root" or .id == "PRRC_reply") | .digest' "$PREVIEW" >> "$APPROVALS"
+cp "$APPROVALS" "$WORK/approvals"
 
 # LIMIT_RETRY_INTERVAL=2 so the wait is observable but the test is not. It is
 # used only because the stub names no reset time; a real reset stamp is floored
@@ -693,8 +754,8 @@ touch "$STATE/fail-ticket"
 ticket_fetch_status=$?
 OUT="$WORK/ticket-fetch-out.txt"
 check "an exhausted ticket fetch fails the driver" test "$ticket_fetch_status" -ne 0
-check "ticket fetch failure is reported" in_out "could not fetch ticket #87 from GitHub"
-check "all four ticket fetch attempts ran" test "$(grep -c 'issue view 87.*--json body,comments' "$RECORD")" -eq 4
+check "ticket fetch failure is reported" in_out "Could not load approved inputs for #87"
+check "all four ticket fetch attempts ran" test "$(grep -c 'AgentInputSnapshot' "$RECORD")" -eq 4
 check "ticket fetch failure never invokes an agent" test ! -f "$STATE/order"
 git -C "$REPO_DIR" worktree remove --force "$WORK/wt-fetch/osrs-ticket-87" >/dev/null 2>&1 || true
 git -C "$REPO_DIR" branch -D ticket/87 >/dev/null 2>&1 || true
@@ -736,6 +797,20 @@ check "an agent's body that only mentions the ticket still closes it" \
   grep -qxF "Closes #87." "$STATE/pr-body.md"
 check "the PR body carries the attribution once" \
   test "$(grep -c "Generated with \[Claude Code\]" "$STATE/pr-body.md")" -eq 1
+for expected in "A stub ticket" "Approved issue body." "Approved issue comment."; do
+  check "implementation receives $expected" grep -qF "$expected" "$STATE/claude-prompt.txt"
+done
+check "implementation excludes unapproved comments" \
+  bash -c '! grep -qF Unapproved "$1"' _ "$STATE/claude-prompt.txt"
+for expected in "Approved PR comment." "Approved review summary." "Approved thread root." "Approved reply from guest."; do
+  check "review receives $expected" grep -qF "$expected" "$STATE/codex-prompt.txt"
+done
+check "review excludes unapproved title, descriptions, comments, and replies" \
+  bash -c '! grep -qF Unapproved "$1"' _ "$STATE/codex-prompt.txt"
+check "fix receives the approved finding" grep -qF "Rename the helper." "$STATE/fix-prompt.txt"
+check "fix receives the approved reply" grep -qF "Approved reply from guest." "$STATE/fix-prompt.txt"
+check "fix excludes unapproved discussion" \
+  bash -c '! grep -qF Unapproved "$1"' _ "$STATE/fix-prompt.txt"
 # Opened as a draft, the fix pushed onto a draft, and the one real run is the one
 # marking the reviewed head ready started.
 check "only the ready head ran CI" test "$(cut -d' ' -f3 "$STATE/runs" | paste -sd, -)" = "draft,draft,real"
@@ -956,6 +1031,8 @@ git -C "$REPO_DIR" push --quiet origin --delete ticket/87 >/dev/null 2>&1 || tru
 rm -rf "$STATE"; mkdir -p "$STATE"
 touch "$STATE/research"
 : > "$RECORD"
+mkdir -p "$(dirname "$APPROVALS")"
+cp "$WORK/approvals" "$APPROVALS"
 WT_PATH="$WORK/wt18/osrs-ticket-87"
 export WT_PATH
 AGENT_REPLY_MODE=research PHASE_CAP=8 \
@@ -973,6 +1050,52 @@ check "the research worktree is removed" test ! -e "$WT_PATH"
 check "the research ticket is not handed back" not_in_rec "--add-label ready-for-human"
 check "the research ticket is reported closed, not merged" in_out "#87 closed."
 check "...and never as merged" not_in_out "#87 merged."
+
+check "research receives the approved issue and discussion" \
+  grep -qF "Approved issue comment." "$STATE/research-prompt.txt"
+check "research excludes unapproved discussion" \
+  bash -c '! grep -qF Unapproved "$1"' _ "$STATE/research-prompt.txt"
+
+printf '\n--- scenario 19: a changed issue requires fresh approval ---\n'
+rm -rf "$STATE"; mkdir -p "$STATE"
+touch "$STATE/edited-issue"
+: > "$RECORD"
+AGENT_REPLY_MODE=stop PHASE_CAP=8 \
+  "$REPO_DIR/ticket-afk.sh" 6 --base-branch main --max-tickets 1 \
+  --worktree-dir "$WORK/wt19" > "$WORK/edited-input-out.txt" 2>&1
+EDITED_STATUS=$?
+
+OUT="$WORK/edited-input-out.txt"
+check "a changed issue pauses for approval" test "$EDITED_STATUS" -ne 0
+check "the changed issue launches no agent" test ! -e "$STATE/claude-count"
+check "the changed issue opens no PR" not_in_rec "pr create"
+check "missing approval leaves the ticket ready to resume" not_in_rec "--add-label ready-for-human"
+
+printf '\n--- scenario 20: an edited finding pauses a fix round ---\n'
+rm -rf "$STATE"; mkdir -p "$STATE"
+touch "$STATE/flow" "$STATE/edited-finding" "$STATE/comments.jsonl" "$STATE/labels" "$STATE/runs"
+: > "$RECORD"
+AGENT_REPLY_MODE=flow PHASE_CAP=8 \
+  "$REPO_DIR/ticket-afk.sh" 6 --base-branch main --max-tickets 1 \
+  --worktree-dir "$WORK/wt20" > "$WORK/edited-finding-out.txt" 2>&1
+EDITED_FIX_STATUS=$?
+
+OUT="$WORK/edited-finding-out.txt"
+check "the edited finding pauses the fix round" test "$EDITED_FIX_STATUS" -ne 0
+check "the driver requests approval for the finding" in_out "/fix-inputs.json"
+check "the edited finding launches no fixer" test ! -e "$STATE/fix-prompt.txt"
+check "the approved issue and review still ran" test "$(phase_sequence)" = "implement,open-pr,review,fix"
+check "the unapproved finding stays pending" not_in_rec "updateIssueComment"
+check "the driver does not label the paused ticket as handed back" not_in_rec "--add-label ready-for-human"
+
+printf '\n--- scenario 21: approvals stay scoped to the repository and ticket ---\n'
+rm -f "$STATE/edited-issue"
+node "$INPUTS" issue another/repository 87 "$APPROVALS" "$PREVIEW" > "$WORK/other-repo.json" 2>/dev/null
+check "an approval cannot be reused in another repository" test "$?" -eq 77
+check "another repository receives no issue context" test ! -s "$WORK/other-repo.json"
+node "$INPUTS" issue zachjustice/osrs-trader 88 "$APPROVALS" "$PREVIEW" > "$WORK/other-ticket.json" 2>/dev/null
+check "an approval cannot be reused for another ticket" test "$?" -eq 77
+check "another ticket receives no issue context" test ! -s "$WORK/other-ticket.json"
 
 if [[ $FAILURES -ne 0 ]]; then
   printf '\n--- scenario 1 driver output ---\n'

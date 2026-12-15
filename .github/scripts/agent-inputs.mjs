@@ -1,0 +1,231 @@
+// The driver renders prompts from the same snapshot it checks. Only the local
+// operator's approval file grants trust. GitHub roles, labels and markers do not.
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { readFileSync, writeFileSync } from "node:fs";
+import { parseReviewedShas } from "./gh-pr-state.mjs";
+
+const AUTHOR = "author { login ... on Node { id } }";
+const BODY = `body lastEditedAt ${AUTHOR}`;
+const COMMENT = `id ${BODY}`;
+const HEADER = `id number title ${BODY}`;
+const ID = /^[A-Za-z0-9_:+/=-]+$/;
+const SHA = /^[0-9a-f]{40}$/;
+const DATE = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/;
+
+function graphql(repository, query, fields) {
+  const [owner, name] = repository.split("/");
+  const args = ["api", "graphql", "--hostname", "github.com",
+    "-f", `owner=${owner}`, "-f", `name=${name}`, "-f", `query=${query}`];
+  for (const [key, value] of Object.entries(fields)) {
+    if (value != null) args.push(key === "number" ? "-F" : "-f", `${key}=${value}`);
+  }
+  const raw = execFileSync("gh", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"],
+    maxBuffer: 16 * 1024 * 1024 });
+  const result = JSON.parse(raw);
+  if (result.errors?.length || !result.data) throw new Error("GitHub returned incomplete input data");
+  return result.data;
+}
+
+function nodes(page, fetchNext) {
+  const entries = [];
+  while (true) {
+    entries.push(...page.nodes);
+    if (page.pageInfo.hasNextPage === false) return entries;
+    if (!page.pageInfo.endCursor) throw new Error("GitHub did not return a discussion cursor");
+    page = fetchNext(page.pageInfo.endCursor);
+  }
+}
+
+function fetchDiscussion(repository, type, number) {
+  const connection = (field, fields, after = "") =>
+    `${field}(first: 100${after}) { pageInfo { hasNextPage endCursor } nodes { ${fields} } }`;
+  const comments = connection("comments", COMMENT);
+  const reviews = connection("reviews", COMMENT);
+  const threads = connection("reviewThreads", `id ${comments}`);
+  const extra = type === "pullRequest" ? `headRefName headRefOid ${reviews} ${threads}` : "";
+  const data = graphql(repository, `
+    query AgentInputSnapshot($owner: String!, $name: String!, $number: Int!) {
+      repository(owner: $owner, name: $name) {
+        id
+        ${type}(number: $number) { ${HEADER} ${comments} ${extra} }
+      }
+    }`, { number }).repository;
+  const source = data?.[type];
+  const repositoryId = data?.id;
+  if (!isID(repositoryId) || !isID(source?.id) || source.number !== Number(number)) {
+    throw new Error("GitHub input source has missing or inconsistent identity");
+  }
+
+  function next(id, onType, field, fields, cursor) {
+    const data = graphql(repository, `
+      query AgentInputPage($owner: String!, $name: String!, $id: ID!, $cursor: String!) {
+        repository(owner: $owner, name: $name) { id }
+        node(id: $id) { id ... on ${onType} { ${connection(field, fields, ", after: $cursor")} } }
+      }`, { id, cursor });
+    if (data.repository?.id !== repositoryId || data.node?.id !== id) throw new Error("GitHub discussion page has inconsistent identity");
+    return data.node[field];
+  }
+
+  const pr = type === "pullRequest";
+  const onType = pr ? "PullRequest" : "Issue";
+  return {
+    ...source,
+    repositoryId,
+    comments: nodes(source.comments, (cursor) => next(source.id, onType, "comments", COMMENT, cursor)),
+    reviews: pr ? nodes(source.reviews, (cursor) => next(source.id, onType, "reviews", COMMENT, cursor)) : [],
+    threads: pr ? nodes(source.reviewThreads, (cursor) =>
+      next(source.id, onType, "reviewThreads", `id ${comments}`, cursor)).filter((thread) => isID(thread?.id))
+      .map((thread) => ({
+        id: thread.id,
+        comments: nodes(thread.comments, (cursor) =>
+          next(thread.id, "PullRequestReviewThread", "comments", COMMENT, cursor)),
+      })) : [],
+  };
+}
+
+function isID(value) {
+  return typeof value === "string" && ID.test(value);
+}
+
+function approvedDigests(file) {
+  try {
+    return new Set(readFileSync(file, "utf8").split(/\r?\n/).map((line) => line.trim()));
+  } catch (error) {
+    if (error.code === "ENOENT") return new Set();
+    throw error;
+  }
+}
+
+function collectInputs(scope, source, approvals, log) {
+  const candidates = [];
+  function register(kind, fields) {
+    const content = { version: 1, ...scope, kind, ...fields };
+    const digest = createHash("sha256").update(JSON.stringify(content)).digest("hex");
+    const approved = approvals.has(digest);
+    candidates.push({ digest, approved, ...content });
+    return approved;
+  }
+
+  function approved(kind, entry, fields, threadId = null) {
+    if (!isID(entry?.id) || !isID(entry.author?.id)
+        || typeof entry.author.login !== "string" || !entry.author.login
+        || (entry.lastEditedAt !== null && !(typeof entry.lastEditedAt === "string" && DATE.test(entry.lastEditedAt)))
+        || Object.values(fields).some((value) => typeof value !== "string")) return false;
+    return register(kind, { threadId, id: entry.id, authorId: entry.author.id,
+      author: entry.author.login, lastEditedAt: entry.lastEditedAt, ...fields });
+  }
+
+  const header = approved(scope.pr ? "PR description" : "Issue specification",
+    source, { title: source.title, body: source.body });
+  const comments = source.comments.filter((comment) => approved(
+    scope.pr ? "PR comment" : "Issue comment", comment, { body: comment?.body }));
+  const reviews = source.reviews.filter((review) => approved("PR review", review, { body: review?.body }));
+  const threads = source.threads.map((thread) => ({
+    id: thread.id,
+    comments: thread.comments.map((comment, index) => approved(index ? "Review reply" : "Review finding",
+      comment, { body: comment?.body }, thread.id) ? comment : null),
+  }));
+  const logApproved = !log?.body || register("CI log", {
+    runId: log.runId, head: source.headRefOid, body: log.body,
+  });
+  return { header, comments, reviews, threads, candidates, logApproved };
+}
+
+function discussionText(heading, label, entries) {
+  const text = entries.map((entry) => `### ${label} by @${entry.author.login}\n\n${entry.body}`);
+  return text.length ? `## ${heading}\n\n${text.join("\n\n")}` : "";
+}
+
+function issueInput(source, inputs) {
+  if (!inputs.header) return null;
+  return {
+    title: source.title,
+    body: source.body,
+    context: [
+      `## Issue #${source.number}\n\n${source.title}\n\n${source.body}`,
+      discussionText("Issue discussion", "Comment", inputs.comments),
+    ].filter(Boolean).join("\n\n"),
+  };
+}
+
+function reviewThreadsText(threads) {
+  const sections = threads.flatMap((thread) => {
+    const comments = thread.comments.flatMap((entry, index) => entry
+      ? [`**${index ? "Reply" : "Comment"} by @${entry.author.login}**\n\n${entry.body}`] : []);
+    return comments.length ? [`### Review thread ${thread.id}\n\n${comments.join("\n\n")}`] : [];
+  });
+  return sections.length ? `## PR review threads\n\n${sections.join("\n\n")}` : "";
+}
+
+function prInput(source, inputs, state, round) {
+  const bodies = new Map(inputs.threads.map((thread) => [thread.id, thread.comments.map((entry) => entry?.body)]));
+  for (const comment of inputs.comments) bodies.set(`comment:${comment.id}`, [comment.body]);
+  const approvedFinding = (id, body) => typeof body === "string" && bodies.get(id)?.[0] === body;
+  // A partially approved batch could leave the driver resolving findings the
+  // agent never saw. Keep the whole round pending until each finding is approved.
+  if (round?.fixes.some((fix) => !approvedFinding(fix.threadId, fix.body))) return null;
+
+  const findings = state.threads.filter((thread) => thread.marker);
+  const previousSha = state.reviewedShas.at(-1);
+  const canReviewDelta = SHA.test(previousSha) && parseReviewedShas(inputs.comments).includes(previousSha)
+    && findings.every((thread) => approvedFinding(thread.id, thread.body));
+  const history = canReviewDelta
+    ? { previousSha, threads: findings.map((thread) => ({
+      isResolved: thread.isResolved, marker: thread.marker, body: thread.body,
+      comments: bodies.get(thread.id).map((body) => ({ body: body ?? "" })),
+    })) }
+    : null;
+
+  return {
+    history,
+    ...(round ? { round } : {}),
+    context: [
+      inputs.header ? `## PR description\n\n${source.title}\n\n${source.body}` : "",
+      discussionText("PR discussion", "Comment", inputs.comments),
+      discussionText("PR reviews", "Review", inputs.reviews),
+      reviewThreadsText(inputs.threads),
+    ].filter(Boolean).join("\n\n"),
+  };
+}
+
+function main() {
+  const [, , mode, repository, issue, approvalFile, previewFile, pr, head, stateFile, extraFile] = process.argv;
+  if (!["preview", "issue", "pr", "fix", "ci"].includes(mode) || !/^[\w.-]+\/[\w.-]+$/.test(repository)
+      || !/^[1-9][0-9]*$/.test(issue) || !approvalFile || !previewFile
+      || (pr && !/^[1-9][0-9]*$/.test(pr))
+      || (!["preview", "issue"].includes(mode) && (!pr || !SHA.test(head) || !stateFile))) {
+    throw new Error("Invalid agent input arguments");
+  }
+  const source = fetchDiscussion(repository, pr ? "pullRequest" : "issue", pr ?? issue);
+  if (pr && (source.headRefName !== `ticket/${issue}` || (head && source.headRefOid !== head))) {
+    throw new Error("GitHub PR input does not match the current ticket branch and head");
+  }
+  const scope = { repository, repositoryId: source.repositoryId, issue: Number(issue),
+    ...(pr ? { pr: Number(pr), prId: source.id } : {}) };
+  const state = stateFile ? JSON.parse(readFileSync(stateFile, "utf8")) : null;
+  if (state && state.headSha !== head) throw new Error("PR state changed since phase selection");
+  const runId = String(state?.ciRun?.id ?? "");
+  const log = mode === "ci" && /^[1-9][0-9]*$/.test(runId)
+    ? { runId, body: readFileSync(extraFile, "utf8") } : null;
+  const inputs = collectInputs(scope, source, approvedDigests(approvalFile), log);
+  writeFileSync(previewFile, `${JSON.stringify(inputs.candidates, null, 2)}\n`, { mode: 0o600 });
+  if (mode === "preview") return;
+  const value = mode === "issue" ? issueInput(source, inputs)
+    : prInput(source, inputs, state, mode === "fix" ? JSON.parse(readFileSync(extraFile, "utf8")) : null);
+  if (value === null || !inputs.logApproved) {
+    console.error(`Approval required for ${repository} #${issue}. Inspect ${previewFile} and add approved digests to ${approvalFile}.`);
+    process.exitCode = 77;
+    return;
+  }
+  if (mode === "ci") value.ciLog = log?.body ?? "";
+  process.stdout.write(`${JSON.stringify(value)}\n`);
+}
+
+try {
+  main();
+} catch {
+  // Do not echo API output, which can contain unapproved discussion.
+  console.error("Could not verify agent inputs from GitHub or the local approval files.");
+  process.exitCode = 1;
+}
