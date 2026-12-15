@@ -123,15 +123,17 @@ case "$joined" in
       jq -n --argjson isDraft "$draft" --arg head "$(origin_head)" \
         --arg mergeable "$mergeable" \
         --slurpfile comments "$STATE/comments.jsonl" --rawfile labels "$STATE/labels" \
-        '{isDraft: $isDraft, isCrossRepository: false, headRefOid: $head, mergeable: $mergeable,
+        '{isDraft: $isDraft, isCrossRepository: false, headRefOid: $head, mergeable: $mergeable, baseRefName: "main",
           comments: $comments, labels: [$labels | split("\n")[] | select(length > 0) | {name: .}]}'
     else
       # gh-pr-state.mjs's gatherState on a PR already ready at this head. The
       # reviewed marker names the worktree's real HEAD, which is what makes
       # derive-phase walk past the review row.
       head="$(git -C "$WT_PATH" rev-parse HEAD 2>/dev/null || echo unknown)"
-      printf '{"isDraft":false,"isCrossRepository":false,"headRefOid":"%s","mergeable":"MERGEABLE","labels":[],"comments":[{"id":"IC_1","body":"Reviewed via stub. <!-- pr-automation: reviewed sha=%s -->"}]}' \
-        "$head" "$head"
+      labels='[]'
+      [[ ! -f "$STATE/trial-hold" ]] || labels='[{"name":"ready-for-human"}]'
+      printf '{"isDraft":false,"isCrossRepository":false,"headRefOid":"%s","baseRefName":"main","mergeable":"MERGEABLE","labels":%s,"comments":[{"id":"IC_1","body":"Reviewed via stub. <!-- pr-automation: reviewed sha=%s -->"}]}' \
+        "$head" "$labels" "$head"
     fi ;;
   *"pr view 1"*"--json comments"*)   printf '{"comments":[]}' ;;
   *"run list"*"--workflow PR CI"*)
@@ -202,6 +204,9 @@ case "$joined" in
   *"api graphql"*)
     printf '{"data":{"repository":{"pullRequest":{"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]}}}}}' ;;
   *"pr comment 1"*)
+    if [[ -f "$STATE/trial" && "$joined" == *"--body-file"* ]]; then
+      cat "$(arg_after --body-file "$@")" >> "$STATE/trial-comments"
+    fi
     if [[ -f "$STATE/flow" ]]; then
       n=$(( $(wc -l < "$STATE/comments.jsonl") + 1 ))
       body="$(arg_after --body "$@")"
@@ -222,6 +227,10 @@ case "$joined" in
   *"pr ready 1"*)
     # gh's own behaviour: marking a PR that is already ready changes nothing.
     if [[ -f "$STATE/draft" ]]; then rm -f "$STATE/draft"; add-run "$(origin_head)"; fi ;;
+  *"/pulls/1/merge"*)
+    [[ -f "$STATE/trial" && "$joined" == *"sha=$(origin_head)"* ]] || exit 1
+    touch "$STATE/merged"
+    printf '{"merged":true}' ;;
   *"pr merge"*)                      [[ -f "$STATE/flow" ]] && touch "$STATE/merged" ;;
   *"pr create"*)
     touch "$STATE/pr-created"
@@ -234,14 +243,14 @@ case "$joined" in
         printf '[]'
       else
         state=OPEN; [[ -f "$STATE/merged" ]] && state=MERGED
-        printf '[{"number":1,"state":"%s","headRefOid":"%s"}]' "$state" "$(origin_head)"
+        printf '[{"number":1,"state":"%s","headRefOid":"%s","baseRefName":"main"}]' "$state" "$(origin_head)"
       fi
     elif [[ ! -f "$STATE/committed" ]] \
         || { [[ -f "$STATE/stop-scenario" ]] && [[ ! -f "$STATE/pr-created" ]]; }; then
       printf '[]'
     elif [[ -f "$STATE/merge-scenario" ]]; then
       # Open at the pushed head, so derive-phase walks review -> merge.
-      printf '[{"number":1,"state":"OPEN","headRefOid":"%s"}]' \
+      printf '[{"number":1,"state":"OPEN","headRefOid":"%s","baseRefName":"main"}]' \
         "$(git -C "$WT_PATH" rev-parse HEAD 2>/dev/null || echo unknown)"
     else
       # A merged PR, so the first scenario reaches a clean terminal phase
@@ -253,6 +262,28 @@ case "$joined" in
   # The inflight guard, which reads ticket NUMBERS rather than a count. Empty
   # unless a scenario names some in $STATE/inflight.
   *"pr list"*"--state open"*)        cat "$STATE/inflight" 2>/dev/null ;;
+  *"/actions/runs/"*)
+    run="${joined#*/actions/runs/}"; run="${run%%[ /]*}"
+    baseline="$(git --git-dir="$ORIGIN" rev-parse refs/heads/main)"
+    revision="$baseline"; (( run % 2 )) && revision="$(origin_head)"
+    if [[ "$joined" == *"/jobs?"* ]]; then
+      wait=120
+      if (( run % 2 )); then
+        wait=100
+        [[ "$(cat "$STATE/trial")" != below ]] || wait=115
+      fi
+      end="$(printf '2026-10-13T10:%02d:%02dZ' "$((wait / 60))" "$((wait % 60))")"
+      jq -cn --arg end "$end" '
+        {total_count: 2, jobs: [
+          {name:"changes",conclusion:"success",started_at:"2026-10-13T10:00:00Z",completed_at:"2026-10-13T10:00:01Z",steps:[]},
+          {name:"go",conclusion:"success",started_at:"2026-10-13T10:00:01Z",completed_at:$end,steps:[]}
+        ]}'
+    else
+      jq -cn --argjson id "$run" --arg sha "$revision" '
+        {id:$id, html_url:"https://github.com/zachjustice/osrs-trader/actions/runs/\($id)",
+         path:".github/workflows/pr-ci.yml", run_attempt:1, head_sha:$sha, event:"pull_request",
+         status:"completed", conclusion:"success", created_at:"2026-10-13T10:00:00Z"}'
+    fi ;;
   *"api user"*)                      printf 'stub-login' ;;
   *"/sub_issues?per_page=100"*)
     if [[ -f "$STATE/fail-children" ]]; then echo "GitHub unavailable" >&2; exit 23; fi
@@ -340,6 +371,37 @@ if [[ " ${FLOW_LIMIT_ON:-} " == *" $phase "* && ! -f "$STATE/limit-spent-$phase"
   echo "You've hit your usage limit."
   [[ "$engine" == "claude" ]] && touch "$STATE/limit-spent-$phase"
   exit 1
+fi
+if [[ -f "$STATE/trial" ]]; then
+  trial="$(cat "$STATE/trial")"
+  if [[ "$phase" == "implement" ]]; then
+    printf 'worker researched trial\n' >> "$RECORD"
+    if [[ "$trial" != missing ]]; then
+      jq -n --arg head "$(git rev-parse HEAD)" '
+        def url($id): "https://github.com/zachjustice/osrs-trader/actions/runs/\($id)";
+        {head:$head, methods:"Paired the same workload.", gaps:[],
+         cohorts:[{name:"go", pairs:[range(100;106;2) | {before:url(.), after:url(.+1)}]}]}
+      ' > .scratch/ci-trial-evidence.json
+    fi
+    exit 0
+  fi
+  if [[ "$phase" == "review" ]] && grep -q 'Timing review after green CI' "$STATE/codex-prompt.txt"; then
+    printf 'reviewer inspected timing evidence\n' >> "$RECORD"
+    assessment="The runner conditions are inconclusive."
+    if [[ "$trial" == verified || "$trial" == held ]]; then
+      assessment="Timing evidence verified: Three comparable pairs saved 20 seconds."
+    fi
+    [[ "$trial" != held ]] || touch "$STATE/trial-hold"
+    prev=""
+    for arg in "$@"; do
+      if [[ "$prev" == "-o" ]]; then
+        jq -n --arg assessment "$assessment" '{ciAssessment:$assessment, abortReason:null, findings:[]}' > "$arg"
+        exit 0
+      fi
+      prev="$arg"
+    done
+    exit 1
+  fi
 fi
 # Whichever engine implements writes the PR body where the prompt says, and
 # drops the template's issue link while filling it in, mentioning the ticket
@@ -1133,6 +1195,77 @@ check "changed CI log produces no prompt" test ! -s "$WORK/ci-input.json"
 ci_input null
 check "missing CI identity stops prompt assembly" test "$?" -eq 1
 
+printf '\n--- scenario 21: green trials need a separate timing review ---\n'
+rm -rf "$STATE"; mkdir -p "$STATE"
+: > "$RECORD"
+git -C "$REPO_DIR" worktree list --porcelain | sed -n 's/^worktree //p' | while read -r tree; do
+  [[ "$tree" != "$REPO_DIR" ]] && git -C "$REPO_DIR" worktree remove --force "$tree"
+done
+git -C "$REPO_DIR" branch -D ticket/87 >/dev/null 2>&1 || true
+WT_PATH="$WORK/wt-trial/osrs-ticket-87"
+export WT_PATH
+git -C "$REPO_DIR" worktree add -q -b ticket/87 "$WT_PATH" origin/main
+git -C "$WT_PATH" commit --quiet --allow-empty -m "trial changes"
+git -C "$WT_PATH" push --quiet -f origin ticket/87
+trial_head="$(git -C "$WT_PATH" rev-parse HEAD)"
+touch "$STATE/merge-scenario" "$STATE/committed"
+OUT="$WORK/trial-out.txt"
+"$REPO_DIR/ticket-afk.sh" 771 --worktree-dir "$WORK/wt-trial" > "$OUT" 2>&1
+check "the ordinary driver cannot queue optimizer trials" test "$?" -ne 0
+check "no unapproved trial was claimed" not_in_rec "--add-assignee @me"
+check "the approval requirement is visible" in_out "require an approved batch"
+
+node "$INPUTS" preview zachjustice/osrs-trader 87 "$APPROVALS" "$PREVIEW" || exit 1
+trial_issue_digest="$(jq -r '.[] | select(.kind == "Issue specification") | .digest' "$PREVIEW")"
+trial_scratch="$REPO_DIR/.scratch/ci-optimize"
+mkdir -p "$trial_scratch"
+trial_preview="$trial_scratch/preview.json"
+"$REPO_DIR/ticket-afk.sh" 771 --ci-trial 87 "$trial_preview" "$(printf '%064d' 1)" > "$OUT" 2>&1
+check "direct trial dispatch requires a matching applied batch" test "$?" -ne 0
+check "direct dispatch did not claim a trial" not_in_rec "--add-assignee @me"
+
+trial_base="$(git -C "$REPO_DIR" rev-parse origin/main)"
+for trial in missing below unreviewed held verified; do
+  printf '%s' "$trial" > "$STATE/trial"
+  : > "$STATE/trial-comments"
+  : > "$RECORD"
+  rm -f "$STATE/human" "$STATE/trial-hold" "$WT_PATH/.scratch/ci-trial-evidence.json"
+  jq -n --arg digest "$trial_issue_digest" --arg case "$trial" --arg base "$trial_base" '
+    {version:1, repo:"zachjustice/osrs-trader", parent:771, fixture:$case, snapshot:{base:$base},
+     actions:[{type:"run-trial",issue:87,issueDigest:$digest}]}' > "$trial_preview"
+  approval="$(node -e 'const fs = require("node:fs"); const crypto = require("node:crypto");
+    console.log(crypto.createHash("sha256").update(fs.readFileSync(process.argv[1])).digest("hex"));' "$trial_preview")"
+  touch "$trial_scratch/applied-$approval"
+  AGENT_REPLY_MODE=flow "$REPO_DIR/ticket-afk.sh" 771 --ci-trial 87 "$trial_preview" "$approval" \
+    --worktree-dir "$WORK/wt-trial" > "$OUT" 2>&1
+  trial_status=$?
+  check "$trial: green CI reached the timing gate" in_out "phase=merge"
+  check "$trial: a scoped worker was used" in_rec "worker researched trial"
+  case "$trial" in
+    missing)
+      check "missing: specific handoff" in_out "Missing or invalid timing evidence" ;;
+    below)
+      check "below: specific handoff" in_out "below the required 10 s" ;;
+    unreviewed)
+      check "unreviewed: evidence reached the independent reviewer" in_rec "reviewer inspected timing evidence"
+      check "unreviewed: reviewer supplied a specific handoff" in_out "runner conditions are inconclusive" ;;
+    held)
+      check "held: a maintainer can block merge even after timing evidence passes" in_out "labelled ready-for-human" ;;
+    verified)
+      check "verified: trial merges" test "$trial_status" -eq 0
+      check "verified: run links and median are posted" grep -q "Median time saved: 20 s" "$STATE/trial-comments"
+      check "verified: only the verified head can merge" in_rec "/pulls/1/merge -f sha=$trial_head"
+      check "verified: timing review happened before merge" test \
+        "$(record_line 'reviewer inspected timing evidence')" -lt "$(record_line '/pulls/1/merge')" ;;
+  esac
+  if [[ "$trial" != verified ]]; then
+    check "$trial: the open PR was handed back" test "$trial_status" -ne 0
+    check "$trial: no immediate merge was attempted" not_in_rec "/pulls/1/merge"
+    check "$trial: no deferred merge was attempted" not_in_rec "pr merge"
+    check "$trial: PR worktree is retained" test -d "$WT_PATH"
+  fi
+done
+
 if [[ $FAILURES -ne 0 ]]; then
   printf '\n--- scenario 1 driver output ---\n'
   cat "$WORK/driver-out.txt"
@@ -1162,6 +1295,8 @@ if [[ $FAILURES -ne 0 ]]; then
   cat "$WORK/requeue-dry-out.txt" 2>/dev/null
   printf '\n--- scenario 18 driver output ---\n'
   cat "$WORK/research-out.txt" 2>/dev/null
+  printf '\n--- trial driver output ---\n'
+  cat "$WORK/trial-out.txt" 2>/dev/null
   printf '\n--- gh calls (last scenario) ---\n'
   cat "$RECORD"
   printf '\nticket-afk.sh: %s check(s) failed\n' "$FAILURES"

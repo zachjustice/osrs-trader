@@ -99,3 +99,36 @@ text. An edit requires approval of the new digest. Missing source metadata
 prevents approval. The approval file controls prompt assembly. Worker access
 to GitHub and the host is tracked in
 [#760](https://github.com/zachjustice/osrs-trader/issues/760).
+
+## Approve CI optimizer batches
+
+`./ci-optimize.sh 771 --plan` saves a local JSON preview of the issue inputs,
+timings, and actions. Inspect the preview, then run
+`./ci-optimize.sh 771 --apply PREVIEW DIGEST` with the printed digest. Creating
+and enrolling a trial and dispatching a ready trial are separate batches.
+A dispatch batch covers one child, since its merge can move the base. Replan after a change to an included GitHub input, the child queue, or the
+base revision. Inspect GitHub after a failed apply before approving more work.
+Queue recovery is tracked in [#774](https://github.com/zachjustice/osrs-trader/issues/774).
+
+To include public research, use the `agent-inputs.mjs preview` command above
+to find its digest. Pass `--research FILE` to the planner. Each line of the
+file is `ISSUE PR|- DIGEST`, using `-` for issue discussion.
+
+The driver scopes each trial to the approved child issue and runs the usual
+code review and PR CI. A separate timing reviewer examines the trial once CI
+passes. The worker's evidence is in `.scratch/ci-trial-evidence.json` in the
+ticket worktree. It includes the head SHA, methods, gaps and cohorts with
+GitHub Actions run links for each before-and-after pair. The target cohort
+comes first. Distinct first-attempt runs measure the full queue wait.
+
+If historical PR runs lack the required pairs, collect fresh runs at both
+revisions. For a check set that runs the entire workflow, the maintainer can
+dispatch PR CI on disposable refs pointing to the baseline and candidate
+commits. Compare those dispatches with each other and document how they
+represent the PR check set. Filtered check sets require comparable PR runs
+that exercise the relevant filters.
+
+The driver measures each pair from GitHub and posts the evidence and timing
+review on the PR. When evidence falls short, the driver leaves the PR and
+worktree open with the reason. After addressing the handoff, use the driver's
+usual requeue command and approve a fresh optimizer batch for the child.

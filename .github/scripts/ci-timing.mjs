@@ -1,9 +1,11 @@
 import { execFileSync } from "node:child_process";
+import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 
-const repo = "zachjustice/osrs-trader";
+export const repo = "zachjustice/osrs-trader";
 const workflow = "actions/workflows/pr-ci.yml";
 
-function api(path, ...args) {
+export function api(path, ...args) {
   return JSON.parse(execFileSync("gh", [
     "api", "-H", "X-GitHub-Api-Version: 2026-03-10",
     `repos/${repo}/${path}`, ...args,
@@ -16,7 +18,7 @@ function seconds(start, end) {
   return value;
 }
 
-function timing(run) {
+export function timing(run) {
   const jobs = api(`actions/runs/${run.id}/attempts/${run.run_attempt}/jobs?per_page=100`);
   if (jobs.total_count !== jobs.jobs.length) throw new Error("Too many jobs for timing sample");
   const started = jobs.jobs.filter(job => job.conclusion !== "skipped");
@@ -35,7 +37,7 @@ function timing(run) {
   };
 }
 
-function history(limit) {
+export function history(limit) {
   const list = api(`${workflow}/runs?event=pull_request&status=success&per_page=100`);
   const seen = new Set();
   const samples = [];
@@ -51,4 +53,6 @@ function history(limit) {
   return samples;
 }
 
-console.log(JSON.stringify(history(Number(process.argv[2])), null, 2));
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  console.log(JSON.stringify(history(Number(process.argv[2])), null, 2));
+}

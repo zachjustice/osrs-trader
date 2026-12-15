@@ -314,7 +314,7 @@ export function gatherState(prNumber, { owner, repo }) {
     "--repo",
     `${owner}/${repo}`,
     "--json",
-    "isDraft,isCrossRepository,labels,comments,headRefOid,mergeable",
+    "isDraft,isCrossRepository,labels,comments,headRefOid,mergeable,baseRefName",
   ]);
 
   const threads = [...fetchThreads(owner, repo, prNumber), ...parseGeneralFindings(pr.comments)];
@@ -323,6 +323,7 @@ export function gatherState(prNumber, { owner, repo }) {
 
   return {
     headSha: pr.headRefOid,
+    baseRefName: pr.baseRefName,
     isDraft: pr.isDraft,
     isFork: pr.isCrossRepository,
     // Forks are the only push-ineligibility this script detects up front.

@@ -86,11 +86,16 @@ export function applyLabelsAndDraft(prNumber, decision) {
 
 // Full decideReview execution: labels/draft, then the merge-or-comment branch,
 // then the single upserted summary comment.
-export function applyDecision(prNumber, decision, { mergeEnabled }) {
+export function applyDecision(prNumber, decision, { mergeEnabled, head }) {
   applyLabelsAndDraft(prNumber, decision);
 
   if (decision.action === "merge") {
-    if (mergeEnabled) {
+    if (mergeEnabled && head) {
+      // The REST merge is immediate and rejects a changed head or an unmet
+      // requirement. It cannot enable auto-merge or enqueue a later revision.
+      gh(["api", "--method", "PUT", `repos/{owner}/{repo}/pulls/${prNumber}/merge`,
+        "-f", `sha=${head}`, "-f", "merge_method=squash"]);
+    } else if (mergeEnabled) {
       gh(["pr", "merge", String(prNumber), "--squash", "--delete-branch"]);
     } else {
       gh([
@@ -107,9 +112,9 @@ export function applyDecision(prNumber, decision, { mergeEnabled }) {
 }
 
 function main() {
-  const [, , prNumber, mode] = process.argv;
+  const [, , prNumber, mode, head] = process.argv;
   if (!prNumber) {
-    throw new Error("usage: node apply-pr-decision.mjs <pr-number> [labels-only] < decision.json");
+    throw new Error("usage: node apply-pr-decision.mjs <pr-number> [labels-only | merge-trial <head>] < decision.json");
   }
   const decision = JSON.parse(readFileSync(0, "utf8"));
 
@@ -120,8 +125,11 @@ function main() {
     return;
   }
 
+  if (mode === "merge-trial" && !/^[a-f0-9]{40}$/.test(head ?? "")) {
+    throw new Error("Trial merge requires the reviewed head SHA.");
+  }
   const mergeEnabled = process.env.PR_AUTOMATION_MERGE_ENABLED === "true";
-  applyDecision(prNumber, decision, { mergeEnabled });
+  applyDecision(prNumber, decision, { mergeEnabled, head: mode === "merge-trial" ? head : undefined });
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
