@@ -38,6 +38,5 @@ jobs:
       - name: Keep archives
         if: matrix.archive == 'cache' && steps.archives.outputs.cache-hit != 'true'
         run: |
-          du -sh /var/cache/apt/archives
           mkdir -p ~/playwright-apt
           cp /var/cache/apt/archives/*.deb ~/playwright-apt/
