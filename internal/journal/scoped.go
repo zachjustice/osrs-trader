@@ -277,22 +277,38 @@ func (u *Portfolio) withImmediateTx(ctx context.Context, fn func(context.Context
 // busy timeout waits that out) instead of discovering the conflict during
 // an upgrade, which SQLite answers with an immediate SQLITE_BUSY that no
 // busy handler retries.
-func withImmediateTx(ctx context.Context, db *sql.DB, fn func(context.Context, *sql.Conn) error) error {
+//
+// The transaction first joins the journal's write queue, so this process's
+// writers take the lock in arrival order and the busy timeout is left to
+// cover other processes. A queued writer waits as long as ctx allows.
+func withImmediateTx(ctx context.Context, db *journalDB, fn func(context.Context, *sql.Conn) error) error {
+	requested := time.Now()
+	if err := db.writes.join(ctx); err != nil {
+		return fmt.Errorf("journal: begin transaction: %w", err)
+	}
+	defer db.writes.leave()
 	conn, err := db.Conn(ctx)
 	if err != nil {
 		return fmt.Errorf("journal: connection: %w", err)
 	}
 	defer conn.Close()
-	return immediateTxOn(ctx, conn, fn)
+	return immediateTxOn(ctx, requested, conn, fn)
 }
 
 // withImmediateTxNoWait is withImmediateTx for best-effort writes that must
-// never queue for the write lock: its connection's busy timeout is zero for
-// the transaction, so BEGIN IMMEDIATE answers SQLITE_BUSY (see busyError) at
-// once when another connection holds the lock. The timeout is restored before
-// the connection returns to the pool, and a connection whose restore cannot
-// be confirmed is discarded rather than left to fail later writers early.
-func withImmediateTxNoWait(ctx context.Context, db *sql.DB, fn func(context.Context, *sql.Conn) error) error {
+// never queue for the write lock: it answers errWriteQueueBusy when another
+// writer in this process is queued or holding the lock, and its connection's
+// busy timeout is zero for the transaction, so BEGIN IMMEDIATE answers
+// SQLITE_BUSY at once when another process holds it (busyError recognizes
+// both). The timeout is restored before the connection returns to the pool,
+// and a connection whose restore cannot be confirmed is discarded rather than
+// left to fail later writers early.
+func withImmediateTxNoWait(ctx context.Context, db *journalDB, fn func(context.Context, *sql.Conn) error) error {
+	requested := time.Now()
+	if !db.writes.tryJoin() {
+		return errWriteQueueBusy
+	}
+	defer db.writes.leave()
 	conn, err := db.Conn(ctx)
 	if err != nil {
 		return fmt.Errorf("journal: connection: %w", err)
@@ -312,13 +328,13 @@ func withImmediateTxNoWait(ctx context.Context, db *sql.DB, fn func(context.Cont
 			_ = conn.Raw(func(any) error { return driver.ErrBadConn })
 		}
 	}()
-	return immediateTxOn(ctx, conn, fn)
+	return immediateTxOn(ctx, requested, conn, fn)
 }
 
 // immediateTxOn is the transaction both runners above share, on a connection
-// the caller owns.
-func immediateTxOn(ctx context.Context, conn *sql.Conn, fn func(context.Context, *sql.Conn) error) error {
-	requested := time.Now()
+// the caller owns after it has joined the write queue. requested is when the
+// caller asked for the lock.
+func immediateTxOn(ctx context.Context, requested time.Time, conn *sql.Conn, fn func(context.Context, *sql.Conn) error) error {
 	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
 		return fmt.Errorf("journal: begin transaction: %w", err)
 	}

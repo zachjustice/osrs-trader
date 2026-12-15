@@ -13,7 +13,7 @@ import (
 // receives after exchanging an approved PKCE code. It is unscoped because a
 // presented authorization code or access credential establishes the Account
 // it names; callers never supply an owner to look one up.
-type PluginCredentials struct{ db *sql.DB }
+type PluginCredentials struct{ db *journalDB }
 
 // PluginCredentials returns the repository over Plugin sessions and their
 // access credentials.

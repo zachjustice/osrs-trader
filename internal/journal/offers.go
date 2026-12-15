@@ -111,7 +111,7 @@ type ObservationBatchResult struct {
 // Character cannot address another's rows, so no query in this file can
 // forget the predicate that separates two Portfolios.
 type Offers struct {
-	db        *sql.DB
+	db        *journalDB
 	owner     string
 	character string
 	history   *historyCache

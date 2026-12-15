@@ -25,6 +25,21 @@ func TestNext(t *testing.T) {
 		return Decision{Current: sub("past_due", "open", quantity, nextEnd)}
 	}
 	ended := Decision{}
+	// replacement is a different Subscription bought after sub_1.
+	replacement := func(status, invoice string, end int64) Decision {
+		d := Decision{Current: &Current{SubscriptionID: "sub_2", Status: status, Interval: Monthly, Quantity: 2,
+			CurrentPeriodEndMs: end, LatestInvoiceID: "in_replacement", LatestInvoiceStatus: invoice, LatestInvoiceCreatedUnix: now / 1000}}
+		if status == "active" && invoice == "paid" {
+			d.Paid, d.Capacity = true, 3
+		}
+		return d
+	}
+	noRestoration := func(t *testing.T, a Account) {
+		t.Helper()
+		if a.RestoredAtMs != 0 || a.GracePeriodEndMs != 0 || a.GraceDeadlineMs != 0 || a.GraceExpiredAtMs != 0 {
+			t.Errorf("the old Subscription's grace or restoration survived: %+v", a)
+		}
+	}
 	paidRow := Account{SubscriptionID: "sub_1", SubscriptionStatus: "active", Interval: Monthly, Capacity: 3, PeriodEndMs: periodEnd, FutureRevision: 4}
 	graceRow := paidRow
 	graceRow.SubscriptionStatus, graceRow.PeriodEndMs = "past_due", nextEnd
@@ -146,6 +161,16 @@ func TestNext(t *testing.T) {
 					t.Errorf("restored notice survived a new grace: %+v", a)
 				}
 			}},
+		{name: "restored subscription ends", prior: Prior{Account: restoredRow}, decision: ended, now: now,
+			state: StateFree, held: 3, check: noRestoration},
+		{name: "restored replaced by an unpaid subscription", prior: Prior{Account: restoredRow},
+			decision: replacement("incomplete", "open", nextEnd), now: now, state: StateFree, held: 3, check: noRestoration},
+		{name: "restored replaced by a paid subscription ending sooner", prior: Prior{Account: restoredRow},
+			decision: replacement("active", "paid", nextEnd-1000), now: now, state: StatePaid, capacity: 3, held: 3, check: noRestoration},
+		{name: "grace replaced by an unpaid subscription", prior: Prior{Account: graceRow},
+			decision: replacement("incomplete", "open", nextEnd), now: now, state: StateFree, grace: GraceClear, held: 3, check: noRestoration},
+		{name: "lapsed replaced by an unpaid subscription", prior: Prior{Account: lapsedRow},
+			decision: replacement("incomplete", "open", nextEnd), now: deadline + 10, state: StateFree, grace: GraceClear, check: noRestoration},
 		{name: "comp ignores an absent subscription", prior: Prior{Account: compRow}, decision: ended, now: now,
 			state: StateComp, capacity: 7, held: 7},
 		{name: "comp ignores an unpaid subscription", prior: Prior{Account: compRow}, decision: pastDue(2), now: now,
@@ -177,5 +202,22 @@ func TestNext(t *testing.T) {
 				tc.check(t, got.Account)
 			}
 		})
+	}
+}
+
+// Paying a Subscription that replaced a lapsed one buys anew: the old
+// Subscription's fallback snapshot is not restored.
+func TestReplacementPaymentRestoresNothing(t *testing.T) {
+	const now int64 = 10_000_000_000
+	lapsed := Account{SubscriptionID: "sub_1", SubscriptionStatus: "past_due", Interval: Monthly, PeriodEndMs: now,
+		GracePeriodEndMs: now, GraceDeadlineMs: now - 1000, GraceExpiredAtMs: now - 500}
+	replacement := &Current{SubscriptionID: "sub_2", Status: "incomplete", Interval: Monthly, Quantity: 2,
+		CurrentPeriodEndMs: now + 30*24*60*60*1000, LatestInvoiceID: "in_2", LatestInvoiceStatus: "open", LatestInvoiceCreatedUnix: now / 1000}
+	unpaid := Next(Prior{Account: lapsed}, Decision{Current: replacement}, now)
+	paidSub := *replacement
+	paidSub.Status, paidSub.LatestInvoiceStatus = "active", "paid"
+	got := Next(Prior{Account: unpaid.Account}, Decision{Current: &paidSub, Paid: true, Capacity: 3}, now+1000)
+	if got.Grace == GraceRestore || got.State != StatePaid || got.Account.Capacity != 3 || got.Account.RestoredAtMs != 0 {
+		t.Fatalf("replacement payment = state %s, grace %d, %+v; want a plain purchase", got.State, got.Grace, got.Account)
 	}
 }

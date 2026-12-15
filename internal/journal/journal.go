@@ -816,7 +816,7 @@ func (e *SchemaVersionError) Error() string {
 // typo.
 type Journal struct {
 	JournalPath         string
-	db                  *sql.DB
+	db                  *journalDB
 	readOnlySnapshotDir string
 	// legacyCharacter is the mapping the upgrade to version 22 attributes
 	// existing trading records to (see WithLegacyCharacterMapping).
@@ -920,7 +920,7 @@ func OpenExistingReadOnly(journalPath string) (*Journal, error) {
 			return nil, fmt.Errorf("journal: inspect WAL %s: %w", walPath, err)
 		}
 	}
-	return &Journal{JournalPath: journalPath, db: db, readOnlySnapshotDir: snapshotDir}, nil
+	return &Journal{JournalPath: journalPath, db: newJournalDB(db), readOnlySnapshotDir: snapshotDir}, nil
 }
 
 // stageReadOnlyJournal keeps SQLite's WAL and its database together while
@@ -1049,7 +1049,7 @@ func openWith(journalPath string, spec schemaSpec, opts ...Option) (*Journal, er
 	db := sql.OpenDB(newStmtCacheConnector(connector, stmtCacheCapacity))
 	db.SetMaxIdleConns(journalIdleConns)
 
-	j := &Journal{JournalPath: journalPath, db: db,
+	j := &Journal{JournalPath: journalPath, db: newJournalDB(db),
 		legacyCharacter: o.legacyCharacter, history: newHistoryCache()}
 	upgradedFrom, err := j.initializeWaitingOutContention(spec)
 	if err != nil {
@@ -1115,8 +1115,12 @@ func (j *Journal) initializeWaitingOutContention(spec schemaSpec) (int, error) {
 // message text. The interface is declared here rather than importing the
 // driver package so this code stays driver-agnostic; SQLITE_BUSY (5) and
 // SQLITE_LOCKED (6) are the primary codes every extended variant is built
-// from.
+// from. A no-wait writer turned away by this process's write queue is busy
+// in the same sense.
 func busyError(err error) bool {
+	if errors.Is(err, errWriteQueueBusy) {
+		return true
+	}
 	var coded interface{ Code() int }
 	if !errors.As(err, &coded) {
 		return false
@@ -1163,6 +1167,10 @@ func (j *Journal) initialize(spec schemaSpec) (upgradedFrom int, err error) {
 	// the first one's result and upgrades nothing; a failed initialization or
 	// step rolls back together with the version stamp.
 	requested := time.Now()
+	if err := j.db.writes.join(ctx); err != nil {
+		return 0, fmt.Errorf("journal: begin schema initialization: %w", err)
+	}
+	defer j.db.writes.leave()
 	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
 		return 0, fmt.Errorf("journal: begin schema initialization: %w", err)
 	}

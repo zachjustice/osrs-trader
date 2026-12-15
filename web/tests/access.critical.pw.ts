@@ -74,13 +74,14 @@ test('a Plugin request started before an Account survives registration and verif
   ).toBeVisible()
   expect(verified).toEqual([{ token }])
   await page.getByRole('link', { name: 'Continue to sign in' }).click()
-  const document = page.waitForRequest(
-    (request) =>
-      request.isNavigationRequest() &&
-      new URL(request.url()).pathname === '/authorize',
-  )
-  await signIn(page)
-  await document
+  await Promise.all([
+    page.waitForRequest(
+      (request) =>
+        request.isNavigationRequest() &&
+        new URL(request.url()).pathname === '/authorize',
+    ),
+    signIn(page),
+  ])
   await expect(
     page.getByRole('heading', { name: 'Connect RuneLite' }),
   ).toBeVisible()
