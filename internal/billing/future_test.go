@@ -4,12 +4,14 @@ import "testing"
 
 func TestSettleFuture(t *testing.T) {
 	prior := Account{SubscriptionID: "sub", Interval: Monthly, Capacity: 3, PeriodEndMs: 300}
-	plan := Future{SubscriptionID: "sub", Renew: true, Interval: Annual, Quantity: 1, EffectiveAtMs: 300}
+	plan := Future{SubscriptionID: "sub", Renew: true, Interval: Annual, Quantity: 1, EffectiveAtMs: 300, Reduction: true}
 	renewal := func(interval Interval, quantity int64) Decision {
 		return Decision{Current: &Current{SubscriptionID: "sub", Status: "active", Interval: interval, Quantity: quantity, CurrentPeriodEndMs: 900, LatestInvoiceStatus: "paid"}, Paid: true, Capacity: CapacityForQuantity(quantity)}
 	}
 	cancelled := plan
 	cancelled.Renew = false
+	noReduction := plan
+	noReduction.Reduction = false
 	other := plan
 	other.SubscriptionID = "sub_other"
 	restated := Future{SubscriptionID: "sub", Renew: true, Interval: Monthly, Quantity: 2, EffectiveAtMs: 300}
@@ -20,9 +22,10 @@ func TestSettleFuture(t *testing.T) {
 		want   FutureSettlement
 	}{
 		{"matching renewal", plan, renewal(Annual, 1), FutureApplied},
-		{"interval mismatch", plan, renewal(Monthly, 1), FutureUnresolved},
-		{"quantity mismatch", plan, renewal(Annual, 2), FutureUnresolved},
-		{"renewal after cancellation", cancelled, renewal(Annual, 1), FutureUnresolved},
+		{"interval mismatch", plan, renewal(Monthly, 1), FutureSelectionApplied},
+		{"quantity mismatch", plan, renewal(Annual, 2), FutureRescheduled},
+		{"renewal after cancellation", cancelled, renewal(Annual, 1), FutureSelectionApplied},
+		{"interval mismatch without reduction", noReduction, renewal(Monthly, 1), FutureRescheduled},
 		{"other subscription", other, renewal(Annual, 1), FutureUnresolved},
 		{"subscription ended", cancelled, Decision{}, FutureCleared},
 		{"restated paid plan", restated, renewal(Monthly, 2), FutureApplied},

@@ -132,8 +132,7 @@ func TestIntervalEditPreservesScheduledReductionAndNamedCharacter(t *testing.T) 
 	}
 }
 
-// A renewal settles the scheduled plan only when Stripe renewed into exactly
-// that plan; anything else leaves it, and its named Characters, for later.
+// A partial renewal applies a matching reduction and reschedules the remaining plan.
 func TestRenewalSettlesScheduledPlanOnlyWhenItMatches(t *testing.T) {
 	renewal := func(interval billing.Interval, quantity, periodEndMs int64, invoice string) billing.Decision {
 		return billing.Decision{Marker: billing.Marker{PeriodEndMs: periodEndMs, Stage: 2, InvoiceCreatedUnix: periodEndMs, InvoiceID: invoice}, Current: &billing.Current{SubscriptionID: "sub_paid", Status: "active", Interval: interval, Quantity: quantity, CurrentPeriodEndMs: periodEndMs}, Paid: true, Capacity: billing.CapacityForQuantity(quantity)}
@@ -148,16 +147,16 @@ func TestRenewalSettlesScheduledPlanOnlyWhenItMatches(t *testing.T) {
 			t.Fatalf("apply: %v %v", applied, err)
 		}
 	}
-	unresolved := func(t *testing.T, u *UserJournal, kept string, renew bool) {
+	unresolved := func(t *testing.T, u *UserJournal, renew bool, end int64) {
 		t.Helper()
 		f, err := u.Billing().Future(t.Context())
-		if err != nil || f.SubscriptionID != "sub_paid" || f.Renew != renew || f.Interval != billing.Annual || f.Quantity != 1 || !f.Reduction || len(f.KeptCharacterIDs) != 1 || f.KeptCharacterIDs[0] != kept {
+		if err != nil || f.SubscriptionID != "sub_paid" || f.Renew != renew || f.Interval != billing.Annual || f.Quantity != 1 || f.Reduction || len(f.KeptCharacterIDs) != 0 || f.EffectiveAtMs != end {
 			t.Fatalf("scheduled plan not preserved: %+v %v", f, err)
 		}
 	}
 
 	t.Run("monthly renewal leaves annual plan", func(t *testing.T) {
-		_, u, kept, _, _ := paidReductionFixture(t, 3)
+		_, u, _, kept, _ := paidReductionFixture(t, 3)
 		if _, err := u.Billing().SetReduction(t.Context(), "reduce", 0, 1, []string{kept}, 210); err != nil {
 			t.Fatal(err)
 		}
@@ -165,20 +164,26 @@ func TestRenewalSettlesScheduledPlanOnlyWhenItMatches(t *testing.T) {
 			t.Fatal(err)
 		}
 		apply(t, u, renewal(billing.Monthly, 1, 400, "in_monthly"), 310)
-		unresolved(t, u, kept, true)
+		unresolved(t, u, true, 400)
+		listed, err := u.Characters().List(t.Context(), 311)
+		if err != nil || listed.SlotsAssigned != 1 || listed.Slots[0].CharacterID != kept {
+			t.Fatalf("partial renewal did not keep the chosen Character: %+v %v", listed, err)
+		}
+		apply(t, u, renewal(billing.Monthly, 1, 400, "in_monthly"), 320)
+		unresolved(t, u, true, 400)
 
 		apply(t, u, renewal(billing.Annual, 1, 900, "in_annual"), 410)
 		if f, err := u.Billing().Future(t.Context()); err != nil || f.SubscriptionID != "" {
 			t.Fatalf("matching renewal left plan: %+v %v", f, err)
 		}
-		listed, err := u.Characters().List(t.Context(), 411)
+		listed, err = u.Characters().List(t.Context(), 411)
 		if err != nil || listed.SlotCapacity != 1 || listed.SlotsAssigned != 1 || listed.Slots[0].CharacterID != kept {
 			t.Fatalf("matching renewal did not keep the chosen Character: %+v %v", listed, err)
 		}
 	})
 
 	t.Run("unexpected renewal keeps cancellation", func(t *testing.T) {
-		_, u, kept, _, _ := paidReductionFixture(t, 3)
+		_, u, _, kept, _ := paidReductionFixture(t, 3)
 		if _, err := u.Billing().SetReduction(t.Context(), "reduce", 0, 1, []string{kept}, 210); err != nil {
 			t.Fatal(err)
 		}
@@ -189,7 +194,11 @@ func TestRenewalSettlesScheduledPlanOnlyWhenItMatches(t *testing.T) {
 			t.Fatal(err)
 		}
 		apply(t, u, renewal(billing.Annual, 1, 900, "in_unexpected"), 310)
-		unresolved(t, u, kept, false)
+		unresolved(t, u, false, 900)
+		listed, err := u.Characters().List(t.Context(), 311)
+		if err != nil || listed.SlotsAssigned != 1 || listed.Slots[0].CharacterID != kept {
+			t.Fatalf("unexpected renewal did not keep the chosen Character: %+v %v", listed, err)
+		}
 	})
 
 	t.Run("matching renewal applies once", func(t *testing.T) {

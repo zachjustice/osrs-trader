@@ -373,8 +373,9 @@ func (b *BillingRepository) ApplyReconciliation(ctx context.Context, t Reconcili
 			return futureErr
 		}
 		future.Renew = renew != 0
+		future.Reduction = reduction != 0
 		settlement := billing.SettleFuture(future, *p, next, d, nowMs)
-		applySelection := settlement == billing.FutureApplied && reduction != 0
+		applySelection := (settlement == billing.FutureApplied || settlement == billing.FutureSelectionApplied) && future.Reduction
 		if applySelection {
 			if err := json.Unmarshal([]byte(keptJSON), &kept); err != nil {
 				return err
@@ -438,8 +439,17 @@ func (b *BillingRepository) ApplyReconciliation(ctx context.Context, t Reconcili
 				return err
 			}
 		}
-		if settlement != billing.FutureUnresolved {
+		switch settlement {
+		case billing.FutureApplied, billing.FutureCleared:
 			if _, err := conn.ExecContext(ctx, `DELETE FROM billing_futures WHERE user_id=?`, b.userID); err != nil {
+				return err
+			}
+		case billing.FutureSelectionApplied:
+			if _, err := conn.ExecContext(ctx, `UPDATE billing_futures SET reduction=0,kept_character_ids='[]',effective_at_ms=? WHERE user_id=?`, a.PeriodEndMs, b.userID); err != nil {
+				return err
+			}
+		case billing.FutureRescheduled:
+			if _, err := conn.ExecContext(ctx, `UPDATE billing_futures SET effective_at_ms=? WHERE user_id=?`, a.PeriodEndMs, b.userID); err != nil {
 				return err
 			}
 		}

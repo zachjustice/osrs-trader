@@ -5,6 +5,7 @@ package billing
 type Future struct {
 	SubscriptionID string
 	Renew          bool
+	Reduction      bool
 	Interval       Interval
 	Quantity       int64
 	EffectiveAtMs  int64
@@ -20,6 +21,10 @@ const (
 	// FutureApplied: Stripe renewed into exactly the planned period, so its
 	// Character selection takes effect and the plan is consumed.
 	FutureApplied
+	// FutureSelectionApplied: the reduction took effect, while the rest of the plan remains.
+	FutureSelectionApplied
+	// FutureRescheduled: the remaining plan moves to the new period boundary.
+	FutureRescheduled
 	// FutureCleared: the plan has nothing left to apply (the Subscription
 	// ended, or it only restated the paid plan) and is discarded unapplied.
 	FutureCleared
@@ -41,14 +46,22 @@ func SettleFuture(f Future, prior Account, t Transition, d Decision, nowMs int64
 		}
 		return FutureUnresolved
 	}
-	if f.SubscriptionID != cur.SubscriptionID || !f.Renew || f.Interval != cur.Interval || f.Quantity != cur.Quantity {
+	if f.SubscriptionID != cur.SubscriptionID {
 		return FutureUnresolved
 	}
-	if t.Renews && prior.PeriodEndMs > 0 && cur.CurrentPeriodEndMs > f.EffectiveAtMs && t.Account.Capacity == CapacityForQuantity(f.Quantity) {
+	matches := f.Renew && f.Interval == cur.Interval && f.Quantity == cur.Quantity
+	boundary := t.Renews && prior.PeriodEndMs > 0 && cur.CurrentPeriodEndMs > f.EffectiveAtMs
+	if matches && boundary && t.Account.Capacity == CapacityForQuantity(f.Quantity) {
 		return FutureApplied
 	}
-	if d.Paid && t.Account.PeriodEndMs > prior.PeriodEndMs && f.EffectiveAtMs <= nowMs {
+	if !matches && boundary && f.Reduction && cur.Quantity == f.Quantity && t.Account.Capacity == CapacityForQuantity(f.Quantity) {
+		return FutureSelectionApplied
+	}
+	if matches && d.Paid && t.Account.PeriodEndMs > prior.PeriodEndMs && f.EffectiveAtMs <= nowMs {
 		return FutureCleared
+	}
+	if t.Account.SubscriptionID == f.SubscriptionID && t.Account.PeriodEndMs > f.EffectiveAtMs && t.Account.PeriodEndMs > prior.PeriodEndMs {
+		return FutureRescheduled
 	}
 	return FutureUnresolved
 }
