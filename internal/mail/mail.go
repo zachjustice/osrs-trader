@@ -105,13 +105,49 @@ var (
 	// The rejected send never began; callers should treat this as a
 	// transient capacity failure, exactly like auth.ErrPasswordHashBusy.
 	ErrMailBusy = errors.New("mail: send capacity exhausted")
-	// ErrMailUnavailable means the underlying transport could not deliver
-	// the message (a dial, authentication, or timeout failure). It
+	// ErrMailUnavailable means the relay definitely did not accept the
+	// message: the connection, TLS or authentication failed, or the relay
+	// refused the message before it finished taking the content. It
 	// deliberately does not wrap or expose the underlying error's text,
 	// which could otherwise carry a mail-provider banner or diagnostic
 	// string into a log line.
 	ErrMailUnavailable = errors.New("mail: transport unavailable")
+	// ErrMailOutcomeUnknown means the attempt failed after the relay had the
+	// whole message, so it may have accepted it. Like ErrMailUnavailable it
+	// carries no underlying text.
+	ErrMailOutcomeUnknown = errors.New("mail: delivery outcome unknown")
 )
+
+// DeliveryOutcome is what a caller may conclude from one Send.
+type DeliveryOutcome int
+
+const (
+	// DeliveryAccepted means the relay accepted the message.
+	DeliveryAccepted DeliveryOutcome = iota
+	// DeliveryFailed means nobody will receive the message: it was refused
+	// before sending began, or the relay definitely did not accept it.
+	DeliveryFailed
+	// DeliveryUncertain means the message may have reached the recipient.
+	DeliveryUncertain
+)
+
+// OutcomeOf classifies Send's result. Only the errors this package
+// documents as definite count as DeliveryFailed; anything else is
+// DeliveryUncertain, because a caller acting on a false "failed" would
+// discard a link the recipient may already hold.
+func OutcomeOf(err error) DeliveryOutcome {
+	switch {
+	case err == nil:
+		return DeliveryAccepted
+	case errors.Is(err, ErrInvalidRecipient), errors.Is(err, ErrInvalidMessageKind),
+		errors.Is(err, ErrMessageMissingLink), errors.Is(err, ErrMessageLinkNotAllowed),
+		errors.Is(err, ErrMessageTooLarge), errors.Is(err, ErrMailBusy),
+		errors.Is(err, ErrMailUnavailable):
+		return DeliveryFailed
+	default:
+		return DeliveryUncertain
+	}
+}
 
 // validate checks the fixed, narrow contract every Transport requires of a
 // Message before attempting delivery. Both Sink and SMTPTransport call it,
@@ -147,7 +183,8 @@ func (m Message) validate() error {
 type Transport interface {
 	// Send delivers msg, or fails with ErrInvalidRecipient,
 	// ErrInvalidMessageKind, ErrMessageMissingLink, ErrMessageTooLarge,
-	// ErrMailBusy, or ErrMailUnavailable. A caller must not invoke Send for
+	// ErrMailBusy, ErrMailUnavailable, or ErrMailOutcomeUnknown (see
+	// OutcomeOf). A caller must not invoke Send for
 	// an action that has not already committed durably -- see the package
 	// doc comment.
 	Send(ctx context.Context, msg Message) error

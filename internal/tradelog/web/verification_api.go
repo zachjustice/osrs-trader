@@ -20,6 +20,7 @@ package web
 //     all of them, and both send budgets are consumed before that call on
 //     every branch. The same residual latency difference registration
 //     documents applies unchanged, bounded by the same three-per-hour budget.
+//     A failed delivery answers that 202 too (see deliverActionLink).
 //
 //   - Nothing here is authenticated, and nothing here needs to be. The
 //     request names an address; the only thing it can cause is a message to
@@ -63,7 +64,6 @@ import (
 
 	"github.com/zachjustice/osrs-trader/internal/auth"
 	"github.com/zachjustice/osrs-trader/internal/journal"
-	"github.com/zachjustice/osrs-trader/internal/mail"
 )
 
 // requestVerificationRequest is the documented wire shape: exactly one JSON
@@ -173,28 +173,10 @@ func (s *Server) handleRequestVerification(w http.ResponseWriter, r *http.Reques
 	// Only now, with the action durably committed, may a message describing
 	// it leave the process. The link comes from the deployment's canonical
 	// origin, never a request header, and the recipient is the address the
-	// transaction returned.
-	link, err := s.mail.Links.Link(auth.ActionVerifyEmail, requested.Verification.Token)
-	if err != nil {
-		s.logger.Printf("flip web: render verification link: %v", err)
-		writeErrorCode(w, http.StatusServiceUnavailable, "unavailable", mailUnavailableDetail)
-		return
-	}
-	if err := s.mail.Transport.Send(r.Context(), mail.Message{
-		To:   requested.Address,
-		Kind: mail.KindVerifyEmail,
-		Link: link,
-	}); err != nil {
-		// The fresh action stays committed, and the older one stays
-		// superseded: both are unredeemable by anybody who does not hold a
-		// token, and asking again is how the person recovers. Reporting the
-		// delivery failure is the honest answer.
-		s.logger.Printf("flip web: send verification message: %v", err)
-		writeErrorCode(w, http.StatusServiceUnavailable, "unavailable", mailUnavailableDetail)
-		return
-	}
-	// The same generic answer as every other branch, and -- as at
-	// registration -- no session and no cookie.
+	// transaction returned. Whatever the transport answers, the reply is the
+	// same generic 202 as every other branch, and -- as at registration -- no
+	// session and no cookie.
+	s.deliverActionLink(r, j, *requested.Verification, requested.Address)
 	writeJSON(w, http.StatusAccepted, messageResponse{Message: registrationAcceptedMessage})
 }
 

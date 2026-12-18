@@ -271,41 +271,6 @@ func TestRequestVerificationIsUnavailableWithoutMail(t *testing.T) {
 	}
 }
 
-// TestRequestVerificationReportsADeliveryFailure is the honest half: once the
-// fresh action is committed, a transport that then fails is reported rather
-// than hidden behind a 202 promising a message nobody will receive.
-func TestRequestVerificationReportsADeliveryFailure(t *testing.T) {
-	s, sink := registrationServer(t)
-	if rr := register(t, s, registerNewAddress, registerPassword, "New Person"); rr.Code != http.StatusAccepted {
-		t.Fatalf("seeding a pending Account = %d: %s", rr.Code, rr.Body.String())
-	}
-	sink.Err = mail.ErrMailUnavailable
-
-	rr := requestVerification(t, s, registerNewAddress)
-	if rr.Code != http.StatusServiceUnavailable {
-		t.Fatalf("a failed delivery = %d, want 503: %s", rr.Code, rr.Body.String())
-	}
-	if got := decode[errorBody](t, rr.Body.Bytes()); got.Code != "unavailable" {
-		t.Errorf("503 code = %q, want unavailable", got.Code)
-	}
-	stored := readUser(t, s, strings.ToLower(registerNewAddress))
-	if stored.liveActions != 1 {
-		t.Errorf("live verify_email actions = %d, want 1: the fresh action stays committed", stored.liveActions)
-	}
-	if len(sink.Messages()) != 1 {
-		t.Fatalf("the sink recorded %d messages, want only the registration's", len(sink.Messages()))
-	}
-
-	sink.Err = nil
-	retry := requestVerification(t, s, registerNewAddress)
-	if retry.Code != http.StatusAccepted {
-		t.Fatalf("the retry once the transport recovered = %d, want 202: %s", retry.Code, retry.Body.String())
-	}
-	if msgs := sink.Messages(); len(msgs) != 2 || msgs[1].To != registerNewAddress {
-		t.Errorf("messages after the retry = %+v, want a second one to the pending address", msgs)
-	}
-}
-
 // -- request grammar --------------------------------------------------------
 
 // TestRequestVerificationRefusesEverythingOutsideItsGrammar walks the shared
@@ -440,7 +405,7 @@ func readVerifiedState(t *testing.T, s *Server, emailKey string) verifiedState {
 		t.Fatalf("read Account %q: %v", emailKey, err)
 	}
 	if err := db.QueryRow(`SELECT count(*) FROM account_actions
-		WHERE user_id = ? AND consumed_at_ms IS NULL AND expires_at_ms > ?`,
+		WHERE user_id = ? AND consumed_at_ms IS NULL AND superseded_by_action_id IS NULL AND expires_at_ms > ?`,
 		userID, time.Now().UnixMilli()).Scan(&got.liveActions); err != nil {
 		t.Fatalf("count live actions: %v", err)
 	}

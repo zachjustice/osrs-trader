@@ -111,7 +111,7 @@ func readUser(t *testing.T, s *Server, emailKey string) registeredUser {
 		t.Fatalf("read registered Account %q: %v", emailKey, err)
 	}
 	if err := db.QueryRow(`SELECT count(*) FROM account_actions
-		WHERE user_id = ? AND purpose = 'verify_email' AND consumed_at_ms IS NULL AND expires_at_ms > ?`,
+		WHERE user_id = ? AND purpose = 'verify_email' AND consumed_at_ms IS NULL AND superseded_by_action_id IS NULL AND expires_at_ms > ?`,
 		got.userID, time.Now().UnixMilli()).Scan(&got.liveActions); err != nil {
 		t.Fatalf("count live verifications: %v", err)
 	}
@@ -455,26 +455,23 @@ func TestRegisterIsUnavailableWithoutMailAndCreatesNothing(t *testing.T) {
 	}
 }
 
-// TestRegisterReportsADeliveryFailureAndTheAccountRecoversByRetrying is the
-// honest half of the same rule: once the Account is committed, a transport
-// that then fails is reported rather than hidden behind a 202 promising a
-// message nobody will receive -- and a retry is how the person recovers.
-func TestRegisterReportsADeliveryFailureAndTheAccountRecoversByRetrying(t *testing.T) {
+// TestRegisterRecoversFromAFailedFirstDelivery covers a refused first
+// message: the answer is the same generic 202, the Account stays pending
+// with no usable link, and registering again is how the person recovers.
+func TestRegisterRecoversFromAFailedFirstDelivery(t *testing.T) {
 	s, sink := registrationServer(t)
 	sink.Err = mail.ErrMailUnavailable
 
 	rr := register(t, s, registerNewAddress, registerPassword, "New Person")
-	if rr.Code != http.StatusServiceUnavailable {
-		t.Fatalf("a failed delivery = %d, want 503: %s", rr.Code, rr.Body.String())
+	if rr.Code != http.StatusAccepted {
+		t.Fatalf("a failed delivery = %d, want 202: %s", rr.Code, rr.Body.String())
 	}
-	if got := decode[errorBody](t, rr.Body.Bytes()); got.Code != "unavailable" {
-		t.Errorf("503 code = %q, want unavailable", got.Code)
+	if got := decode[messageResponse](t, rr.Body.Bytes()); got.Message != registrationAcceptedMessage {
+		t.Errorf("202 message = %q, want the one generic message", got.Message)
 	}
-	// The Account and its action stay committed: the action authorizes
-	// nothing until somebody presents a token nobody has.
 	committed := readUser(t, s, strings.ToLower(registerNewAddress))
-	if committed.status != string(auth.StatusPending) || committed.liveActions != 1 {
-		t.Errorf("after a failed delivery: status %q, %d live actions; want pending with 1",
+	if committed.status != string(auth.StatusPending) || committed.liveActions != 0 {
+		t.Errorf("after a refused delivery: status %q, %d live actions; want pending with 0",
 			committed.status, committed.liveActions)
 	}
 	if len(sink.Messages()) != 0 {
@@ -486,8 +483,12 @@ func TestRegisterReportsADeliveryFailureAndTheAccountRecoversByRetrying(t *testi
 	if retry.Code != http.StatusAccepted {
 		t.Fatalf("the retry once the transport recovered = %d, want 202: %s", retry.Code, retry.Body.String())
 	}
-	if msgs := sink.Messages(); len(msgs) != 1 || msgs[0].To != registerNewAddress {
-		t.Errorf("messages after the retry = %+v, want one to the registered address", msgs)
+	msgs := sink.Messages()
+	if len(msgs) != 1 || msgs[0].To != registerNewAddress {
+		t.Fatalf("messages after the retry = %+v, want one to the registered address", msgs)
+	}
+	if got := verifyEmail(t, s, tokenFrom(t, msgs[0].Link)).Code; got != http.StatusOK {
+		t.Errorf("the retry's link = %d, want 200", got)
 	}
 }
 

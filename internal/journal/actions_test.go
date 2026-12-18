@@ -26,6 +26,7 @@ var expectedActionColumns = map[string][]columnSpec{
 		{"created_at_ms", "INTEGER", 1, 0},
 		{"expires_at_ms", "INTEGER", 1, 0},
 		{"consumed_at_ms", "INTEGER", 0, 0},
+		{"superseded_by_action_id", "TEXT", 0, 0},
 	},
 }
 
@@ -529,6 +530,131 @@ func TestIssueSupersessionNeverExtendsAnActionsLife(t *testing.T) {
 		t.Errorf("expires_at_ms = %d, want the original %d: supersession must never push an expiry later",
 			expiresAtMs, old.ExpiresAtMs)
 	}
+}
+
+// TestWithdrawUndeliveredRevivesWhatItSuperseded is the definite-failure
+// transition: the replacement nobody received ends, and the link it
+// superseded is redeemable again, exactly once, with its original expiry.
+func TestWithdrawUndeliveredRevivesWhatItSuperseded(t *testing.T) {
+	j := newTestJournal(t)
+	seedUser(t, j, "u1", "withdraw@example.com", "Owner", "active", "user", 1)
+	actions := j.AccountActions()
+	ctx := context.Background()
+
+	delivered := mustIssue(t, actions, NewAction{UserID: "u1", Purpose: auth.ActionResetPassword, NowMs: 1_000})
+	otherPurpose := mustIssue(t, actions, NewAction{UserID: "u1", Purpose: auth.ActionVerifyEmail,
+		Target: verifyTarget(t, "withdraw@example.com"), NowMs: 1_000})
+	refused := mustIssue(t, actions, NewAction{UserID: "u1", Purpose: auth.ActionResetPassword, NowMs: 2_000})
+
+	if err := actions.WithdrawUndelivered(ctx, refused.Action, 2_100); err != nil {
+		t.Fatalf("WithdrawUndelivered: %v", err)
+	}
+	if _, err := actions.Redeem(ctx, auth.ActionResetPassword, string(refused.Token), 2_200, ConsumeOnly{}); !errors.Is(err, ErrInvalidAction) {
+		t.Errorf("the withdrawn replacement: error = %v, want ErrInvalidAction", err)
+	}
+	redeemed, err := actions.Redeem(ctx, auth.ActionResetPassword, string(delivered.Token), 2_200, ConsumeOnly{})
+	if err != nil {
+		t.Fatalf("the earlier delivered link after withdrawal: %v", err)
+	}
+	if redeemed.ExpiresAtMs != delivered.ExpiresAtMs {
+		t.Errorf("revived expiry = %d, want the original %d", redeemed.ExpiresAtMs, delivered.ExpiresAtMs)
+	}
+	if _, err := actions.Redeem(ctx, auth.ActionResetPassword, string(delivered.Token), 2_300, ConsumeOnly{}); !errors.Is(err, ErrInvalidAction) {
+		t.Errorf("a second redemption of the revived link: error = %v, want ErrInvalidAction", err)
+	}
+	if _, err := actions.Redeem(ctx, auth.ActionVerifyEmail, string(otherPurpose.Token), 2_300, ConsumeOnly{}); err != nil {
+		t.Errorf("another purpose's link was disturbed: %v", err)
+	}
+
+	if err := actions.WithdrawUndelivered(ctx, Action{ID: refused.ID}, 2_100); !errors.Is(err, ErrNoOwner) {
+		t.Errorf("WithdrawUndelivered with no owner: error = %v, want ErrNoOwner", err)
+	}
+}
+
+// TestWithdrawUndeliveredRevivesOnlyItsOwnSupersession walks the later
+// decisions a withdrawal must not overrule: a link an earlier delivered
+// replacement superseded, a replacement a newer issue already superseded, a
+// revocation, and a link that ran out of time meanwhile.
+func TestWithdrawUndeliveredRevivesOnlyItsOwnSupersession(t *testing.T) {
+	ctx := context.Background()
+	reset := func(userID auth.UserID, nowMs int64, actions *AccountActions, t *testing.T) IssuedAction {
+		return mustIssue(t, actions, NewAction{UserID: userID, Purpose: auth.ActionResetPassword, NowMs: nowMs})
+	}
+	redeemable := func(t *testing.T, actions *AccountActions, issued IssuedAction, nowMs int64) bool {
+		t.Helper()
+		_, err := actions.Redeem(ctx, auth.ActionResetPassword, string(issued.Token), nowMs, ConsumeOnly{})
+		if err != nil && !errors.Is(err, ErrInvalidAction) {
+			t.Fatalf("Redeem: %v", err)
+		}
+		return err == nil
+	}
+
+	t.Run("an earlier replacement's supersession stays", func(t *testing.T) {
+		j := newTestJournal(t)
+		seedUser(t, j, "u1", "chain@example.com", "Owner", "active", "user", 1)
+		actions := j.AccountActions()
+		oldest := reset("u1", 1_000, actions, t)
+		accepted := reset("u1", 2_000, actions, t)
+		refused := reset("u1", 3_000, actions, t)
+		if err := actions.WithdrawUndelivered(ctx, refused.Action, 3_100); err != nil {
+			t.Fatal(err)
+		}
+		if redeemable(t, actions, oldest, 3_200) {
+			t.Error("withdrawing the newest replacement revived a link the delivered one superseded")
+		}
+		if !redeemable(t, actions, accepted, 3_200) {
+			t.Error("the delivered replacement was not revived")
+		}
+	})
+
+	t.Run("a newer issue owns the supersession", func(t *testing.T) {
+		j := newTestJournal(t)
+		seedUser(t, j, "u1", "newer@example.com", "Owner", "active", "user", 1)
+		actions := j.AccountActions()
+		oldest := reset("u1", 1_000, actions, t)
+		refused := reset("u1", 2_000, actions, t)
+		newest := reset("u1", 3_000, actions, t)
+		if err := actions.WithdrawUndelivered(ctx, refused.Action, 3_100); err != nil {
+			t.Fatal(err)
+		}
+		if redeemable(t, actions, oldest, 3_200) || redeemable(t, actions, refused, 3_200) {
+			t.Error("a stale withdrawal revived a link a newer issue superseded")
+		}
+		if !redeemable(t, actions, newest, 3_200) {
+			t.Error("a stale withdrawal ended the newest link")
+		}
+	})
+
+	t.Run("a revocation stays", func(t *testing.T) {
+		j := newTestJournal(t)
+		seedUser(t, j, "u1", "revoked@example.com", "Owner", "active", "user", 1)
+		actions := j.AccountActions()
+		oldest := reset("u1", 1_000, actions, t)
+		refused := reset("u1", 2_000, actions, t)
+		if err := actions.RevokeAll(ctx, "u1", 2_500); err != nil {
+			t.Fatal(err)
+		}
+		if err := actions.WithdrawUndelivered(ctx, refused.Action, 3_000); err != nil {
+			t.Fatal(err)
+		}
+		if redeemable(t, actions, oldest, 3_100) {
+			t.Error("a withdrawal revived a revoked link")
+		}
+	})
+
+	t.Run("a link that expired meanwhile stays expired", func(t *testing.T) {
+		j := newTestJournal(t)
+		seedUser(t, j, "u1", "lapsed@example.com", "Owner", "active", "user", 1)
+		actions := j.AccountActions()
+		oldest := reset("u1", 1_000, actions, t)
+		refused := reset("u1", oldest.ExpiresAtMs-1, actions, t)
+		if err := actions.WithdrawUndelivered(ctx, refused.Action, oldest.ExpiresAtMs); err != nil {
+			t.Fatal(err)
+		}
+		if redeemable(t, actions, oldest, oldest.ExpiresAtMs) {
+			t.Error("a withdrawal extended a link past its original expiry")
+		}
+	})
 }
 
 // -- redeeming --------------------------------------------------------------

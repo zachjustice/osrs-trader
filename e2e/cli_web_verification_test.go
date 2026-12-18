@@ -45,7 +45,7 @@ func requestVerificationAt(t *testing.T, client *http.Client, baseURL, email str
 // deployment, ask again, and receive a fresh link that kills the first.
 //
 // "Kills" is observed at the redemption endpoint, not merely inferred from
-// the superseded action's collapsed expiry: the pre-restart token is
+// the superseded action's row: the pre-restart token is
 // submitted to POST /api/auth/email/verify and refused, and only the newest
 // link activates the Account.
 func TestWebVerificationResendSupersedesAcrossARestart(t *testing.T) {
@@ -115,9 +115,9 @@ func TestWebVerificationResendSupersedesAcrossARestart(t *testing.T) {
 	if superseded.consumedAtMs != nil || fresh.consumedAtMs != nil {
 		t.Errorf("an action is consumed before anybody verified: %+v %+v", superseded, fresh)
 	}
-	if superseded.expiresAtMs > fresh.createdAtMs {
-		t.Errorf("the pre-restart action still expires at %d, after the resend was issued at %d",
-			superseded.expiresAtMs, fresh.createdAtMs)
+	if !superseded.superseded || fresh.superseded {
+		t.Errorf("supersession = %v (pre-restart) and %v (resend), want only the pre-restart action superseded",
+			superseded.superseded, fresh.superseded)
 	}
 	const dayMs = int64(24 * 60 * 60 * 1000)
 	if fresh.expiresAtMs-fresh.createdAtMs != dayMs {

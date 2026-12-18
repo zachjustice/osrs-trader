@@ -286,7 +286,7 @@ func liveRestoredCredentials(ctx context.Context, conn *sql.Conn, nowMs int64) (
 		(SELECT count(*) FROM plugin_refresh_recoveries),
 		(SELECT count(*) FROM plugin_authorizations WHERE status='approved'),
 		(SELECT count(*) FROM plugin_authorizations WHERE status='pending'),
-		(SELECT count(*) FROM account_actions WHERE consumed_at_ms IS NULL AND expires_at_ms > ?)`, nowMs).
+		(SELECT count(*) FROM account_actions WHERE consumed_at_ms IS NULL AND superseded_by_action_id IS NULL AND expires_at_ms > ?)`, nowMs).
 		Scan(&c.BrowserSessions, &c.PluginSessions, &c.RefreshRecoveries, &c.PluginAuthorizationCodes, &c.PluginRequests, &c.AccountActions); err != nil {
 		return RestoredCredentials{}, fmt.Errorf("journal: count restored credentials: %w", err)
 	}

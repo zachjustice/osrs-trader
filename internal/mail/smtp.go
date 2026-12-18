@@ -18,6 +18,7 @@ package mail
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"net"
 	"strconv"
 	"time"
@@ -78,9 +79,35 @@ func (t *SMTPTransport) Send(ctx context.Context, msg Message) error {
 	defer cancel()
 
 	if err := t.dial(sendCtx, t.cfg, msg); err != nil {
+		if errors.As(err, new(uncertainDelivery)) {
+			return ErrMailOutcomeUnknown
+		}
 		return ErrMailUnavailable
 	}
 	return nil
+}
+
+// uncertainDelivery marks a dial failure after which the relay may already
+// hold the message. Every other dial failure is definite.
+type uncertainDelivery struct{ err error }
+
+func (e uncertainDelivery) Error() string { return e.err.Error() }
+func (e uncertainDelivery) Unwrap() error { return e.err }
+
+// classifySendError marks a go-mail send failure uncertain unless it happened
+// before the relay had the message's end-of-data: until then a relay cannot
+// have accepted it. A failure closing the data writer, a reset after it, or a
+// reason go-mail cannot attribute may follow acceptance.
+func classifySendError(err error) error {
+	var sendErr *gomail.SendError
+	if errors.As(err, &sendErr) {
+		switch sendErr.Reason {
+		case gomail.ErrGetSender, gomail.ErrGetRcpts, gomail.ErrConnCheck, gomail.ErrNoUnencoded,
+			gomail.ErrSMTPMailFrom, gomail.ErrSMTPRcptTo, gomail.ErrSMTPData, gomail.ErrWriteContent:
+			return err
+		}
+	}
+	return uncertainDelivery{err}
 }
 
 // smtpTLSConfig restates go-mail's own defaults (server name = the
@@ -132,7 +159,6 @@ func sendViaSMTP(ctx context.Context, cfg Config, msg Message) error {
 	if err != nil {
 		return err
 	}
-	defer func() { _ = client.Close() }()
 
 	m := gomail.NewMsg()
 	if err := m.From(cfg.Sender.Display); err != nil {
@@ -144,5 +170,14 @@ func sendViaSMTP(ctx context.Context, cfg Config, msg Message) error {
 	m.Subject(subjectFor(msg.Kind))
 	m.SetBodyString(gomail.TypeTextPlain, bodyFor(msg.Kind, msg.Link))
 
-	return client.DialAndSendWithContext(ctx, m)
+	smtpClient, err := client.DialToSMTPClientWithContext(ctx)
+	if err != nil {
+		return err
+	}
+	// QUIT failing says nothing about a message the relay already accepted.
+	defer func() { _ = client.CloseWithSMTPClient(smtpClient) }()
+	if err := client.SendWithSMTPClient(smtpClient, m); err != nil {
+		return classifySendError(err)
+	}
+	return nil
 }
