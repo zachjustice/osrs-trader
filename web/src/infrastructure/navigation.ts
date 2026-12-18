@@ -215,7 +215,15 @@ export function pendingPluginContext() {
 }
 export function signInDestination(returnTo: unknown) {
   const safe = safeReturnPath(returnTo)
-  if (safe && isPluginContext(safe)) return safe
+  const direct = safe ? pluginContext(safe) : null
+  if (direct) {
+    const remembered = contextMetadata().find(
+      (entry) => entry.handle === direct.handle,
+    )
+    if (!remembered || isLive(remembered, Date.now()))
+      return contextPath(direct)
+    return pendingPluginContext() ?? '/history'
+  }
   return pendingPluginContext() ?? safe ?? '/history'
 }
 export function returnSearch(returnTo: unknown) {

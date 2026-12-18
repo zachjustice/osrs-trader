@@ -181,7 +181,15 @@ describe('revisiting a remembered Plugin context', () => {
     rememberAuthorization('opaque-716')
     expect(signInDestination('/account')).toBe('/account')
     expect(signInDestination('/authorize?request_id=opaque-716')).toBe(
-      '/authorize?request_id=opaque-716',
+      '/history',
+    )
+  })
+
+  it('keeps valid direct returns ahead of another pending context', () => {
+    window.localStorage.clear()
+    rememberAuthorization('first-716')
+    expect(signInDestination('/authorize?request_id=direct-716')).toBe(
+      '/authorize?request_id=direct-716',
     )
   })
 
@@ -190,6 +198,9 @@ describe('revisiting a remembered Plugin context', () => {
     rememberConnection('opaque-716')
     forgetPluginContext('opaque-716')
     rememberReturn('/characters/confirm?connection=opaque-716')
+    expect(signInDestination('/characters/confirm?connection=opaque-716')).toBe(
+      '/history',
+    )
     expect(signInDestination('/billing')).toBe('/billing')
     rememberAuthorization('fresh-716')
     expect(signInDestination('/billing')).toBe(
