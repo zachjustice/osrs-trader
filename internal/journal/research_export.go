@@ -3,11 +3,14 @@ package journal
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -246,64 +249,198 @@ type ResearchManifest struct {
 	// Accounts are the pseudonymous Account ids, each usable as --user
 	// against the export.
 	Accounts []string `json:"accounts"`
+	// DatabaseSHA256 is the hex digest of the exported database, so the
+	// manifest verifies the file it was published with.
+	DatabaseSHA256 string `json:"database_sha256"`
 }
 
 // ResearchManifestPath is where the manifest of an export at outPath goes.
 func ResearchManifestPath(outPath string) string { return outPath + ".manifest.json" }
 
+// researchExportStage names a boundary of ExportResearch, for
+// researchExportStageHook.
+type researchExportStage string
+
+const (
+	// researchStageBeforeCheck follows the copy-out, before the staged
+	// database is checked.
+	researchStageBeforeCheck researchExportStage = "before-check"
+	// researchStageManifestWrite falls inside the staged manifest's write,
+	// after part of it is on disk.
+	researchStageManifestWrite researchExportStage = "manifest-write"
+	// researchStageManifestPublished falls between linking the manifest and
+	// linking the database.
+	researchStageManifestPublished researchExportStage = "manifest-published"
+)
+
+// researchExportStageHook is a test seam at each boundary of an export. It
+// is nil in production; returning an error interrupts the export there.
+// A test that sets it must not call t.Parallel and must restore it with
+// t.Cleanup.
+var researchExportStageHook func(researchExportStage) error
+
+func reachResearchExportStage(s researchExportStage) error {
+	if researchExportStageHook == nil {
+		return nil
+	}
+	return researchExportStageHook(s)
+}
+
 // ExportResearch writes the research export of the journal at journalPath to
 // outPath and its manifest beside it. Neither may exist yet. The journal must
 // already be at SchemaVersion: it is snapshotted, never opened, so it is
-// never upgraded or written. On failure nothing is left at either path.
+// never upgraded or written.
+//
+// Both files are built, checked and synced in a private staging directory
+// beside outPath, then linked into place, which refuses to replace anything.
+// The manifest goes first and the database last, so the database's presence
+// marks a complete pair; VerifyResearchExport checks one. On failure nothing
+// is left at either path. A process killed between the two links leaves only
+// a manifest whose database is missing, which a retry replaces.
 func ExportResearch(ctx context.Context, journalPath, outPath string, nowMs int64) (ResearchManifest, error) {
 	manifestPath := ResearchManifestPath(outPath)
-	if _, err := os.Lstat(manifestPath); !errors.Is(err, fs.ErrNotExist) {
-		return ResearchManifest{}, fmt.Errorf("journal: research export: manifest %s already exists", manifestPath)
+	if _, err := os.Lstat(outPath); !errors.Is(err, fs.ErrNotExist) {
+		return ResearchManifest{}, fmt.Errorf("journal: research export: %s already exists", outPath)
 	}
-	out, err := os.OpenFile(outPath, os.O_RDWR|os.O_CREATE|os.O_EXCL, journalFileMode)
-	if err != nil {
-		return ResearchManifest{}, fmt.Errorf("journal: research export: %w", err)
+	if err := removeOrphanedResearchManifest(manifestPath); err != nil {
+		return ResearchManifest{}, err
 	}
-	if err := out.Close(); err != nil {
-		return ResearchManifest{}, errors.Join(fmt.Errorf("journal: research export: %w", err), os.Remove(outPath))
-	}
-	m, err := exportResearch(ctx, journalPath, outPath, manifestPath, nowMs)
-	if err != nil {
-		return ResearchManifest{}, errors.Join(err, os.Remove(outPath))
-	}
-	return m, nil
-}
-
-func exportResearch(ctx context.Context, journalPath, outPath, manifestPath string, nowMs int64) (ResearchManifest, error) {
 	snapshot, err := TakeSnapshot(ctx, journalPath)
 	if err != nil {
 		return ResearchManifest{}, err
 	}
 	defer snapshot.Remove()
-	// The export is assembled in a fresh journal beside outPath and copied
-	// out with VACUUM INTO, so the file handed over is one compact database
-	// with no WAL beside it.
+	// The export is assembled in a fresh journal and copied out with VACUUM
+	// INTO, so the file handed over is one compact database with no WAL
+	// beside it.
 	staging, err := os.MkdirTemp(filepath.Dir(outPath), ".research-export-")
 	if err != nil {
 		return ResearchManifest{}, fmt.Errorf("journal: research export: %w", err)
 	}
 	defer os.RemoveAll(staging)
-	stagePath := filepath.Join(staging, "journal.db")
-	m, err := buildResearchJournal(ctx, snapshot.Path, stagePath)
+	stagedOut := filepath.Join(staging, filepath.Base(outPath))
+	m, err := stageResearchExport(ctx, snapshot.Path, staging, stagedOut, nowMs)
+	if err != nil {
+		return ResearchManifest{}, err
+	}
+	if err := publishResearchExport(stagedOut, outPath); err != nil {
+		return ResearchManifest{}, err
+	}
+	return m, nil
+}
+
+// stageResearchExport builds the checked database at stagedOut and its
+// manifest beside it, both synced, and verifies the pair.
+func stageResearchExport(ctx context.Context, snapshotPath, staging, stagedOut string, nowMs int64) (ResearchManifest, error) {
+	buildPath := filepath.Join(staging, "build.db")
+	m, err := buildResearchJournal(ctx, snapshotPath, buildPath)
 	if err != nil {
 		return ResearchManifest{}, err
 	}
 	m.ExportedAtMs, m.SchemaVersion = nowMs, SchemaVersion
-	if err := vacuumInto(ctx, stagePath, outPath); err != nil {
+	if err := vacuumInto(ctx, buildPath, stagedOut); err != nil {
 		return ResearchManifest{}, fmt.Errorf("journal: research export: copy out: %w", err)
 	}
-	if err := checkBackupContext(ctx, outPath, SchemaVersion); err != nil {
+	if err := reachResearchExportStage(researchStageBeforeCheck); err != nil {
+		return ResearchManifest{}, fmt.Errorf("journal: research export: %w", err)
+	}
+	if err := checkBackupContext(ctx, stagedOut, SchemaVersion); err != nil {
 		return ResearchManifest{}, fmt.Errorf("journal: research export failed its check: %w", err)
 	}
-	if err := writeResearchManifest(manifestPath, m); err != nil {
+	if m.DatabaseSHA256, err = syncAndDigest(stagedOut); err != nil {
+		return ResearchManifest{}, fmt.Errorf("journal: research export: %w", err)
+	}
+	if err := writeResearchManifest(ResearchManifestPath(stagedOut), m); err != nil {
+		return ResearchManifest{}, err
+	}
+	if _, err := VerifyResearchExport(stagedOut); err != nil {
 		return ResearchManifest{}, err
 	}
 	return m, nil
+}
+
+// publishResearchExport links the staged pair into place, manifest first.
+// Each link refuses to replace a path that appeared while the export ran.
+func publishResearchExport(stagedOut, outPath string) error {
+	manifestPath := ResearchManifestPath(outPath)
+	if err := os.Link(ResearchManifestPath(stagedOut), manifestPath); err != nil {
+		return fmt.Errorf("journal: research export: publish manifest: %w", err)
+	}
+	err := reachResearchExportStage(researchStageManifestPublished)
+	if err == nil {
+		err = os.Link(stagedOut, outPath)
+		if err == nil {
+			if err = syncDir(filepath.Dir(outPath)); err != nil {
+				err = errors.Join(err, os.Remove(outPath))
+			}
+		}
+	}
+	if err != nil {
+		return errors.Join(fmt.Errorf("journal: research export: publish: %w", err), os.Remove(manifestPath))
+	}
+	return nil
+}
+
+// removeOrphanedResearchManifest clears the way for a retry: a manifest at
+// path is left by an interrupted publish only when it is a research manifest
+// and its database is absent (the caller has checked). Anything else there
+// is refused.
+func removeOrphanedResearchManifest(path string) error {
+	raw, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	var m ResearchManifest
+	if err != nil || json.Unmarshal(raw, &m) != nil || m.DatabaseSHA256 == "" {
+		return fmt.Errorf("journal: research export: manifest %s already exists", path)
+	}
+	if err := os.Remove(path); err != nil {
+		return fmt.Errorf("journal: research export: remove interrupted manifest: %w", err)
+	}
+	return nil
+}
+
+// VerifyResearchExport reads the manifest of the export at outPath and checks
+// that the database there is the one it was published with.
+func VerifyResearchExport(outPath string) (ResearchManifest, error) {
+	raw, err := os.ReadFile(ResearchManifestPath(outPath))
+	if err != nil {
+		return ResearchManifest{}, fmt.Errorf("journal: research export: manifest: %w", err)
+	}
+	var m ResearchManifest
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return ResearchManifest{}, fmt.Errorf("journal: research export: manifest: %w", err)
+	}
+	f, err := os.Open(outPath)
+	if err != nil {
+		return ResearchManifest{}, fmt.Errorf("journal: research export: %w", err)
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return ResearchManifest{}, fmt.Errorf("journal: research export: %w", err)
+	}
+	if got := hex.EncodeToString(h.Sum(nil)); m.DatabaseSHA256 == "" || got != m.DatabaseSHA256 {
+		return ResearchManifest{}, fmt.Errorf("journal: research export: %s does not match its manifest", outPath)
+	}
+	return m, nil
+}
+
+// syncAndDigest flushes path to disk and returns its hex SHA-256.
+func syncAndDigest(path string) (string, error) {
+	f, err := os.OpenFile(path, os.O_RDWR, 0)
+	if err != nil {
+		return "", err
+	}
+	h := sha256.New()
+	_, err = io.Copy(h, f)
+	if err == nil {
+		err = f.Sync()
+	}
+	if err = errors.Join(err, f.Close()); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 // buildResearchJournal creates a journal at stagePath and fills it from the
@@ -515,13 +652,32 @@ func writeResearchManifest(path string, m ResearchManifest) error {
 	if err != nil {
 		return fmt.Errorf("journal: research export: manifest: %w", err)
 	}
+	body = append(body, '\n')
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, journalFileMode)
 	if err != nil {
 		return fmt.Errorf("journal: research export: manifest: %w", err)
 	}
-	_, err = f.Write(append(body, '\n'))
+	half := len(body) / 2
+	_, err = f.Write(body[:half])
+	if err == nil {
+		err = reachResearchExportStage(researchStageManifestWrite)
+	}
+	if err == nil {
+		_, err = f.Write(body[half:])
+	}
+	if err == nil {
+		err = f.Sync()
+	}
 	if err = errors.Join(err, f.Close()); err != nil {
-		return errors.Join(fmt.Errorf("journal: research export: manifest: %w", err), os.Remove(path))
+		return fmt.Errorf("journal: research export: manifest: %w", err)
 	}
 	return nil
+}
+
+func syncDir(dir string) error {
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	return errors.Join(d.Sync(), d.Close())
 }

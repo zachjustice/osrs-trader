@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -600,5 +601,115 @@ func TestEveryConfigKeyHasAResearchExportDecision(t *testing.T) {
 		if !slices.Contains(listed, key) {
 			t.Errorf("config_json key %q is neither kept nor excluded by the research export", key)
 		}
+	}
+}
+
+// researchPairUnpublished fails if either half of the export at out exists.
+func researchPairUnpublished(t *testing.T, out string) {
+	t.Helper()
+	for _, path := range []string{out, ResearchManifestPath(out)} {
+		if _, err := os.Lstat(path); !os.IsNotExist(err) {
+			t.Errorf("%s exists: %v", path, err)
+		}
+	}
+}
+
+// researchPairAbsent also fails on a staging directory left beside out.
+func researchPairAbsent(t *testing.T, out string) {
+	t.Helper()
+	researchPairUnpublished(t, out)
+	if left, _ := filepath.Glob(filepath.Join(filepath.Dir(out), ".research-export-*")); len(left) != 0 {
+		t.Errorf("staging left behind: %v", left)
+	}
+}
+
+// TestResearchExportInterruptedLeavesNoPairAndRetries: an export stopped at
+// any stage publishes nothing, and a retry to the same path completes a
+// verified pair.
+func TestResearchExportInterruptedLeavesNoPairAndRetries(t *testing.T) {
+	source := researchFixture(t)
+	for _, stage := range []researchExportStage{
+		researchStageBeforeCheck, researchStageManifestWrite, researchStageManifestPublished,
+	} {
+		t.Run(string(stage), func(t *testing.T) {
+			out := filepath.Join(t.TempDir(), "research.db")
+			reached := false
+			researchExportStageHook = func(s researchExportStage) error {
+				if s != stage {
+					return nil
+				}
+				reached = true
+				if stage != researchStageManifestPublished {
+					researchPairUnpublished(t, out)
+				}
+				return context.Canceled
+			}
+			t.Cleanup(func() { researchExportStageHook = nil })
+			if _, err := ExportResearch(context.Background(), source, out, 1); err == nil {
+				t.Fatal("an interrupted export succeeded")
+			}
+			if !reached {
+				t.Fatalf("stage %s was never reached", stage)
+			}
+			researchPairAbsent(t, out)
+
+			researchExportStageHook = nil
+			m, err := ExportResearch(context.Background(), source, out, 2)
+			if err != nil {
+				t.Fatalf("retry: %v", err)
+			}
+			got, err := VerifyResearchExport(out)
+			if err != nil {
+				t.Fatalf("VerifyResearchExport: %v", err)
+			}
+			if got.DatabaseSHA256 != m.DatabaseSHA256 || got.ExportedAtMs != 2 || len(got.Accounts) != 2 {
+				t.Errorf("published manifest = %+v, returned %+v", got, m)
+			}
+		})
+	}
+}
+
+// TestResearchExportRetriesOverAnOrphanedManifest: the manifest is linked
+// before the database, so a process killed between the two leaves only a
+// manifest whose database is missing. That is not a published export, and
+// a retry replaces it.
+func TestResearchExportRetriesOverAnOrphanedManifest(t *testing.T) {
+	source := researchFixture(t)
+	out, _ := exportFixture(t, source)
+	if err := os.Remove(out); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := VerifyResearchExport(out); err == nil {
+		t.Fatal("verified a manifest without its database")
+	}
+	m, err := ExportResearch(context.Background(), source, out, 3)
+	if err != nil {
+		t.Fatalf("retry: %v", err)
+	}
+	if got, err := VerifyResearchExport(out); err != nil || got.DatabaseSHA256 != m.DatabaseSHA256 {
+		t.Fatalf("VerifyResearchExport = %+v, %v", got, err)
+	}
+}
+
+func TestVerifyResearchExportRejectsAnAlteredDatabase(t *testing.T) {
+	source := researchFixture(t)
+	out, m := exportFixture(t, source)
+	raw, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sum := sha256.Sum256(raw); m.DatabaseSHA256 != hex.EncodeToString(sum[:]) {
+		t.Fatalf("manifest digest %s does not match the database", m.DatabaseSHA256)
+	}
+	raw[len(raw)-1] ^= 0xff
+	if err := os.WriteFile(out, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := VerifyResearchExport(out); err == nil {
+		t.Fatal("verified a database that no longer matches its manifest")
+	}
+	// A complete pair, even one that fails verification, is never replaced.
+	if _, err := ExportResearch(context.Background(), source, out, 4); err == nil {
+		t.Fatal("overwrote an existing export")
 	}
 }
