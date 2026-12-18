@@ -81,7 +81,7 @@ export function invoke(job, directory, container) {
   const args = claude ? claudeArgs(job, server) : codexArgs(job, server, executable);
   const input = `Call the ticket MCP shell directly for ALL work. Do not use Code Mode. The actual repository is in that tool.
 Read AGENTS.md there before working. Each Bash call starts in /tmp/work.
-Go and npm dependencies are cached offline. Use npm ci in web. Localhost works.
+Go and npm dependencies are cached offline. Use agent-web-install in web for a clean offline dependency install, including after manifest changes. Localhost works.
 Commit any changes in the worker. The driver handles all remote operations.\n\n${job.prompt}`;
   const env = { HOME: process.env.HOME, TMPDIR: process.env.TMPDIR, USER: process.env.USER,
     LOGNAME: process.env.LOGNAME, PATH: process.env.PATH, LANG: "en_US.UTF-8" };

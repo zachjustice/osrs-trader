@@ -48,13 +48,15 @@ function instrument(source, dir) {
   const bundle = '  copyFileSync(new URL("./agent-worker.py"';
   const tar = '  const response = isolated(';
   const unpack = '  try {\n    docker(["exec"';
-  const cache = 'cp -R /opt/npm /tmp/home/.npm';
+  const eager = readFileSync(join(source, "agent-worker.mjs"), "utf8").includes("cp -R /opt/npm /tmp/home/.npm");
+  const cache = eager ? "cp -R /opt/npm /tmp/home/.npm" : "exec python3 worker.py prepare";
   const prepare = '    const result = invoke(';
   edit("agent-worker.mjs", [
-    ['import { invoke } from "./agent-client.mjs";', `
+    ['import { invoke, workerExit } from "./agent-client.mjs";', `
       import { fileURLToPath } from "node:url";
       const times = {};
       let origin;
+      const workerExit = ({ status }) => status;
       function mark(key) { times[key] = +(performance.now() - origin).toFixed(3); }
       ${invoke.toString()}`],
     [start, '  origin = performance.now();\n' + start],
@@ -62,7 +64,7 @@ function instrument(source, dir) {
     [tar, '  mark("tar"); times.bytes = input.length;\n' + tar],
     [unpack, '  mark("started");\n' + unpack],
     ["&& tar -xf -", "&& { echo $EPOCHREALTIME >times; tar -xf -; }"],
-    [cache, 'echo $EPOCHREALTIME >>times; ' + cache + '; echo $EPOCHREALTIME >>times'],
+    [cache, eager ? 'echo $EPOCHREALTIME >>times; ' + cache + '; echo $EPOCHREALTIME >>times' : 'echo $EPOCHREALTIME >>times; echo $EPOCHREALTIME >>times; ' + cache],
     [prepare, '    mark("prepared");\n' + prepare],
     ['} catch (error) {', '} catch (error) {\n  console.error(error.message);'],
   ]);

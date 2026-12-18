@@ -23,7 +23,7 @@ outcome **per finding**.
   and `.github/workflows/pr-ci.yml`: at minimum `gofmt -l .`, `go vet ./...`,
   `go build -o bin/flip ./cmd/flip`, `go test ./internal/... ./cmd/...`, and (if
   the change could plausibly affect it) the e2e suite in `e2e/`. For e2e, build
-  the frontend with `cd web && npm ci --offline && npm run build`, then run
+  the frontend with `cd web && agent-web-install && npm run build`, then run
   `cd e2e && FLIP_BIN="$PWD/../bin/flip" go test ./...` from the repository root.
   Without offline browsers or Java, use `go test -skip '^Test(ProductionBrowserJourneysUseQAHTTPSDeployment|CompiledWebPluginSessionTransport|RuneLiteOkHttpKeyExchange)$' ./...`
   with the same binary. PR CI runs the applicable browser and Java suites.
