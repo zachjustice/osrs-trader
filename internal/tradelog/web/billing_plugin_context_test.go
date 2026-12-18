@@ -143,7 +143,7 @@ func TestCharacterAccessCarriesTheLatestPaymentOutcome(t *testing.T) {
 		out := map[string]string{}
 		for _, c := range listed.Characters {
 			kind := ""
-			if n := decisionForCharacter(c).BillingNotice; n != nil {
+			if n := mustSucceed[access.Contract](t)(decisionForCharacter(c)).BillingNotice; n != nil {
 				kind = n.Kind
 			}
 			out[c.CharacterID] = kind
