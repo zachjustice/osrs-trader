@@ -3,10 +3,19 @@
 # local credentials, provider settings and all ticket-controlled files.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-docker info --format '{{.OSType}}' 2>/dev/null | grep -qx linux || {
+read -r os cpus mem < <(docker info --format '{{.OSType}} {{.NCPU}} {{.MemTotal}}' 2>/dev/null) || true
+[[ "${os:-}" == linux ]] || {
   echo "Install Docker and start a local Linux engine for isolated ticket workers." >&2
   exit 1
 }
+# Docker accepts --memory=4g on a smaller engine, so the isolation probe passes
+# and the OOM killer later takes builds and Go tests. A 4 GiB VM reports a bit
+# less than 4 GiB.
+if (( cpus < 2 || mem < 3500 * 1024 * 1024 )); then
+  echo "The Docker engine has $cpus CPUs and $((mem / 1024 / 1024)) MiB memory. Give it at least 2 CPUs and 4 GiB" \
+    "(for Colima: colima stop && colima start --cpu 2 --memory 4)." >&2
+  exit 1
+fi
 if [[ "${AGENT_EXCHANGE:-}" == 1 ]]; then
   if [[ ! "${AGENT_IMAGE:-}" =~ ^sha256:[0-9a-f]{64}$ ]] ||
       ! docker image inspect "$AGENT_IMAGE" >/dev/null 2>&1; then
