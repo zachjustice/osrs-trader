@@ -364,12 +364,18 @@ public class FlipCopilotPluginTest
 		session.applyResponse(Collections.singletonList(pinned), 42L);
 		setField(plugin, "currentItems", Collections.singletonList(pinned));
 		long asked = session.generation();
-		Method exhaust = FlipCopilotPlugin.class.getDeclaredMethod("applyExhaustion", List.class, Long.class);
+		Method exhaust = FlipCopilotPlugin.class.getDeclaredMethod("applyAdviceMode", boolean.class, List.class,
+			Long.class, long.class);
 		exhaust.setAccessible(true);
+		Method render = FlipCopilotPlugin.class.getDeclaredMethod("renderCurrentCandidate");
+		render.setAccessible(true);
 		List<SellGuidance> guidance = List.of(new com.google.gson.Gson().fromJson(
 			"{\"item_id\":555,\"name\":\"Water rune\",\"units\":40,\"active_buy_offers\":1,\"sell\":7}", SellGuidance.class));
 
-		SwingUtilities.invokeAndWait(() -> invoke(exhaust, plugin, guidance, 1_787_359_402_000L));
+		SwingUtilities.invokeAndWait(() -> {
+			invoke(exhaust, plugin, true, guidance, 1_787_359_402_000L, 1L);
+			invoke(render, plugin);
+		});
 
 		assertEquals(RecommendationSession.NO_ITEM, session.pinnedItemId());
 		assertTrue(((List<?>) getField(plugin, "currentItems")).isEmpty());
@@ -378,8 +384,6 @@ public class FlipCopilotPluginTest
 		String body = ((JLabel) getField(panel, "messageBody")).getText();
 		assertTrue(body, body.contains("Sell 40 Water rune at 7 gp") && body.contains("Sell Water rune when its buy offer fills"));
 		assertFalse(body, body.contains("Buy"));
-		Method render = FlipCopilotPlugin.class.getDeclaredMethod("renderCurrentCandidate");
-		render.setAccessible(true);
 		Method displayedItem = FlipCopilotPlugin.class.getDeclaredMethod("displayedItemId");
 		displayedItem.setAccessible(true);
 		for (int viewed : new int[]{555, 999})
@@ -394,7 +398,10 @@ public class FlipCopilotPluginTest
 		}
 
 		long exhaustedGeneration = session.generation();
-		SwingUtilities.invokeAndWait(() -> invoke(exhaust, plugin, Collections.emptyList(), 1_787_359_402_000L));
+		SwingUtilities.invokeAndWait(() -> {
+			invoke(exhaust, plugin, true, Collections.emptyList(), 1_787_359_402_000L, 2L);
+			invoke(render, plugin);
+		});
 		assertEquals("a later exhausted answer is not a new session", exhaustedGeneration, session.generation());
 		assertEquals("Upgrade to see more", ((JLabel) getField(panel, "messageTitle")).getText());
 		assertTrue(((javax.swing.JButton[]) getField(panel, "remedyButtons"))[0].isVisible());
@@ -409,7 +416,8 @@ public class FlipCopilotPluginTest
 				displayedItem.invoke(plugin));
 		}
 
-		session.restoreBuyAdvice();
+		SwingUtilities.invokeAndWait(() -> invoke(exhaust, plugin, false, null, null, 3L));
+		assertEquals("a newer answer shows the viewed item again", 999, displayedItem.invoke(plugin));
 		session.applyResponse(Collections.singletonList(pinned), 44L);
 		assertEquals("buy advice returns with the next window", 554, session.pinnedItemId());
 	}

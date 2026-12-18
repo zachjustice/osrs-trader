@@ -15,8 +15,8 @@ import java.util.HashMap;
 import java.util.Iterator;
 import java.util.Map;
 import java.util.Objects;
-import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.LongSupplier;
+import java.util.function.Supplier;
 import com.flipcopilot.api.CharacterAccess;
 import java.util.concurrent.Executor;
 import javax.annotation.Nullable;
@@ -71,10 +71,19 @@ import org.slf4j.LoggerFactory;
  * A reply applies only if no reset has dropped its flight ({@link FetchState})
  * and {@link PluginSession#isCurrent} still holds.
  *
- * <b>Exhaustion.</b> The first reply that says the Free allowance is spent,
- * or {@link #exhaust}, drops every other Quote and reply in flight and calls
- * {@link Listener#onExhausted}: a buy plan asked for before then must never
- * reach the Sidebar or a highlighter afterwards.
+ * <b>Advice mode.</b> The plugin's {@link AdviceMode} decides which Quotes
+ * serve, so the Sidebar and every highlighter agree on it. Every reply
+ * reports its access and whether the Free allowance is spent through
+ * {@link Listener#onAnswer}, where the plugin accepts it only when no newer
+ * answer has applied. A Quote serves only while the mode is the kind its
+ * reply stated (buy plan under {@link AdviceMode.Kind#BUY}, sell-only under
+ * {@link AdviceMode.Kind#SELL_ONLY}, nothing under
+ * {@link AdviceMode.Kind#INACTIVE}). A Quote or reply in flight asked before
+ * the current kind began ({@link AdviceMode#since}) is dropped, so a buy plan
+ * asked before exhaustion, or a sell-only answer asked before recovery, never
+ * reaches the Sidebar or a highlighter afterwards. A reply of the other kind
+ * that the plugin has not decided on yet serves nothing and is not asked
+ * again; one an accepted newer answer overruled is asked again.
  *
  * <b>Failures.</b> 401 goes to {@link PluginSession#reportUnauthorized}, which
  * renews the connection silently; until the successor is verified
@@ -132,27 +141,21 @@ public final class PersonalQuotes
 		/** A reply was applied, or a call ended without one: draw again from {@link #get}. */
 		void onChanged();
 
-		default void onAccess(CharacterAccess access, long revision) { }
+		/**
+		 * A reply stated the Character's access (null when it named none) and
+		 * whether the Free allowance is spent. {@code resetAtMs} is when the
+		 * Usage window ends, null when unknown. Accept it only when it is newer
+		 * than every answer applied.
+		 */
+		default void onAnswer(@Nullable CharacterAccess access, boolean exhausted, @Nullable Long resetAtMs, long revision)
+		{
+		}
 
 		/** The server did not answer usefully (503, 5xx, network): keep the last good display, show the Offline notice. */
 		void onUnavailable();
 
 		/** A successful Quote response makes the Quote transport available again. */
 		void onAvailable();
-
-		/**
-		 * A Quote said the Character's Free allowance is spent, and every
-		 * Quote held or in flight was dropped with it. {@code resetAtMs} is
-		 * when the Usage window ends, null when unknown.
-		 */
-		default void onExhausted(@Nullable Long resetAtMs)
-		{
-		}
-
-		default void onExhausted(@Nullable Long resetAtMs, long revision)
-		{
-			onExhausted(resetAtMs);
-		}
 
 		/**
 		 * A Quote was refused because the Character holds no Character slot,
@@ -177,16 +180,19 @@ public final class PersonalQuotes
 	private final Scheduler scheduler;
 	private final Listener listener;
 	private final LongSupplier accessRevision;
+	private final Supplier<AdviceMode> mode;
 
 	private final Object lock = new Object();
 	private String binding;
-	/** The last reply or {@link #exhaust} said the Free allowance is spent. */
-	private boolean exhausted;
 	private final Map<Key, Entry> entries = new HashMap<>();
-	private final Map<Slot, ItemQuote> lastGood = new HashMap<>();
+	private final Map<Slot, Entry> lastGood = new HashMap<>();
 	private final Map<Slot, Failure> failures = new HashMap<>();
 	/** Each key in flight or held back; every reset clears it, so a reply sent before one settles nothing. */
 	private final Map<Key, FetchState> fetches = new HashMap<>();
+	/** The access revision each key in {@link #fetches} was last asked at. */
+	private final Map<Key, Long> askedAt = new HashMap<>();
+	/** Everything asked before this revision is already dropped. */
+	private long retiredBefore;
 	private final Map<String, Quota> quotas = new HashMap<>();
 	private Quota quota;
 	private LiveContext liveContext;
@@ -195,13 +201,7 @@ public final class PersonalQuotes
 	private long wakeSeq;
 
 	public PersonalQuotes(FlipApiClient api, PluginSession session, Executor ui, Clock clock, Scheduler scheduler,
-		Listener listener)
-	{
-		this(api, session, ui, clock, scheduler, listener, new AtomicLong()::incrementAndGet);
-	}
-
-	public PersonalQuotes(FlipApiClient api, PluginSession session, Executor ui, Clock clock, Scheduler scheduler,
-		Listener listener, LongSupplier accessRevision)
+		Listener listener, LongSupplier accessRevision, Supplier<AdviceMode> mode)
 	{
 		this.api = api;
 		this.session = session;
@@ -210,6 +210,7 @@ public final class PersonalQuotes
 		this.scheduler = scheduler;
 		this.listener = listener;
 		this.accessRevision = accessRevision;
+		this.mode = mode;
 	}
 
 	/**
@@ -238,12 +239,30 @@ public final class PersonalQuotes
 			}
 			long now = clock.millis();
 			prune(now);
+			AdviceMode advice = mode.get();
+			if (advice.kind() == AdviceMode.Kind.INACTIVE)
+			{
+				return null;
+			}
+			retire(advice.since());
 			Entry hit = entries.get(key);
+			if (hit != null && now - hit.fetchedAtMs < TTL_MS && !hit.servesUnder(advice))
+			{
+				if (advice.accepts(hit.revision))
+				{
+					// The plugin has not decided on this reply yet; onChanged follows its decision.
+					return null;
+				}
+				// A newer accepted answer overruled it: ask again.
+				entries.remove(key);
+				hit = null;
+			}
 			if (hit != null && now - hit.fetchedAtMs < TTL_MS)
 			{
 				return hit.quote;
 			}
-			ItemQuote fallback = lastGood.get(slot);
+			Entry good = lastGood.get(slot);
+			ItemQuote fallback = good != null && good.servesUnder(advice) ? good.quote : null;
 			if (!FlipApiClient.quoteAskable(itemId, horizonMinutes, context.gold(), context.freeSlots()))
 			{
 				// Checked before the bucket: a call that never goes out spends no allowance.
@@ -284,7 +303,8 @@ public final class PersonalQuotes
 		Slot slot = new Slot(itemId, horizonMinutes);
 		synchronized (lock)
 		{
-			return lastGood.containsKey(slot) ? null : failures.get(slot);
+			Entry good = lastGood.get(slot);
+			return good != null && good.servesUnder(mode.get()) ? null : failures.get(slot);
 		}
 	}
 
@@ -305,37 +325,13 @@ public final class PersonalQuotes
 		}
 	}
 
-	/**
-	 * The Character's Free allowance is spent: drops every Quote and every
-	 * reply in flight, since each was asked while buy plans were still served
-	 * and could put one back on screen. Later replies apply as usual; they
-	 * were asked under the exhausted decision.
-	 */
-	public void exhaust()
-	{
-		boolean dropped;
-		synchronized (lock)
-		{
-			if (exhausted)
-			{
-				return;
-			}
-			exhausted = true;
-			dropped = anyInFlight();
-			dropCache();
-		}
-		if (dropped)
-		{
-			ui.execute(listener::onChanged);
-		}
-	}
-
 	// -- calls ----------------------------------------------------------------
 
 	private void send(SessionAuthorization auth, Key key)
 	{
 		long revision = accessRevision.getAsLong();
 		FetchState.Ticket flight = fetches.computeIfAbsent(key, ignored -> new FetchState()).begin();
+		askedAt.put(key, revision);
 		LiveContext live = key.context;
 		api.fetchQuote(auth.credential(), key.itemId, key.horizonMinutes, live.gold(), live.freeSlots(), live.activeOffers(),
 			live.membership(), live.f2pWorld(),
@@ -357,40 +353,27 @@ public final class PersonalQuotes
 
 	private void received(SessionAuthorization auth, Key key, FetchState.Ticket flight, PersonalQuote quote, long revision)
 	{
-		boolean becameExhausted = false;
 		synchronized (lock)
 		{
 			if (!settle(key, flight, auth))
 			{
 				return;
 			}
-			if (quote.isExhausted() && !exhausted)
-			{
-				// This reply is kept: it is the exhausted answer itself.
-				LiveContext context = liveContext;
-				dropCache();
-				liveContext = context;
-				becameExhausted = true;
-			}
-			exhausted = quote.isExhausted();
-			ItemQuote item = ItemQuote.of(quote);
-			long now = clock.millis();
-			prune(now);
-			entries.put(key, new Entry(item, now));
-			lastGood.put(key.slot(), item);
-			failures.remove(key.slot());
 			fetches.remove(key);
+			askedAt.remove(key);
+			retire(mode.get().since());
+			if (revision >= retiredBefore)
+			{
+				Entry entry = new Entry(ItemQuote.of(quote), clock.millis(), revision, quote.isExhausted());
+				prune(entry.fetchedAtMs);
+				entries.put(key, entry);
+				lastGood.put(key.slot(), entry);
+				failures.remove(key.slot());
+			}
 		}
 		CharacterAccess access = quote.currentAccess();
-		if (access != null)
-		{
-			ui.execute(() -> listener.onAccess(access, revision));
-		}
-		if (becameExhausted)
-		{
-			Long resetAtMs = quote.allowance() == null ? null : quote.allowance().windowEndMs();
-			ui.execute(() -> listener.onExhausted(resetAtMs, revision));
-		}
+		Long resetAtMs = quote.allowance() == null ? null : quote.allowance().windowEndMs();
+		ui.execute(() -> listener.onAnswer(access, quote.isExhausted(), resetAtMs, revision));
 		ui.execute(listener::onChanged);
 		ui.execute(listener::onAvailable);
 	}
@@ -572,6 +555,32 @@ public final class PersonalQuotes
 		lastGood.clear();
 		failures.clear();
 		fetches.clear();
+		askedAt.clear();
+	}
+
+	/**
+	 * Drops every Quote and every reply in flight asked before the current
+	 * advice mode began at {@code since}: each was asked under another kind.
+	 */
+	private void retire(long since)
+	{
+		if (since <= retiredBefore)
+		{
+			return;
+		}
+		retiredBefore = since;
+		entries.values().removeIf(entry -> entry.revision < since);
+		lastGood.values().removeIf(entry -> entry.revision < since);
+		Iterator<Map.Entry<Key, Long>> asked = askedAt.entrySet().iterator();
+		while (asked.hasNext())
+		{
+			Map.Entry<Key, Long> flight = asked.next();
+			if (flight.getValue() < since)
+			{
+				fetches.remove(flight.getKey());
+				asked.remove();
+			}
+		}
 	}
 
 	private boolean takeToken(long now)
@@ -598,6 +607,7 @@ public final class PersonalQuotes
 			}
 		}
 		fetches.values().removeIf(fetch -> fetch.ready(now));
+		askedAt.keySet().retainAll(fetches.keySet());
 	}
 
 	private static final class Quota
@@ -680,11 +690,22 @@ public final class PersonalQuotes
 	{
 		final ItemQuote quote;
 		final long fetchedAtMs;
+		/** The access revision the Quote was asked at. */
+		final long revision;
+		/** Its reply said the Free allowance is spent: no buy plan. */
+		final boolean exhausted;
 
-		Entry(ItemQuote quote, long fetchedAtMs)
+		Entry(ItemQuote quote, long fetchedAtMs, long revision, boolean exhausted)
 		{
 			this.quote = quote;
 			this.fetchedAtMs = fetchedAtMs;
+			this.revision = revision;
+			this.exhausted = exhausted;
+		}
+
+		boolean servesUnder(AdviceMode advice)
+		{
+			return exhausted ? advice.kind() == AdviceMode.Kind.SELL_ONLY : advice.kind() == AdviceMode.Kind.BUY;
 		}
 	}
 }
