@@ -22,12 +22,14 @@ export function ProfitChart({
   const opening = snapshot.buckets[0]?.start_ms ?? snapshot.end_ms
   const points = [
     {
+      kind: 'opening' as const,
       label: 'Start of range',
       cumulative: 0,
       startMs: opening,
       endMs: opening,
     },
     ...snapshot.buckets.map((bucket) => ({
+      kind: 'interval' as const,
       label: bucketLabel(bucket, snapshot.bucket_interval, snapshot.timezone),
       cumulative: bucket.cumulative_profit,
       startMs: bucket.start_ms,
@@ -35,20 +37,37 @@ export function ProfitChart({
     })),
   ]
   const chosen =
-    cursor.kind === 'interval'
+    cursor.kind === 'opening'
       ? points.findIndex(
           (point) =>
             point.startMs === cursor.startMs && point.endMs === cursor.endMs,
         )
-      : -1
+      : cursor.kind === 'interval'
+        ? points.findIndex(
+            (point) =>
+              point.kind === 'interval' &&
+              snapshot.bucket_interval === cursor.bucketInterval &&
+              point.startMs < cursor.endMs &&
+              cursor.startMs < point.endMs,
+          )
+        : -1
   // A chosen interval this read no longer has falls back to latest, and says so.
-  const lost = cursor.kind === 'interval' && chosen < 0
+  const lost = cursor.kind !== 'latest' && chosen < 0
   const at = chosen < 0 ? points.length - 1 : chosen
   const current = points[at] ?? { label: '', cumulative: 0 }
   const select = (index: number) => {
     const point = points[index]
-    if (point)
-      onSelect({ kind: 'interval', startMs: point.startMs, endMs: point.endMs })
+    if (!point) return
+    onSelect(
+      point.kind === 'opening'
+        ? { kind: 'opening', startMs: point.startMs, endMs: point.endMs }
+        : {
+            kind: 'interval',
+            bucketInterval: snapshot.bucket_interval,
+            startMs: point.startMs,
+            endMs: point.endMs,
+          },
+    )
   }
   const values = points.map((point) => point.cumulative)
   const low = Math.min(0, ...values)

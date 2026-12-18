@@ -91,6 +91,64 @@ const rolled: HistorySnapshot = {
   ],
 }
 
+const hour = 3_600_000
+const clippedStart = 10 * hour + 30 * 60_000
+const clippedEnd = 12 * hour + 30 * 60_000
+// Rolling hour ranges clip the first bucket at their start and the last at
+// their read time. The underlying hour remains selected across that refresh.
+const clippedEdges: HistorySnapshot = {
+  ...snapshot,
+  start_ms: clippedStart,
+  end_ms: clippedEnd,
+  bucket_interval: 'hour',
+  buckets: [
+    {
+      start_ms: clippedStart,
+      end_ms: 11 * hour,
+      profit: 10,
+      cumulative_profit: 10,
+    },
+    {
+      start_ms: 11 * hour,
+      end_ms: 12 * hour,
+      profit: 10,
+      cumulative_profit: 20,
+    },
+    {
+      start_ms: 12 * hour,
+      end_ms: clippedEnd,
+      profit: 10,
+      cumulative_profit: 30,
+    },
+  ],
+}
+
+const refreshedClippedEdges: HistorySnapshot = {
+  ...clippedEdges,
+  start_ms: clippedStart + 5 * 60_000,
+  end_ms: clippedEnd + 5 * 60_000,
+  buckets: [
+    {
+      start_ms: clippedStart + 5 * 60_000,
+      end_ms: 11 * hour,
+      profit: 10,
+      cumulative_profit: 10,
+    },
+    {
+      start_ms: 11 * hour,
+      end_ms: 12 * hour,
+      profit: 10,
+      cumulative_profit: 20,
+    },
+    {
+      start_ms: 12 * hour,
+      end_ms: clippedEnd + 5 * 60_000,
+      profit: 10,
+      cumulative_profit: 30,
+    },
+  ],
+}
+
 it('keeps the chosen date when a rolling range shifts past midnight', () => {
   const { rerender } = render(<Chart />)
   const chart = screen.getByRole('slider', { name: 'Cumulative profit' })
@@ -127,6 +185,44 @@ it('visibly returns to latest when the chosen interval is gone', () => {
   fireEvent.keyDown(chart, { key: 'ArrowLeft' })
   expect(chart.getAttribute('aria-valuenow')).toBe('3')
   expect(screen.queryByRole('status')).toBeNull()
+})
+
+it.each([
+  ['first', 'Home', 'ArrowRight', '1'],
+  ['last', 'End', undefined, '3'],
+] as const)(
+  'keeps the clipped %s hourly bucket through a refresh',
+  (_edge, firstKey, secondKey, index) => {
+    const { rerender } = render(<Chart data={clippedEdges} />)
+    const chart = screen.getByRole('slider', { name: 'Cumulative profit' })
+    fireEvent.keyDown(chart, { key: firstKey })
+    if (secondKey) fireEvent.keyDown(chart, { key: secondKey })
+
+    rerender(<Chart data={refreshedClippedEdges} />)
+    expect(chart.getAttribute('aria-valuenow')).toBe(index)
+    expect(screen.queryByRole('status')).toBeNull()
+  },
+)
+
+it('returns to latest when a selected clipped bucket leaves the range', () => {
+  const { rerender } = render(<Chart data={clippedEdges} />)
+  const chart = screen.getByRole('slider', { name: 'Cumulative profit' })
+  fireEvent.keyDown(chart, { key: 'Home' })
+  fireEvent.keyDown(chart, { key: 'ArrowRight' })
+
+  rerender(
+    <Chart
+      data={{
+        ...clippedEdges,
+        start_ms: 11 * hour,
+        buckets: clippedEdges.buckets.slice(1),
+      }}
+    />,
+  )
+  expect(chart.getAttribute('aria-valuenow')).toBe('2')
+  expect(screen.getByRole('status').textContent).toMatch(
+    /date you selected is no longer in this chart/,
+  )
 })
 
 it('does not remap the chosen day onto a coarser bucket', () => {

@@ -9,10 +9,18 @@ export type HistorySort = HistorySnapshot['sort']
 export type HistoryDirection = HistorySnapshot['direction']
 // The chart cursor names the interval the user chose by its bounds, never by
 // position: a rolling range shifts at midnight and coarsening rebuckets, so
-// an index would silently land on another date. The opening point is the
-// empty interval at the first bucket's start.
+// an index would silently land on another date. The opening point is exact;
+// a data bucket also keeps its interval type so clipped rolling edges can be
+// matched by overlap without crossing a coarsening boundary.
 export type ChartCursor =
-  { kind: 'latest' } | { kind: 'interval'; startMs: number; endMs: number }
+  | { kind: 'latest' }
+  | { kind: 'opening'; startMs: number; endMs: number }
+  | {
+      kind: 'interval'
+      bucketInterval: HistorySnapshot['bucket_interval']
+      startMs: number
+      endMs: number
+    }
 export type Investigation = {
   characterId: string | null
   tab: 'overview' | 'flips'
