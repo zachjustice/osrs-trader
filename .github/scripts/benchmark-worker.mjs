@@ -50,12 +50,16 @@ function instrument(source, dir) {
   const unpack = '  try {\n    docker(["exec"';
   const cache = 'cp -R /opt/npm /tmp/home/.npm';
   const prepare = '    const result = invoke(';
+  const currentClient = 'import { invoke, workerExit } from "./agent-client.mjs";';
+  const client = readFileSync(join(source, "agent-worker.mjs"), "utf8").includes(currentClient)
+    ? currentClient : 'import { invoke } from "./agent-client.mjs";';
   edit("agent-worker.mjs", [
-    ['import { invoke } from "./agent-client.mjs";', `
+    [client, `
       import { fileURLToPath } from "node:url";
       const times = {};
       let origin;
       function mark(key) { times[key] = +(performance.now() - origin).toFixed(3); }
+      const workerExit = ({ status }) => status;
       ${invoke.toString()}`],
     [start, '  origin = performance.now();\n' + start],
     [bundle, '  mark("bundle");\n' + bundle],
