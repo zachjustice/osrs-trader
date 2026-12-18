@@ -54,6 +54,10 @@ Only control included pulling the base. Each candidate rebuilt dependencies on t
 
 ### #794 · Reject preinstalled web dependencies
 
+The later [deferred setup experiment](web-deferred/README.md) removed the
+eager cache copy and retained the web snapshot following a fresh comparison.
+The original trial is recorded below.
+
 A Linux tar of node_modules built with scripts disabled replaced offline npm ci only on exact manifest and lock matches. Both images still copied the npm cache for fallback. All 226 offline tests passed and sorted file hashes and symlink targets matched a clean install. A second fresh worker saw no edits, ran the changed manifest's preinstall offline, rejected an invalid lock and passed typecheck after restoration.
 
 The typecheck won 19/20 pairs across runs, but shell readiness regressed in both runs. In the repeat the shell was slower in 9/10 pairs. Median npm cache copy on that workload rose from 184 to 461 ms. The web tar took 205,052 KiB in the image. Final web scratch was 366,116 vs 368,216 KiB. The larger image and repeated readiness loss rule this out.

@@ -44,7 +44,7 @@ function isolated(job, directory, input) {
   if (!/^[0-9a-f]{64}$/.test(id)) throw new Error("Invalid worker");
   try {
     docker(["exec", "-i", id, "/usr/bin/env", ...command, setup +
-      " && if test -d /opt/npm; then cp -R /opt/npm /tmp/home/.npm; fi; exec python3 worker.py prepare"], input);
+      " && exec python3 worker.py prepare"], input);
     const result = invoke(job, directory, id);
     const changes = result.status === 0 && job.mode !== "review"
       ? JSON.parse(docker(["exec", "-w", "/tmp/task", id, "/usr/bin/env", ...command, "exec python3 worker.py collect"]))
