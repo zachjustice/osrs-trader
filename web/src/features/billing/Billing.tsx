@@ -233,7 +233,8 @@ function BillingChoices({
   }
   function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (submitting.current || lifetime.current?.signal.aborted) return
+    const signal = lifetime.current?.signal
+    if (submitting.current || !signal || signal.aborted) return
     if (status === 'verified' && !review) {
       setReview(true)
       return
@@ -256,11 +257,15 @@ function BillingChoices({
             )
             .then((checkout) => {
               if (context) forgetPluginContext(context)
-              onCheckout(checkout.url)
+              // A retired form leaves its Checkout for the summary's pending
+              // purchase instead of pulling a later page away.
+              if (!signal.aborted) onCheckout(checkout.url)
             })
         : session
             .createBillingContext(characters, interval, targetCharacterId)
-            .then((saved) => onContext(saved.context))
+            .then((saved) => {
+              if (!signal.aborted) onContext(saved.context)
+            })
     operation.then(
       () => {
         submitting.current = false
@@ -1535,22 +1540,33 @@ function Portal({
 }) {
   const [pending, setPending] = useState(false)
   const [failure, setFailure] = useState('')
+  const lifetime = useRef<AbortController | null>(null)
+  const actionsRef = useCallback((node: HTMLDivElement | null) => {
+    if (!node) return
+    const controller = new AbortController()
+    lifetime.current = controller
+    return () => controller.abort()
+  }, [])
   function open() {
+    const signal = lifetime.current?.signal
+    if (!signal || signal.aborted) return
     setPending(true)
     setFailure('')
     session.billingPortal().then(
       ({ url }) => {
+        if (signal.aborted) return
         setPending(false)
         onCheckout(url)
       },
       (error: unknown) => {
+        if (signal.aborted) return
         setPending(false)
         setFailure(safeMessage(error))
       },
     )
   }
   return (
-    <div className="page-actions">
+    <div className="page-actions" ref={actionsRef}>
       <Button variant="secondary" pending={pending} onClick={open}>
         {label}
       </Button>
