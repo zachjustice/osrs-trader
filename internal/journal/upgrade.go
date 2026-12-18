@@ -97,6 +97,7 @@ var upgradeSteps = []upgradeStep{
 	{from: 44, run: upgradeV44ToV45},
 	{from: 45, run: upgradeV45ToV46},
 	{from: 46, run: upgradeV46ToV47},
+	{from: 47, run: upgradeV47ToV48},
 }
 
 // upgradeNotice and upgradeClock are test seams: package variables rather than
