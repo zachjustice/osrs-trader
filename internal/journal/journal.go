@@ -118,7 +118,7 @@ const DefaultJournalPath = "data/journal.db"
 // SchemaVersion is the current journal schema. New databases are created at
 // this version and older ones are upgraded to it on open. Every merged schema
 // change bumps it and adds an upgrade step; see upgrade.go.
-const SchemaVersion = 52
+const SchemaVersion = 53
 
 // MaxSafeInteger is the largest integer a JSON number can carry without
 // losing precision in a JavaScript client (2^53 - 1). Database-generated
@@ -483,7 +483,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS decisions_character_decision
 
 CREATE INDEX IF NOT EXISTS decisions_character_recommendation
     ON decisions (user_id, character_id, recommendation_id);
-
+` + decisionOfferNeedsAccept + `
 CREATE TABLE IF NOT EXISTS flip_overrides (
     user_id       TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
     character_id  TEXT NOT NULL,
@@ -503,6 +503,26 @@ CREATE TABLE IF NOT EXISTS notified_fills (
     FOREIGN KEY (user_id, character_id, uuid) REFERENCES ge_offers (user_id, character_id, uuid) ON DELETE CASCADE
 ) WITHOUT ROWID;
 ` + recommendationRequestInvariant
+
+// decisionOfferNeedsAccept keeps a linked Offer the payload of an accepted
+// Decision: it is evidence that the operator acted on the Recommendation, so
+// a skip never carries one. Triggers, like actionConsumedInsideInterval, so
+// an upgrade adds the rule without rebuilding the table.
+const decisionOfferNeedsAccept = `
+CREATE TRIGGER IF NOT EXISTS decisions_insert_offer_needs_accept
+    BEFORE INSERT ON decisions
+    WHEN NEW.offer_uuid IS NOT NULL AND NEW.action <> 'accept'
+BEGIN
+    SELECT RAISE(ABORT, 'only an accepted decision can link an offer');
+END;
+
+CREATE TRIGGER IF NOT EXISTS decisions_update_offer_needs_accept
+    BEFORE UPDATE OF action, offer_uuid ON decisions
+    WHEN NEW.offer_uuid IS NOT NULL AND NEW.action <> 'accept'
+BEGIN
+    SELECT RAISE(ABORT, 'only an accepted decision can link an offer');
+END;
+`
 
 // sessionSchema is browser_sessions, the durable store behind the Browser
 // login.
