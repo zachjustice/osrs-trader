@@ -118,7 +118,7 @@ const DefaultJournalPath = "data/journal.db"
 // SchemaVersion is the current journal schema. New databases are created at
 // this version and older ones are upgraded to it on open. Every merged schema
 // change bumps it and adds an upgrade step; see upgrade.go.
-const SchemaVersion = 44
+const SchemaVersion = 46
 
 // MaxSafeInteger is the largest integer a JSON number can carry without
 // losing precision in a JavaScript client (2^53 - 1). Database-generated
@@ -560,14 +560,21 @@ CREATE INDEX IF NOT EXISTS browser_sessions_expiry
 //     the identity that already exists and must carry no target. The pair
 //     is all-or-nothing for the same reason users.email/email_key are: a
 //     display form without its lookup key is an address nothing can compare.
-//   - there is no superseded or revoked column, and that is deliberate
-//     rather than an omission. Superseding an older action and revoking
-//     every outstanding one both collapse expires_at_ms to the moment it
-//     happened (never later than it already was), which leaves consumed_at_ms
-//     meaning exactly one thing -- a bearer redeemed this -- and leaves a
-//     superseded token immediately eligible for the same post-expiry purge
-//     as any other dead one. Redemption treats expired, superseded and
-//     revoked identically anyway, so a submitter cannot tell them apart.
+//   - superseded_by_action_id names the replacement that superseded a row,
+//     and a non-null value makes the row unredeemable. Supersession records
+//     the replacement rather than collapsing the expiry because a
+//     replacement whose mail was definitely refused must be withdrawn and
+//     the link it superseded -- possibly one already sitting in the inbox --
+//     must come back exactly as it was (AccountActions.WithdrawUndelivered).
+//   - delivery_state records whether transport acceptance is pending, accepted
+//     (including uncertain delivery), or definitively refused. Refused rows
+//     stay dead even when a later refusal exposes their predecessor.
+//     Revocation, by contrast, still collapses expires_at_ms to the moment it
+//     happened (never later than it already was), superseded rows included,
+//     so nothing can revive a revoked link. consumed_at_ms means exactly one
+//     thing -- a bearer redeemed this -- and redemption treats expired,
+//     superseded and revoked identically, so a submitter cannot tell them
+//     apart.
 //   - expires_at_ms >= created_at_ms is what keeps that collapse honest. An
 //     action may be ended the instant it was created, but never earlier: a
 //     clock that ran backwards between creating an action and ending it is
@@ -589,6 +596,8 @@ CREATE TABLE IF NOT EXISTS account_actions (
     created_at_ms    INTEGER NOT NULL CHECK (created_at_ms >= 0),
     expires_at_ms    INTEGER NOT NULL CHECK (expires_at_ms >= created_at_ms),
     consumed_at_ms   INTEGER CHECK (consumed_at_ms IS NULL OR consumed_at_ms >= 0),
+    superseded_by_action_id TEXT CHECK (superseded_by_action_id <> action_id),
+    delivery_state TEXT NOT NULL DEFAULT 'accepted' CHECK (delivery_state IN ('pending', 'accepted', 'refused')),
     CHECK ((target_email IS NULL) = (target_email_key IS NULL)),
     CHECK ((purpose IN ('verify_email', 'change_email')) = (target_email IS NOT NULL))
 );

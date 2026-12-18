@@ -798,7 +798,7 @@ func countActions(t *testing.T, s *Server, userID auth.UserID) int {
 	db := openJournalFile(t, s.journalPath)
 	var count int
 	if err := db.QueryRow(
-		`SELECT count(*) FROM account_actions WHERE user_id = ? AND consumed_at_ms IS NULL AND expires_at_ms > ?`,
+		`SELECT count(*) FROM account_actions WHERE user_id = ? AND consumed_at_ms IS NULL AND superseded_by_action_id IS NULL AND expires_at_ms > ?`,
 		string(userID), nowMS(),
 	).Scan(&count); err != nil {
 		t.Fatalf("count actions for %s: %v", userID, err)

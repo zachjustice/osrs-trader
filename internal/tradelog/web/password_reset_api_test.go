@@ -231,20 +231,6 @@ func TestPasswordResetRequestIsUnavailableWithoutAConfiguredTransport(t *testing
 	}
 }
 
-func TestPasswordResetRequestReportsADeliveryFailure(t *testing.T) {
-	s, sink := passwordResetServer(t)
-	sink.Err = mail.ErrMailUnavailable
-	public := newAuthClient(t, s)
-
-	rr := public.postResetCSRF("/api/auth/password/reset-request", resetRequestBody(resetOwner))
-	if rr.Code != http.StatusServiceUnavailable {
-		t.Fatalf("status = %d, want 503: %s", rr.Code, rr.Body.String())
-	}
-	if len(sink.Messages()) != 0 {
-		t.Errorf("a failed send recorded %d messages", len(sink.Messages()))
-	}
-}
-
 func TestPasswordResetRequestRejectsMalformedInput(t *testing.T) {
 	s, _ := passwordResetServer(t)
 	for name, tc := range map[string]struct {

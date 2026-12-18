@@ -72,16 +72,15 @@ type verifyAction struct {
 	createdAtMs  int64
 	expiresAtMs  int64
 	consumedAtMs *int64
+	superseded   bool
 }
 
 // verifyActionsFor reads every verify_email action of the Account at email,
-// soonest-expiring first, along with that Account's id.
+// superseded ones first, along with that Account's id.
 //
-// The ordering is by expiry rather than by creation because the harness
-// freezes the server's clock (FLIP_NOW), so two actions issued in different
-// requests share a created_at_ms. Expiry is what actually distinguishes a
-// superseded action -- collapsed to the instant the next one was issued --
-// from the live one carrying its full lifetime.
+// The ordering is by supersession rather than by creation because the
+// harness freezes the server's clock (FLIP_NOW), so two actions issued in
+// different requests share a created_at_ms and an expiry.
 func verifyActionsFor(t *testing.T, w *harness.Workdir, email string) (string, []verifyAction) {
 	t.Helper()
 	db := harness.OpenJournalDB(t, w.JournalPath())
@@ -91,9 +90,10 @@ func verifyActionsFor(t *testing.T, w *harness.Workdir, email string) (string, [
 		strings.ToLower(email)).Scan(&userID); err != nil {
 		t.Fatalf("read the registered Account %q: %v", email, err)
 	}
-	rows, err := db.Query(`SELECT created_at_ms, expires_at_ms, consumed_at_ms
+	rows, err := db.Query(`SELECT created_at_ms, expires_at_ms, consumed_at_ms,
+			superseded_by_action_id IS NOT NULL
 		FROM account_actions WHERE user_id = ? AND purpose = 'verify_email'
-		ORDER BY expires_at_ms`, userID)
+		ORDER BY superseded_by_action_id IS NULL, expires_at_ms`, userID)
 	if err != nil {
 		t.Fatalf("read verifications: %v", err)
 	}
@@ -101,7 +101,7 @@ func verifyActionsFor(t *testing.T, w *harness.Workdir, email string) (string, [
 	var actions []verifyAction
 	for rows.Next() {
 		var a verifyAction
-		if err := rows.Scan(&a.createdAtMs, &a.expiresAtMs, &a.consumedAtMs); err != nil {
+		if err := rows.Scan(&a.createdAtMs, &a.expiresAtMs, &a.consumedAtMs, &a.superseded); err != nil {
 			t.Fatalf("scan verification: %v", err)
 		}
 		actions = append(actions, a)
@@ -225,12 +225,11 @@ func TestWebRegistrationCreatesAPendingAccountProvenByMail(t *testing.T) {
 	if superseded.consumedAtMs != nil || fresh.consumedAtMs != nil {
 		t.Errorf("an action is consumed before anybody verified: %+v %+v", superseded, fresh)
 	}
-	// Superseding collapses the older action's expiry to the instant the
-	// newer one was issued, so the pre-restart link is already dead by the
-	// time the retry's action exists.
-	if superseded.expiresAtMs > fresh.createdAtMs {
-		t.Errorf("the pre-restart action still expires at %d, after the retry was issued at %d",
-			superseded.expiresAtMs, fresh.createdAtMs)
+	// The pre-restart link is already dead by the time the retry's action
+	// exists.
+	if !superseded.superseded || fresh.superseded {
+		t.Errorf("supersession = %v (pre-restart) and %v (retry), want only the pre-restart action superseded",
+			superseded.superseded, fresh.superseded)
 	}
 	const dayMs = int64(24 * 60 * 60 * 1000)
 	if fresh.expiresAtMs-fresh.createdAtMs != dayMs {

@@ -186,6 +186,9 @@ func reachActionStage(s actionStage) error {
 // request naming a different address must still kill the first, or a person
 // who mistyped an address once could later be talked into confirming it.
 //
+// When the replacement's mail is definitely refused, WithdrawUndelivered
+// reverses this change in one transaction of its own.
+//
 // The expiry an action is born with comes from its purpose, and the caller's
 // NowMs is the only clock involved: there is no time.Now() in this package,
 // so a test with a controllable clock exercises the same arithmetic
@@ -258,8 +261,15 @@ func (a *AccountActions) issue(ctx context.Context, req NewAction, browserSessio
 // credential, and its first verification action in ONE transaction, so it
 // cannot call a method that begins a second.
 func writeIssuedAction(ctx context.Context, conn *sql.Conn, issued IssuedAction) error {
-	if err := expireLiveActions(ctx, conn, issued.UserID, &issued.Purpose, issued.CreatedAtMs); err != nil {
-		return err
+	// Preserve each supersession edge so a refused send can be settled
+	// even after a newer issue has superseded it.
+	if _, err := conn.ExecContext(ctx, `UPDATE account_actions
+		SET superseded_by_action_id = ?
+		WHERE user_id = ? AND purpose = ? AND consumed_at_ms IS NULL
+			AND superseded_by_action_id IS NULL AND expires_at_ms > ?`,
+		issued.ID, string(issued.UserID), string(issued.Purpose), issued.CreatedAtMs,
+	); err != nil {
+		return fmt.Errorf("journal: supersede account actions: %w", err)
 	}
 	if err := reachActionStage(actionStageAfterSupersede); err != nil {
 		return err
@@ -270,8 +280,8 @@ func writeIssuedAction(ctx context.Context, conn *sql.Conn, issued IssuedAction)
 	}
 	if _, err := conn.ExecContext(ctx, `INSERT INTO account_actions
 		(action_id, user_id, token_hash, purpose, target_email, target_email_key,
-		 created_at_ms, expires_at_ms, consumed_at_ms)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
+		 created_at_ms, expires_at_ms, consumed_at_ms, delivery_state)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, 'pending')`,
 		issued.ID, string(issued.UserID), string(issued.Token.Hash()), string(issued.Purpose),
 		targetEmail, targetKey, issued.CreatedAtMs, issued.ExpiresAtMs,
 	); err != nil {
@@ -346,6 +356,7 @@ func (a *AccountActions) Redeem(
 		err := conn.QueryRowContext(ctx, `UPDATE account_actions
 			SET consumed_at_ms = ?
 			WHERE token_hash = ? AND purpose = ? AND consumed_at_ms IS NULL
+				AND superseded_by_action_id IS NULL
 				AND created_at_ms <= ? AND expires_at_ms > ?
 			RETURNING action_id, user_id, target_email, target_email_key, created_at_ms, expires_at_ms`,
 			nowMs, string(token.Hash()), string(purpose), nowMs, nowMs,
@@ -377,6 +388,91 @@ func (a *AccountActions) Redeem(
 		return Action{}, err
 	}
 	return action, nil
+}
+
+// MarkDelivered records acceptance or an uncertain transport result. Both
+// leave the link usable; uncertainty must be treated as potential delivery.
+func (a *AccountActions) MarkDelivered(ctx context.Context, action Action) error {
+	if strings.TrimSpace(string(action.UserID)) == "" {
+		return ErrNoOwner
+	}
+	_, err := a.db.ExecContext(ctx, `UPDATE account_actions SET delivery_state = 'accepted'
+        WHERE action_id = ? AND user_id = ? AND delivery_state = 'pending'`, action.ID, string(action.UserID))
+	if err != nil {
+		return fmt.Errorf("journal: mark account action delivered: %w", err)
+	}
+	return nil
+}
+
+// WithdrawUndelivered records a definite refusal even when a newer issue has
+// superseded this action. If the refused action is the active end of a chain,
+// walk backward through refused predecessors until a usable one is exposed.
+func (a *AccountActions) WithdrawUndelivered(ctx context.Context, replacement Action, nowMs int64) error {
+	if strings.TrimSpace(string(replacement.UserID)) == "" {
+		return ErrNoOwner
+	}
+	if nowMs < 0 {
+		return ErrActionTimeOutOfRange
+	}
+	return withImmediateTx(ctx, a.db, func(ctx context.Context, conn *sql.Conn) error {
+		var successor sql.NullString
+		var state string
+		err := conn.QueryRowContext(ctx, `SELECT superseded_by_action_id, delivery_state FROM account_actions
+            WHERE action_id = ? AND user_id = ?`, replacement.ID, string(replacement.UserID)).Scan(&successor, &state)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("journal: find account action: %w", err)
+		}
+		if state != "pending" {
+			return nil
+		}
+		if _, err := conn.ExecContext(ctx, `UPDATE account_actions
+            SET delivery_state = 'refused', expires_at_ms = MAX(created_at_ms, MIN(expires_at_ms, ?))
+            WHERE action_id = ? AND user_id = ?`, nowMs, replacement.ID, string(replacement.UserID)); err != nil {
+			return fmt.Errorf("journal: withdraw account action: %w", err)
+		}
+		if successor.Valid {
+			return nil
+		}
+		current := replacement.ID
+		for {
+			rows, err := conn.QueryContext(ctx, `SELECT action_id, delivery_state FROM account_actions
+                WHERE superseded_by_action_id = ? AND user_id = ?`, current, string(replacement.UserID))
+			if err != nil {
+				return fmt.Errorf("journal: find superseded account actions: %w", err)
+			}
+			type predecessor struct{ id, state string }
+			var previous []predecessor
+			for rows.Next() {
+				var p predecessor
+				if err := rows.Scan(&p.id, &p.state); err != nil {
+					rows.Close()
+					return err
+				}
+				previous = append(previous, p)
+			}
+			err = rows.Err()
+			rows.Close()
+			if err != nil {
+				return err
+			}
+			if len(previous) == 0 {
+				return nil
+			}
+			if _, err := conn.ExecContext(ctx, `UPDATE account_actions SET superseded_by_action_id = NULL
+                WHERE superseded_by_action_id = ? AND user_id = ?`, current, string(replacement.UserID)); err != nil {
+				return fmt.Errorf("journal: restore superseded account actions: %w", err)
+			}
+			// Normal issuance has one predecessor. Retain the same behavior
+			// for any additional legacy links while following failed chains.
+			if len(previous) != 1 || previous[0].state != "refused" {
+				return nil
+			}
+			current = previous[0].id
+		}
+	})
 }
 
 // RevokeAll makes every one of userID's outstanding actions unusable, of
@@ -443,7 +539,8 @@ func (a *AccountActions) Supersede(ctx context.Context, userID auth.UserID, purp
 // expireLiveActions collapses the expiry of userID's live (unconsumed,
 // unexpired) actions to nowMs -- of one purpose when purpose is non-nil,
 // of every purpose when it is nil. It is the single implementation behind
-// both supersession and revocation, which differ only in that scope.
+// revocation and Supersede, which differ only in that scope; Issue marks
+// its replacement instead so WithdrawUndelivered can undo it.
 //
 // MIN rather than a plain assignment says the invariant out loud: an expiry
 // this statement writes is never LATER than the one it replaces, so ending

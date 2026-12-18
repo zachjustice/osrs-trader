@@ -26,21 +26,13 @@ package web
 //     pending or active Account gets an issued action and a sent message;
 //     see requestPasswordResetAcceptedMessage.
 //
-//     One difference does remain, and it is worth naming rather than
-//     implying otherwise: an ineligible or absent address returns 202
-//     without ever touching the mail transport, while an eligible address
-//     only reaches 202 if Transport.Send succeeds -- a failing or degraded
-//     transport turns an eligible request into a 503 unavailable that an
-//     ineligible one can never produce. Unlike the authenticated email
-//     change (email_change_api.go), this route is public: the caller need
-//     not hold any credential to submit an address, so this residual is the
-//     one enumeration channel of consequence here, not a secondary one.
-//     Closing it would mean taking delivery off the synchronous response
-//     path entirely -- a bigger change than this endpoint's scope, and the
-//     same trade email_change_api.go declines for its own request side. The
-//     per-address, per-email-hash send budget (mail.Limiters.AllowSend)
-//     bounds how often it can be sampled, the same defense that budget
-//     already provides against everything else this handler could leak.
+//     One difference does remain: an eligible address waits for an SMTP
+//     round trip and an ineligible one does not, so the two differ in
+//     latency. Their status never differs, because a failed delivery
+//     answers the same 202 (see deliverActionLink). Closing the latency gap
+//     would mean taking delivery off the synchronous response path entirely.
+//     The per-address, per-email-hash send budget (mail.Limiters.AllowSend)
+//     bounds how often it can be sampled.
 //   - Redemption's password bounds (auth.ValidatePassword) are checked
 //     BEFORE auth.HashPassword's Argon2id work runs, exactly as
 //     handleChangePassword orders its own check before its own hash: a
@@ -65,7 +57,6 @@ import (
 
 	"github.com/zachjustice/osrs-trader/internal/auth"
 	"github.com/zachjustice/osrs-trader/internal/journal"
-	"github.com/zachjustice/osrs-trader/internal/mail"
 )
 
 type requestPasswordResetRequest struct {
@@ -228,7 +219,8 @@ func (s *Server) handleRequestPasswordReset(w http.ResponseWriter, r *http.Reque
 
 	// Issuing supersedes every earlier reset_password action of this
 	// Account (journal.AccountActions.Issue), so a link requested a moment
-	// ago stops being redeemable the instant a fresh one is requested.
+	// ago stops being redeemable the instant a fresh one is requested --
+	// unless the fresh one's delivery is refused (deliverActionLink).
 	issued, err := j.AccountActions().Issue(r.Context(), journal.NewAction{
 		UserID:  cred.User.UserID,
 		Purpose: auth.ActionResetPassword,
@@ -241,25 +233,9 @@ func (s *Server) handleRequestPasswordReset(w http.ResponseWriter, r *http.Reque
 	}
 
 	// Only now, with the action durably committed, may a message
-	// describing it leave the process.
-	link, err := s.mail.Links.Link(auth.ActionResetPassword, issued.Token)
-	if err != nil {
-		s.logger.Printf("flip web: render password-reset link: %v", err)
-		writeErrorCode(w, http.StatusServiceUnavailable, "unavailable", mailUnavailableDetail)
-		return
-	}
-	if err := s.mail.Transport.Send(r.Context(), mail.Message{
-		To:   cred.User.Email,
-		Kind: mail.KindResetPassword,
-		Link: link,
-	}); err != nil {
-		// The action stays committed and simply expires unredeemed: it
-		// authorizes nothing until somebody presents its token, and nobody
-		// has it.
-		s.logger.Printf("flip web: send password-reset link: %v", err)
-		writeErrorCode(w, http.StatusServiceUnavailable, "unavailable", mailUnavailableDetail)
-		return
-	}
+	// describing it leave the process. A failed delivery answers the same
+	// generic 202 (see deliverActionLink).
+	s.deliverActionLink(r, j, issued, cred.User.Email)
 	writeJSON(w, http.StatusAccepted, messageResponse{Message: requestPasswordResetAcceptedMessage})
 }
 

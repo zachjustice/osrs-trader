@@ -27,6 +27,7 @@ import (
 	"testing"
 
 	"github.com/zachjustice/osrs-trader/e2e/harness"
+	"github.com/zachjustice/osrs-trader/e2e/harness/hermetic"
 )
 
 const (
@@ -200,6 +201,80 @@ func TestWebPasswordResetProvenByMailReplacesTheCredential(t *testing.T) {
 	afterBody := readAndClose(t, afterResp)
 	if afterResp.StatusCode != http.StatusOK {
 		t.Fatalf("replacement password login = %d, want 200: %s", afterResp.StatusCode, afterBody)
+	}
+}
+
+// TestWebPasswordResetKeepsAUsableLinkWhenDeliveryFails drives the real
+// SMTP transport into both failure outcomes. A relay that refuses the
+// recipient definitely did not take the replacement, so the link already in
+// the inbox must still work; a relay that hangs up after receiving the whole
+// message may have delivered it, so the replacement is the live link. Either
+// way the eligible address answers exactly as an absent one does. Three send
+// requests stay inside the per-client-address budget.
+func TestWebPasswordResetKeepsAUsableLinkWhenDeliveryFails(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name            string
+		failure         hermetic.Failure
+		replacementLive bool
+	}{
+		{"definite", hermetic.RefuseRecipients, false},
+		{"uncertain", hermetic.DropAfterData, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w := seedPasswordResetWorkdir(t)
+			proc, smtp := startWebWithMail(t, w)
+
+			first := e2ePostJSON(t, independentWebClient(t), proc.BaseURL, "/api/auth/password/reset-request", resetRequestBody(resetMailA))
+			if body := readAndClose(t, first); first.StatusCode != http.StatusAccepted {
+				t.Fatalf("first request = %d, want 202: %s", first.StatusCode, body)
+			}
+			earlier := tokenFromLink(t, smtp.WaitForMessages(1)[0].Links()[0])
+
+			smtp.InjectFailure(tc.failure)
+			eligible := e2ePostJSON(t, independentWebClient(t), proc.BaseURL, "/api/auth/password/reset-request", resetRequestBody(resetMailA))
+			eligibleBody := readAndClose(t, eligible)
+			absent := e2ePostJSON(t, independentWebClient(t), proc.BaseURL, "/api/auth/password/reset-request", resetRequestBody("reset-absent@example.com"))
+			absentBody := readAndClose(t, absent)
+			if eligible.StatusCode != http.StatusAccepted || absent.StatusCode != http.StatusAccepted {
+				t.Fatalf("statuses = %d (eligible) and %d (absent), want 202 for both: %s",
+					eligible.StatusCode, absent.StatusCode, eligibleBody)
+			}
+			if eligibleBody != absentBody {
+				t.Errorf("responses differ:\neligible %s\nabsent   %s", eligibleBody, absentBody)
+			}
+			for _, h := range []string{"Content-Type", "Cache-Control"} {
+				if eligible.Header.Get(h) != absent.Header.Get(h) {
+					t.Errorf("%s differs: %q and %q", h, eligible.Header.Get(h), absent.Header.Get(h))
+				}
+			}
+			smtp.InjectFailure(hermetic.DeliverNormally)
+
+			live, dead := earlier, ""
+			if tc.replacementLive {
+				msgs := smtp.WaitForMessages(2)
+				live, dead = tokenFromLink(t, msgs[1].Links()[0]), earlier
+			} else {
+				smtp.AssertNoMoreMessages(1)
+			}
+			redeem := func(token string) int {
+				resp := e2ePostJSON(t, independentWebClient(t), proc.BaseURL, "/api/auth/password/reset", resetBody(token, "a replacement password long enough"))
+				readAndClose(t, resp)
+				return resp.StatusCode
+			}
+			if dead != "" {
+				if got := redeem(dead); got != http.StatusUnprocessableEntity {
+					t.Errorf("the superseded link = %d, want 422", got)
+				}
+			}
+			if got := redeem(live); got != http.StatusNoContent {
+				t.Fatalf("the usable link = %d, want 204", got)
+			}
+			if got := redeem(live); got != http.StatusUnprocessableEntity {
+				t.Errorf("the usable link a second time = %d, want 422", got)
+			}
+		})
 	}
 }
 
