@@ -18,44 +18,18 @@ may be a PR or an issue: try `gh pr view 42`, then `gh issue view 42`.
 ## Ticket kinds and acceptance criteria
 
 - **Code** (`ready-for-agent`): every criterion is checkable from a fresh
-  worker checkout using code, tests, the e2e suite and checked-in fixtures.
-  Split post-implementation validation that needs staged data into a
-  research issue blocked by the code issue.
-- **Research** (`research`, plus `ready-for-agent` once ready): delivers
-  findings as an issue comment. Follow [Research specs and tickets](#research-specs-and-tickets).
-- **Human** (`ready-for-human`): needs the production host, live Stripe,
-  real Accounts, private findings or inputs the offline worker cannot use.
-
-## Research specs and tickets
-
-Use these rules in `to-spec` and `to-tickets` when preparing research for
-`ticket-afk.sh`.
-
-1. In the spec, state the research question, the evidence needed and how to
-   interpret the results. 
-2. Publish each investigation as a sub-issue of the parent
-   and add native `blocked_by` edges for prerequisites. Use the [relationships
-   commands](#relationships). Include the relevant method and decisions from
-   earlier issues in the body or approved discussion so the worker can run
-   offline. If a prerequisite produces a data file, arrange to stage it for
-   the consuming child too.
-3. Give each executable child an objective, checkable acceptance criteria and
-   a `## Data` section. Specify the required snapshots, coverage and filters,
-   and the **absolute worker paths** for the files. Use the [worker paths and
-   staging instructions](research-journal.md#stage-inputs-for-a-child). Criteria
-   must be satisfiable in the worker and verifiable in the issue comment.
-   Ask for aggregate findings, methods and evidence gaps. The driver imports
-   the report. Files created in the worker are temporary.
-4. Before marking the child `ready-for-agent`, confirm the inputs are staged
-   or a native blocker accounts for staging. Label the child `research`.
-   Put production access or preparation that needs a person in a
-   `ready-for-human` prerequisite. Keep `ready-for-agent` off the epic if it
-   only coordinates its children.
-5. In the handoff, give the epic number, child numbers and any remaining
-   staging work. The maintainer uses the epic number to run the batch.
-
-The driver posts an approved report on the research issue and closes it so
-dependent children can start. See [run and publish](research-journal.md#run-and-publish).
+  worktree: code, tests, the e2e suite, checked-in fixtures. Split anything
+  else into a ticket blocked by this one; otherwise review flags the missing
+  evidence and `ticket-afk.sh` hands the ticket back. A criterion that uses
+  the research extract (the pseudonymized journal `flip journal
+  export-research` writes) or `data/market.db`, as named in the ticket's
+  `## Data` section, also counts as checkable by an agent.
+- **Research** (`ready-for-agent` + `research`): findings from the operator's
+  local data, not code. `ticket-afk.sh` posts them on the issue and closes it;
+  no PR. The body gives absolute data paths (worktrees have no `data/`) and
+  says to work on a copy, since opening a journal upgrades it (ADR 0011).
+- **Human** (`ready-for-human`): needs the production host, live Stripe, real
+  Accounts, or data not on the operator's machine.
 
 ## Relationships
 

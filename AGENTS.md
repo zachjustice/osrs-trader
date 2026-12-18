@@ -15,7 +15,8 @@ operations (ADR 0019).
 - Frontend: [`web/AGENTS.md`](web/AGENTS.md); RuneLite plugin:
   [`runelite-plugin/AGENTS.md`](runelite-plugin/AGENTS.md).
 - e2e and manual QA: [`e2e/README.md`](e2e/README.md); deployment: [`docs/deployment.md`](docs/deployment.md).
-- Tickets: read the [issue tracker guide](docs/agents/issue-tracker.md) before drafting, publishing or editing.
+- Tickets: read [`docs/agents/issue-tracker.md`](docs/agents/issue-tracker.md) before creating or changing one.
+- Research on journal or market data: read [research-workflow.md](docs/agents/research-workflow.md) before drafting specs or tickets.
 
 ## Commands
 
