@@ -250,13 +250,13 @@ it('retires the investigation and earlier results when the Character is no longe
       : fetcher(input, init),
   )
   const session = createSession({ fetcher: proxied })
-  const { user } = await openFlips(session)
+  const { user, view } = await openFlips(session)
   await user.click(screen.getByRole('button', { name: /^Profit/ }))
   await screen.findByText('Sorted by Profit, descending')
 
   lost = true
   await user.click(screen.getByRole('button', { name: 'Refresh' }))
-  expect(await screen.findByText('Loading Analytics…')).toBeTruthy()
+  expect(await screen.findByText('Your first Flip starts here')).toBeTruthy()
   expect(
     screen.getByRole('tab', { name: 'Overview' }).getAttribute('aria-selected'),
   ).toBe('true')
@@ -268,6 +268,12 @@ it('retires the investigation and earlier results when the Character is no longe
   expect(screen.queryByText(/completed Flip/)).toBeNull()
   expect(screen.queryByText(/Couldn’t refresh/)).toBeNull()
   expect(screen.queryByRole('table', { name: /Completed Flips/ })).toBeNull()
+  view.unmount()
+  show(session)
+  expect(
+    screen.getByRole('tab', { name: 'Overview' }).getAttribute('aria-selected'),
+  ).toBe('true')
+  expect(screen.queryByText(/completed Flip/)).toBeNull()
 })
 
 it('keeps a missing Character’s selections off the Primary it falls back to', async () => {
@@ -277,7 +283,7 @@ it('keeps a missing Character’s selections off the Primary it falls back to', 
     (_, fixture) => fixture,
     () => listing,
   )
-  const { user } = await openFlips(session)
+  const { user, view } = await openFlips(session)
   await user.click(screen.getByRole('button', { name: /^Profit/ }))
   await screen.findByText('Sorted by Profit, descending')
 
@@ -304,10 +310,78 @@ it('keeps a missing Character’s selections off the Primary it falls back to', 
   const altReads = fetcher.mock.calls
     .map(([path]) => (typeof path === 'string' ? path : ''))
     .filter((path) => path.includes('/character-alt/'))
-  expect(altReads).toEqual([
+  expect(altReads).toContain(
     base.replace('/character-main/', '/character-alt/') +
       'completed_at&direction=desc',
-  ])
+  )
+  await waitFor(() => {
+    expect(
+      session.queryClient.getQueryCache().findAll({
+        queryKey: [
+          'personal',
+          session.getSnapshot().generation,
+          'history',
+          'character-main',
+        ],
+      }),
+    ).toHaveLength(0)
+  })
+  view.unmount()
+  show(session)
+  expect(
+    screen.getByRole('tab', { name: 'Overview' }).getAttribute('aria-selected'),
+  ).toBe('true')
+  listing = getFixture(charactersFixtures, 'listed')
+  await act(() =>
+    session.queryClient.invalidateQueries({
+      queryKey: session.charactersOptions().queryKey,
+    }),
+  )
+  const selectorAfterRelink = await screen.findByLabelText('Character')
+  await user.selectOptions(selectorAfterRelink, 'character-main')
+  expect(screen.queryByText('Sorted by Profit, descending')).toBeNull()
+  await screen.findByText(/completed Flip/)
+  expect(
+    fetcher.mock.calls.filter(
+      ([path]) => path === base + 'completed_at&direction=desc',
+    ).length,
+  ).toBeGreaterThan(0)
+})
+
+it('retires a Character when Load more returns not_found', async () => {
+  let lostPage = false
+  const { session } = setup({}, (name, fixture) =>
+    lostPage && name === 'history_page_two'
+      ? getFixture(characterAssignmentFixtures, 'not-found')
+      : fixture,
+  )
+  const { user, view } = await openFlips(session)
+  lostPage = true
+  await user.click(screen.getByRole('button', { name: 'Load more Flips' }))
+  expect(await screen.findByText('Your first Flip starts here')).toBeTruthy()
+  expect(screen.queryByText(/completed Flip/)).toBeNull()
+  expect(screen.queryByRole('table', { name: /Completed Flips/ })).toBeNull()
+  await waitFor(() => {
+    expect(
+      session.queryClient
+        .getQueryCache()
+        .findAll({
+          queryKey: [
+            'personal',
+            session.getSnapshot().generation,
+            'history',
+            'character-main',
+          ],
+        })
+        .every((query) => query.state.data === undefined),
+    ).toBe(true)
+  })
+  view.unmount()
+  show(session)
+  expect(
+    screen.getByRole('tab', { name: 'Overview' }).getAttribute('aria-selected'),
+  ).toBe('true')
+  expect(screen.queryByRole('table', { name: /Completed Flips/ })).toBeNull()
 })
 
 it('keeps the same selection’s results, marked stale, after a temporary refresh failure', async () => {

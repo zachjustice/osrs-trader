@@ -45,7 +45,7 @@ export function isFresh(view: Investigation) {
 // history entries or storage.
 const investigations = new WeakMap<
   AccountSession,
-  { generation: number; view: Investigation }
+  { generation: number; view: Investigation; retired: Set<string> }
 >()
 const watched = new WeakSet<AccountSession>()
 
@@ -75,5 +75,30 @@ export function saveInvestigation(
   investigations.set(session, {
     generation: session.getSnapshot().generation,
     view,
+    retired: investigations.get(session)?.retired ?? new Set<string>(),
   })
+}
+
+export function retireInvestigation(
+  session: AccountSession,
+  characterId: string,
+  view: Investigation,
+) {
+  saveInvestigation(session, view)
+  investigations.get(session)?.retired.add(characterId)
+}
+
+export function historyRetired(session: AccountSession, characterId: string) {
+  const saved = investigations.get(session)
+  return (
+    saved?.generation === session.getSnapshot().generation &&
+    saved.retired.has(characterId)
+  )
+}
+
+export function clearHistoryRetirement(
+  session: AccountSession,
+  characterId: string,
+) {
+  investigations.get(session)?.retired.delete(characterId)
 }

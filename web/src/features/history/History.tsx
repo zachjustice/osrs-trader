@@ -1,9 +1,10 @@
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { ApiError, safeMessage } from '../../infrastructure/api'
 import type {
   AccountSession,
   HistoryFilters,
+  HistorySnapshot,
 } from '../../infrastructure/session'
 import { Button } from '../../ui/Button'
 import { Notice } from '../../ui/Notice'
@@ -12,8 +13,10 @@ import { Flips } from './Flips'
 import { ProfitChart } from './ProfitChart'
 import { customProblem, defaultFilters, filtersActive, signed } from './format'
 import {
-  isFresh,
+  clearHistoryRetirement,
+  historyRetired,
   newInvestigation,
+  retireInvestigation,
   saveInvestigation,
   savedInvestigation,
 } from './investigation'
@@ -25,8 +28,45 @@ const restarts = (error: unknown) =>
   error instanceof ApiError &&
   (error.code === 'snapshot_invalidated' || error.code === 'cursor_mismatch')
 
+type Presentation =
+  | { kind: 'unavailable'; retiredCharacterId: string | null }
+  | { kind: 'invalid' | 'loading' | 'error' }
+  | {
+      kind: 'ready' | 'stale' | 'empty' | 'no_flips'
+      snapshot: HistorySnapshot
+    }
+
+const notFound = (error: unknown) =>
+  error instanceof ApiError && error.code === 'not_found'
+
+function presentation(
+  missingCharacterId: string | null,
+  characterId: string,
+  noCharacters: boolean,
+  problem: string | null,
+  pending: boolean,
+  error: unknown,
+  pageError: unknown,
+  snapshot: HistorySnapshot | undefined,
+): Presentation {
+  if (missingCharacterId || notFound(error) || notFound(pageError))
+    return {
+      kind: 'unavailable',
+      retiredCharacterId: missingCharacterId ?? characterId,
+    }
+  if (noCharacters) return { kind: 'unavailable', retiredCharacterId: null }
+  if (problem) return { kind: 'invalid' }
+  if (pending) return { kind: 'loading' }
+  if (!snapshot) return { kind: 'error' }
+  if (error) return { kind: 'stale', snapshot }
+  if (snapshot.items.length === 0) return { kind: 'empty', snapshot }
+  if (snapshot.summary.flip_count === 0) return { kind: 'no_flips', snapshot }
+  return { kind: 'ready', snapshot }
+}
+
 export function History({ session }: { session: AccountSession }) {
   const [view, setView] = useState(() => savedInvestigation(session))
+  const retired = useRef<string | null>(null)
   const [restoring] = useState(() => view.tab === 'flips' && !!view.expanded)
   const order = { sort: view.sort, direction: view.direction }
   const problem = customProblem(view.filters)
@@ -37,11 +77,6 @@ export function History({ session }: { session: AccountSession }) {
     view.characterId &&
     listed?.find((character) => character.character_id === view.characterId)
   const selectedCharacter = shown || primary
-  // A Character missing from the list keeps none of its selections; the page
-  // falls back to a fresh investigation of the Primary.
-  if (listed && view.characterId && !shown) {
-    setView(newInvestigation(primary?.character_id ?? null))
-  }
   const characterId = selectedCharacter?.character_id ?? ''
   // The fresh visit's Primary becomes the selection once known, so a later
   // Primary change leaves this open view on the Character it was showing. The
@@ -58,28 +93,57 @@ export function History({ session }: { session: AccountSession }) {
       !!characterId && !problem,
     ),
   )
-  // Not found is terminal: the Character's earlier results are not shown as
-  // stale and its selections are retired. Other refresh failures keep the
-  // same selection's results.
-  const lost =
-    query.isError &&
-    query.error instanceof ApiError &&
-    query.error.code === 'not_found'
-  if (lost && !isFresh(view)) setView(newInvestigation(characterId))
-  const snapshot = problem || lost ? undefined : query.data
-  const unlinked = listed?.length === 0 || lost
-  // Placeholder data keeps the same selection's totals while a new order
-  // loads, but its rows belong to the previous order.
-  const sorting = query.isPlaceholderData
   const pageQuery = useInfiniteQuery(
     session.historyPagesOptions(
       characterId,
       view.filters,
-      snapshot?.snapshot_id ?? '',
+      query.data?.snapshot_id ?? '',
       order,
-      snapshot?.next_cursor ?? '',
+      query.data?.next_cursor ?? '',
     ),
   )
+  const state = presentation(
+    listed && view.characterId && !shown
+      ? view.characterId
+      : characterId && historyRetired(session, characterId)
+        ? characterId
+        : null,
+    characterId,
+    listed?.length === 0,
+    problem,
+    characters.isPending || (!!characterId && query.isPending),
+    query.isError ? query.error : characters.isError ? characters.error : null,
+    pageQuery.isFetchNextPageError ? pageQuery.error : null,
+    query.data,
+  )
+  // Commit the terminal transition after render. The state hides retained data
+  // immediately; the callback also clears the Account investigation and cache.
+  const commitRetirement = (node: HTMLElement | null) => {
+    if (!node) return
+    if (state.kind !== 'unavailable' || !state.retiredCharacterId) return
+    if (retired.current === state.retiredCharacterId) return
+    retired.current = state.retiredCharacterId
+    const next = newInvestigation(
+      state.retiredCharacterId === view.characterId && !shown
+        ? (primary?.character_id ?? null)
+        : characterId || null,
+    )
+    retireInvestigation(session, state.retiredCharacterId, next)
+    setView(next)
+    session.retireHistory(state.retiredCharacterId).catch(() => {
+      // The new investigation is independent of the cancelled read.
+    })
+  }
+  const snapshot =
+    state.kind === 'ready' ||
+    state.kind === 'stale' ||
+    state.kind === 'empty' ||
+    state.kind === 'no_flips'
+      ? state.snapshot
+      : undefined
+  // Placeholder data keeps the same selection's totals while a new order
+  // loads, but its rows belong to the previous order.
+  const sorting = query.isPlaceholderData
   const matchingPages = sorting ? [] : (pageQuery.data?.pages ?? [])
   const rows = snapshot
     ? [...snapshot.flips, ...matchingPages.flatMap((page) => page.flips)]
@@ -109,6 +173,7 @@ export function History({ session }: { session: AccountSession }) {
   const selectCharacter = (nextCharacterId: string) => {
     if (!characterId || nextCharacterId === characterId) return
     const next = newInvestigation(nextCharacterId)
+    clearHistoryRetirement(session, nextCharacterId)
     saveInvestigation(session, next)
     setView(next)
     session.retireHistory(characterId).catch(() => {
@@ -118,6 +183,7 @@ export function History({ session }: { session: AccountSession }) {
   const refresh = () => {
     // Without a Character the History read is disabled; the Character lookup
     // is what must be retried.
+    if (characterId) clearHistoryRetirement(session, characterId)
     const read = characterId ? query : characters
     read.refetch().catch(() => {})
   }
@@ -133,7 +199,11 @@ export function History({ session }: { session: AccountSession }) {
       })
   }
   return (
-    <section className="history-page" aria-labelledby="page-title">
+    <section
+      ref={commitRetirement}
+      className="history-page"
+      aria-labelledby="page-title"
+    >
       <div className="history-heading">
         <div>
           <p className="eyebrow">YOUR PORTFOLIO</p>
@@ -219,14 +289,14 @@ export function History({ session }: { session: AccountSession }) {
           filters={view.filters}
           search={view.search}
           snapshot={snapshot}
-          empty={unlinked}
+          empty={state.kind === 'unavailable'}
           onFilters={updateFilters}
           onSearch={(search) => {
             updateView({ search })
           }}
           onClear={clearFilters}
         />
-        {query.isError && snapshot && (
+        {state.kind === 'stale' && (
           <Notice tone="error">
             Couldn’t refresh. Showing results received {receipt}.{' '}
             <Button variant="secondary" onClick={refresh}>
@@ -234,21 +304,20 @@ export function History({ session }: { session: AccountSession }) {
             </Button>
           </Notice>
         )}
-        {!problem &&
-          (characters.isPending || (!!characterId && query.isPending)) && (
+        {state.kind === 'loading' && (
+          <div
+            className="history-overview history-loading"
+            role="status"
+            aria-busy="true"
+          >
+            <div className="history-total">Loading Analytics…</div>
             <div
-              className="history-overview history-loading"
-              role="status"
-              aria-busy="true"
-            >
-              <div className="history-total">Loading Analytics…</div>
-              <div
-                className="history-card history-loading-chart"
-                aria-hidden="true"
-              />
-            </div>
-          )}
-        {characters.isError && !characters.data && (
+              className="history-card history-loading-chart"
+              aria-hidden="true"
+            />
+          </div>
+        )}
+        {state.kind === 'error' && characters.isError && !characters.data && (
           <Notice tone="error">
             Couldn’t load Analytics for this selection.{' '}
             {safeMessage(characters.error)}{' '}
@@ -257,7 +326,7 @@ export function History({ session }: { session: AccountSession }) {
             </Button>
           </Notice>
         )}
-        {query.isError && !snapshot && !problem && !unlinked && (
+        {state.kind === 'error' && query.isError && (
           <Notice tone="error">
             Couldn’t load Analytics for this selection.{' '}
             {safeMessage(query.error)}{' '}
@@ -266,7 +335,7 @@ export function History({ session }: { session: AccountSession }) {
             </Button>
           </Notice>
         )}
-        {(unlinked || (snapshot && snapshot.items.length === 0)) && (
+        {(state.kind === 'unavailable' || state.kind === 'empty') && (
           <div className="history-empty">
             <h2>Your first Flip starts here</h2>
             <p>
@@ -275,39 +344,37 @@ export function History({ session }: { session: AccountSession }) {
             </p>
           </div>
         )}
-        {snapshot &&
-          snapshot.items.length > 0 &&
-          snapshot.summary.flip_count === 0 && (
-            <div className="history-empty">
-              <h2>
-                {active
-                  ? 'No Flips match these filters'
-                  : 'No Flips in these seven days'}
-              </h2>
-              <p>
-                {active
-                  ? 'Try a different item or date range.'
-                  : 'Your earlier Flips are still in All time.'}
-              </p>
-              <div>
-                {active ? (
-                  <Button variant="secondary" onClick={clearFilters}>
-                    Clear filters
-                  </Button>
-                ) : (
-                  <Button
-                    variant="secondary"
-                    onClick={() => {
-                      updateFilters({ ...view.filters, range: 'all' })
-                    }}
-                  >
-                    Show All time
-                  </Button>
-                )}
-              </div>
+        {state.kind === 'no_flips' && snapshot && (
+          <div className="history-empty">
+            <h2>
+              {active
+                ? 'No Flips match these filters'
+                : 'No Flips in these seven days'}
+            </h2>
+            <p>
+              {active
+                ? 'Try a different item or date range.'
+                : 'Your earlier Flips are still in All time.'}
+            </p>
+            <div>
+              {active ? (
+                <Button variant="secondary" onClick={clearFilters}>
+                  Clear filters
+                </Button>
+              ) : (
+                <Button
+                  variant="secondary"
+                  onClick={() => {
+                    updateFilters({ ...view.filters, range: 'all' })
+                  }}
+                >
+                  Show All time
+                </Button>
+              )}
             </div>
-          )}
-        {snapshot && snapshot.summary.flip_count > 0 && (
+          </div>
+        )}
+        {(state.kind === 'ready' || state.kind === 'stale') && snapshot && (
           <>
             {snapshot.completeness.status !== 'complete' && (
               <p className="history-evidence">
@@ -362,7 +429,9 @@ export function History({ session }: { session: AccountSession }) {
                 hasMore={cursor}
                 loadingMore={pageQuery.isFetchingNextPage}
                 loadError={
-                  pageQuery.isFetchNextPageError && !restarts(pageQuery.error)
+                  pageQuery.isFetchNextPageError &&
+                  !restarts(pageQuery.error) &&
+                  !notFound(pageQuery.error)
                     ? safeMessage(pageQuery.error)
                     : null
                 }
