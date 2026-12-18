@@ -137,6 +137,8 @@ export function Flips({
   loadError,
   onSort,
   onToggle,
+  focusFlip,
+  onFocused,
   onLoadMore,
 }: {
   snapshot: HistorySnapshot
@@ -151,13 +153,15 @@ export function Flips({
   loadError: string | null
   onSort: (sort: HistorySort, direction: HistoryDirection) => void
   onToggle: (sellUuid: string) => void
+  focusFlip: string | null
+  onFocused: () => void
   onLoadMore: () => void
 }) {
   const id = useId()
-  // Back returns focus to the Flip under investigation; Load more moves it
-  // to the first newly loaded Flip because its button may disappear.
+  // Back returns focus to the Flip under investigation; a successful Load
+  // more moves it to the first Flip it appended because its button may
+  // disappear.
   const restore = useRef(restoring)
-  const focusRow = useRef<number | null>(null)
   const sortDirection = direction === 'asc' ? 'ascending' : 'descending'
   const announcement = `${sorting ? 'Sorting' : 'Sorted'} by ${label(sort)}, ${sortDirection}`
   const chooseColumn = (next: HistorySort) =>
@@ -331,8 +335,8 @@ export function Flips({
                             if (restore.current && open) {
                               restore.current = false
                               node.focus()
-                            } else if (focusRow.current === index) {
-                              focusRow.current = null
+                            } else if (flip.sell_uuid === focusFlip) {
+                              onFocused()
                               node.focus()
                             }
                           }}
@@ -370,10 +374,7 @@ export function Flips({
             <Button
               variant="secondary"
               pending={loadingMore}
-              onClick={() => {
-                focusRow.current = rows.length
-                onLoadMore()
-              }}
+              onClick={onLoadMore}
             >
               Load more Flips
             </Button>

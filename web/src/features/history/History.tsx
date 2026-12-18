@@ -20,7 +20,11 @@ import {
   saveInvestigation,
   savedInvestigation,
 } from './investigation'
-import type { Investigation } from './investigation'
+import type {
+  HistoryDirection,
+  HistorySort,
+  Investigation,
+} from './investigation'
 
 // Both codes mean the loaded pages no longer continue this read; the page
 // starts again from the first page.
@@ -64,9 +68,22 @@ function presentation(
   return { kind: 'ready', snapshot }
 }
 
+// The first Flip a successful Load more appended, tied to the read it
+// continued so a later dataset never inherits its focus.
+type Appended = {
+  snapshotId: string
+  sort: HistorySort
+  direction: HistoryDirection
+  sellUuid: string
+}
+
 export function History({ session }: { session: AccountSession }) {
   const [view, setView] = useState(() => savedInvestigation(session))
   const retired = useRef<string | null>(null)
+  const [appended, setAppended] = useState<Appended | null>(null)
+  // Each Load more and each change of read gets a new number; only the latest
+  // request may hand focus to its rows.
+  const loadRequest = useRef(0)
   const [restoring] = useState(() => view.tab === 'flips' && !!view.expanded)
   const order = { sort: view.sort, direction: view.direction }
   const problem = customProblem(view.filters)
@@ -165,6 +182,18 @@ export function History({ session }: { session: AccountSession }) {
   const cursor = matchingPages.length
     ? pageQuery.hasNextPage
     : Boolean(snapshot?.next_cursor)
+  const focusFlip =
+    appended &&
+    !sorting &&
+    appended.snapshotId === snapshot?.snapshot_id &&
+    appended.sort === view.sort &&
+    appended.direction === view.direction
+      ? appended.sellUuid
+      : null
+  const retireAppend = () => {
+    loadRequest.current += 1
+    setAppended(null)
+  }
   const receipt = query.dataUpdatedAt
     ? new Date(query.dataUpdatedAt).toLocaleTimeString()
     : ''
@@ -177,6 +206,7 @@ export function History({ session }: { session: AccountSession }) {
     }
     saveInvestigation(session, next)
     setView(next)
+    retireAppend()
   }
   const updateFilters = (filters: HistoryFilters, search = view.search) => {
     updateView({ filters, search, selected: null, expanded: null })
@@ -190,6 +220,7 @@ export function History({ session }: { session: AccountSession }) {
     clearHistoryRetirement(session, nextCharacterId)
     saveInvestigation(session, next)
     setView(next)
+    retireAppend()
     session.retireHistory(characterId).catch(() => {
       // The new Character's investigation is independent of the cancelled read.
     })
@@ -198,14 +229,31 @@ export function History({ session }: { session: AccountSession }) {
     // Without a Character the History read is disabled; the Character lookup
     // is what must be retried.
     const read = characterId ? query : characters
+    retireAppend()
     read.refetch().catch(() => {})
   }
   const loadMore = () => {
     if (!cursor || !snapshot || sorting || pageQuery.isFetchingNextPage) return
+    retireAppend()
+    const request = loadRequest.current
+    const loaded = matchingPages.length
+    const { snapshot_id: snapshotId } = snapshot
+    const { sort, direction } = view
     pageQuery
       .fetchNextPage()
       .then((result) => {
         if (restarts(result.error)) refresh()
+        if (request !== loadRequest.current || result.isError) return
+        const page = result.data?.pages[loaded]
+        const first = page?.flips[0]
+        if (
+          !first ||
+          page.snapshot_id !== snapshotId ||
+          page.sort !== sort ||
+          page.direction !== direction
+        )
+          return
+        setAppended({ snapshotId, sort, direction, sellUuid: first.sell_uuid })
       })
       .catch(() => {
         // The query error is rendered beside Load more for Retry.
@@ -455,6 +503,10 @@ export function History({ session }: { session: AccountSession }) {
                   updateView({
                     expanded: view.expanded === sellUuid ? null : sellUuid,
                   })
+                }}
+                focusFlip={focusFlip}
+                onFocused={() => {
+                  setAppended(null)
                 }}
                 onLoadMore={loadMore}
               />
