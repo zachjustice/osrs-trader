@@ -60,8 +60,8 @@ import org.slf4j.LoggerFactory;
  * flight.
  *
  * <b>Threads.</b> Safe from any thread. Every {@link Listener} call is queued
- * on {@code ui} while the lock is held, so the card sees answers and clears in
- * the order they were decided.
+ * on {@code ui} while the lock is held. A queued answer is delivered only
+ * while its observation epoch and Account binding are still current.
  */
 public final class CharacterDetector
 {
@@ -117,6 +117,8 @@ public final class CharacterDetector
 	/** Replaced by every transition; every new observation, logout, binding and refresh resets it to ready. */
 	private Send state = new Send(Phase.READY);
 	private int attempts;
+	/** Invalidates queued UI deliveries when the observation or binding is retired. */
+	private long observationEpoch;
 	@Nullable
 	private Runnable refreshSuccess;
 
@@ -203,13 +205,18 @@ public final class CharacterDetector
 
 	private void rebind(SessionAuthorization auth)
 	{
-		String now = auth.origin().url() + "|" + auth.identity().userId() + "|" + auth.identity().deviceId();
+		String now = bindingOf(auth);
 		if (!now.equals(binding))
 		{
 			binding = now;
 			restart();
 			show(null);
 		}
+	}
+
+	private static String bindingOf(SessionAuthorization auth)
+	{
+		return auth.origin().url() + "|" + auth.identity().userId() + "|" + auth.identity().deviceId();
 	}
 
 	private void send()
@@ -392,12 +399,32 @@ public final class CharacterDetector
 			state.retry.cancel();
 		}
 		state = new Send(Phase.READY);
+		observationEpoch++;
 		refreshSuccess = null;
 		attempts = 0;
 	}
 
 	private void show(@Nullable CharacterDetection detection)
 	{
-		ui.execute(() -> listener.onDetection(detection));
+		long epoch = observationEpoch;
+		String checkedBinding = binding;
+		ui.execute(() -> {
+			synchronized (lock)
+			{
+				if (epoch != observationEpoch || !java.util.Objects.equals(checkedBinding, binding))
+				{
+					return;
+				}
+				if (detection != null)
+				{
+					SessionAuthorization current = session.authorization();
+					if (current == null || !checkedBinding.equals(bindingOf(current)))
+					{
+						return;
+					}
+				}
+				listener.onDetection(detection);
+			}
+		});
 	}
 }

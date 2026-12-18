@@ -269,6 +269,45 @@ public class CharacterDetectorTest
 	}
 
 	@Test
+	public void aQueuedAnswerIsRetiredWhenTheGameLoginEnds() throws Exception
+	{
+		connect();
+		h.ui.held = true;
+		detector.observe(new CharacterDetectionRequest(HASH, "Zezima", CharacterDetectionRequest.MEMBER));
+		h.untilRequested(DETECT, 1);
+		await(() -> api.detectedCharacter() != null, "the reply was not checked and queued");
+
+		detector.logout();
+		h.ui.held = false;
+		h.ui.runAll();
+		assertEquals("the current game login keeps the card clear", NONE, last());
+		assertTrue("a retired answer cannot restore Character or access: " + shown,
+			shown.stream().allMatch(c -> c == NONE));
+		assertNull(api.detectedCharacter());
+	}
+
+	@Test
+	public void aQueuedAnswerCannotReplaceTheNextGameCharactersDisplay() throws Exception
+	{
+		connect();
+		h.ui.held = true;
+		detector.observe(new CharacterDetectionRequest(HASH, "Zezima", CharacterDetectionRequest.MEMBER));
+		h.untilRequested(DETECT, 1);
+		await(() -> api.detectedCharacter() != null, "the first reply was not checked");
+
+		h.server.script(DETECT, new Reply(200, fixture("character-detection-response-confirmation.json")));
+		detector.observe(new CharacterDetectionRequest(2002, "Alt", CharacterDetectionRequest.UNKNOWN));
+		h.untilRequested(DETECT, 2);
+		await(() -> h.ui.queue.size() >= 4, "the next Character's answer was not queued");
+		h.ui.held = false;
+		h.ui.runAll();
+		assertEquals(CharacterDetection.CONFIRMATION_NEEDED, last().outcome());
+		assertTrue("the previous Character and access never return: " + shown,
+			shown.stream().allMatch(c -> c == NONE || CharacterDetection.CONFIRMATION_NEEDED.equals(c.outcome())));
+		assertNull(api.detectedCharacter());
+	}
+
+	@Test
 	public void aGameLogoutClearsTheCardAndALateAnswerIsDropped() throws Exception
 	{
 		CountDownLatch release = new CountDownLatch(1);
