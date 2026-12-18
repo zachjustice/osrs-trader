@@ -667,3 +667,72 @@ it('discards the investigation and rows when the Account changes', async () => {
       .getAttribute('aria-expanded'),
   ).toBe('false')
 })
+
+it('moves focus only for the Load more that appended rows', async () => {
+  // A rejected cursor that does not restart the read stays beside Load more.
+  const { session, fixtures } = setup({}, (name, fixture) =>
+    name === 'cursor_mismatch'
+      ? {
+          ...fixture,
+          body: {
+            ...z.record(z.string(), z.unknown()).parse(fixture.body),
+            code: 'invalid_cursor',
+          },
+        }
+      : fixture,
+  )
+  const { user } = await openFlips(session)
+  const profit = screen.getByRole('button', { name: /^Profit/ })
+  await user.click(profit)
+  await screen.findByText('Sorted by Profit, descending')
+  await user.click(screen.getByRole('button', { name: 'Load more Flips' }))
+  await screen.findByText('Showing 22 of 22')
+  expect(document.activeElement).toBe(within(bodyRow(20)).getByRole('button'))
+
+  const completed = screen.getByRole('button', { name: /^Completed/ })
+  await user.click(completed)
+  await screen.findByText('Sorted by Completed, descending')
+  fixtures[pageTwo('completed_at&direction=desc', 'history')] =
+    'cursor_mismatch'
+  await user.click(screen.getByRole('button', { name: 'Load more Flips' }))
+  await screen.findByRole('alert')
+  // The cached Profit pages mount a row where the failed append would have.
+  await user.click(profit)
+  await screen.findByText('Showing 22 of 22')
+  expect(document.activeElement).toBe(profit)
+})
+
+it('drops the focus of a Load more retired by a new order', async () => {
+  const { session, fetcher } = setup()
+  const { user } = await openFlips(session)
+  const profit = screen.getByRole('button', { name: /^Profit/ })
+  await user.click(profit)
+  await screen.findByText('Sorted by Profit, descending')
+  await user.click(screen.getByRole('button', { name: 'Load more Flips' }))
+  await screen.findByText('Showing 22 of 22')
+  const completed = screen.getByRole('button', { name: /^Completed/ })
+  await user.click(completed)
+  await screen.findByText('Sorted by Completed, descending')
+
+  let release = () => {}
+  const held = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  const original = fetcher.getMockImplementation()
+  fetcher.mockImplementation(async (input, init) => {
+    if (typeof input === 'string' && input.includes('cursor=')) await held
+    if (!original) throw new Error('Missing fetcher')
+    return original(input, init)
+  })
+  await user.click(screen.getByRole('button', { name: 'Load more Flips' }))
+  await user.click(profit)
+  await screen.findByText('Showing 22 of 22')
+  expect(document.activeElement).toBe(profit)
+  await act(async () => {
+    release()
+    await held
+  })
+  await user.click(completed)
+  await screen.findByText('Sorted by Completed, descending')
+  expect(document.activeElement).toBe(completed)
+})
