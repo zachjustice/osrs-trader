@@ -29,6 +29,7 @@ const storedSchema = z
         .default('authorization'),
       handle: handleSchema,
       started: z.number().finite(),
+      status: z.enum(['remembered', 'settled']).default('remembered'),
     }),
   )
   .max(5)
@@ -75,18 +76,54 @@ export function safeReturnPath(value: unknown): string | null {
   if (pathname && destinations.has(pathname)) return pathname
   return null
 }
+type StoredContext = z.infer<typeof storedSchema>[number]
+// Both kinds of context expire on the server 30 minutes after the Plugin
+// started them.
+const contextLifetime = 30 * 60_000
+function isLive(entry: StoredContext, now: number) {
+  return (
+    entry.status === 'remembered' &&
+    entry.started <= now &&
+    now - entry.started < contextLifetime
+  )
+}
+function storedContexts(): StoredContext[] {
+  try {
+    const parsed: unknown = JSON.parse(
+      window.localStorage.getItem(storageKey) ?? '[]',
+    )
+    const result = storedSchema.safeParse(parsed)
+    return result.success ? result.data : []
+  } catch {
+    return []
+  }
+}
+// Retired entries stay as tombstones so revisiting their handle cannot start
+// them again. They are evicted before any live context.
+function store(entries: StoredContext[]) {
+  const now = Date.now()
+  const ordered = [
+    ...entries.filter((entry) => !isLive(entry, now)),
+    ...entries.filter((entry) => isLive(entry, now)),
+  ]
+  window.localStorage.setItem(storageKey, JSON.stringify(ordered.slice(-5)))
+}
+// Revisiting a handle keeps its original start and status: the server's
+// deadline does not move, and a settled context stays settled.
 function remember(context: PluginContext) {
   if (!authorizationHandle(context.handle)) return
   try {
-    const entries = recentPluginContexts().filter(
-      (entry) => entry.handle !== context.handle,
-    )
-    window.localStorage.setItem(
-      storageKey,
-      JSON.stringify(
-        [...entries, { ...context, started: Date.now() }].slice(-5),
-      ),
-    )
+    const now = Date.now()
+    const entries = storedContexts()
+    const previous = entries.find((entry) => entry.handle === context.handle)
+    store([
+      ...entries.filter((entry) => entry.handle !== context.handle),
+      {
+        ...context,
+        started: previous && previous.started <= now ? previous.started : now,
+        status: previous?.status ?? 'remembered',
+      },
+    ])
   } catch {
     /* The validated return URL also carries the opaque handle. */
   }
@@ -110,10 +147,9 @@ export function rememberReturn(returnTo: unknown) {
 // A decided or unavailable context no longer outranks ordinary destinations.
 export function forgetPluginContext(handle: string) {
   try {
-    window.localStorage.setItem(
-      storageKey,
-      JSON.stringify(
-        recentPluginContexts().filter((entry) => entry.handle !== handle),
+    store(
+      storedContexts().map((entry) =>
+        entry.handle === handle ? { ...entry, status: 'settled' } : entry,
       ),
     )
   } catch {
@@ -127,24 +163,9 @@ export function clearPluginContexts() {
     /* Storage may be unavailable; expired handles still cannot grant access. */
   }
 }
-// Both kinds of context expire on the server 30 minutes after the Plugin
-// started them.
 function recentPluginContexts() {
-  try {
-    const parsed: unknown = JSON.parse(
-      window.localStorage.getItem(storageKey) ?? '[]',
-    )
-    const result = storedSchema.safeParse(parsed)
-    return result.success
-      ? result.data.filter(
-          (entry) =>
-            entry.started <= Date.now() &&
-            Date.now() - entry.started < 30 * 60_000,
-        )
-      : []
-  } catch {
-    return []
-  }
+  const now = Date.now()
+  return storedContexts().filter((entry) => isLive(entry, now))
 }
 // Several open contexts are ambiguous; the Plugin can start the chosen one again.
 export function pendingPluginContext() {

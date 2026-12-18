@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   emailedToken,
   forgetPluginContext,
@@ -78,7 +78,7 @@ it('carries a Character connection like a Plugin request and keeps earlier store
     '/authorize?connection=opaque-307',
   ])
     expect(signInDestination(unsafe)).toBe('/history')
-  rememberConnection('opaque-307')
+  rememberConnection('opaque-308')
   rememberAuthorization('opaque-274')
   expect(pendingPluginContext()).toBeNull()
   window.localStorage.setItem(
@@ -154,5 +154,66 @@ describe('emailed action links', () => {
     takeEmailedToken()
     expect(window.location.hash).toBe('#pricing')
     expect(emailedToken('/')).toBeNull()
+  })
+})
+describe('revisiting a remembered Plugin context', () => {
+  const storageKey = 'flip.authorizationRequests'
+  const at = (ms: number) => vi.spyOn(Date, 'now').mockReturnValue(ms)
+  afterEach(() => {
+    vi.restoreAllMocks()
+    window.localStorage.clear()
+  })
+
+  it('keeps the original deadline when revisited near expiry', () => {
+    window.localStorage.clear()
+    const start = 1_000_000_000
+    at(start)
+    rememberAuthorization('opaque-716')
+    at(start + 29 * 60_000)
+    rememberReturn('/authorize?request_id=opaque-716')
+    rememberAuthorization('opaque-716')
+    expect(signInDestination('/account')).toBe(
+      '/authorize?request_id=opaque-716',
+    )
+    at(start + 30 * 60_000)
+    expect(pendingPluginContext()).toBeNull()
+    expect(signInDestination('/account')).toBe('/account')
+    rememberAuthorization('opaque-716')
+    expect(signInDestination('/account')).toBe('/account')
+    expect(signInDestination('/authorize?request_id=opaque-716')).toBe(
+      '/authorize?request_id=opaque-716',
+    )
+  })
+
+  it('does not restart a context the server reported settled', () => {
+    window.localStorage.clear()
+    rememberConnection('opaque-716')
+    forgetPluginContext('opaque-716')
+    rememberReturn('/characters/confirm?connection=opaque-716')
+    expect(signInDestination('/billing')).toBe('/billing')
+    rememberAuthorization('fresh-716')
+    expect(signInDestination('/billing')).toBe(
+      '/authorize?request_id=fresh-716',
+    )
+  })
+
+  it('evicts retired contexts before live ones', () => {
+    window.localStorage.clear()
+    window.localStorage.setItem(
+      storageKey,
+      JSON.stringify(
+        ['a', 'b', 'c', 'd'].map((handle) => ({
+          handle,
+          started: Date.now() - 31 * 60_000,
+        })),
+      ),
+    )
+    rememberAuthorization('live-716')
+    rememberAuthorization('other-716')
+    forgetPluginContext('other-716')
+    expect(pendingPluginContext()).toBe('/authorize?request_id=live-716')
+    expect(
+      JSON.parse(window.localStorage.getItem(storageKey) ?? '[]'),
+    ).toHaveLength(5)
   })
 })
