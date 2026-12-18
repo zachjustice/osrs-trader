@@ -2,31 +2,54 @@ import { useId } from 'react'
 import type { PointerEvent } from 'react'
 import type { HistorySnapshot } from '../../infrastructure/session'
 import { bucketLabel, intervalName, signed } from './format'
+import type { ChartCursor } from './investigation'
 
 const plotLeft = 46
 const plotRight = 774
 
 export function ProfitChart({
   snapshot,
-  selected,
+  cursor,
   onSelect,
 }: {
   snapshot: HistorySnapshot
-  selected: number | null
-  onSelect: (index: number) => void
+  cursor: ChartCursor
+  onSelect: (cursor: ChartCursor) => void
 }) {
   const id = useId()
   const interval = intervalName(snapshot.bucket_interval)
   // The line starts at zero where the selection's first bucket opens.
+  const opening = snapshot.buckets[0]?.start_ms ?? snapshot.end_ms
   const points = [
-    { label: 'Start of range', cumulative: 0 },
+    {
+      label: 'Start of range',
+      cumulative: 0,
+      startMs: opening,
+      endMs: opening,
+    },
     ...snapshot.buckets.map((bucket) => ({
       label: bucketLabel(bucket, snapshot.bucket_interval, snapshot.timezone),
       cumulative: bucket.cumulative_profit,
+      startMs: bucket.start_ms,
+      endMs: bucket.end_ms,
     })),
   ]
-  const at = Math.min(selected ?? points.length - 1, points.length - 1)
+  const chosen =
+    cursor.kind === 'interval'
+      ? points.findIndex(
+          (point) =>
+            point.startMs === cursor.startMs && point.endMs === cursor.endMs,
+        )
+      : -1
+  // A chosen interval this read no longer has falls back to latest, and says so.
+  const lost = cursor.kind === 'interval' && chosen < 0
+  const at = chosen < 0 ? points.length - 1 : chosen
   const current = points[at] ?? { label: '', cumulative: 0 }
+  const select = (index: number) => {
+    const point = points[index]
+    if (point)
+      onSelect({ kind: 'interval', startMs: point.startMs, endMs: point.endMs })
+  }
   const values = points.map((point) => point.cumulative)
   const low = Math.min(0, ...values)
   const high = Math.max(1, ...values)
@@ -53,7 +76,7 @@ export function ProfitChart({
       viewBox.x +
       ((event.clientX - rectangle.left) / rectangle.width) * viewBox.width
     const horizontal = Math.max(plotLeft, Math.min(plotRight, pointerX))
-    onSelect(
+    select(
       Math.max(
         0,
         Math.min(
@@ -85,6 +108,11 @@ export function ProfitChart({
           {signed(current.cumulative)} gp
         </strong>
       </div>
+      {lost && (
+        <p className="text-muted text-sm" role="status">
+          The date you selected is no longer in this chart. Showing the latest.
+        </p>
+      )}
       <p id={id} className="sr-only">
         Cumulative profit by {interval} starts at zero and ends at{' '}
         {signed(snapshot.summary.profit)} gold after tax. Losses move the line
@@ -111,7 +139,7 @@ export function ProfitChart({
                 : 0
           if (!movement && event.key !== 'Home' && event.key !== 'End') return
           event.preventDefault()
-          onSelect(
+          select(
             event.key === 'Home'
               ? 0
               : event.key === 'End'
