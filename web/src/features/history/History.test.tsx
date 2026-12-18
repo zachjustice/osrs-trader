@@ -1,5 +1,5 @@
 import { QueryClientProvider } from '@tanstack/react-query'
-import { act, render, screen, within } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { expect, it, vi } from 'vitest'
 import { z } from 'zod'
@@ -9,6 +9,7 @@ import type { Session } from '../../infrastructure/session'
 import { historySchema } from '../../infrastructure/schemas'
 import {
   getFixture,
+  characterAssignmentFixtures,
   charactersFixtures,
   historySnapshotFixtures,
   response,
@@ -214,6 +215,122 @@ it('does not show the previous Character’s totals while the next Character loa
   await user.selectOptions(selector, 'character-alt')
   expect(await screen.findByText('Loading Analytics…')).toBeTruthy()
   expect(screen.queryByText(/completed Flip/)).toBeNull()
+})
+
+function withCharacters(
+  change: (characters: Record<string, unknown>[]) => Record<string, unknown>[],
+): Fixture {
+  const listed = getFixture(charactersFixtures, 'listed')
+  const body = z.record(z.string(), z.unknown()).parse(listed.body)
+  return {
+    ...listed,
+    body: {
+      ...body,
+      characters: change(
+        z.array(z.record(z.string(), z.unknown())).parse(body.characters),
+      ),
+    },
+  }
+}
+
+it('retires the investigation and earlier results when the Character is no longer found', async () => {
+  let lost = false
+  const { fetcher } = setup({}, (_, fixture) =>
+    lost ? getFixture(characterAssignmentFixtures, 'not-found') : fixture,
+  )
+  let release = () => {}
+  const released = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  // After the loss the fresh investigation's read waits, exposing anything
+  // cached from before it.
+  const proxied = vi.fn<typeof fetch>((input, init) =>
+    lost && input === base + 'completed_at&direction=desc'
+      ? released.then(() => fetcher(input, init))
+      : fetcher(input, init),
+  )
+  const session = createSession({ fetcher: proxied })
+  const { user } = await openFlips(session)
+  await user.click(screen.getByRole('button', { name: /^Profit/ }))
+  await screen.findByText('Sorted by Profit, descending')
+
+  lost = true
+  await user.click(screen.getByRole('button', { name: 'Refresh' }))
+  expect(await screen.findByText('Loading Analytics…')).toBeTruthy()
+  expect(
+    screen.getByRole('tab', { name: 'Overview' }).getAttribute('aria-selected'),
+  ).toBe('true')
+  expect(screen.queryByText(/completed Flip/)).toBeNull()
+  expect(screen.queryByText(/Couldn’t refresh/)).toBeNull()
+
+  release()
+  expect(await screen.findByText('Your first Flip starts here')).toBeTruthy()
+  expect(screen.queryByText(/completed Flip/)).toBeNull()
+  expect(screen.queryByText(/Couldn’t refresh/)).toBeNull()
+  expect(screen.queryByRole('table', { name: /Completed Flips/ })).toBeNull()
+})
+
+it('keeps a missing Character’s selections off the Primary it falls back to', async () => {
+  let listing = getFixture(charactersFixtures, 'listed')
+  const { session, fetcher } = setup(
+    {},
+    (_, fixture) => fixture,
+    () => listing,
+  )
+  const { user } = await openFlips(session)
+  await user.click(screen.getByRole('button', { name: /^Profit/ }))
+  await screen.findByText('Sorted by Profit, descending')
+
+  listing = withCharacters((characters) =>
+    characters
+      .filter((character) => character.character_id !== 'character-main')
+      .map((character) => ({ ...character, is_primary: true })),
+  )
+  await act(() =>
+    session.queryClient.invalidateQueries({
+      queryKey: session.charactersOptions().queryKey,
+    }),
+  )
+  await waitFor(() => {
+    expect(screen.queryByRole('option', { name: /Zezima/ })).toBeNull()
+  })
+  const selector = screen.getByLabelText('Character')
+  if (!(selector instanceof HTMLSelectElement))
+    throw new Error('Character selector is not a select')
+  expect(selector.value).toBe('character-alt')
+  expect(
+    screen.getByRole('tab', { name: 'Overview' }).getAttribute('aria-selected'),
+  ).toBe('true')
+  const altReads = fetcher.mock.calls
+    .map(([path]) => (typeof path === 'string' ? path : ''))
+    .filter((path) => path.includes('/character-alt/'))
+  expect(altReads).toEqual([
+    base.replace('/character-main/', '/character-alt/') +
+      'completed_at&direction=desc',
+  ])
+})
+
+it('keeps the same selection’s results, marked stale, after a temporary refresh failure', async () => {
+  const { fetcher } = setup()
+  let down = false
+  const proxied = vi.fn<typeof fetch>((input, init) =>
+    down && typeof input === 'string' && input.includes('/history?')
+      ? Promise.reject(new TypeError('Failed to fetch'))
+      : fetcher(input, init),
+  )
+  const flaky = createSession({ fetcher: proxied })
+  await flaky.resolveIdentity()
+  const user = userEvent.setup()
+  show(flaky)
+  await screen.findByText(/completed Flip/)
+
+  down = true
+  await user.click(screen.getByRole('button', { name: 'Refresh' }))
+  expect(
+    await screen.findByText(/Couldn’t refresh/, undefined, { timeout: 5000 }),
+  ).toBeTruthy()
+  expect(screen.getByText(/completed Flip/)).toBeTruthy()
+  expect(screen.queryByText('Your first Flip starts here')).toBeNull()
 })
 
 function show(session: Session) {

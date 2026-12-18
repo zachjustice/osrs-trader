@@ -12,6 +12,7 @@ import { Flips } from './Flips'
 import { ProfitChart } from './ProfitChart'
 import { customProblem, defaultFilters, filtersActive, signed } from './format'
 import {
+  isFresh,
   newInvestigation,
   saveInvestigation,
   savedInvestigation,
@@ -30,15 +31,17 @@ export function History({ session }: { session: AccountSession }) {
   const order = { sort: view.sort, direction: view.direction }
   const problem = customProblem(view.filters)
   const characters = useQuery(session.charactersOptions())
-  const primary = characters.data?.characters.find(
-    (character) => character.is_primary,
-  )
-  const selectedCharacter =
-    (view.characterId &&
-      characters.data?.characters.find(
-        (character) => character.character_id === view.characterId,
-      )) ||
-    primary
+  const listed = characters.data?.characters
+  const primary = listed?.find((character) => character.is_primary)
+  const shown =
+    view.characterId &&
+    listed?.find((character) => character.character_id === view.characterId)
+  const selectedCharacter = shown || primary
+  // A Character missing from the list keeps none of its selections; the page
+  // falls back to a fresh investigation of the Primary.
+  if (listed && view.characterId && !shown) {
+    setView(newInvestigation(primary?.character_id ?? null))
+  }
   const characterId = selectedCharacter?.character_id ?? ''
   // The fresh visit's Primary becomes the selection once known, so a later
   // Primary change leaves this open view on the Character it was showing. The
@@ -55,12 +58,16 @@ export function History({ session }: { session: AccountSession }) {
       !!characterId && !problem,
     ),
   )
-  const snapshot = problem ? undefined : query.data
-  const unlinked =
-    characters.data?.characters.length === 0 ||
-    (query.isError &&
-      query.error instanceof ApiError &&
-      query.error.code === 'not_found')
+  // Not found is terminal: the Character's earlier results are not shown as
+  // stale and its selections are retired. Other refresh failures keep the
+  // same selection's results.
+  const lost =
+    query.isError &&
+    query.error instanceof ApiError &&
+    query.error.code === 'not_found'
+  if (lost && !isFresh(view)) setView(newInvestigation(characterId))
+  const snapshot = problem || lost ? undefined : query.data
+  const unlinked = listed?.length === 0 || lost
   // Placeholder data keeps the same selection's totals while a new order
   // loads, but its rows belong to the previous order.
   const sorting = query.isPlaceholderData

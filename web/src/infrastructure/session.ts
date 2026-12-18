@@ -1,5 +1,6 @@
 import {
   QueryClient,
+  hashKey,
   infiniteQueryOptions,
   queryOptions,
 } from '@tanstack/react-query'
@@ -125,6 +126,10 @@ export type Registration = {
   email: string
   password: string
 }
+// A History read that finds no Character is terminal for that Character.
+const characterLost = (error: unknown) =>
+  error instanceof ApiError && error.code === 'not_found'
+
 export class Session {
   readonly queryClient: QueryClient
   private readonly http: HttpClient
@@ -444,7 +449,7 @@ export class Session {
         sort,
         direction,
       ],
-      queryFn: async ({ signal }) => {
+      queryFn: async ({ signal, queryKey }) => {
         const lease = this.captureGeneration(generation)
         const snapshot = await this.read(
           historyPath(
@@ -456,7 +461,16 @@ export class Session {
           historySchema,
           lease,
           signal,
-        )
+        ).catch((error: unknown) => {
+          // The Character is gone, so none of its cached History may stand
+          // in for this read; this query keeps only the error.
+          if (characterLost(error))
+            this.queryClient.removeQueries({
+              queryKey: ['personal', generation, 'history', characterId],
+              predicate: (query) => query.queryHash !== hashKey(queryKey),
+            })
+          throw error
+        })
         if (
           snapshot.character_id !== characterId ||
           !answersSelection(filters, snapshot)
@@ -464,10 +478,11 @@ export class Session {
           throw new ApiError('malformed')
         return snapshot
       },
-      placeholderData: (previous) =>
+      placeholderData: (previous, previousQuery) =>
         previous &&
         previous.character_id === characterId &&
-        answersSelection(filters, previous)
+        answersSelection(filters, previous) &&
+        !characterLost(previousQuery?.state.error)
           ? previous
           : undefined,
       staleTime: 0,

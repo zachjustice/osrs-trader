@@ -28,8 +28,16 @@ const initial: Investigation = {
   search: '',
 }
 
-export function newInvestigation(characterId: string): Investigation {
+export function newInvestigation(characterId: string | null): Investigation {
   return { ...initial, characterId }
+}
+
+// Fresh means nothing chosen yet beyond the Character; a retired
+// investigation is replaced only until it is fresh, so retiring settles.
+export function isFresh(view: Investigation) {
+  return (
+    JSON.stringify(view) === JSON.stringify(newInvestigation(view.characterId))
+  )
 }
 
 // One Account generation's History investigation survives navigation and
