@@ -203,6 +203,42 @@ public class CharacterDetectorTest
 	}
 
 	@Test
+	public void aRenewalDuringBackoffWaitsForTheDeadlineAndTheOldTimerSettlesNothing() throws Exception
+	{
+		h.server.script(DETECT, new Reply(429, "{\"detail\":\"slow\",\"code\":\"rate_limited\"}")
+			.header("Retry-After", "7"));
+		CountDownLatch release = new CountDownLatch(1);
+		Reply held = new Reply(200, fixture("character-detection-response.json"));
+		held.hold = release;
+		h.server.script(DETECT, held);
+		connect();
+		int retry = h.scheduler.tasks.size();
+		detector.observe(new CharacterDetectionRequest(HASH, "Zezima", CharacterDetectionRequest.MEMBER));
+		h.untilRequested(DETECT, 1);
+		await(() -> h.scheduler.tasks.size() > retry, "no retry was scheduled");
+		assertEquals(Duration.ofSeconds(7), h.scheduler.delays.get(retry));
+
+		h.session.reportUnauthorized(h.session.authorization());
+		h.until(view -> view.phase() == Phase.CONNECTED && h.refreshes.get() == 1);
+		views();
+		settleFor(Duration.ofMillis(300));
+		assertEquals("a renewal of the same binding waits for the deadline", 1, h.server.requests(DETECT).size());
+
+		h.scheduler.forceFire(retry);
+		h.untilRequested(DETECT, 2);
+		h.scheduler.forceFire(retry);
+		views();
+		settleFor(Duration.ofMillis(300));
+		assertEquals("the spent timer sends nothing beside the flight out", 2, h.server.requests(DETECT).size());
+
+		release.countDown();
+		awaitShown(c -> c != NONE);
+		assertEquals(CharacterDetection.ASSIGNED, last().outcome());
+		settleFor(Duration.ofMillis(300));
+		assertEquals(2, h.server.requests(DETECT).size());
+	}
+
+	@Test
 	public void aRefusedOrMalformedAnswerIsNotSentAgain() throws Exception
 	{
 		h.server.script(DETECT, new Reply(422, "{\"detail\":\"no\",\"code\":\"unsupported_profile_type\"}"));
