@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync, appendFileSync, readFileSync, writeFileSync } from "node:fs";
+import { e2eJobs, raceJobs, scriptJobs, webJobs } from "../pr-ci-jobs.mjs";
 
 const { EPIC_STATE: file, EPIC_ORIGIN: origin } = process.env;
 const state = JSON.parse(readFileSync(file));
@@ -150,7 +151,7 @@ function execute() {
     t.checks.push({ headSha, conclusion, run: t.run });
     return { databaseId: t.run, headSha, event: "pull_request", status: "completed", conclusion,
       jobs: ["changes", "go", "web", "runelite-plugin", "scripts",
-        ...["cli", "journeys-phone", "journeys-tablet", "journeys-desktop"].map(s => `e2e (${s})`)]
+        ...raceJobs, ...e2eJobs, ...webJobs, ...scriptJobs]
         .map(name => ({ name, status: "completed", conclusion: name === "go" ? conclusion : "success" })) };
   }
   throw new Error("Unhandled gh command " + args.join(" "));

@@ -267,18 +267,6 @@ func (p *WebProcess) Stop() {
 func (p *WebProcess) Stdout() string { return StripANSI(p.WebProcess.Stdout()) }
 func (p *WebProcess) Stderr() string { return StripANSI(p.WebProcess.Stderr()) }
 
-// FreeLoopbackAddr reserves an ephemeral loopback port and returns its
-// "host:port" address. See hermetic.FreeLoopbackAddr for the narrow race
-// this accepts.
-func FreeLoopbackAddr(t *testing.T) string {
-	t.Helper()
-	addr, err := hermetic.FreeLoopbackAddr()
-	if err != nil {
-		t.Fatal(err)
-	}
-	return addr
-}
-
 // WriteSelfSignedCert writes a throwaway self-signed ECDSA certificate/key
 // pair for host into dir, returning both file paths.
 func WriteSelfSignedCert(t *testing.T, dir, host string) (certFile, keyFile string) {

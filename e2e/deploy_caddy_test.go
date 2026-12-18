@@ -10,7 +10,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"math/rand/v2"
 	"net"
 	"net/http"
 	"net/http/cookiejar"
@@ -535,13 +534,13 @@ func (s *syncBuilder) String() string {
 // connection takes one between release and Caddy's bind.
 func reserveCaddyPorts(t *testing.T) (httpAddr, httpsAddr string, release func()) {
 	t.Helper()
-	httpListener, err := listenBelowEphemeral()
+	httpListener, err := harness.ListenBelowEphemeral("")
 	if err != nil {
 		t.Fatal(err)
 	}
 	httpPort := fmt.Sprint(httpListener.Addr().(*net.TCPAddr).Port)
 	for range 50 {
-		httpsListener, err := listenBelowEphemeral()
+		httpsListener, err := harness.ListenBelowEphemeral("")
 		if err != nil {
 			httpListener.Close()
 			t.Fatal(err)
@@ -567,20 +566,6 @@ func reserveCaddyPorts(t *testing.T) (httpAddr, httpsAddr string, release func()
 	httpListener.Close()
 	t.Fatal("could not reserve a Caddy HTTPS port free for both TCP and UDP")
 	return "", "", nil
-}
-
-// listenBelowEphemeral listens on a random TCP port under the kernel's
-// ephemeral range (Linux from 32768, macOS from 49152), which connect and
-// ":0" listeners draw from.
-func listenBelowEphemeral() (net.Listener, error) {
-	var err error
-	for range 50 {
-		var listener net.Listener
-		if listener, err = net.Listen("tcp", fmt.Sprintf(":%d", 10000+rand.IntN(32768-10000))); err == nil {
-			return listener, nil
-		}
-	}
-	return nil, err
 }
 
 // do sends a GET for host, which the client dials on Caddy's HTTP or HTTPS
