@@ -2,6 +2,7 @@
 # Run in a new private directory on the VM's own filesystem.
 set -euo pipefail
 export HOME=$PWD
+export CLOVE_NO_BACKGROUND_MEASURE=1
 unset GIT_DIR GIT_WORK_TREE GIT_CONFIG_GLOBAL
 mkdir seed
 cd seed

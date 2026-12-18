@@ -3,13 +3,16 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
+import uuid
 
 HOME = Path.home()
 SEED = HOME / "seed"
 POOL = HOME / "seed.clove"
+RESERVATIONS = HOME / "reservations"
 # Fixed reservations bound worker writes to 128 MiB in the 1 GiB pool.
 LIMIT = 64 << 20
 SLOTS = ("a", "b")
@@ -17,11 +20,26 @@ LABEL = "flip.lab=" + str(HOME)
 
 
 def run(*args):
-    return subprocess.check_output(args, cwd=SEED, text=True, pass_fds=lock_fds).strip()
+    return subprocess.check_output(args, cwd=SEED, text=True, pass_fds=lock_fds,
+                                   env={**os.environ, "CLOVE_NO_BACKGROUND_MEASURE": "1"}).strip()
 
 
-def container(slot):
-    return "flip809-" + slot
+def reservations():
+    for path in RESERVATIONS.iterdir():
+        if not re.fullmatch(r"flip809-[ab]-[0-9a-f]{32}", path.name) or not path.is_dir():
+            raise RuntimeError("Invalid reservation")
+        yield path
+
+
+def reserve(slot):
+    prefix = "flip809-" + slot + "-"
+    if any(path.name.startswith(prefix) for path in reservations()):
+        raise RuntimeError("Worker slot occupied")
+    # An atomic directory records the unique name before provisioning. A
+    # delayed sudo command may outlive the lock but cannot target a replacement.
+    path = RESERVATIONS / (prefix + uuid.uuid4().hex)
+    path.mkdir()
+    return path.name
 
 
 def quotas():
@@ -30,8 +48,8 @@ def quotas():
     for key, expected in {"enabled": "1", "mode": "squota", "inconsistent": "0"}.items():
         if (root / key).read_text().strip() != expected:
             raise RuntimeError("Unreliable quota accounting")
-    for slot in SLOTS:
-        clone = POOL / container(slot)
+    for reservation in reservations():
+        clone = POOL / reservation.name
         if not clone.exists():
             continue
         ident = run("btrfs", "inspect-internal", "rootid", clone)
@@ -44,9 +62,7 @@ def quotas():
 
 def start(slot):
     quotas()
-    name = container(slot)
-    if (POOL / name).exists():
-        raise RuntimeError("Worker slot occupied")
+    name = reserve(slot)
     info = json.loads(run("clove", "new", "--detach", "--name", name,
                           "--no-fetch", "--no-setup", "--json"))
     work = POOL / name / "seed"
@@ -93,8 +109,8 @@ def execute(cid, script, *args):
 def reap():
     state, = (HOME / ".clove/repos").glob("seed-*")
     run("findmnt", "-M", POOL, "-t", "btrfs")
-    for slot in SLOTS:
-        name = container(slot)
+    for reservation in list(reservations()):
+        name = reservation.name
         cid = run("docker", "ps", "-aq", "--no-trunc", "--filter", f"name=^/{name}$")
         if cid:
             if inspect_worker(cid)["State"]["Running"]:
@@ -110,12 +126,14 @@ def reap():
                      state / "clones" / name):
             if path.exists():
                 shutil.rmtree(path)
+        reservation.rmdir()
     run("sudo", "btrfs", "subvolume", "sync", "-s", "1", POOL)
     run("btrfs", "filesystem", "sync", POOL)
     run("sudo", "btrfs", "qgroup", "clear-stale", POOL)
 
 
-# Keep the lock in mutating subprocesses if the driver is killed.
+# Keep the lock in mutating subprocesses if possible. Privileged commands
+# may close inherited file descriptors, so their paths use unique reservations.
 lock_fds = ()
 if __name__ == "__main__":
     action, *args = sys.argv[1:]
@@ -128,6 +146,7 @@ if __name__ == "__main__":
     with (HOME / "lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         lock_fds = (lock.fileno(),)
+        RESERVATIONS.mkdir(exist_ok=True)
         reap()
         if action == "start":
             start(*args)

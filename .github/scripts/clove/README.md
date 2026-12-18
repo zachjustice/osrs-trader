@@ -17,7 +17,7 @@ image=$(docker image inspect node:22-bookworm --format '{{.Id}}')
 colima ssh -- bash -ec "cd '$lab' && bash prepare.sh && IMAGE='$image' bash test.sh"
 ```
 
-Repeat the test without prepare.sh. For interrupted runs, let the ten-minute
+Repeat the test without prepare.sh in the same lab created with these scripts. For interrupted runs, let the ten-minute
 worker timeout expire or stop the lab containers, then run
 `HOME=$PWD python3 worker.py reap` in the lab. After the final reap,
 unmount with `sudo umount "$PWD/seed.clove"` before discarding the lab.
@@ -28,8 +28,13 @@ dedicated 1 GiB pool. This excludes the prepared generation and filesystem
 overhead. The root filesystem is read-only and /tmp is memory-backed.
 All worker commands go through guard.py so a worker cannot create a nested
 subvolume outside its quota. The Docker host owns the container lifetime.
-Cleanup deletes the subvolume before removing trusted registrations, then
-waits for Btrfs to reclaim extents and clears stale quota records.
+Each slot gets a unique reservation directory before provisioning. Cleanup
+deletes that generation’s subvolume before removing trusted registrations,
+then waits for Btrfs to reclaim extents and clears stale quota records. A
+privileged deletion delayed past driver death can only target its old
+generation. Clove background size measurement is disabled to keep teardown
+synchronous. The test delays a privileged deletion until a replacement is
+live and verifies that both active workers remain usable.
 
 ## Observed on Colima
 
