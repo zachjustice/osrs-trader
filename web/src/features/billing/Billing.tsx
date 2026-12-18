@@ -9,6 +9,7 @@ import {
   isReviewing,
   nextAttempt,
   reduceIncrease,
+  reviewedQuote,
 } from './increase'
 
 type Capacity = 1 | 3 | 5 | 7
@@ -1213,6 +1214,9 @@ function IncreasePacks({
     ...session.increasePreviewOptions(characters),
     enabled: pendingIncrease === '',
   })
+  const reviewed = quote.data
+    ? reviewedQuote(state.attempt, quote.data, billingNotice)
+    : null
   function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (
@@ -1234,7 +1238,7 @@ function IncreasePacks({
       return
     const attempt = nextAttempt(
       state.attempt,
-      quote.data.proration_date,
+      quote.data,
       billingNotice,
       crypto.randomUUID(),
     )
@@ -1244,7 +1248,7 @@ function IncreasePacks({
       .increaseCapacity({
         characters,
         mutationKey: attempt.key,
-        prorationDate: attempt.prorationDate,
+        prorationDate: attempt.quote.proration_date,
         ...(targetCharacterId ? { targetCharacterId } : {}),
       })
       .then(
@@ -1386,7 +1390,7 @@ function IncreasePacks({
       >
         Review increase
       </Button>
-      {review && quote.data ? (
+      {review && quote.data && reviewed ? (
         <Dialog
           title="Review increase"
           pending={pending}
@@ -1407,13 +1411,16 @@ function IncreasePacks({
               </Button>
             </Notice>
           ) : null}
+          {reviewed !== quote.data ? (
+            <p>Retrying your earlier payment at the amount it was quoted.</p>
+          ) : null}
           <p>
-            {count(quote.data.resulting_capacity)} ·{' '}
-            {money(quote.data.amount_cents)} due now after credits.
+            {count(reviewed.resulting_capacity)} ·{' '}
+            {money(reviewed.amount_cents)} due now after credits.
           </p>
           <p>
             Effective after payment confirmation. Current period ends{' '}
-            {new Date(quote.data.period_end_ms).toLocaleDateString()}.
+            {new Date(reviewed.period_end_ms).toLocaleDateString()}.
           </p>
           {renewalCancelled ? (
             <p>
@@ -1452,13 +1459,13 @@ function IncreasePacks({
               ) : null}
             </>
           )}
-          {!renewalCancelled && quote.data.scheduled_future !== null ? (
+          {!renewalCancelled && reviewed.scheduled_future !== null ? (
             <p>
-              Scheduled capacity remains {count(quote.data.scheduled_future)} at
+              Scheduled capacity remains {count(reviewed.scheduled_future)} at
               renewal
-              {quote.data.scheduled_kept_characters.length
+              {reviewed.scheduled_kept_characters.length
                 ? ' · Keeping ' +
-                  quote.data.scheduled_kept_characters
+                  reviewed.scheduled_kept_characters
                     .map((character) => character.display_label)
                     .join(', ')
                 : ''}
@@ -1478,8 +1485,8 @@ function IncreasePacks({
                 (recurring.isError || recurring.isFetching || !recurring.data))
             }
           >
-            Pay {money(quote.data.amount_cents)} and enable{' '}
-            {count(quote.data.resulting_capacity)}
+            Pay {money(reviewed.amount_cents)} and enable{' '}
+            {count(reviewed.resulting_capacity)}
           </Button>
         </Dialog>
       ) : null}
