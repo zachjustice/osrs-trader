@@ -3,7 +3,12 @@ set -euo pipefail
 export HOME=$PWD
 pool=seed.clove
 worker() { python3 worker.py "$@"; }
-inside() { worker exec "$@"; }
+declare -A ids
+inside() {
+  local id=${ids[$1]}
+  shift
+  worker exec "$id" "$@"
+}
 groups() { sudo btrfs qgroup show --raw "$pool" | awk '/^0\// {print $1}'; }
 finished() {
   inside "$1" 'touch /tmp/finished'
@@ -12,15 +17,17 @@ finished() {
 clean='
   test "$(cat tracked)" = original
   test "$(cat node_modules/example/index.js)" = original
-  test -z "$(git status --porcelain)"
+  status=$(git status --porcelain)
+  test -z "$status"
   test "$(git rev-list --count HEAD)" = 1
-  test -z "$(git branch --list private)"
-  test -z "$(git config --get private.value)"
+  branches=$(git branch --list private)
+  test -z "$branches"
+  git config --get private.value && exit 1 || test "$?" = 1
 '
 worker reap
 baseline=$(groups)
-worker start a
-worker start b
+ids[a]=$(worker start a)
+ids[b]=$(worker start b)
 if worker start a 2>error; then exit 1; fi
 grep -q 'Worker slot occupied' error
 inside a '
@@ -28,7 +35,8 @@ inside a '
   test ! -e /var/run/docker.sock
   test ! -e "$1"
   test ! -e /work/../.clove-env
-  test -z "$(git remote)"
+  remotes=$(git remote)
+  test -z "$remotes"
   if touch /base/write 2>/dev/null; then exit 1; fi
   git switch -c private
   git config private.value mine
@@ -50,9 +58,10 @@ private=$(inside a 'git rev-parse HEAD')
 inside b 'if git cat-file -e "$1" 2>/dev/null; then exit 1; fi' "$private"
 inside b "$clean"
 (cd "$pool/.clove-golden/seed" && bash -euc "$clean")
-test -z "$(git -C seed status --porcelain)"
-test -z "$(git -C seed branch --list private)"
-test -z "$(git -C seed config --get private.value)"
+status=$(git -C seed status --porcelain)
+branches=$(git -C seed branch --list private)
+test -z "$status$branches"
+git -C seed config --get private.value && exit 1 || test "$?" = 1
 
 # A restarted driver has no in-memory inventory. Never traverse the dead checkout.
 inside a 'mv .git private-git; ln -s "$1" .git' "$HOME/seed/.git"
@@ -65,11 +74,17 @@ inside b "$clean"
 
 # Interrupt the provisioning driver after Clove has registered the worktree,
 # before a container owns it. The next process must find the orphan on disk.
-bash -ec '
-  cd seed
-  clove new --detach --name flip809-a --no-fetch --no-setup --json > ../created
-  kill -KILL "$$"
-' && exit 1 || test "$?" = 137
+mkdir -p interrupt
+cat > interrupt/clove <<'SH'
+#!/bin/bash
+set -eu
+"$REAL_CLOVE" "$@"
+test "$(cat /proc/$PPID/comm)" = python3
+kill -KILL "$PPID"
+SH
+chmod +x interrupt/clove
+REAL_CLOVE=$(command -v clove) PATH="$PWD/interrupt:$PATH" python3 worker.py start a \
+  && exit 1 || test "$?" = 137
 test -d seed/.git/worktrees/clove-flip809-a
 worker reap
 test ! -e seed/.git/worktrees/clove-flip809-a
@@ -81,7 +96,9 @@ if worker start a 2>error; then exit 1; fi
 grep -q 'Invalid worker quota' error
 test ! -e "$pool/flip809-a"
 sudo btrfs qgroup limit 64M "$pool/flip809-b"
-worker start a
+old=${ids[a]}
+ids[a]=$(worker start a)
+if worker exec "$old" true 2>error; then exit 1; fi
 inside a "$clean"
 # BTRFS_IOC_SUBVOL_CREATE would provide an unmetered nested filesystem.
 inside a 'python3 -c "$1"' "$(cat <<'PYTHON'
@@ -107,6 +124,7 @@ finished b
 worker reap
 worker reap
 test "$(groups)" = "$baseline"
-test -z "$(ls -A .clove/repos/seed-*/clones)"
+registrations=$(ls -A .clove/repos/seed-*/clones)
+test -z "$registrations"
 test "$(ls seed/.git/worktrees)" = seed
 echo 'Clove isolation and cleanup passed'

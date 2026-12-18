@@ -57,7 +57,7 @@ def start(slot):
     # Never expose the linked worktree administrator or the seed's refs.
     (work / ".git").unlink()
     run("sudo", "chown", "-hR", "10001:10001", work)
-    run("docker", "run", "-d", "--name", name, "--label", LABEL, "--pull=never", "--network=none",
+    cid = run("docker", "run", "-d", "--name", name, "--label", LABEL, "--pull=never", "--network=none",
         "--read-only", "--user=10001:10001", "--cap-drop=ALL",
         "--security-opt=no-new-privileges", "--pids-limit=128", "--memory=512m",
         "--log-driver=none", "--tmpfs=/tmp:size=64m,nosuid,nodev",
@@ -65,17 +65,26 @@ def start(slot):
         "--mount", f"type=bind,src={SEED}/.git/objects,dst=/base,readonly",
         "-w", "/work", "--entrypoint=/usr/bin/timeout", os.environ["IMAGE"],
         "600", "bash", "-c", "until test -f /tmp/finished; do sleep 0.2; done")
-    execute(slot, """
+    execute(cid, """
         git init -q -b main
         echo /base > .git/objects/info/alternates
         git config user.name Worker
         git config user.email worker@example.invalid
         git reset -q --mixed "$1"
     """, run("git", "rev-parse", "HEAD"))
+    print(cid)
 
 
-def execute(slot, script, *args):
-    subprocess.run(["docker", "exec", container(slot), "env", "-i", "HOME=/tmp",
+def inspect_worker(cid):
+    info, = json.loads(run("docker", "container", "inspect", cid))
+    if info["Id"] != cid or info["Config"]["Labels"].get("flip.lab") != str(HOME):
+        raise RuntimeError("Foreign container")
+    return info
+
+
+def execute(cid, script, *args):
+    inspect_worker(cid)
+    subprocess.run(["docker", "exec", cid, "env", "-i", "HOME=/tmp",
                     "PATH=/usr/bin:/bin", "python3", "-I", "-c",
                     (HOME / "guard.py").read_text(), script, "worker", *args],
                    check=True)
@@ -86,12 +95,9 @@ def reap():
     run("findmnt", "-M", POOL, "-t", "btrfs")
     for slot in SLOTS:
         name = container(slot)
-        cid = run("docker", "ps", "-aq", "--filter", f"name=^/{name}$")
+        cid = run("docker", "ps", "-aq", "--no-trunc", "--filter", f"name=^/{name}$")
         if cid:
-            info, = json.loads(run("docker", "inspect", cid))
-            if info["Config"]["Labels"].get("flip.lab") != str(HOME):
-                raise RuntimeError("Foreign container")
-            if info["State"]["Running"]:
+            if inspect_worker(cid)["State"]["Running"]:
                 if not (POOL / name).exists():
                     raise RuntimeError("Missing live clone")
                 continue
@@ -113,12 +119,12 @@ def reap():
 lock_fds = ()
 if __name__ == "__main__":
     action, *args = sys.argv[1:]
-    if action == "exec" and len(args) >= 2 and args[0] in SLOTS:
+    if action == "exec" and len(args) >= 2 and len(args[0]) == 64:
         execute(*args)
         sys.exit()
     if not ((action == "reap" and not args) or
             (action == "start" and len(args) == 1 and args[0] in SLOTS)):
-        sys.exit("Expected reap, start SLOT, or exec SLOT SCRIPT [ARG ...]")
+        sys.exit("Expected reap, start SLOT, or exec CONTAINER_ID SCRIPT [ARG ...]")
     with (HOME / "lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         lock_fds = (lock.fileno(),)
