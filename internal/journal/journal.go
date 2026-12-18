@@ -118,7 +118,7 @@ const DefaultJournalPath = "data/journal.db"
 // SchemaVersion is the current journal schema. New databases are created at
 // this version and older ones are upgraded to it on open. Every merged schema
 // change bumps it and adds an upgrade step; see upgrade.go.
-const SchemaVersion = 53
+const SchemaVersion = 54
 
 // MaxSafeInteger is the largest integer a JSON number can carry without
 // losing precision in a JavaScript client (2^53 - 1). Database-generated
@@ -859,8 +859,8 @@ END;
 // offerPairingTargetInvariant keeps pairing one level deep: a paired Offer
 // names another Offer that is counted (pairing='none'), and an Offer some
 // duplicate names stays counted. A missing target is left to the foreign
-// key. Each update trigger covers only the move
-// out of 'none'; ge_offers_pairing_set_once refuses every later one.
+// key. The update trigger also validates ownership moves of an already paired
+// Offer; ge_offers_pairing_set_once refuses later pairing changes.
 // Triggers, so an upgrade adds the rule without rebuilding ge_offers.
 const offerPairingTargetInvariant = `
 CREATE TRIGGER IF NOT EXISTS ge_offers_insert_pairing_target
@@ -874,8 +874,9 @@ BEGIN
 END;
 
 CREATE TRIGGER IF NOT EXISTS ge_offers_update_pairing_target
-    BEFORE UPDATE OF pairing, duplicate_of ON ge_offers
-    WHEN OLD.pairing = 'none' AND NEW.duplicate_of IS NOT NULL
+    BEFORE UPDATE OF pairing, duplicate_of, user_id, character_id ON ge_offers
+    WHEN NEW.duplicate_of IS NOT NULL
+     AND (OLD.pairing = 'none' OR NEW.user_id <> OLD.user_id OR NEW.character_id <> OLD.character_id)
      AND (NEW.duplicate_of = NEW.uuid OR EXISTS (SELECT 1 FROM ge_offers t
          WHERE t.user_id = NEW.user_id AND t.character_id = NEW.character_id
            AND t.uuid = NEW.duplicate_of AND t.pairing <> 'none'))

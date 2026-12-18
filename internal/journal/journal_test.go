@@ -864,6 +864,65 @@ func TestOfferPairingTargetIsADistinctCountedOffer(t *testing.T) {
 	}
 }
 
+// TestPairedOfferOwnershipMoveRequiresCountedTarget exercises raw SQL moves
+// after pairing was established, including a move across Accounts.
+func TestPairedOfferOwnershipMoveRequiresCountedTarget(t *testing.T) {
+	for _, tc := range []struct {
+		name, destinationUser, destinationCharacter string
+		destinationPairing                          string
+		accepted                                    bool
+	}{
+		{"character with ambiguous target", "alice", "alice-alt", "ambiguous", false},
+		{"account with ambiguous target", "bob", "bob-main", "ambiguous", false},
+		{"character with counted target", "alice", "alice-alt", "none", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			j := newTestJournal(t)
+			alice := newTestAccount(t, j, "alice")
+			characterPortfolio(t, alice, "alice-alt")
+			newTestAccount(t, j, "bob")
+			seedOfferFor(t, j, "alice", "alice-main", "target")
+			seedOfferFor(t, j, "alice", "alice-main", "duplicate")
+			if _, err := j.db.Exec(`UPDATE ge_offers SET pairing='paired', duplicate_of='target'
+                WHERE user_id='alice' AND character_id='alice-main' AND uuid='duplicate'`); err != nil {
+				t.Fatal(err)
+			}
+			seedOfferFor(t, j, tc.destinationUser, tc.destinationCharacter, "target")
+			if tc.destinationPairing == "ambiguous" {
+				if _, err := j.db.Exec(`UPDATE ge_offers SET pairing='ambiguous'
+                    WHERE user_id=? AND character_id=? AND uuid='target'`, tc.destinationUser, tc.destinationCharacter); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_, err := j.db.Exec(`UPDATE ge_offers SET user_id=?, character_id=?
+                WHERE user_id='alice' AND character_id='alice-main' AND uuid='duplicate'`, tc.destinationUser, tc.destinationCharacter)
+			if tc.accepted {
+				if err != nil {
+					t.Fatalf("valid paired Offer move refused: %v", err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), "needs a distinct counted Offer") {
+				t.Fatalf("invalid paired Offer move = %v, want pairing target refusal", err)
+			}
+			wantUser, wantCharacter := "alice", "alice-main"
+			if tc.accepted {
+				wantUser, wantCharacter = tc.destinationUser, tc.destinationCharacter
+			}
+			var user, character, pairing, duplicateOf string
+			if err := j.db.QueryRow(`SELECT user_id, character_id, pairing, duplicate_of FROM ge_offers WHERE uuid='duplicate'`).
+				Scan(&user, &character, &pairing, &duplicateOf); err != nil {
+				t.Fatal(err)
+			}
+			if user != wantUser || character != wantCharacter || pairing != "paired" || duplicateOf != "target" {
+				t.Fatalf("moved Offer = %s/%s %s/%s, want %s/%s paired/target", user, character, pairing, duplicateOf, wantUser, wantCharacter)
+			}
+			var violation string
+			if err := j.db.QueryRow(`PRAGMA foreign_key_check`).Scan(&violation); err != sql.ErrNoRows {
+				t.Fatalf("foreign_key_check = %q, %v; want no violations", violation, err)
+			}
+		})
+	}
+}
+
 // TestOfferEvidenceFactsMoveOneWay pins the schema triggers behind
 // immutable origin, one-way departed and set-once pairing, and the
 // immutable observation ledger: raw SQL that reverses one is refused, and
