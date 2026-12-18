@@ -118,7 +118,7 @@ const DefaultJournalPath = "data/journal.db"
 // SchemaVersion is the current journal schema. New databases are created at
 // this version and older ones are upgraded to it on open. Every merged schema
 // change bumps it and adds an upgrade step; see upgrade.go.
-const SchemaVersion = 45
+const SchemaVersion = 46
 
 // MaxSafeInteger is the largest integer a JSON number can carry without
 // losing precision in a JavaScript client (2^53 - 1). Database-generated
@@ -566,6 +566,9 @@ CREATE INDEX IF NOT EXISTS browser_sessions_expiry
 //     replacement whose mail was definitely refused must be withdrawn and
 //     the link it superseded -- possibly one already sitting in the inbox --
 //     must come back exactly as it was (AccountActions.WithdrawUndelivered).
+//   - delivery_state records whether transport acceptance is pending, accepted
+//     (including uncertain delivery), or definitively refused. Refused rows
+//     stay dead even when a later refusal exposes their predecessor.
 //     Revocation, by contrast, still collapses expires_at_ms to the moment it
 //     happened (never later than it already was), superseded rows included,
 //     so nothing can revive a revoked link. consumed_at_ms means exactly one
@@ -594,6 +597,7 @@ CREATE TABLE IF NOT EXISTS account_actions (
     expires_at_ms    INTEGER NOT NULL CHECK (expires_at_ms >= created_at_ms),
     consumed_at_ms   INTEGER CHECK (consumed_at_ms IS NULL OR consumed_at_ms >= 0),
     superseded_by_action_id TEXT CHECK (superseded_by_action_id <> action_id),
+    delivery_state TEXT NOT NULL DEFAULT 'accepted' CHECK (delivery_state IN ('pending', 'accepted', 'refused')),
     CHECK ((target_email IS NULL) = (target_email_key IS NULL)),
     CHECK ((purpose IN ('verify_email', 'change_email')) = (target_email IS NOT NULL))
 );

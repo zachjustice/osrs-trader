@@ -32,7 +32,13 @@ func (s *Server) deliverActionLink(r *http.Request, j *journal.Journal, issued j
 
 	switch outcome {
 	case mail.DeliveryAccepted:
+		if err := j.AccountActions().MarkDelivered(context.WithoutCancel(r.Context()), issued.Action); err != nil {
+			s.logger.Printf("flip web: record accepted %s action: %v", issued.Purpose, err)
+		}
 	case mail.DeliveryUncertain:
+		if markErr := j.AccountActions().MarkDelivered(context.WithoutCancel(r.Context()), issued.Action); markErr != nil {
+			s.logger.Printf("flip web: record uncertain %s action: %v", issued.Purpose, markErr)
+		}
 		s.logger.Printf("flip web: send %s link: %v; it stays the live link", issued.Purpose, err)
 	case mail.DeliveryFailed:
 		s.logger.Printf("flip web: send %s link: %v; restoring earlier links", issued.Purpose, err)

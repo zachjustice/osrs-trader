@@ -27,6 +27,7 @@ var expectedActionColumns = map[string][]columnSpec{
 		{"expires_at_ms", "INTEGER", 1, 0},
 		{"consumed_at_ms", "INTEGER", 0, 0},
 		{"superseded_by_action_id", "TEXT", 0, 0},
+		{"delivery_state", "TEXT", 1, 0},
 	},
 }
 
@@ -1379,6 +1380,46 @@ func TestRedeemRollsBackFromEveryStage(t *testing.T) {
 			if _, err := actions.Redeem(context.Background(), auth.ActionVerifyEmail,
 				string(issued.Token), 2_000, ActivateVerifiedAccount{}); err != nil {
 				t.Errorf("the rolled-back action should still be redeemable: %v", err)
+			}
+		})
+	}
+}
+
+// A and its delivered link survive two overlapping, definitely refused sends
+// regardless of which transport returns first.
+func TestWithdrawUndeliveredOverlappingRefusals(t *testing.T) {
+	for _, order := range []string{"middle-first", "newest-first"} {
+		t.Run(order, func(t *testing.T) {
+			j := newTestJournal(t)
+			seedUser(t, j, "u1", "overlap@example.com", "Owner", "active", "user", 1)
+			actions := j.AccountActions()
+			ctx := context.Background()
+			issue := func(at int64) IssuedAction {
+				return mustIssue(t, actions, NewAction{UserID: "u1", Purpose: auth.ActionResetPassword, NowMs: at})
+			}
+			a, b, c := issue(1_000), issue(2_000), issue(3_000)
+			if err := actions.MarkDelivered(ctx, a.Action); err != nil {
+				t.Fatal(err)
+			}
+			refusals := []IssuedAction{b, c}
+			if order == "newest-first" {
+				refusals[0], refusals[1] = refusals[1], refusals[0]
+			}
+			for _, refused := range refusals {
+				if err := actions.WithdrawUndelivered(ctx, refused.Action, 3_100); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, refused := range []IssuedAction{b, c} {
+				if _, err := actions.Redeem(ctx, auth.ActionResetPassword, string(refused.Token), 3_200, ConsumeOnly{}); !errors.Is(err, ErrInvalidAction) {
+					t.Errorf("refused action %s: got %v, want invalid", refused.ID, err)
+				}
+			}
+			if _, err := actions.Redeem(ctx, auth.ActionResetPassword, string(a.Token), 3_200, ConsumeOnly{}); err != nil {
+				t.Fatalf("delivered predecessor: %v", err)
+			}
+			if _, err := actions.Redeem(ctx, auth.ActionResetPassword, string(a.Token), 3_300, ConsumeOnly{}); !errors.Is(err, ErrInvalidAction) {
+				t.Errorf("second redemption: got %v, want invalid", err)
 			}
 		})
 	}

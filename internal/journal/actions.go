@@ -261,8 +261,8 @@ func (a *AccountActions) issue(ctx context.Context, req NewAction, browserSessio
 // credential, and its first verification action in ONE transaction, so it
 // cannot call a method that begins a second.
 func writeIssuedAction(ctx context.Context, conn *sql.Conn, issued IssuedAction) error {
-	// Rows another replacement already superseded keep pointing at it, so
-	// withdrawing this one revives only the links it ended itself.
+	// Preserve each supersession edge so a refused send can be settled
+	// even after a newer issue has superseded it.
 	if _, err := conn.ExecContext(ctx, `UPDATE account_actions
 		SET superseded_by_action_id = ?
 		WHERE user_id = ? AND purpose = ? AND consumed_at_ms IS NULL
@@ -280,8 +280,8 @@ func writeIssuedAction(ctx context.Context, conn *sql.Conn, issued IssuedAction)
 	}
 	if _, err := conn.ExecContext(ctx, `INSERT INTO account_actions
 		(action_id, user_id, token_hash, purpose, target_email, target_email_key,
-		 created_at_ms, expires_at_ms, consumed_at_ms)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
+		 created_at_ms, expires_at_ms, consumed_at_ms, delivery_state)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, 'pending')`,
 		issued.ID, string(issued.UserID), string(issued.Token.Hash()), string(issued.Purpose),
 		targetEmail, targetKey, issued.CreatedAtMs, issued.ExpiresAtMs,
 	); err != nil {
@@ -390,16 +390,23 @@ func (a *AccountActions) Redeem(
 	return action, nil
 }
 
-// WithdrawUndelivered ends replacement, an action whose mail the transport
-// definitely did not accept, and revives the links its issue superseded, as
-// of nowMs. Nobody holds replacement's token, while the person may still hold
-// a link delivered earlier; ending that link for a message that never left
-// would leave them with nothing.
-//
-// It acts only while replacement is still live. Once a newer action has
-// superseded it, or a revocation has collapsed its expiry, the links it
-// superseded belong to that later decision and stay dead. A revived link
-// keeps its original expiry, so one that ran out meanwhile stays expired.
+// MarkDelivered records acceptance or an uncertain transport result. Both
+// leave the link usable; uncertainty must be treated as potential delivery.
+func (a *AccountActions) MarkDelivered(ctx context.Context, action Action) error {
+	if strings.TrimSpace(string(action.UserID)) == "" {
+		return ErrNoOwner
+	}
+	_, err := a.db.ExecContext(ctx, `UPDATE account_actions SET delivery_state = 'accepted'
+        WHERE action_id = ? AND user_id = ? AND delivery_state = 'pending'`, action.ID, string(action.UserID))
+	if err != nil {
+		return fmt.Errorf("journal: mark account action delivered: %w", err)
+	}
+	return nil
+}
+
+// WithdrawUndelivered records a definite refusal even when a newer issue has
+// superseded this action. If the refused action is the active end of a chain,
+// walk backward through refused predecessors until a usable one is exposed.
 func (a *AccountActions) WithdrawUndelivered(ctx context.Context, replacement Action, nowMs int64) error {
 	if strings.TrimSpace(string(replacement.UserID)) == "" {
 		return ErrNoOwner
@@ -408,26 +415,63 @@ func (a *AccountActions) WithdrawUndelivered(ctx context.Context, replacement Ac
 		return ErrActionTimeOutOfRange
 	}
 	return withImmediateTx(ctx, a.db, func(ctx context.Context, conn *sql.Conn) error {
-		res, err := conn.ExecContext(ctx, `UPDATE account_actions
-			SET expires_at_ms = MAX(created_at_ms, MIN(expires_at_ms, ?))
-			WHERE action_id = ? AND user_id = ? AND consumed_at_ms IS NULL
-				AND superseded_by_action_id IS NULL AND expires_at_ms > ?`,
-			nowMs, replacement.ID, string(replacement.UserID), nowMs)
-		if err != nil {
-			return fmt.Errorf("journal: withdraw account action: %w", err)
+		var successor sql.NullString
+		var state string
+		err := conn.QueryRowContext(ctx, `SELECT superseded_by_action_id, delivery_state FROM account_actions
+            WHERE action_id = ? AND user_id = ?`, replacement.ID, string(replacement.UserID)).Scan(&successor, &state)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
 		}
-		if n, err := res.RowsAffected(); err != nil {
-			return fmt.Errorf("journal: withdraw account action: %w", err)
-		} else if n == 0 {
+		if err != nil {
+			return fmt.Errorf("journal: find account action: %w", err)
+		}
+		if state != "pending" {
 			return nil
 		}
 		if _, err := conn.ExecContext(ctx, `UPDATE account_actions
-			SET superseded_by_action_id = NULL
-			WHERE superseded_by_action_id = ? AND user_id = ?`,
-			replacement.ID, string(replacement.UserID)); err != nil {
-			return fmt.Errorf("journal: restore superseded account actions: %w", err)
+            SET delivery_state = 'refused', expires_at_ms = MAX(created_at_ms, MIN(expires_at_ms, ?))
+            WHERE action_id = ? AND user_id = ?`, nowMs, replacement.ID, string(replacement.UserID)); err != nil {
+			return fmt.Errorf("journal: withdraw account action: %w", err)
 		}
-		return nil
+		if successor.Valid {
+			return nil
+		}
+		current := replacement.ID
+		for {
+			rows, err := conn.QueryContext(ctx, `SELECT action_id, delivery_state FROM account_actions
+                WHERE superseded_by_action_id = ? AND user_id = ?`, current, string(replacement.UserID))
+			if err != nil {
+				return fmt.Errorf("journal: find superseded account actions: %w", err)
+			}
+			type predecessor struct{ id, state string }
+			var previous []predecessor
+			for rows.Next() {
+				var p predecessor
+				if err := rows.Scan(&p.id, &p.state); err != nil {
+					rows.Close()
+					return err
+				}
+				previous = append(previous, p)
+			}
+			err = rows.Err()
+			rows.Close()
+			if err != nil {
+				return err
+			}
+			if len(previous) == 0 {
+				return nil
+			}
+			if _, err := conn.ExecContext(ctx, `UPDATE account_actions SET superseded_by_action_id = NULL
+                WHERE superseded_by_action_id = ? AND user_id = ?`, current, string(replacement.UserID)); err != nil {
+				return fmt.Errorf("journal: restore superseded account actions: %w", err)
+			}
+			// Normal issuance has one predecessor. Retain the same behavior
+			// for any additional legacy links while following failed chains.
+			if len(previous) != 1 || previous[0].state != "refused" {
+				return nil
+			}
+			current = previous[0].id
+		}
 	})
 }
 
