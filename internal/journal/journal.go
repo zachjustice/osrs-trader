@@ -118,7 +118,7 @@ const DefaultJournalPath = "data/journal.db"
 // SchemaVersion is the current journal schema. New databases are created at
 // this version and older ones are upgraded to it on open. Every merged schema
 // change bumps it and adds an upgrade step; see upgrade.go.
-const SchemaVersion = 55
+const SchemaVersion = 56
 
 // MaxSafeInteger is the largest integer a JSON number can carry without
 // losing precision in a JavaScript client (2^53 - 1). Database-generated
@@ -419,7 +419,7 @@ CREATE TRIGGER IF NOT EXISTS ge_offers_pairing_set_once
 BEGIN
     SELECT RAISE(ABORT, 'ge_offers.pairing is set once');
 END;
-` + offerPairingTargetInvariant + `
+` + offerPairingTargetInvariant + offerUpdateReplacePairingGuard + `
 -- An adopted Offer's establishing progress (first_state, first_qty_filled) is
 -- recorded with the Parent that first establishes it and never rewritten.
 CREATE TRIGGER IF NOT EXISTS ge_offers_first_progress_set_once
@@ -862,6 +862,8 @@ END;
 // key. The update trigger also validates ownership moves of an already paired
 // Offer; ge_offers_pairing_set_once refuses later pairing changes. INSERT
 // triggers cover INSERT OR REPLACE, which does not run UPDATE triggers.
+// UPDATE OR REPLACE can also delete a colliding row when a key changes, so
+// that path guards established targets and pairs before SQLite replaces them.
 // Triggers, so an upgrade adds the rule without rebuilding ge_offers.
 const offerPairingTargetInvariant = `
 CREATE TRIGGER IF NOT EXISTS ge_offers_insert_pairing_target
@@ -910,6 +912,22 @@ CREATE TRIGGER IF NOT EXISTS ge_offers_pairing_target_stays_counted
          WHERE d.user_id = NEW.user_id AND d.character_id = NEW.character_id AND d.duplicate_of = NEW.uuid)
 BEGIN
     SELECT RAISE(ABORT, 'ge_offers.pairing target stays counted');
+END;
+`
+
+// offerUpdateReplacePairingGuard blocks a changed key from evicting a row
+// whose pairing facts must survive UPDATE OR REPLACE.
+const offerUpdateReplacePairingGuard = `
+CREATE TRIGGER IF NOT EXISTS ge_offers_update_replace_pairing_guard
+    BEFORE UPDATE OF user_id, character_id, uuid ON ge_offers
+    WHEN (NEW.user_id IS NOT OLD.user_id OR NEW.character_id IS NOT OLD.character_id OR NEW.uuid IS NOT OLD.uuid)
+     AND EXISTS (SELECT 1 FROM ge_offers target
+         WHERE target.user_id = NEW.user_id AND target.character_id = NEW.character_id AND target.uuid = NEW.uuid
+           AND (target.pairing <> 'none' OR EXISTS (SELECT 1 FROM ge_offers d
+               WHERE d.user_id = target.user_id AND d.character_id = target.character_id
+                 AND d.duplicate_of = target.uuid)))
+BEGIN
+    SELECT RAISE(ABORT, 'ge_offers.pairing target or established pair cannot be replaced');
 END;
 `
 

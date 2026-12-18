@@ -877,6 +877,57 @@ func TestOfferPairingTargetIsADistinctCountedOffer(t *testing.T) {
 	}
 }
 
+// TestOfferKeyReplacementPreservesPairingFacts covers UPDATE OR REPLACE,
+// whose conflicting row is deleted without running the INSERT pairing guards.
+func TestOfferKeyReplacementPreservesPairingFacts(t *testing.T) {
+	for _, tc := range []struct {
+		name, replacement string
+	}{
+		{"referenced counted target", `UPDATE OR REPLACE ge_offers SET uuid='target', pairing='paired', duplicate_of='other' WHERE uuid='source'`},
+		{"established pair", `UPDATE OR REPLACE ge_offers SET uuid='duplicate' WHERE uuid='source'`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			j := newTestJournal(t)
+			newTestAccount(t, j, "alice")
+			for _, uuid := range []string{"target", "duplicate", "source", "other"} {
+				seedOffer(t, j, "alice", uuid)
+			}
+			if _, err := j.db.Exec(`UPDATE ge_offers SET pairing='paired', duplicate_of='target' WHERE uuid='duplicate'`); err != nil {
+				t.Fatal(err)
+			}
+			if tc.name == "referenced counted target" {
+				if _, err := j.db.Exec(`UPDATE ge_offers SET pairing='paired', duplicate_of='other' WHERE uuid='source'`); err != nil {
+					t.Fatal(err)
+				}
+			}
+			ctx := context.Background()
+			conn, err := j.db.Conn(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			var foreignKeys int
+			if err := conn.QueryRowContext(ctx, `PRAGMA foreign_keys`).Scan(&foreignKeys); err != nil || foreignKeys != 1 {
+				t.Fatalf("foreign_keys = %d, %v; want enabled", foreignKeys, err)
+			}
+			if _, err := conn.ExecContext(ctx, tc.replacement); err == nil || !strings.Contains(err.Error(), "pairing target or established pair cannot be replaced") {
+				t.Fatalf("key replacement = %v; want pairing guard refusal", err)
+			}
+			want := "duplicate paired target|other none -|source none -|target none -"
+			if tc.name == "referenced counted target" {
+				want = "duplicate paired target|other none -|source paired other|target none -"
+			}
+			if got := dumpRows(t, j, `SELECT uuid, pairing, COALESCE(duplicate_of, '-') FROM ge_offers ORDER BY uuid`); got != want {
+				t.Fatalf("offers after refused replacement = %q, want %q", got, want)
+			}
+			var violation string
+			if err := conn.QueryRowContext(ctx, `PRAGMA foreign_key_check`).Scan(&violation); err != sql.ErrNoRows {
+				t.Fatalf("foreign_key_check = %q, %v; want no violations", violation, err)
+			}
+		})
+	}
+}
+
 // TestPairedOfferOwnershipMoveRequiresCountedTarget exercises raw SQL moves
 // after pairing was established, including a move across Accounts.
 func TestPairedOfferOwnershipMoveRequiresCountedTarget(t *testing.T) {
