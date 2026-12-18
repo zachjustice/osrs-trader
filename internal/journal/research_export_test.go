@@ -858,6 +858,49 @@ func TestResearchExportInterruptedPublicationMarkerWrite(t *testing.T) {
 	}
 }
 
+func TestResearchExportRecoversTemporaryPublicationLink(t *testing.T) {
+	source := researchFixture(t)
+	out := filepath.Join(t.TempDir(), "research.db")
+	lock, err := openResearchExportLock(out + ".lock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	staged := filepath.Join(filepath.Dir(out), "staged.manifest.json")
+	if err := os.WriteFile(staged, []byte(`{"database_sha256":"abc"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := recordResearchPublication(lock, staged); err != nil {
+		t.Fatal(err)
+	}
+	leftover := filepath.Join(filepath.Dir(out), ".research-publication-crashed")
+	if err := os.Link(researchPublicationPath(lock), leftover); err != nil {
+		t.Fatal(err)
+	}
+	unrelated := filepath.Join(filepath.Dir(out), ".research-publication-unrelated")
+	if err := os.WriteFile(unrelated, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := lock.Close(); err != nil {
+		t.Fatal(err)
+	}
+	researchPairUnpublished(t, out)
+	if _, err := ExportResearch(context.Background(), source, out, 2); err != nil {
+		t.Fatalf("retry with leftover publication link: %v", err)
+	}
+	if _, err := os.Lstat(leftover); !os.IsNotExist(err) {
+		t.Fatalf("leftover publication link remains: %v", err)
+	}
+	if got, err := os.ReadFile(unrelated); err != nil || string(got) != "keep" {
+		t.Fatalf("unrelated temporary name changed: %q, %v", got, err)
+	}
+	if _, err := os.Lstat(researchPublicationPath(lock)); !os.IsNotExist(err) {
+		t.Fatalf("publication marker remains: %v", err)
+	}
+	if got, err := VerifyResearchExport(out); err != nil || got.ExportedAtMs != 2 {
+		t.Fatalf("retry did not publish verified pair: %+v, %v", got, err)
+	}
+}
+
 func TestResearchExportClearsMarkerBeforeManifestLink(t *testing.T) {
 	source := researchFixture(t)
 	out := filepath.Join(t.TempDir(), "research.db")

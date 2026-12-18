@@ -317,6 +317,9 @@ func ExportResearch(ctx context.Context, journalPath, outPath string, nowMs int6
 	if err := recoverResearchExportLockLinks(lock); err != nil {
 		return ResearchManifest{}, fmt.Errorf("journal: research export: lock: %w", err)
 	}
+	if err := recoverResearchPublicationLinks(lock); err != nil {
+		return ResearchManifest{}, fmt.Errorf("journal: research export: publication: %w", err)
+	}
 	manifestPath := ResearchManifestPath(outPath)
 	if _, err := os.Lstat(outPath); !errors.Is(err, fs.ErrNotExist) {
 		if err == nil {
@@ -580,6 +583,53 @@ func recordResearchPublication(lock *os.File, path string) error {
 		return err
 	}
 	return syncDir(filepath.Dir(marker))
+}
+
+// The caller holds the export lock. A crash after linking the marker but
+// before removing its private name can leave the marker with two links.
+// Remove only temporary names for that same inode; other links still fail
+// the single-link check in readResearchPublication.
+func recoverResearchPublicationLinks(lock *os.File) error {
+	marker := researchPublicationPath(lock)
+	published, err := os.Lstat(marker)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !published.Mode().IsRegular() {
+		return nil
+	}
+	dir := filepath.Dir(marker)
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	removed := false
+	for _, entry := range entries {
+		if !strings.HasPrefix(entry.Name(), ".research-publication-") {
+			continue
+		}
+		path := filepath.Join(dir, entry.Name())
+		info, err := os.Lstat(path)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if info.Mode().IsRegular() && os.SameFile(published, info) {
+			if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return err
+			}
+			removed = true
+		}
+	}
+	if removed {
+		return syncDir(dir)
+	}
+	return nil
 }
 
 func readResearchPublication(lock *os.File) (*researchPublication, error) {
