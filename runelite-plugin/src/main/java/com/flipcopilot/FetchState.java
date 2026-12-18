@@ -87,7 +87,7 @@ final class FetchState
 	/** Ends the flight {@code ticket} names; false, changing nothing, when it is not the flight still out. */
 	boolean settle(Ticket ticket)
 	{
-		if (ticket != flight)
+		if (ticket == null || ticket != flight)
 		{
 			return false;
 		}
