@@ -491,6 +491,7 @@ var upgradeFixtures = map[int]func(t *testing.T, db *sql.DB){
 	49: seedV38Rows,
 	50: seedV38Rows,
 	51: seedV38Rows,
+	52: seedV38Rows,
 }
 
 // seedV13Rows is the base rows plus an adopted Offer, which v13 could store
@@ -1996,5 +1997,48 @@ func TestUpgradeToV51BoundsPluginAuthorizationTiming(t *testing.T) {
 				t.Fatal("upgrade kept a plugin authorization outside its window")
 			}
 		})
+	}
+}
+
+func TestUpgradeToV52KeepsRecoveriesInsideTheirSession(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "journal.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const recovery = `INSERT INTO plugin_refresh_recoveries(consumed_hash,user_id,session_id,successor_hash,access_expires_at_ms,created_at_ms,expires_at_ms,key_version,key_check,ciphertext) VALUES `
+	for _, stmt := range []string{
+		string(readFile(t, goldenPath(51))),
+		`PRAGMA user_version=51`,
+		`INSERT INTO users(user_id,email,email_key,display_name,status,role,email_verified_at_ms,created_at_ms,updated_at_ms) VALUES
+			('u1','u1@example.com','u1@example.com','U1','active','user',1,1,1)`,
+		`INSERT INTO plugin_devices(device_id,user_id,name,created_at_ms) VALUES ('d1','u1','Laptop',1)`,
+		`INSERT INTO plugin_sessions(session_id,user_id,device_id,scope,created_at_ms,expires_at_ms) VALUES
+			('s1','u1','d1','all',1,9999),('s2','u1','d1','all',1,9999)`,
+		`INSERT INTO plugin_refresh_tokens(token_hash,user_id,session_id,created_at_ms,consumed_at_ms,consumed_request_hash) VALUES
+			('s1-old','u1','s1',1,2,'r1'),('s1-new','u1','s1',2,NULL,NULL),
+			('s2-old','u1','s2',1,2,'r2'),('s2-mid','u1','s2',2,3,'r3'),('s2-new','u1','s2',3,NULL,NULL)`,
+		recovery + `('s1-old','u1','s1','s1-new',9999,2,9999,1,'k',x'00')`,
+		recovery + `('s2-old','u1','s1','s2-new',9999,2,9999,1,'k',x'00')`,
+		recovery + `('s2-mid','u1','s2','s1-old',9999,3,9999,1,'k',x'00')`,
+	} {
+		if _, err := db.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	j, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer j.Close()
+	if got := dumpRows(t, j, `SELECT consumed_hash, session_id, successor_hash FROM plugin_refresh_recoveries ORDER BY consumed_hash`); got != "s1-old s1 s1-new" {
+		t.Errorf("recoveries = %q, want only the row inside one session", got)
+	}
+	if _, err := j.db.Exec(recovery + `('s2-old','u1','s1','s2-new',9999,2,9999,1,'k',x'00')`); err == nil {
+		t.Fatal("upgraded journal stored a recovery row naming another session's credentials")
 	}
 }
