@@ -61,7 +61,7 @@ function epic(t, tickets) {
   `);
   stub("docker", `
     case "$1" in
-      info) echo linux ;;
+      info) [ -e "$HOME/no-memory" ] && echo linux 2 2054451712 || echo linux 2 4094451712 ;;
       image) [ "$2" = inspect ] ;;
       build) echo "sha256:${"a".repeat(64)}" > "$3" ;;
       run) [ ! -e "$HOME/no-isolation" ] ;;
@@ -185,12 +185,12 @@ test("no-merge leaves a verified PR open and its base unchanged", context => {
   assert.match(result.output, /#10 ready .*merge disabled by --no-merge/);
 });
 
-test("startup catches permissions, provider sign-in and unusable isolation before claim", context => {
+test("startup catches permissions, provider sign-in and unusable isolation or a small engine before claim", context => {
   const f = epic(context, [{ number: 11 }]);
   const check = f.run("--check");
   assert.equal(check.status, 0, check.diagnostics);
   for (const [key, reason] of [["isolation", /isolation check failed/], ["codex", /codex login/],
-    ["claude", /claude auth login/], ["push", /write access/]]) {
+    ["claude", /claude auth login/], ["memory", /1959 MiB memory/], ["push", /write access/]]) {
     f.deny(key);
     const result = f.run();
     assert.equal(result.status, 1, result.diagnostics);
