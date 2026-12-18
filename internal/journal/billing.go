@@ -621,16 +621,14 @@ func syncBillingSlots(ctx context.Context, conn *sql.Conn, userID auth.UserID, s
 		}
 		for i, id := range slots {
 			if i >= capacity {
+				if _, err := conn.ExecContext(ctx, `UPDATE character_assignments SET ended_at_ms=? WHERE user_id=? AND slot_id=? AND ended_at_ms IS NULL`, nowMs, userID, id); err != nil {
+					return err
+				}
 				if _, err := conn.ExecContext(ctx, `UPDATE character_slots SET retired_at_ms=coalesce(retired_at_ms,?) WHERE user_id=? AND slot_id=?`, nowMs, userID, id); err != nil {
 					return err
 				}
 			} else {
 				if _, err := conn.ExecContext(ctx, `UPDATE character_slots SET retired_at_ms=NULL WHERE user_id=? AND slot_id=?`, userID, id); err != nil {
-					return err
-				}
-			}
-			if i >= capacity {
-				if _, err := conn.ExecContext(ctx, `UPDATE character_assignments SET ended_at_ms=? WHERE user_id=? AND slot_id=? AND ended_at_ms IS NULL`, nowMs, userID, id); err != nil {
 					return err
 				}
 			}
