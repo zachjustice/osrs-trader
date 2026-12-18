@@ -1128,6 +1128,79 @@ it('discards a reduction preview when the selected Characters change during the 
   expect(screen.queryByText(/On .*: 1 Character slots/)).toBeNull()
 })
 
+it('clears the over-capacity error once the kept Characters fit and schedules the reviewed revision', async () => {
+  const paid = getFixture(billingFixtures, 'paid_unopened')
+  const scheduled: unknown[] = []
+  const fetcher = vi.fn<typeof fetch>((path, init) => {
+    if (path === '/api/me')
+      return Promise.resolve(response(getFixture(sessionFixtures, 'me')))
+    if (path === '/api/auth/csrf')
+      return Promise.resolve(response(getFixture(sessionFixtures, 'csrf')))
+    if (path === '/api/billing')
+      return Promise.resolve(
+        response({
+          ...paid,
+          body: {
+            ...z.record(z.string(), z.unknown()).parse(paid.body),
+            capacity: 3,
+            interval: 'monthly',
+            amount_cents: 200,
+          },
+        }),
+      )
+    if (path === '/api/characters')
+      return Promise.resolve(response(getFixture(charactersFixtures, 'listed')))
+    if (path === '/api/billing/reductions/preview')
+      return Promise.resolve(
+        response(getFixture(billingReductionFixtures, 'reduction_preview')),
+      )
+    if (path === '/api/billing/reductions') {
+      scheduled.push(
+        JSON.parse(typeof init?.body === 'string' ? init.body : ''),
+      )
+      return Promise.resolve(
+        response(getFixture(billingReductionFixtures, 'reduction_preview')),
+      )
+    }
+    throw new Error('Unexpected request')
+  })
+  const session = createSession({ fetcher })
+  await session.resolveIdentity()
+  render(
+    <QueryClientProvider client={session.queryClient}>
+      <Billing
+        session={session}
+        status="verified"
+        context={null}
+        purchase={null}
+        onContext={() => {}}
+        onCheckout={() => {}}
+      />
+    </QueryClientProvider>,
+  )
+  await openTask('Character capacity')
+  const user = userEvent.setup()
+  await user.click(screen.getByText('Reduce at renewal', { exact: true }))
+  await user.click(await screen.findByRole('checkbox', { name: 'Zezima' }))
+  await user.click(screen.getByRole('checkbox', { name: 'Unnamed character' }))
+  await user.click(screen.getByRole('button', { name: 'Review reduction' }))
+  expect(screen.getByText('Choose at most 1 Characters to keep.')).toBeTruthy()
+  await user.click(screen.getByRole('checkbox', { name: 'Unnamed character' }))
+  expect(screen.queryByText('Choose at most 1 Characters to keep.')).toBeNull()
+  await user.click(screen.getByRole('button', { name: 'Review reduction' }))
+  await user.click(
+    await screen.findByRole('button', { name: 'Schedule reduction' }),
+  )
+  expect(await screen.findByText('Capacity reduction scheduled.')).toBeTruthy()
+  expect(scheduled).toEqual([
+    expect.objectContaining({
+      characters: 1,
+      kept_character_ids: ['character-main'],
+      revision: 1,
+    }),
+  ])
+})
+
 function renderGraceState(name: string, onCheckout: (url: string) => void) {
   const fetcher = vi.fn<typeof fetch>((path, init) => {
     if (path === '/api/me')
