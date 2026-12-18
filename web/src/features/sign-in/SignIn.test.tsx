@@ -47,6 +47,7 @@ it('validates fields, prevents duplicate submissions and focuses a safe error wh
     'value',
     '',
   )
+  expect(screen.queryByRole('button', { name: 'Continue' })).toBeNull()
   expect(completed).not.toHaveBeenCalled()
 })
 
@@ -82,4 +83,88 @@ it('cancels an unmounted credential form and ignores its delayed response', asyn
     await Promise.resolve()
   })
   expect(completed).not.toHaveBeenCalled()
+})
+
+function signedInServer() {
+  return vi.fn<typeof fetch>((path) => {
+    if (path === '/api/auth/csrf')
+      return Promise.resolve(response(getFixture(sessionFixtures, 'csrf')))
+    if (path === '/api/me')
+      return Promise.resolve(response(getFixture(sessionFixtures, 'me')))
+    return Promise.resolve(response(getFixture(sessionFixtures, 'login')))
+  })
+}
+const logins = (fetcher: ReturnType<typeof signedInServer>) =>
+  fetcher.mock.calls.filter(([path]) => path === '/api/auth/login').length
+
+async function signIn() {
+  const user = userEvent.setup()
+  await user.type(screen.getByLabelText('Email address'), 'ledger@example.com')
+  await user.type(screen.getByLabelText('Password', { exact: true }), 'secret')
+  await user.click(screen.getByRole('button', { name: 'Sign in' }))
+  return user
+}
+
+it('hands an authenticated session to navigation once', async () => {
+  const fetcher = signedInServer()
+  const completed = vi.fn()
+  render(<SignIn session={createSession({ fetcher })} onSignedIn={completed} />)
+  await signIn()
+  await vi.waitFor(() => expect(completed).toHaveBeenCalledTimes(1))
+  expect(logins(fetcher)).toBe(1)
+  expect(screen.queryByRole('alert')).toBeNull()
+})
+
+it('offers a continuation without resending credentials when navigation after sign-in is rejected', async () => {
+  const fetcher = signedInServer()
+  const session = createSession({ fetcher })
+  const completed = vi
+    .fn<() => Promise<void>>()
+    .mockRejectedValueOnce(new Error('navigation failed'))
+    .mockRejectedValueOnce(new Error('navigation failed again'))
+    .mockResolvedValueOnce()
+  render(<SignIn session={session} onSignedIn={completed} />)
+  const user = await signIn()
+  const notice = await screen.findByRole('alert')
+  expect(notice.textContent).toContain('You’re signed in')
+  expect(notice.textContent).not.toContain('Incorrect')
+  expect(document.activeElement).toBe(notice)
+  expect(session.getSnapshot().user).not.toBeNull()
+  expect(screen.queryByLabelText('Password', { exact: true })).toBeNull()
+  await user.click(screen.getByRole('button', { name: 'Continue' }))
+  await vi.waitFor(() => expect(completed).toHaveBeenCalledTimes(2))
+  const repeated = await screen.findByRole('alert')
+  expect(repeated).not.toBe(notice)
+  expect(document.activeElement).toBe(repeated)
+  await user.click(screen.getByRole('button', { name: 'Continue' }))
+  await vi.waitFor(() => expect(completed).toHaveBeenCalledTimes(3))
+  expect(logins(fetcher)).toBe(1)
+})
+
+it('settles nothing on a form unmounted during the navigation handoff', async () => {
+  const fetcher = signedInServer()
+  let reject: (error: Error) => void = () => {
+    throw new Error('Handoff did not start')
+  }
+  const completed = vi.fn(
+    () =>
+      new Promise<void>((_, fail) => {
+        reject = fail
+      }),
+  )
+  const errors = vi.spyOn(console, 'error')
+  const mounted = render(
+    <SignIn session={createSession({ fetcher })} onSignedIn={completed} />,
+  )
+  await signIn()
+  await vi.waitFor(() => expect(completed).toHaveBeenCalledTimes(1))
+  expect(screen.getByRole('button', { name: /Signing in/ })).toBeTruthy()
+  mounted.unmount()
+  await act(async () => {
+    reject(new Error('navigation failed'))
+    await Promise.resolve()
+  })
+  expect(errors).not.toHaveBeenCalled()
+  expect(logins(fetcher)).toBe(1)
+  errors.mockRestore()
 })

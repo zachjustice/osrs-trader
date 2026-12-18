@@ -92,6 +92,29 @@ it('explains a reset request security failure without implying a signed-in sessi
   ).toBe(false)
 })
 
+it('replaces a sent reset request with its acknowledgement once', async () => {
+  const { session, sent } = server({
+    '/api/auth/password/reset-request': getFixture(
+      recoveryFixtures,
+      'reset_request',
+    ),
+  })
+  render(<ForgotPassword session={session} returnTo={undefined} />)
+  const user = userEvent.setup()
+  await user.type(screen.getByLabelText('Email address'), 'reset@example.com')
+  await user.click(screen.getByRole('button', { name: 'Send reset link' }))
+  const acknowledgement = await screen.findByRole('status')
+  expect(document.activeElement).toBe(acknowledgement)
+  expect(screen.queryByRole('form', { name: 'Reset your password' })).toBeNull()
+  expect(screen.queryByRole('alert')).toBeNull()
+  expect(sent).toEqual([
+    {
+      path: '/api/auth/password/reset-request',
+      body: { email: 'reset@example.com' },
+    },
+  ])
+})
+
 it('verifies only when asked and resumes the pending Plugin request through sign-in', async () => {
   rememberAuthorization('opaque-274')
   open('/verify-email')
