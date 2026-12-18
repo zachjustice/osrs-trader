@@ -761,6 +761,83 @@ it('refreshes an expired increase quote and retries with its new date and mutati
   expect(previews).toBe(2)
 })
 
+it('retries an uncertain increase with the key, date and amount it showed while a new attempt shows its own quote', async () => {
+  const requests: { mutation_key: string; proration_date: number }[] = []
+  let previews = 0
+  const refreshed = getFixture(
+    billingIncreaseFixtures,
+    'increase_preview_refreshed',
+  )
+  const session = paidIncreaseSession({
+    preview: () => {
+      previews++
+      return previews === 1
+        ? response(getFixture(billingIncreaseFixtures, 'increase_preview'))
+        : response({
+            ...refreshed,
+            body: {
+              ...z.record(z.string(), z.unknown()).parse(refreshed.body),
+              amount_cents: 250,
+            },
+          })
+    },
+    increase: (body) => {
+      requests.push(
+        z
+          .object({ mutation_key: z.string(), proration_date: z.number() })
+          .parse(JSON.parse(body)),
+      )
+      if (requests.length === 1)
+        return Promise.reject(new Error('connection lost'))
+      return Promise.resolve(
+        response(getFixture(billingIncreaseFixtures, 'increase_failed')),
+      )
+    },
+  })
+  await session.resolveIdentity()
+  renderPaidIncrease(session)
+  await openTask('Character capacity')
+  const button = await screen.findByRole('button', {
+    name: 'Review increase',
+  })
+  await screen.findByText(
+    'Prorated increase after credits: $1.00 for the rest of this monthly period.',
+  )
+  await submitIncrease(button)
+  const user = userEvent.setup()
+  const lost = screen.getByRole('dialog', { name: 'Review increase' })
+  expect(await within(lost).findByRole('alert')).toBeTruthy()
+  await user.click(
+    within(lost).getByRole('button', { name: 'Back to settings' }),
+  )
+  await act(async () => {
+    await session.queryClient.invalidateQueries({
+      predicate: (query) => query.queryKey.includes('increase-preview'),
+    })
+  })
+  await screen.findByText(
+    'Prorated increase after credits: $2.50 for the rest of this monthly period.',
+  )
+  await user.click(button)
+  const retry = screen.getByRole('dialog', { name: 'Review increase' })
+  expect(within(retry).getByText(/\$1\.00 due now after credits/)).toBeTruthy()
+  await user.click(
+    within(retry).getByRole('button', { name: /Pay \$1\.00 and enable/ }),
+  )
+  await screen.findByText(/Payment failed/)
+  await user.click(button)
+  const fresh = screen.getByRole('dialog', { name: 'Review increase' })
+  expect(within(fresh).getByText(/\$2\.50 due now after credits/)).toBeTruthy()
+  await user.click(
+    within(fresh).getByRole('button', { name: /Pay \$2\.50 and enable/ }),
+  )
+  expect(requests).toHaveLength(3)
+  expect(requests[1]).toEqual(requests[0])
+  expect(requests[0]?.proration_date).toBe(1790000000)
+  expect(requests[2]?.proration_date).toBe(1790000601)
+  expect(requests[2]?.mutation_key).not.toBe(requests[0]?.mutation_key)
+})
+
 it('shows a same-input quote as stale and blocks payment after refresh failure until Retry succeeds', async () => {
   let previews = 0
   const session = paidIncreaseSession({
