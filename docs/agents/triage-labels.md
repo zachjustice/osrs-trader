@@ -4,7 +4,7 @@ Skills' canonical triage roles use the same label strings here:
 
 - `needs-triage`: the maintainer needs to evaluate it.
 - `needs-info`: waiting on the reporter.
-- `ready-for-agent`: fully specified for an AFK agent. See the [ticket kinds and acceptance criteria](issue-tracker.md#ticket-kinds-and-acceptance-criteria).
+- `ready-for-agent`: fully specified for an AFK agent.
 - `ready-for-human`: needs a human. On PRs the automation
   (`.github/scripts/pr-automation.mjs`) also applies it for a human-judgment
   finding, a failed check, a fork, or an attempt-cap stop.
