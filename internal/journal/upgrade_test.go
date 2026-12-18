@@ -490,6 +490,7 @@ var upgradeFixtures = map[int]func(t *testing.T, db *sql.DB){
 	48: seedV38Rows,
 	49: seedV38Rows,
 	50: seedV38Rows,
+	51: seedV38Rows,
 }
 
 // seedV13Rows is the base rows plus an adopted Offer, which v13 could store
@@ -1938,4 +1939,62 @@ func TestUpgradeToV50KeepsEachConsumptionInsideItsInterval(t *testing.T) {
 			t.Fatal("upgrade kept an action consumed before it was created")
 		}
 	})
+}
+
+func TestUpgradeToV51BoundsPluginAuthorizationTiming(t *testing.T) {
+	seed := func(t *testing.T, rows string) string {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), "journal.db")
+		db, err := sql.Open("sqlite", path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, stmt := range []string{
+			string(readFile(t, goldenPath(50))),
+			`PRAGMA user_version=50`,
+			`INSERT INTO users(user_id,email,email_key,display_name,status,role,email_verified_at_ms,created_at_ms,updated_at_ms) VALUES
+				('u1','u1@example.com','u1@example.com','U1','active','user',1,1,1)`,
+			`INSERT INTO plugin_devices(device_id,user_id,name,created_at_ms) VALUES ('d1','u1','Laptop',1)`,
+			`INSERT INTO plugin_authorizations(request_id,client_id,redirect_uri,code_challenge,scope,state,device_name,
+				user_id,device_id,status,created_at_ms,request_expires_at_ms,decided_at_ms,code_hash,code_expires_at_ms,consumed_at_ms) VALUES ` + rows,
+		} {
+			if _, err := db.Exec(stmt); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := db.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	const cols = `'flip-runelite','http://127.0.0.1/cb','c','trades:read','s','Laptop'`
+
+	t.Run("rows inside their windows", func(t *testing.T) {
+		j, err := Open(seed(t, `
+			('late',`+cols+`,'u1','d1','consumed',10,20,19,'h1',30,25),
+			('live',`+cols+`,'u1','d1','approved',10,20,15,'h2',30,NULL)`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer j.Close()
+		if got := dumpRows(t, j, `SELECT request_id, consumed_at_ms FROM plugin_authorizations ORDER BY request_id`); got != "late 25|live <nil>" {
+			t.Errorf("rows = %q", got)
+		}
+		if _, err := j.db.Exec(`UPDATE plugin_authorizations SET status = 'consumed', consumed_at_ms = 30 WHERE request_id = 'live'`); err == nil {
+			t.Fatal("upgraded journal let a code be consumed at its expiry")
+		}
+	})
+
+	for name, row := range map[string]string{
+		"a decision at request expiry":    `('r',` + cols + `,NULL,NULL,'denied',10,20,20,NULL,NULL,NULL)`,
+		"a consumption at code expiry":    `('r',` + cols + `,'u1','d1','consumed',10,20,15,'h1',30,30)`,
+		"a consumption after code expiry": `('r',` + cols + `,'u1','d1','consumed',10,20,15,'h1',30,31)`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			if j, err := Open(seed(t, row)); err == nil {
+				j.Close()
+				t.Fatal("upgrade kept a plugin authorization outside its window")
+			}
+		})
+	}
 }
