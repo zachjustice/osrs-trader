@@ -129,7 +129,7 @@ const docTemplate = `{
                         "BrowserSession": []
                     }
                 ],
-                "description": "Verified Browser and CSRF only. Commits the Account and device binding and a two-minute code before redirecting to the saved loopback callback with code and state.",
+                "description": "Verified Browser and CSRF only. Commits the Account and device binding and a two-minute code before redirecting to the saved loopback callback with code and state. A native form also sends request_id, the CSRF token and the preview's review; a review from another Browser session is 409 authorization_review_required.",
                 "consumes": [
                     "application/json"
                 ],
@@ -214,7 +214,7 @@ const docTemplate = `{
                         "BrowserSession": []
                     }
                 ],
-                "description": "Verified Browser and CSRF only. Commits a terminal denial before redirecting to the saved loopback callback with access_denied and state.",
+                "description": "Verified Browser and CSRF only. Commits a terminal denial before redirecting to the saved loopback callback with access_denied and state. A native form also sends request_id, the CSRF token and the preview's review; a review from another Browser session is 409 authorization_review_required.",
                 "consumes": [
                     "application/json"
                 ],
@@ -265,6 +265,12 @@ const docTemplate = `{
                             "$ref": "#/definitions/web.errorBody"
                         }
                     },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
                     "413": {
                         "description": "Request Entity Too Large",
                         "schema": {
@@ -293,7 +299,7 @@ const docTemplate = `{
                         "BrowserSession": []
                     }
                 ],
-                "description": "Verified Browser only. Accepts only the opaque request_id GET /api/auth/authorize returned. Non-mutating: repeated calls never approve, deny, bind an owner, create/restore a device, or issue a session/code. Unknown, expired, decided, and consumed requests all answer the identical safe 404. requested_device_id, if the original request carried one, is resolved only inside the caller's own Account.",
+                "description": "Verified Browser only. Accepts only the opaque request_id GET /api/auth/authorize returned. review binds this preview to the current Browser session for the native decision forms. Non-mutating: repeated calls never approve, deny, bind an owner, create/restore a device, or issue a session/code. Unknown, expired, decided, and consumed requests all answer the identical safe 404. requested_device_id, if the original request carried one, is resolved only inside the caller's own Account.",
                 "produces": [
                     "application/json"
                 ],
@@ -5905,6 +5911,10 @@ const docTemplate = `{
                 },
                 "expires_at_ms": {
                     "type": "integer"
+                },
+                "review": {
+                    "description": "Review is the opaque proof that this Browser session saw this preview;\nthe native decision forms submit it back (authorizationReview).",
+                    "type": "string"
                 },
                 "scopes": {
                     "type": "array",

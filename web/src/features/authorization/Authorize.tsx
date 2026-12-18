@@ -103,6 +103,7 @@ function Decision({
             action={'/api/auth/authorize/' + decision}
           >
             <input type="hidden" name="request_id" value={handle} />
+            <input type="hidden" name="review" value={preview.review} />
             <input type="hidden" name="gorilla.csrf.Token" value={csrf ?? ''} />
             <Button
               type="submit"

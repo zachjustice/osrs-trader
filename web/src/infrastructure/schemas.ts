@@ -340,6 +340,7 @@ export const authorizationSchema = z.object({
   device_name: z.string(),
   device_hint: z.enum(['none', 'reauthorization', 'revoked']),
   expires_at_ms: z.number().int().safe(),
+  review: z.string().min(1),
   scopes: z.array(
     z.enum([
       'recommendations:read',
