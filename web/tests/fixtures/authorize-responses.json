@@ -89,6 +89,7 @@
       "device_hint": "none",
       "device_name": "<img src=x onerror=alert(1)>",
       "expires_at_ms": 1800000,
+      "review": "fixture-review",
       "scopes": [
         "recommendations:read",
         "trades:read",

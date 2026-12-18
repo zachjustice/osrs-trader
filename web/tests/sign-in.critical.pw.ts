@@ -260,6 +260,7 @@ for (const { decision, pending, newTab } of [
           decision === 'approve' ? 'code=fixture-code' : 'error=access_denied',
         )
         expect(form?.get('request_id')).toBe('opaque-request-281')
+        expect(form?.get('review')).toBe('fixture-review')
         expect(form?.get('gorilla.csrf.Token')).toBe('fixture-csrf-token')
         expect(origin).toBe('http://127.0.0.1:5174')
       } finally {
