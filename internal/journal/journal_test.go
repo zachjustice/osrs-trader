@@ -809,6 +809,61 @@ func TestOwnedSchemaEnforcesDocumentedValueInvariants(t *testing.T) {
 	}
 }
 
+// TestOfferPairingTargetIsADistinctCountedOffer pins the schema rule that a
+// paired Offer names another, counted Offer: raw SQL cannot link an Offer to
+// itself or build a chain in either direction, and a valid pairing still
+// stores.
+func TestOfferPairingTargetIsADistinctCountedOffer(t *testing.T) {
+	j := newTestJournal(t)
+	newTestAccount(t, j, "alice")
+	for _, uuid := range []string{"counted", "duplicate", "ambiguous", "fresh", "other"} {
+		seedOffer(t, j, "alice", uuid)
+	}
+	for _, step := range []string{
+		`UPDATE ge_offers SET pairing = 'paired', duplicate_of = 'counted' WHERE uuid = 'duplicate'`,
+		`UPDATE ge_offers SET pairing = 'ambiguous' WHERE uuid = 'ambiguous'`,
+		`INSERT INTO ge_offers (user_id, character_id, uuid, item_id, item_name, is_buy, price,
+			qty_filled, qty_total, state, imported_at_ms, pairing, duplicate_of)
+			VALUES ('alice', 'alice-main', 'inserted-duplicate', 554, 'Fire rune', 1, 100, 0, 10, 'BUYING', 1, 'paired', 'other')`,
+	} {
+		if _, err := j.db.Exec(step); err != nil {
+			t.Fatalf("valid pairing %q refused: %v", step, err)
+		}
+	}
+
+	insert := func(uuid, target string) string {
+		return `INSERT INTO ge_offers (user_id, character_id, uuid, item_id, item_name, is_buy, price,
+			qty_filled, qty_total, state, imported_at_ms, pairing, duplicate_of)
+			VALUES ('alice', 'alice-main', '` + uuid + `', 554, 'Fire rune', 1, 100, 0, 10, 'BUYING', 1, 'paired', '` + target + `')`
+	}
+	const target, counted = "needs a distinct counted Offer", "stays counted"
+	cases := map[string]struct{ statement, refusal string }{
+		"pair an Offer with itself": {
+			`UPDATE ge_offers SET pairing = 'paired', duplicate_of = 'fresh' WHERE uuid = 'fresh'`, target},
+		"insert an Offer paired with itself":      {insert("self", "self"), target},
+		"pair an Offer with a duplicate":          {`UPDATE ge_offers SET pairing = 'paired', duplicate_of = 'duplicate' WHERE uuid = 'fresh'`, target},
+		"insert an Offer paired with a duplicate": {insert("chained", "duplicate"), target},
+		"pair an Offer with an ambiguous Offer":   {`UPDATE ge_offers SET pairing = 'paired', duplicate_of = 'ambiguous' WHERE uuid = 'fresh'`, target},
+		"pair a counted target with another Offer": {
+			`UPDATE ge_offers SET pairing = 'paired', duplicate_of = 'fresh' WHERE uuid = 'counted'`, counted},
+		"mark a counted target ambiguous": {
+			`UPDATE ge_offers SET pairing = 'ambiguous' WHERE uuid = 'counted'`, counted},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			if _, err := j.db.Exec(tc.statement); err == nil {
+				t.Fatal("expected the pairing to be refused by a trigger")
+			} else if !strings.Contains(err.Error(), tc.refusal) {
+				t.Errorf("expected %q, got: %v", tc.refusal, err)
+			}
+		})
+	}
+	if got := dumpRows(t, j, `SELECT uuid, pairing, COALESCE(duplicate_of, '-') FROM ge_offers ORDER BY uuid`); got !=
+		"ambiguous ambiguous -|counted none -|duplicate paired counted|fresh none -|inserted-duplicate paired other|other none -" {
+		t.Errorf("offers = %q, want every refused pairing to leave its rows unchanged", got)
+	}
+}
+
 // TestOfferEvidenceFactsMoveOneWay pins the schema triggers behind
 // immutable origin, one-way departed and set-once pairing, and the
 // immutable observation ledger: raw SQL that reverses one is refused, and
