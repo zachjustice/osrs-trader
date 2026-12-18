@@ -178,9 +178,6 @@ func TestAccountActionSchemaEnforcesItsDocumentedInvariants(t *testing.T) {
 		"a negative creation time": `INSERT INTO account_actions
 			(action_id, user_id, token_hash, purpose, created_at_ms, expires_at_ms)
 			VALUES ('r8', 'u1', 'h8', 'reset_password', -1, 2)`,
-		"a negative consumption time": `INSERT INTO account_actions
-			(action_id, user_id, token_hash, purpose, created_at_ms, expires_at_ms, consumed_at_ms)
-			VALUES ('r9', 'u1', 'h9', 'reset_password', 1, 2, -1)`,
 	}
 	for name, statement := range refused {
 		t.Run(name, func(t *testing.T) {
@@ -191,6 +188,52 @@ func TestAccountActionSchemaEnforcesItsDocumentedInvariants(t *testing.T) {
 			}
 		})
 	}
+
+	// Redemption is single-use inside [created_at_ms, expires_at_ms), and
+	// the row itself refuses a consumption time outside that interval.
+	for name, statement := range map[string]string{
+		"a negative consumption time": `INSERT INTO account_actions
+			(action_id, user_id, token_hash, purpose, created_at_ms, expires_at_ms, consumed_at_ms)
+			VALUES ('r9', 'u1', 'h9', 'reset_password', 1, 2, -1)`,
+		"a consumption before creation": `INSERT INTO account_actions
+			(action_id, user_id, token_hash, purpose, created_at_ms, expires_at_ms, consumed_at_ms)
+			VALUES ('t1', 'u1', 't1-hash', 'reset_password', 10, 20, 9)`,
+		"a consumption exactly at expiry": `INSERT INTO account_actions
+			(action_id, user_id, token_hash, purpose, created_at_ms, expires_at_ms, consumed_at_ms)
+			VALUES ('t2', 'u1', 't2-hash', 'reset_password', 10, 20, 20)`,
+		"a consumption after expiry": `INSERT INTO account_actions
+			(action_id, user_id, token_hash, purpose, created_at_ms, expires_at_ms, consumed_at_ms)
+			VALUES ('t3', 'u1', 't3-hash', 'reset_password', 10, 20, 21)`,
+		"an instantly ended action consumed": `INSERT INTO account_actions
+			(action_id, user_id, token_hash, purpose, created_at_ms, expires_at_ms, consumed_at_ms)
+			VALUES ('t4', 'u1', 't4-hash', 'reset_password', 10, 10, 10)`,
+		"consuming a kept action at its expiry":       `UPDATE account_actions SET consumed_at_ms = 20 WHERE action_id = 'kept'`,
+		"consuming a kept action before its creation": `UPDATE account_actions SET consumed_at_ms = 9 WHERE action_id = 'kept'`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := j.db.Exec(statement); err == nil {
+				t.Fatal("expected a consumption outside the validity interval to be refused")
+			} else if !strings.Contains(err.Error(), "consumed_at_ms") {
+				t.Errorf("expected the validity-interval invariant, got: %v", err)
+			}
+		})
+	}
+	t.Run("ending a consumed action at or before its consumption", func(t *testing.T) {
+		if _, err := j.db.Exec(`INSERT INTO account_actions
+			(action_id, user_id, token_hash, purpose, created_at_ms, expires_at_ms, consumed_at_ms)
+			VALUES ('used', 'u1', 'used-hash', 'reset_password', 10, 20, 10)`); err != nil {
+			t.Fatalf("consumption at creation is inside the interval: %v", err)
+		}
+		if _, err := j.db.Exec(`UPDATE account_actions SET expires_at_ms = 10 WHERE action_id = 'used'`); err == nil {
+			t.Fatal("expected collapsing the expiry onto the consumption to be refused")
+		}
+		if _, err := j.db.Exec(`UPDATE account_actions SET expires_at_ms = 11 WHERE action_id = 'used'`); err != nil {
+			t.Fatalf("an expiry just after consumption is valid: %v", err)
+		}
+		if _, err := j.db.Exec(`DELETE FROM account_actions WHERE action_id = 'used'`); err != nil {
+			t.Fatal(err)
+		}
+	})
 
 	t.Run("a reused token hash", func(t *testing.T) {
 		if _, err := j.db.Exec(
@@ -741,6 +784,79 @@ func TestRedeemAcceptsATokenUpToTheInstantBeforeItExpires(t *testing.T) {
 	}
 	if redeemed.Target != nil {
 		t.Errorf("Redeem returned target %+v for a password reset, want none", redeemed.Target)
+	}
+}
+
+func TestRedeemHonorsTheValidityIntervalAtItsEdges(t *testing.T) {
+	j := newTestJournal(t)
+	seedUser(t, j, "u1", "edges@example.com", "Owner", "pending", "user", 1)
+	actions := j.AccountActions()
+	ctx := context.Background()
+
+	consumedAt := func(id string) string {
+		return dumpRows(t, j, `SELECT consumed_at_ms FROM account_actions WHERE action_id = ?`, id)
+	}
+	for name, tc := range map[string]struct {
+		redeemAt func(IssuedAction) int64
+		valid    bool
+	}{
+		"at creation":        {func(a IssuedAction) int64 { return a.CreatedAtMs }, true},
+		"before creation":    {func(a IssuedAction) int64 { return a.CreatedAtMs - 1 }, false},
+		"exactly at expiry":  {func(a IssuedAction) int64 { return a.ExpiresAtMs }, false},
+		"after expiry":       {func(a IssuedAction) int64 { return a.ExpiresAtMs + 1 }, false},
+		"just before expiry": {func(a IssuedAction) int64 { return a.ExpiresAtMs - 1 }, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			issued := mustIssue(t, actions, NewAction{UserID: "u1", Purpose: auth.ActionResetPassword, NowMs: 1_000})
+			at := tc.redeemAt(issued)
+			_, err := actions.Redeem(ctx, auth.ActionResetPassword, string(issued.Token), at, ConsumeOnly{})
+			if tc.valid {
+				if err != nil {
+					t.Fatalf("Redeem at %d: %v", at, err)
+				}
+				if got := consumedAt(issued.ID); got != fmt.Sprint(at) {
+					t.Errorf("consumed_at_ms = %s, want %d", got, at)
+				}
+				return
+			}
+			if !errors.Is(err, ErrInvalidAction) {
+				t.Fatalf("Redeem at %d error = %v, want ErrInvalidAction", at, err)
+			}
+			if got := consumedAt(issued.ID); got != "<nil>" {
+				t.Errorf("a refused redemption stored consumed_at_ms = %s", got)
+			}
+		})
+	}
+}
+
+// TestWithdrawUndeliveredKeepsAConsumedActionsHistory covers a pending link
+// redeemed before its transport reported refusal: collapsing its expiry onto
+// the consumption would leave a row redeemed outside its own interval.
+func TestWithdrawUndeliveredKeepsAConsumedActionsHistory(t *testing.T) {
+	for name, withdrawAt := range map[string]int64{
+		"at the consumption":     1_100,
+		"behind the consumption": 1_050,
+		"after the consumption":  1_200,
+	} {
+		t.Run(name, func(t *testing.T) {
+			j := newTestJournal(t)
+			seedUser(t, j, "u1", "withdrawn@example.com", "Owner", "active", "user", 1)
+			actions := j.AccountActions()
+			ctx := context.Background()
+
+			issued := mustIssue(t, actions, NewAction{UserID: "u1", Purpose: auth.ActionResetPassword, NowMs: 1_000})
+			if _, err := actions.Redeem(ctx, auth.ActionResetPassword, string(issued.Token), 1_100, ConsumeOnly{}); err != nil {
+				t.Fatalf("Redeem: %v", err)
+			}
+			if err := actions.WithdrawUndelivered(ctx, issued.Action, withdrawAt); err != nil {
+				t.Fatalf("WithdrawUndelivered: %v", err)
+			}
+			want := fmt.Sprintf("refused %d 1100", issued.ExpiresAtMs)
+			if got := dumpRows(t, j, `SELECT delivery_state, expires_at_ms, consumed_at_ms
+				FROM account_actions WHERE action_id = ?`, issued.ID); got != want {
+				t.Errorf("row = %s, want %s", got, want)
+			}
+		})
 	}
 }
 

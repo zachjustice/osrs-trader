@@ -489,6 +489,7 @@ var upgradeFixtures = map[int]func(t *testing.T, db *sql.DB){
 	47: seedV38Rows,
 	48: seedV38Rows,
 	49: seedV38Rows,
+	50: seedV38Rows,
 }
 
 // seedV13Rows is the base rows plus an adopted Offer, which v13 could store
@@ -1878,4 +1879,63 @@ func TestUpgradeToV49ClearsAPendingAccountsVerification(t *testing.T) {
 	if _, err := j.db.Exec(`UPDATE users SET email_verified_at_ms = 6 WHERE user_id = 'pending'`); err == nil {
 		t.Fatal("upgraded journal let a pending Account gain a verification time")
 	}
+}
+
+func TestUpgradeToV50KeepsEachConsumptionInsideItsInterval(t *testing.T) {
+	seed := func(t *testing.T, actions string) string {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), "journal.db")
+		db, err := sql.Open("sqlite", path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, stmt := range []string{
+			string(readFile(t, goldenPath(49))),
+			`PRAGMA user_version=49`,
+			`INSERT INTO users(user_id,email,email_key,display_name,status,role,email_verified_at_ms,created_at_ms,updated_at_ms) VALUES
+				('u1','u1@example.com','u1@example.com','U1','active','user',1,1,1)`,
+			`INSERT INTO account_actions(action_id,user_id,token_hash,purpose,created_at_ms,expires_at_ms,consumed_at_ms) VALUES ` + actions,
+		} {
+			if _, err := db.Exec(stmt); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := db.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+
+	t.Run("a refusal that collapsed a consumed expiry", func(t *testing.T) {
+		j, err := Open(seed(t, `
+			('valid','u1','h1','reset_password',10,20,15),
+			('live','u1','h2','reset_password',10,20,NULL),
+			('at','u1','h3','reset_password',10,15,15),
+			('behind','u1','h4','reset_password',10,12,15)`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer j.Close()
+		for id, want := range map[string]string{
+			"valid":  "10 20 15",
+			"live":   "10 20 <nil>",
+			"at":     "10 16 15",
+			"behind": "10 16 15",
+		} {
+			if got := dumpRows(t, j, `SELECT created_at_ms, expires_at_ms, consumed_at_ms
+				FROM account_actions WHERE action_id = ?`, id); got != want {
+				t.Errorf("%s = %s, want %s", id, got, want)
+			}
+		}
+		if _, err := j.db.Exec(`UPDATE account_actions SET consumed_at_ms = 20 WHERE action_id = 'live'`); err == nil {
+			t.Fatal("upgraded journal let an action be consumed at its expiry")
+		}
+	})
+
+	t.Run("a consumption before creation", func(t *testing.T) {
+		if j, err := Open(seed(t, `('early','u1','h1','reset_password',10,20,9)`)); err == nil {
+			j.Close()
+			t.Fatal("upgrade kept an action consumed before it was created")
+		}
+	})
 }

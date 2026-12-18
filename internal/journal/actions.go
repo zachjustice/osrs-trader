@@ -429,7 +429,8 @@ func (a *AccountActions) WithdrawUndelivered(ctx context.Context, replacement Ac
 			return nil
 		}
 		if _, err := conn.ExecContext(ctx, `UPDATE account_actions
-            SET delivery_state = 'refused', expires_at_ms = MAX(created_at_ms, MIN(expires_at_ms, ?))
+            SET delivery_state = 'refused', expires_at_ms = CASE WHEN consumed_at_ms IS NULL
+                THEN MAX(created_at_ms, MIN(expires_at_ms, ?)) ELSE expires_at_ms END
             WHERE action_id = ? AND user_id = ?`, nowMs, replacement.ID, string(replacement.UserID)); err != nil {
 			return fmt.Errorf("journal: withdraw account action: %w", err)
 		}
