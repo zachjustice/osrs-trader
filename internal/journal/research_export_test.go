@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/zachjustice/osrs-trader/internal/auth"
 	"github.com/zachjustice/osrs-trader/internal/config"
@@ -711,5 +712,114 @@ func TestVerifyResearchExportRejectsAnAlteredDatabase(t *testing.T) {
 	// A complete pair, even one that fails verification, is never replaced.
 	if _, err := ExportResearch(context.Background(), source, out, 4); err == nil {
 		t.Fatal("overwrote an existing export")
+	}
+}
+
+func TestResearchExportToBuildDB(t *testing.T) {
+	source := researchFixture(t)
+	out := filepath.Join(t.TempDir(), "build.db")
+	m, err := ExportResearch(context.Background(), source, out, 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := VerifyResearchExport(out)
+	if err != nil || got.DatabaseSHA256 != m.DatabaseSHA256 {
+		t.Fatalf("verified manifest = %+v, %v; exported %+v", got, err, m)
+	}
+}
+
+func TestResearchExportSerializesOverlappingPublish(t *testing.T) {
+	source := researchFixture(t)
+	out := filepath.Join(t.TempDir(), "research.db")
+	atManifest := make(chan struct{})
+	release := make(chan struct{})
+	researchExportStageHook = func(s researchExportStage) error {
+		if s == researchStageManifestPublished {
+			close(atManifest)
+			<-release
+		}
+		return nil
+	}
+	defer func() { researchExportStageHook = nil }()
+	first := make(chan error, 1)
+	go func() {
+		_, err := ExportResearch(context.Background(), source, out, 1)
+		first <- err
+	}()
+	select {
+	case <-atManifest:
+	case <-time.After(30 * time.Second):
+		close(release)
+		t.Fatal("first export did not reach manifest link")
+	}
+	second := make(chan error, 1)
+	go func() {
+		_, err := ExportResearch(context.Background(), source, out, 2)
+		second <- err
+	}()
+	select {
+	case err := <-second:
+		close(release)
+		t.Fatalf("second export finished while first was publishing: %v", err)
+	case <-time.After(200 * time.Millisecond):
+	}
+	close(release)
+	if err := <-first; err != nil {
+		t.Fatalf("first export: %v", err)
+	}
+	if err := <-second; err == nil {
+		t.Fatal("second export replaced the first")
+	}
+	got, err := VerifyResearchExport(out)
+	if err != nil || got.ExportedAtMs != 1 {
+		t.Fatalf("published pair = %+v, %v", got, err)
+	}
+}
+
+func TestResearchExportSyncsManifestBeforeDatabaseLink(t *testing.T) {
+	source := researchFixture(t)
+	out := filepath.Join(t.TempDir(), "research.db")
+	oldSync := researchExportSyncDir
+	defer func() {
+		researchExportSyncDir = oldSync
+		researchExportStageHook = nil
+	}()
+	syncs := 0
+	researchExportSyncDir = func(dir string) error {
+		if err := oldSync(dir); err != nil {
+			return err
+		}
+		syncs++
+		return nil
+	}
+	researchExportStageHook = func(s researchExportStage) error {
+		if s != researchStageManifestPublished {
+			return nil
+		}
+		if syncs != 1 {
+			t.Errorf("directory synced %d times before database link, want 1", syncs)
+		}
+		if _, err := os.Lstat(ResearchManifestPath(out)); err != nil {
+			t.Errorf("manifest missing before database link: %v", err)
+		}
+		if _, err := os.Lstat(out); !os.IsNotExist(err) {
+			t.Errorf("database exists before its link: %v", err)
+		}
+		return context.Canceled
+	}
+	if _, err := ExportResearch(context.Background(), source, out, 1); err == nil {
+		t.Fatal("interrupted publish succeeded")
+	}
+	researchPairAbsent(t, out)
+	researchExportStageHook = nil
+	syncs = 0
+	if _, err := ExportResearch(context.Background(), source, out, 2); err != nil {
+		t.Fatalf("retry: %v", err)
+	}
+	if syncs != 2 {
+		t.Errorf("directory synced %d times for successful publish, want 2", syncs)
+	}
+	if _, err := VerifyResearchExport(out); err != nil {
+		t.Fatal(err)
 	}
 }

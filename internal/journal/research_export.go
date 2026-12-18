@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 
 	"github.com/google/uuid"
 )
@@ -298,6 +299,17 @@ func reachResearchExportStage(s researchExportStage) error {
 // is left at either path. A process killed between the two links leaves only
 // a manifest whose database is missing, which a retry replaces.
 func ExportResearch(ctx context.Context, journalPath, outPath string, nowMs int64) (ResearchManifest, error) {
+	// The lock file stays in place so every attempt contends on the same inode.
+	// Closing it releases the advisory lock even if the process exits.
+	lock, err := os.OpenFile(outPath+".lock", os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return ResearchManifest{}, fmt.Errorf("journal: research export: lock: %w", err)
+	}
+	defer lock.Close()
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
+		return ResearchManifest{}, fmt.Errorf("journal: research export: lock: %w", err)
+	}
+	defer syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
 	manifestPath := ResearchManifestPath(outPath)
 	if _, err := os.Lstat(outPath); !errors.Is(err, fs.ErrNotExist) {
 		return ResearchManifest{}, fmt.Errorf("journal: research export: %s already exists", outPath)
@@ -318,7 +330,7 @@ func ExportResearch(ctx context.Context, journalPath, outPath string, nowMs int6
 		return ResearchManifest{}, fmt.Errorf("journal: research export: %w", err)
 	}
 	defer os.RemoveAll(staging)
-	stagedOut := filepath.Join(staging, filepath.Base(outPath))
+	stagedOut := filepath.Join(staging, "export.db")
 	m, err := stageResearchExport(ctx, snapshot.Path, staging, stagedOut, nowMs)
 	if err != nil {
 		return ResearchManifest{}, err
@@ -359,18 +371,25 @@ func stageResearchExport(ctx context.Context, snapshotPath, staging, stagedOut s
 	return m, nil
 }
 
+// researchExportSyncDir is a test seam for publication ordering.
+var researchExportSyncDir = syncDir
+
 // publishResearchExport links the staged pair into place, manifest first.
-// Each link refuses to replace a path that appeared while the export ran.
+// The destination lock serializes attempts; links still refuse to replace paths.
+// The manifest directory entry is synced before the database becomes visible.
 func publishResearchExport(stagedOut, outPath string) error {
 	manifestPath := ResearchManifestPath(outPath)
 	if err := os.Link(ResearchManifestPath(stagedOut), manifestPath); err != nil {
 		return fmt.Errorf("journal: research export: publish manifest: %w", err)
 	}
-	err := reachResearchExportStage(researchStageManifestPublished)
+	err := researchExportSyncDir(filepath.Dir(outPath))
+	if err == nil {
+		err = reachResearchExportStage(researchStageManifestPublished)
+	}
 	if err == nil {
 		err = os.Link(stagedOut, outPath)
 		if err == nil {
-			if err = syncDir(filepath.Dir(outPath)); err != nil {
+			if err = researchExportSyncDir(filepath.Dir(outPath)); err != nil {
 				err = errors.Join(err, os.Remove(outPath))
 			}
 		}
