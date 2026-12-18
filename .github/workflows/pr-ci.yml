@@ -99,6 +99,8 @@ jobs:
   # Start the three longest packages together on independent runners. Keep
   # plain tests together when the root Go sources haven't changed.
   go-tests:
+    outputs:
+      shards: ${{ strategy.job-total }}
     needs: changes
     if: needs.changes.outputs.go == 'true'
     strategy:
@@ -177,7 +179,7 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: race-part-${{ strategy.job-index }}
-          retention-days: 1
+          retention-days: 31 # Allow reruns on day 30 to finish.
           path: race.json
 
       # Internal tests read web/index.html, the Plugin contract fixtures under
@@ -200,7 +202,13 @@ jobs:
           pattern: race-part-*
       - name: Collect race results
         if: needs.changes.outputs.go_src == 'true'
-        run: cat race-part-*/race.json > race.json
+        run: |
+          if [[ "${{ needs.go-tests.result }}" == success ]]; then
+            for ((i=0; i<${{ needs.go-tests.outputs.shards }}; i++)); do
+              test -s "race-part-$i/race.json" || { echo "::error::Missing race shard $i"; exit 1; }
+            done
+          fi
+          cat race-part-*/race.json > race.json
       - name: Upload race results
         if: needs.changes.outputs.go_src == 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
