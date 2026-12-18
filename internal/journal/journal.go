@@ -118,7 +118,7 @@ const DefaultJournalPath = "data/journal.db"
 // SchemaVersion is the current journal schema. New databases are created at
 // this version and older ones are upgraded to it on open. Every merged schema
 // change bumps it and adds an upgrade step; see upgrade.go.
-const SchemaVersion = 54
+const SchemaVersion = 55
 
 // MaxSafeInteger is the largest integer a JSON number can carry without
 // losing precision in a JavaScript client (2^53 - 1). Database-generated
@@ -860,7 +860,8 @@ END;
 // names another Offer that is counted (pairing='none'), and an Offer some
 // duplicate names stays counted. A missing target is left to the foreign
 // key. The update trigger also validates ownership moves of an already paired
-// Offer; ge_offers_pairing_set_once refuses later pairing changes.
+// Offer; ge_offers_pairing_set_once refuses later pairing changes. INSERT
+// triggers cover INSERT OR REPLACE, which does not run UPDATE triggers.
 // Triggers, so an upgrade adds the rule without rebuilding ge_offers.
 const offerPairingTargetInvariant = `
 CREATE TRIGGER IF NOT EXISTS ge_offers_insert_pairing_target
@@ -871,6 +872,24 @@ CREATE TRIGGER IF NOT EXISTS ge_offers_insert_pairing_target
            AND t.uuid = NEW.duplicate_of AND t.pairing <> 'none'))
 BEGIN
     SELECT RAISE(ABORT, 'ge_offers.duplicate_of needs a distinct counted Offer');
+END;
+
+CREATE TRIGGER IF NOT EXISTS ge_offers_insert_target_stays_counted
+    BEFORE INSERT ON ge_offers
+    WHEN EXISTS (SELECT 1 FROM ge_offers d
+         WHERE d.user_id = NEW.user_id AND d.character_id = NEW.character_id AND d.duplicate_of = NEW.uuid)
+BEGIN
+    SELECT RAISE(ABORT, 'ge_offers.pairing target stays counted and cannot be replaced');
+END;
+
+CREATE TRIGGER IF NOT EXISTS ge_offers_insert_pairing_set_once
+    BEFORE INSERT ON ge_offers
+    WHEN EXISTS (SELECT 1 FROM ge_offers old
+        WHERE old.user_id = NEW.user_id AND old.character_id = NEW.character_id AND old.uuid = NEW.uuid
+          AND old.pairing <> 'none'
+          AND (NEW.pairing IS NOT old.pairing OR NEW.duplicate_of IS NOT old.duplicate_of))
+BEGIN
+    SELECT RAISE(ABORT, 'ge_offers.pairing is set once');
 END;
 
 CREATE TRIGGER IF NOT EXISTS ge_offers_update_pairing_target

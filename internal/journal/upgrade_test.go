@@ -494,6 +494,7 @@ var upgradeFixtures = map[int]func(t *testing.T, db *sql.DB){
 	52: seedV38Rows,
 	53: seedV38Rows,
 	54: seedV38Rows,
+	55: seedV38Rows,
 }
 
 // seedV13Rows is the base rows plus an adopted Offer, which v13 could store

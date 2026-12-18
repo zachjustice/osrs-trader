@@ -836,6 +836,11 @@ func TestOfferPairingTargetIsADistinctCountedOffer(t *testing.T) {
 			qty_filled, qty_total, state, imported_at_ms, pairing, duplicate_of)
 			VALUES ('alice', 'alice-main', '` + uuid + `', 554, 'Fire rune', 1, 100, 0, 10, 'BUYING', 1, 'paired', '` + target + `')`
 	}
+	replace := func(uuid, pairing, duplicateOf string) string {
+		return `INSERT OR REPLACE INTO ge_offers (user_id, character_id, uuid, item_id, item_name, is_buy, price,
+			qty_filled, qty_total, state, imported_at_ms, pairing, duplicate_of)
+			VALUES ('alice', 'alice-main', '` + uuid + `', 554, 'Fire rune', 1, 100, 0, 10, 'BUYING', 1, '` + pairing + `', ` + duplicateOf + `)`
+	}
 	const target, counted = "needs a distinct counted Offer", "stays counted"
 	cases := map[string]struct{ statement, refusal string }{
 		"pair an Offer with itself": {
@@ -848,6 +853,14 @@ func TestOfferPairingTargetIsADistinctCountedOffer(t *testing.T) {
 			`UPDATE ge_offers SET pairing = 'paired', duplicate_of = 'fresh' WHERE uuid = 'counted'`, counted},
 		"mark a counted target ambiguous": {
 			`UPDATE ge_offers SET pairing = 'ambiguous' WHERE uuid = 'counted'`, counted},
+		"replace a counted target as ambiguous": {
+			replace("counted", "ambiguous", "NULL"), counted},
+		"replace a counted target as counted": {
+			replace("counted", "none", "NULL"), "cannot be replaced"},
+		"replace an established pair as counted": {
+			replace("duplicate", "none", "NULL"), "pairing is set once"},
+		"replace an established pair with another target": {
+			replace("duplicate", "paired", "'other'"), "pairing is set once"},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
