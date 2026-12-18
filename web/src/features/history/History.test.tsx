@@ -438,6 +438,65 @@ it('keeps the same selection’s results, marked stale, after a temporary refres
   expect(screen.queryByText('Your first Flip starts here')).toBeNull()
 })
 
+// The same rolling seven days read again after midnight: every day moves
+// one later and the oldest drops out.
+function rollOver(fixture: Fixture): Fixture {
+  const body = historySchema.parse(fixture.body)
+  const last = body.buckets.at(-1)
+  if (!last) throw new Error('History fixture has no buckets')
+  const day = last.end_ms - last.start_ms
+  return {
+    ...fixture,
+    body: {
+      ...body,
+      start_ms: (body.start_ms ?? 0) + day,
+      end_ms: body.end_ms + day,
+      buckets: [
+        ...body.buckets.slice(1),
+        {
+          start_ms: last.end_ms,
+          end_ms: last.end_ms + day,
+          profit: 0,
+          cumulative_profit: last.cumulative_profit,
+        },
+      ],
+    },
+  }
+}
+
+it('keeps the chart on the chosen day across a refresh after midnight', async () => {
+  let rolled = false
+  const { session } = setup({}, (name, fixture) =>
+    rolled && name === 'history' ? rollOver(fixture) : fixture,
+  )
+  await session.resolveIdentity()
+  const user = userEvent.setup()
+  show(session)
+  const chart = await screen.findByRole('slider', { name: 'Cumulative profit' })
+  const latest = chart.getAttribute('aria-valuenow')
+  chart.focus()
+  await user.keyboard('{Home}{ArrowRight}{ArrowRight}')
+  expect(chart.getAttribute('aria-valuenow')).toBe('2')
+  const chosen = chart.getAttribute('aria-valuetext')
+
+  rolled = true
+  await user.click(screen.getByRole('button', { name: 'Refresh' }))
+  await waitFor(() => {
+    expect(chart.getAttribute('aria-valuenow')).toBe('1')
+  })
+  expect(chart.getAttribute('aria-valuetext')).toBe(chosen)
+
+  // The opening point is the old range's start, which the new read lacks.
+  chart.focus()
+  await user.keyboard('{Home}')
+  rolled = false
+  await user.click(screen.getByRole('button', { name: 'Refresh' }))
+  expect(
+    await screen.findByText(/date you selected is no longer in this chart/),
+  ).toBeTruthy()
+  expect(chart.getAttribute('aria-valuenow')).toBe(latest)
+})
+
 function show(session: Session) {
   return render(
     <QueryClientProvider client={session.queryClient}>

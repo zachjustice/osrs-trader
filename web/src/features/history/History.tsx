@@ -209,7 +209,7 @@ export function History({ session }: { session: AccountSession }) {
     retireAppend()
   }
   const updateFilters = (filters: HistoryFilters, search = view.search) => {
-    updateView({ filters, search, selected: null, expanded: null })
+    updateView({ filters, search, cursor: { kind: 'latest' }, expanded: null })
   }
   const clearFilters = () => {
     updateFilters(defaultFilters, '')
@@ -320,7 +320,7 @@ export function History({ session }: { session: AccountSession }) {
                 : view.tab === 'overview'
                   ? 'flips'
                   : 'overview'
-          updateView({ tab, selected: null })
+          updateView({ tab, cursor: { kind: 'latest' } })
           document.getElementById('history-tab-' + tab)?.focus()
         }}
       >
@@ -334,7 +334,7 @@ export function History({ session }: { session: AccountSession }) {
             aria-controls="history-panel"
             tabIndex={view.tab === tab ? 0 : -1}
             onClick={() => {
-              updateView({ tab, selected: null })
+              updateView({ tab, cursor: { kind: 'latest' } })
             }}
           >
             {tab === 'overview' ? 'Overview' : 'Flips'}
@@ -472,9 +472,9 @@ export function History({ session }: { session: AccountSession }) {
                 </div>
                 <ProfitChart
                   snapshot={snapshot}
-                  selected={view.selected}
-                  onSelect={(selected) => {
-                    updateView({ selected })
+                  cursor={view.cursor}
+                  onSelect={(cursor) => {
+                    updateView({ cursor })
                   }}
                 />
               </div>

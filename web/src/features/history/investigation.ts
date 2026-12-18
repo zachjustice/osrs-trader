@@ -7,10 +7,24 @@ import { defaultFilters } from './format'
 
 export type HistorySort = HistorySnapshot['sort']
 export type HistoryDirection = HistorySnapshot['direction']
+// The chart cursor names the interval the user chose by its bounds, never by
+// position: a rolling range shifts at midnight and coarsening rebuckets, so
+// an index would silently land on another date. The opening point is exact;
+// a data bucket also keeps its interval type so clipped rolling edges can be
+// matched by overlap without crossing a coarsening boundary.
+export type ChartCursor =
+  | { kind: 'latest' }
+  | { kind: 'opening'; startMs: number; endMs: number }
+  | {
+      kind: 'interval'
+      bucketInterval: HistorySnapshot['bucket_interval']
+      startMs: number
+      endMs: number
+    }
 export type Investigation = {
   characterId: string | null
   tab: 'overview' | 'flips'
-  selected: number | null
+  cursor: ChartCursor
   sort: HistorySort
   direction: HistoryDirection
   expanded: string | null
@@ -20,7 +34,7 @@ export type Investigation = {
 const initial: Investigation = {
   characterId: null,
   tab: 'overview',
-  selected: null,
+  cursor: { kind: 'latest' },
   sort: 'completed_at',
   direction: 'desc',
   expanded: null,
