@@ -102,10 +102,15 @@ export function History({ session }: { session: AccountSession }) {
       query.data?.next_cursor ?? '',
     ),
   )
+  // A completed read for this Character supersedes a prior terminal loss.
+  // Placeholder data is only a different order's local transition, not a
+  // confirmation that this Character is available again.
+  const historyRecovered =
+    !!characterId && query.isSuccess && !query.isPlaceholderData
   const state = presentation(
     listed && view.characterId && !shown
       ? view.characterId
-      : characterId && historyRetired(session, characterId)
+      : characterId && historyRetired(session, characterId) && !historyRecovered
         ? characterId
         : null,
     characterId,
@@ -120,8 +125,17 @@ export function History({ session }: { session: AccountSession }) {
   // immediately; the callback also clears the Account investigation and cache.
   const commitRetirement = (node: HTMLElement | null) => {
     if (!node) return
+    if (historyRecovered && state.kind !== 'unavailable') {
+      clearHistoryRetirement(session, characterId)
+      retired.current = null
+      return
+    }
     if (state.kind !== 'unavailable' || !state.retiredCharacterId) return
-    if (retired.current === state.retiredCharacterId) return
+    if (
+      retired.current === state.retiredCharacterId &&
+      historyRetired(session, state.retiredCharacterId)
+    )
+      return
     retired.current = state.retiredCharacterId
     const next = newInvestigation(
       state.retiredCharacterId === view.characterId && !shown
@@ -183,7 +197,6 @@ export function History({ session }: { session: AccountSession }) {
   const refresh = () => {
     // Without a Character the History read is disabled; the Character lookup
     // is what must be retried.
-    if (characterId) clearHistoryRetirement(session, characterId)
     const read = characterId ? query : characters
     read.refetch().catch(() => {})
   }

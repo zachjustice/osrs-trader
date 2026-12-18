@@ -276,6 +276,37 @@ it('retires the investigation and earlier results when the Character is no longe
   expect(screen.queryByText(/completed Flip/)).toBeNull()
 })
 
+it('recovers a retired Character after navigation and retires it again on a second loss', async () => {
+  let lost = false
+  const { fetcher } = setup({}, (_, fixture) =>
+    lost ? getFixture(characterAssignmentFixtures, 'not-found') : fixture,
+  )
+  const session = createSession({ fetcher })
+  await session.resolveIdentity()
+  const user = userEvent.setup()
+  let view = show(session)
+  await screen.findByText(/completed Flip/)
+
+  lost = true
+  await user.click(screen.getByRole('button', { name: 'Refresh' }))
+  expect(await screen.findByText('Your first Flip starts here')).toBeTruthy()
+
+  lost = false
+  await user.click(screen.getByRole('button', { name: 'Refresh' }))
+  expect(await screen.findByText(/completed Flip/)).toBeTruthy()
+
+  view.unmount()
+  view = show(session)
+  expect(await screen.findByText(/completed Flip/)).toBeTruthy()
+  await screen.findByRole('button', { name: 'Refresh' })
+
+  lost = true
+  await user.click(screen.getByRole('button', { name: 'Refresh' }))
+  expect(await screen.findByText('Your first Flip starts here')).toBeTruthy()
+  expect(screen.queryByText(/completed Flip/)).toBeNull()
+  view.unmount()
+})
+
 it('keeps a missing Character’s selections off the Primary it falls back to', async () => {
   let listing = getFixture(charactersFixtures, 'listed')
   const { session, fetcher } = setup(
