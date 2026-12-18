@@ -305,20 +305,16 @@ public class PluginSessionTest
 	}
 
 	@Test
-	public void shutdownIsTerminalAndALateIdentityCannotReconnect() throws Exception
+	public void shutdownOfAConnectedRenewalIsTerminalAndALateIdentityCannotReconnect() throws Exception
 	{
 		h.identityIgnoresCancel = true;
 		h.start();
 		h.connectAndApprove(Phase.CONNECTED);
 		SessionAuthorization auth = h.session.authorization();
-		h.session.reportForbidden(auth);
-		h.settle();
-		assertEquals("the scope refusal still pauses", Phase.PAUSED, h.last().phase());
-
 		Reply held = new Reply(200, me("u-1", "Op Alpha", "active", DEVICE_A));
 		held.hold = new CountDownLatch(1);
 		h.server.script(OkHttpIdentityCheck.ME_PATH, held);
-		h.session.recheck();
+		h.session.reportUnauthorized(auth);
 		h.untilRequested(OkHttpIdentityCheck.ME_PATH, 2);
 
 		h.session.shutdown();
@@ -339,6 +335,41 @@ public class PluginSessionTest
 		assertNull(h.session.view().deviceId());
 		assertNull(h.session.authorization());
 		assertFalse(h.session.isCurrent(auth));
+	}
+
+	@Test
+	public void shutdownSuppressesQueuedSnapshotsButPublishesStopped() throws Exception
+	{
+		h.start();
+		h.connectAndApprove(Phase.CONNECTED);
+		SessionAuthorization auth = h.session.authorization();
+		int delivered = h.views.size();
+
+		h.session.reportForbidden(auth);
+		h.work.runAll();
+		h.session.shutdown();
+		assertEquals("the paused and stopped snapshots wait for the UI executor", 2, h.ui.queue.size());
+
+		h.ui.runAll();
+		assertEquals("the queued paused snapshot is suppressed during teardown", delivered + 1, h.views.size());
+		assertEquals(Phase.STOPPED, h.last().phase());
+		assertNull(h.last().accountId());
+		assertNull(h.session.authorization());
+	}
+
+	@Test
+	public void queuedStartOverDoesNotForgetTheHintAfterShutdown() throws Exception
+	{
+		h.start();
+		h.connectAndApprove(Phase.CONNECTED);
+		assertEquals(DEVICE_A, h.hintFor(h.origin()));
+
+		h.session.startOver();
+		h.session.shutdown();
+		h.work.runAll();
+
+		assertEquals("shutdown leaves the remembered device for the next Plugin start", DEVICE_A, h.hintFor(h.origin()));
+		assertEquals(Phase.STOPPED, h.session.view().phase());
 	}
 
 	@Test

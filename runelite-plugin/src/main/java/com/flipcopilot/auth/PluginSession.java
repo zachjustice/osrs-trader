@@ -357,7 +357,7 @@ public final class PluginSession
 		parts.work.execute(() -> {
 			synchronized (lock)
 			{
-				if (origin != null)
+				if (!stopped() && origin != null)
 				{
 					parts.hints.forget(hintKey());
 				}
@@ -386,10 +386,10 @@ public final class PluginSession
 			resetUnauthorized();
 			generation++;
 			// Terminal: every transition checks stopped() first, and the snapshot names no one.
-			// Nothing is published; the Sidebar is going away with the plugin.
 			phase = SessionView.Phase.STOPPED;
 			outcome = SessionView.Outcome.NONE;
 			offeredHint = null;
+			publish();
 		}
 		authorization.shutdown();
 		if (ownedStorage != null)
@@ -1434,7 +1434,18 @@ public final class PluginSession
 	private void publish()
 	{
 		SessionView view = snapshot();
-		parts.ui.execute(() -> listener.onChange(view));
+		parts.ui.execute(() -> {
+			synchronized (lock)
+			{
+				// A previously queued Sidebar snapshot must not outlive shutdown. The
+				// terminal snapshot itself still tells a live listener that its binding ended.
+				if (stopped() && view.phase() != SessionView.Phase.STOPPED)
+				{
+					return;
+				}
+			}
+			listener.onChange(view);
+		});
 	}
 
 	private SessionView snapshot()
