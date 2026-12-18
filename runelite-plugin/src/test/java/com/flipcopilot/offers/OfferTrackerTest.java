@@ -615,6 +615,97 @@ public class OfferTrackerTest
 			.filter(i -> offers.get(i).getAsJsonObject().get("departed").getAsBoolean()).count());
 	}
 
+	@Test
+	public void aLiveTerminalOfferIsNeverContinuedByAnotherOutcome() throws Exception
+	{
+		tracker.configureAuthenticated(tmp.getRoot().toPath().resolve("authenticated"));
+		tracker.connected("https://example.com", "account-a", "device-a");
+		login(tracker, A);
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.EMPTY, 0, 0, 0, 0), false);
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 0, 10), false);
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.CANCELLED_BUY, 554, 5, 4, 10), false);
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.CANCELLED_BUY, 554, 5, 4, 10), false);
+		assertEquals("a repeated terminal callback records nothing",
+			List.of("posted", "terminal"), kinds(recorded()));
+
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.CANCELLED_BUY, 554, 5, 6, 10), false);
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BOUGHT, 554, 5, 10, 10), false);
+
+		List<OfferObservationOutbox.PendingEvent> events = recorded();
+		assertEquals(List.of("posted", "terminal", "departed", "terminal", "departed", "terminal"), kinds(events));
+		String first = events.get(0).parent.uuid;
+		assertEquals(first, events.get(2).parent.uuid);
+		assertEquals(4, events.get(2).observation.qtyFilled.intValue());
+		assertFalse(first.equals(events.get(3).parent.uuid));
+		assertEquals(events.get(3).parent.uuid, events.get(4).parent.uuid);
+		assertFalse(events.get(3).parent.uuid.equals(events.get(5).parent.uuid));
+		assertEquals("adopted", events.get(5).parent.origin);
+	}
+
+	@Test
+	public void aRestartedTrackerNeverContinuesATerminalOfferWithAnotherOutcome() throws Exception
+	{
+		Path root = tmp.getRoot().toPath().resolve("authenticated");
+		tracker.configureAuthenticated(root);
+		tracker.connected("https://example.com", "account-a", "device-a");
+		login(tracker, A);
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.EMPTY, 0, 0, 0, 0), false);
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 0, 10), false);
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.CANCELLED_BUY, 554, 5, 4, 10), false);
+		Path outbox = tracker.authenticatedOutboxPath();
+		String uuid = new OfferObservationOutbox().readAll(outbox).get(0).parent.uuid;
+
+		OfferTracker same = restartedTracker(root);
+		login(same, A, offer(GrandExchangeOfferState.CANCELLED_BUY, 554, 5, 4, 10));
+		same.handleOfferChange(0, offer(GrandExchangeOfferState.CANCELLED_BUY, 554, 5, 4, 10), false);
+		List<OfferObservationOutbox.PendingEvent> events = new OfferObservationOutbox().readAll(outbox);
+		assertEquals(List.of("posted", "terminal", "snapshot"), kinds(events));
+		assertEquals(uuid, events.get(2).parent.uuid);
+		same.characterLogout();
+
+		OfferTracker other = restartedTracker(root);
+		login(other, A, offer(GrandExchangeOfferState.CANCELLED_BUY, 554, 5, 6, 10));
+		events = new OfferObservationOutbox().readAll(outbox);
+		assertEquals(List.of("posted", "terminal", "snapshot", "departed", "snapshot"), kinds(events));
+		assertEquals(uuid, events.get(3).parent.uuid);
+		assertFalse(uuid.equals(events.get(4).parent.uuid));
+		assertEquals("adopted", events.get(4).parent.origin);
+	}
+
+	@Test
+	public void aReloadedOfferTakesTerminalFromItsState() throws Exception
+	{
+		Path root = tmp.getRoot().toPath().resolve("authenticated");
+		tracker.configureAuthenticated(root);
+		tracker.connected("https://example.com", "account-a", "device-a");
+		login(tracker, A);
+		tracker.clock = () -> 1_000L;
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 0, 10), false);
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BOUGHT, 554, 5, 10, 10), false);
+		tracker.clock = () -> 2_000L;
+		tracker.handleOfferChange(1, offer(GrandExchangeOfferState.SELLING, 554, 7, 0, 10), false);
+		tracker.handleOfferChange(1, offer(GrandExchangeOfferState.SOLD, 554, 7, 10, 10), false);
+		assertNull(tracker.heldBuyPrice(554));
+		// A snapshot whose terminal flag disagrees with the buy's saved state.
+		Path snapshotPath = tracker.authenticatedOutboxPath().getParent().resolve("offers.json");
+		com.google.gson.JsonObject snapshot = new com.google.gson.Gson().fromJson(
+			Files.readString(snapshotPath), com.google.gson.JsonObject.class);
+		snapshot.getAsJsonArray("offers").forEach(row -> {
+			if (row.getAsJsonObject().getAsJsonObject("parent").get("is_buy").getAsBoolean())
+			{
+				row.getAsJsonObject().addProperty("terminal", false);
+			}
+		});
+		Files.writeString(snapshotPath, snapshot.toString());
+		Files.delete(tracker.authenticatedOutboxPath());
+
+		OfferTracker restarted = restartedTracker(root);
+		emptyServer(restarted);
+		restarted.characterLogin(A);
+
+		assertNull("the bought Offer is not read as still filling", restarted.heldBuyPrice(554));
+	}
+
 	/** One slot polled on a game tick, the rest unreported. */
 	private static GrandExchangeOffer[] polled(int slot, GrandExchangeOffer offer)
 	{
