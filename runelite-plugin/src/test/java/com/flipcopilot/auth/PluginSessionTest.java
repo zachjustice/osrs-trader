@@ -305,6 +305,43 @@ public class PluginSessionTest
 	}
 
 	@Test
+	public void shutdownIsTerminalAndALateIdentityCannotReconnect() throws Exception
+	{
+		h.identityIgnoresCancel = true;
+		h.start();
+		h.connectAndApprove(Phase.CONNECTED);
+		SessionAuthorization auth = h.session.authorization();
+		h.session.reportForbidden(auth);
+		h.settle();
+		assertEquals("the scope refusal still pauses", Phase.PAUSED, h.last().phase());
+
+		Reply held = new Reply(200, me("u-1", "Op Alpha", "active", DEVICE_A));
+		held.hold = new CountDownLatch(1);
+		h.server.script(OkHttpIdentityCheck.ME_PATH, held);
+		h.session.recheck();
+		h.untilRequested(OkHttpIdentityCheck.ME_PATH, 2);
+
+		h.session.shutdown();
+		SessionView stopped = h.session.view();
+		assertEquals(Phase.STOPPED, stopped.phase());
+		assertNull(stopped.accountId());
+		assertNull(stopped.deviceId());
+		assertFalse(stopped.renewing());
+
+		held.hold.countDown();
+		assertTrue("the late reply still lands", h.work.runNext(Duration.ofSeconds(20)));
+		h.settle();
+		h.session.reportForbidden(auth);
+		h.session.recheck();
+		h.settle();
+
+		assertEquals(Phase.STOPPED, h.session.view().phase());
+		assertNull(h.session.view().deviceId());
+		assertNull(h.session.authorization());
+		assertFalse(h.session.isCurrent(auth));
+	}
+
+	@Test
 	public void aLateIdentityFromASupersededAttemptIsIgnored() throws Exception
 	{
 		h.identityIgnoresCancel = true;
