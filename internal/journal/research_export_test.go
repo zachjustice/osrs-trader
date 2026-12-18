@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -670,15 +671,64 @@ func TestResearchExportInterruptedLeavesNoPairAndRetries(t *testing.T) {
 	}
 }
 
-// TestResearchExportRetriesOverAnOrphanedManifest: the manifest is linked
-// before the database, so a process killed between the two leaves only a
-// manifest whose database is missing. That is not a published export, and
-// a retry replaces it.
-func TestResearchExportRetriesOverAnOrphanedManifest(t *testing.T) {
+// A valid-looking manifest made independently must be preserved.
+func TestResearchExportPreservesIndependentManifest(t *testing.T) {
 	source := researchFixture(t)
-	out, _ := exportFixture(t, source)
-	if err := os.Remove(out); err != nil {
+	out := filepath.Join(t.TempDir(), "research.db")
+	raw := []byte("{\"database_sha256\":\"0123456789abcdef\",\"schema_version\":1}")
+	if err := os.WriteFile(ResearchManifestPath(out), raw, 0o600); err != nil {
 		t.Fatal(err)
+	}
+	// A stale marker for another inode must not authorize removal.
+	other := filepath.Join(filepath.Dir(out), "other.manifest.json")
+	if err := os.WriteFile(other, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	lock, err := os.OpenFile(out+".lock", os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := recordResearchPublication(lock, other); err != nil {
+		t.Fatal(err)
+	}
+	if err := lock.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ExportResearch(context.Background(), source, out, 1); err == nil {
+		t.Fatal("accepted an independently created manifest")
+	}
+	got, err := os.ReadFile(ResearchManifestPath(out))
+	if err != nil || !bytes.Equal(got, raw) {
+		t.Fatalf("manifest changed: %q, %v", got, err)
+	}
+	if _, err := os.Stat(out); !os.IsNotExist(err) {
+		t.Fatalf("database published: %v", err)
+	}
+}
+
+// A panic at the boundary simulates process death, leaving the linked
+// manifest and durable pending marker for retry.
+func TestResearchExportRetriesInterruptedPublication(t *testing.T) {
+	source := researchFixture(t)
+	out := filepath.Join(t.TempDir(), "research.db")
+	researchExportStageHook = func(s researchExportStage) error {
+		if s == researchStageManifestPublished {
+			panic("simulated process death")
+		}
+		return nil
+	}
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Error("export did not stop at manifest publication")
+			}
+		}()
+		_, _ = ExportResearch(context.Background(), source, out, 1)
+	}()
+	researchExportStageHook = nil
+	t.Cleanup(func() { researchExportStageHook = nil })
+	if _, err := os.Stat(ResearchManifestPath(out)); err != nil {
+		t.Fatalf("orphaned manifest missing: %v", err)
 	}
 	if _, err := VerifyResearchExport(out); err == nil {
 		t.Fatal("verified a manifest without its database")
@@ -772,6 +822,60 @@ func TestResearchExportSerializesOverlappingPublish(t *testing.T) {
 	}
 	got, err := VerifyResearchExport(out)
 	if err != nil || got.ExportedAtMs != 1 {
+		t.Fatalf("published pair = %+v, %v", got, err)
+	}
+}
+
+func TestResearchExportCancelsWhileWaitingForLock(t *testing.T) {
+	source := researchFixture(t)
+	out := filepath.Join(t.TempDir(), "research.db")
+	atManifest := make(chan struct{})
+	release := make(chan struct{})
+	researchExportStageHook = func(s researchExportStage) error {
+		if s == researchStageManifestPublished {
+			close(atManifest)
+			<-release
+		}
+		return nil
+	}
+	defer func() { researchExportStageHook = nil }()
+	first := make(chan error, 1)
+	go func() {
+		_, err := ExportResearch(context.Background(), source, out, 1)
+		first <- err
+	}()
+	select {
+	case <-atManifest:
+	case <-time.After(30 * time.Second):
+		close(release)
+		t.Fatal("first export did not acquire the lock")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	second := make(chan error, 1)
+	go func() {
+		_, err := ExportResearch(ctx, source, out, 2)
+		second <- err
+	}()
+	select {
+	case err := <-second:
+		close(release)
+		t.Fatalf("waiting export finished before cancellation: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	cancel()
+	select {
+	case err := <-second:
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("waiting export error = %v, want cancellation", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Error("waiting export ignored cancellation")
+	}
+	close(release)
+	if err := <-first; err != nil {
+		t.Fatalf("first export: %v", err)
+	}
+	if got, err := VerifyResearchExport(out); err != nil || got.ExportedAtMs != 1 {
 		t.Fatalf("published pair = %+v, %v", got, err)
 	}
 }
