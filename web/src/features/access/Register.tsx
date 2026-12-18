@@ -44,12 +44,18 @@ export function Register({
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [errors, setErrors] = useState<Errors>({})
-  const [sent, setSent] = useState('')
-  const { formRef, pending, failure, attempt, submit, invalid } =
-    useSubmission()
+  const {
+    formRef,
+    pending,
+    failure,
+    attempt,
+    submit,
+    invalid,
+    outcome: sent,
+  } = useSubmission<string>()
   const signIn = '/login' + returnSearch(returnTo)
 
-  if (sent)
+  if (sent !== undefined)
     return (
       <Page
         title="Check your email"
@@ -114,7 +120,7 @@ export function Register({
           setErrors({})
           submit(async (signal) => {
             try {
-              setSent(await session.register(result.data, signal))
+              return await session.register(result.data, signal)
             } finally {
               if (!signal.aborted) setPassword('')
             }

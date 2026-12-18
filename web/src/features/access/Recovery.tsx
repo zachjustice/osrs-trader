@@ -29,13 +29,19 @@ export function ForgotPassword({
 }) {
   const [email, setEmail] = useState('')
   const [error, setError] = useState('')
-  const [sent, setSent] = useState('')
-  const { formRef, pending, failure, attempt, submit, invalid } =
-    useSubmission()
+  const {
+    formRef,
+    pending,
+    failure,
+    attempt,
+    submit,
+    invalid,
+    outcome: sent,
+  } = useSubmission<string>()
   const signIn = '/login' + returnSearch(returnTo)
   return (
     <Page title="Reset your password" eyebrow="ACCOUNT RECOVERY">
-      {sent ? (
+      {sent !== undefined ? (
         <>
           <Notice tone="success" focusOnMount>
             {sent}
@@ -65,9 +71,9 @@ export function ForgotPassword({
                 return
               }
               setError('')
-              submit(async (signal) => {
-                setSent(await session.requestPasswordReset(result.data, signal))
-              })
+              submit((signal) =>
+                session.requestPasswordReset(result.data, signal),
+              )
             }}
           >
             {(failure || error) && (
@@ -101,13 +107,11 @@ export function ForgotPassword({
 
 export function ResetPassword({ session }: { session: AccountSession }) {
   const [token] = useState(() => emailedToken('/reset-password'))
-  const [state, setState] = useState<'ready' | 'unusable' | 'changed'>(
-    token ? 'ready' : 'unusable',
-  )
   const [password, setPassword] = useState('')
   const [error, setError] = useState('')
-  const { formRef, pending, failure, attempt, submit, invalid } =
-    useSubmission()
+  const { formRef, pending, failure, attempt, submit, invalid, outcome } =
+    useSubmission<'unusable' | 'changed'>()
+  const state = outcome ?? (token ? 'ready' : 'unusable')
   if (state === 'changed')
     return (
       <Page title="Password changed" eyebrow="ACCOUNT RECOVERY">
@@ -163,12 +167,11 @@ export function ResetPassword({ session }: { session: AccountSession }) {
             try {
               await session.resetPassword(token, result.data, signal)
               spendEmailedToken()
-              setState('changed')
+              return 'changed'
             } catch (refusal) {
               if (isUnusableLink(refusal)) {
                 spendEmailedToken()
-                setState('unusable')
-                return
+                return 'unusable'
               }
               throw refusal
             } finally {
@@ -204,10 +207,10 @@ export function ResetPassword({ session }: { session: AccountSession }) {
 
 export function ConfirmEmailChange({ session }: { session: AccountSession }) {
   const [token] = useState(() => emailedToken('/change-email/confirm'))
-  const [state, setState] = useState<'ready' | 'unusable' | 'changed'>(
-    token ? 'ready' : 'unusable',
-  )
-  const { formRef, pending, failure, attempt, submit } = useSubmission()
+  const { formRef, pending, failure, attempt, submit, outcome } = useSubmission<
+    'unusable' | 'changed'
+  >()
+  const state = outcome ?? (token ? 'ready' : 'unusable')
   if (state === 'changed')
     return (
       <Page title="Email address changed" eyebrow="ACCOUNT EMAIL">
@@ -258,12 +261,11 @@ export function ConfirmEmailChange({ session }: { session: AccountSession }) {
                 try {
                   await session.confirmEmailChange(token, signal)
                   spendEmailedToken()
-                  setState('changed')
+                  return 'changed'
                 } catch (error) {
                   if (isUnusableLink(error)) {
                     spendEmailedToken()
-                    setState('unusable')
-                    return
+                    return 'unusable'
                   }
                   throw error
                 }

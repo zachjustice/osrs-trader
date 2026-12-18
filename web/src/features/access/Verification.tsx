@@ -18,11 +18,11 @@ import { emailSchema, isUnusableLink, useSubmission } from './submission'
 export function VerifyEmail({ session }: { session: AccountSession }) {
   const identity = useSyncExternalStore(session.subscribe, session.getSnapshot)
   const [token] = useState(() => emailedToken('/verify-email'))
-  const [state, setState] = useState<
-    'ready' | 'unusable' | 'verified-self' | 'verified-other'
-  >(token ? 'ready' : 'unusable')
   const [authorization] = useState(pendingPluginContext)
-  const { formRef, pending, failure, attempt, submit } = useSubmission()
+  const { formRef, pending, failure, attempt, submit, outcome } = useSubmission<
+    'unusable' | 'verified-self' | 'verified-other'
+  >()
+  const state = outcome ?? (token ? 'ready' : 'unusable')
   const connecting =
     authorization?.startsWith('/authorize?') ||
     authorization?.startsWith('/characters/confirm?') ||
@@ -69,14 +69,13 @@ export function VerifyEmail({ session }: { session: AccountSession }) {
                     signal,
                   )
                   spendEmailedToken()
-                  setState(
-                    verifiedCurrentAccount ? 'verified-self' : 'verified-other',
-                  )
+                  return verifiedCurrentAccount
+                    ? 'verified-self'
+                    : 'verified-other'
                 } catch (error) {
                   if (isUnusableLink(error)) {
                     spendEmailedToken()
-                    setState('unusable')
-                    return
+                    return 'unusable'
                   }
                   throw error
                 }
@@ -160,10 +159,16 @@ export function ResendVerification({
 }) {
   const [email, setEmail] = useState('')
   const [error, setError] = useState('')
-  const [sent, setSent] = useState('')
-  const { formRef, pending, failure, attempt, submit, invalid } =
-    useSubmission()
-  if (sent)
+  const {
+    formRef,
+    pending,
+    failure,
+    attempt,
+    submit,
+    invalid,
+    outcome: sent,
+  } = useSubmission<string>()
+  if (sent !== undefined)
     return (
       <Notice tone="success" focusOnMount>
         {sent}
@@ -185,9 +190,7 @@ export function ResendVerification({
           return
         }
         setError('')
-        submit(async (signal) => {
-          setSent(await session.requestVerification(result.data, signal))
-        })
+        submit((signal) => session.requestVerification(result.data, signal))
       }}
     >
       <h2>Need a new link?</h2>
