@@ -486,6 +486,7 @@ var upgradeFixtures = map[int]func(t *testing.T, db *sql.DB){
 	44: seedV38Rows,
 	45: seedV38Rows,
 	46: seedV38Rows,
+	47: seedV38Rows,
 }
 
 // seedV13Rows is the base rows plus an adopted Offer, which v13 could store
@@ -967,6 +968,10 @@ func upgradeProblems(t *testing.T, spec schemaSpec) (problems []string) {
 	// columns that remain.
 	if from == 19 {
 		oldColumns["plugin_sessions"] = slices.DeleteFunc(oldColumns["plugin_sessions"], func(c string) bool { return c == "client_id" })
+	}
+	// v46 to v47 replaces billing_increases.target_superseded with target_state.
+	if from == 46 {
+		oldColumns["billing_increases"] = slices.DeleteFunc(oldColumns["billing_increases"], func(c string) bool { return c == "target_superseded" })
 	}
 	if from == 36 {
 		delete(oldColumns, "user_preferences")
@@ -1716,5 +1721,51 @@ func TestUpgradeToV44KeepsARequestKeyWithItsHash(t *testing.T) {
 				t.Fatal("upgraded journal stored a request key without its hash")
 			}
 		})
+	}
+}
+
+func TestUpgradeToV47RecordsEachIncreaseTargetDisposition(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "journal.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, stmt := range []string{
+		string(readFile(t, goldenPath(46))),
+		`PRAGMA user_version=46`,
+		`INSERT INTO users(user_id,email,email_key,display_name,status,role,email_verified_at_ms,created_at_ms,updated_at_ms) VALUES('u1','a@example.com','a@example.com','A','active','user',1,1,1)`,
+		`INSERT INTO characters(character_id,user_id,account_hash,membership,linked_at_ms) VALUES('c1','u1',1001,'unknown',1),('c2','u1',1002,'unknown',1)`,
+		`INSERT INTO billing_accounts(user_id,customer_id,subscription_id,subscription_status,interval,capacity) VALUES('u1','cus_1','sub_current','active','monthly',5)`,
+		`INSERT INTO character_slots(slot_id,user_id,kind,created_at_ms) VALUES('s1','u1','purchased',1)`,
+		`INSERT INTO character_assignments(assignment_id,user_id,slot_id,character_id,assigned_at_ms) VALUES('a1','u1','s1','c1',150)`,
+		`INSERT INTO billing_increases(increase_id,user_id,mutation_key,characters,target_character_id,subscription_id,status,created_at_ms,target_superseded) VALUES
+			('assigned','u1','k1',3,'c1','sub_current','completed',100,1),
+			('superseded','u1','k2',3,'c2','sub_current','completed',100,1),
+			('waiting','u1','k3',5,'c2','sub_current','completed',200,0),
+			('replaced','u1','k4',3,'c2','sub_ended','completed',50,0),
+			('unpaid','u1','k5',3,'c2','sub_ended','failed',40,0)`,
+	} {
+		if _, err := db.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	j, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer j.Close()
+	want := map[string]IncreaseTargetState{"assigned": IncreaseTargetAssigned, "superseded": IncreaseTargetSuperseded,
+		"waiting": IncreaseTargetOpen, "replaced": IncreaseTargetRetired, "unpaid": IncreaseTargetOpen}
+	for id, state := range want {
+		var got IncreaseTargetState
+		if err := j.db.QueryRow(`SELECT target_state FROM billing_increases WHERE increase_id=?`, id).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		if got != state {
+			t.Errorf("%s target state = %q, want %q", id, got, state)
+		}
 	}
 }

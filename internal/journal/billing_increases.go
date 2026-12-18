@@ -12,16 +12,26 @@ type BillingIncrease struct {
 	ID, MutationKey, TargetCharacterID, SubscriptionID, InvoiceID, Status string
 	Characters                                                            int
 	CreatedAtMs, ProrationDate                                            int64
-	TargetSuperseded                                                      bool
+	TargetState                                                           IncreaseTargetState
 }
+
+// IncreaseTargetState is the disposition of an increase's target Character.
+// A target is open while its increase waits for payment and, once paid, until
+// its Subscription has the capacity to assign it.
+type IncreaseTargetState string
+
+const (
+	IncreaseTargetOpen       IncreaseTargetState = "open"
+	IncreaseTargetAssigned   IncreaseTargetState = "assigned"
+	IncreaseTargetSuperseded IncreaseTargetState = "superseded"
+	IncreaseTargetRetired    IncreaseTargetState = "retired"
+)
 
 func (b *BillingRepository) StartIncrease(ctx context.Context, key string, characters int, target string, prorationDate, nowMs int64) (BillingIncrease, error) {
 	var out BillingIncrease
 	err := withImmediateTx(ctx, b.db, func(ctx context.Context, conn *sql.Conn) error {
-		var superseded int
-		err := conn.QueryRowContext(ctx, `SELECT increase_id,mutation_key,characters,coalesce(target_character_id,''),subscription_id,invoice_id,status,created_at_ms,proration_date,target_superseded FROM billing_increases WHERE user_id=? AND mutation_key=?`, b.userID, key).Scan(&out.ID, &out.MutationKey, &out.Characters, &out.TargetCharacterID, &out.SubscriptionID, &out.InvoiceID, &out.Status, &out.CreatedAtMs, &out.ProrationDate, &superseded)
+		err := conn.QueryRowContext(ctx, `SELECT increase_id,mutation_key,characters,coalesce(target_character_id,''),subscription_id,invoice_id,status,created_at_ms,proration_date,target_state FROM billing_increases WHERE user_id=? AND mutation_key=?`, b.userID, key).Scan(&out.ID, &out.MutationKey, &out.Characters, &out.TargetCharacterID, &out.SubscriptionID, &out.InvoiceID, &out.Status, &out.CreatedAtMs, &out.ProrationDate, &out.TargetState)
 		if err == nil {
-			out.TargetSuperseded = superseded != 0
 			if out.Characters != characters || out.TargetCharacterID != target || out.ProrationDate != prorationDate {
 				return ErrBillingMutationConflict
 			}
@@ -72,7 +82,7 @@ func (b *BillingRepository) StartIncrease(ctx context.Context, key string, chara
 		if err != nil {
 			return err
 		}
-		out = BillingIncrease{ID: id.String(), MutationKey: key, Characters: characters, TargetCharacterID: target, SubscriptionID: sub, Status: "pending", CreatedAtMs: nowMs, ProrationDate: prorationDate}
+		out = BillingIncrease{ID: id.String(), MutationKey: key, Characters: characters, TargetCharacterID: target, SubscriptionID: sub, Status: "pending", CreatedAtMs: nowMs, ProrationDate: prorationDate, TargetState: IncreaseTargetOpen}
 		_, err = conn.ExecContext(ctx, `INSERT INTO billing_increases(increase_id,user_id,mutation_key,characters,target_character_id,subscription_id,status,created_at_ms,proration_date) VALUES(?,?,?,?,?,?,'pending',?,?)`, out.ID, b.userID, key, characters, nullable(target), sub, nowMs, prorationDate)
 		return err
 	})
@@ -80,7 +90,7 @@ func (b *BillingRepository) StartIncrease(ctx context.Context, key string, chara
 }
 
 func (b *BillingRepository) Increases(ctx context.Context) ([]BillingIncrease, error) {
-	rows, err := b.db.QueryContext(ctx, `SELECT increase_id,mutation_key,characters,coalesce(target_character_id,''),subscription_id,invoice_id,status,created_at_ms,proration_date,target_superseded FROM billing_increases WHERE user_id=? ORDER BY created_at_ms,increase_id`, b.userID)
+	rows, err := b.db.QueryContext(ctx, `SELECT increase_id,mutation_key,characters,coalesce(target_character_id,''),subscription_id,invoice_id,status,created_at_ms,proration_date,target_state FROM billing_increases WHERE user_id=? ORDER BY created_at_ms,increase_id`, b.userID)
 	if err != nil {
 		return nil, err
 	}
@@ -88,11 +98,9 @@ func (b *BillingRepository) Increases(ctx context.Context) ([]BillingIncrease, e
 	var out []BillingIncrease
 	for rows.Next() {
 		var x BillingIncrease
-		var s int
-		if err := rows.Scan(&x.ID, &x.MutationKey, &x.Characters, &x.TargetCharacterID, &x.SubscriptionID, &x.InvoiceID, &x.Status, &x.CreatedAtMs, &x.ProrationDate, &s); err != nil {
+		if err := rows.Scan(&x.ID, &x.MutationKey, &x.Characters, &x.TargetCharacterID, &x.SubscriptionID, &x.InvoiceID, &x.Status, &x.CreatedAtMs, &x.ProrationDate, &x.TargetState); err != nil {
 			return nil, err
 		}
-		x.TargetSuperseded = s != 0
 		out = append(out, x)
 	}
 	return out, rows.Err()
