@@ -25,11 +25,29 @@ const base = listed.characters[0]
 if (!base) throw new Error('Expected a listed Character.')
 
 function character(
-  access_decision: Record<string, unknown>,
+  access_decision: {
+    state: string
+    reason: string | null
+    reassignment_deadline_ms: number | null
+  },
   allowance: Record<string, unknown> | null = null,
   billing_notice: Record<string, unknown> | null = null,
 ) {
-  return { ...base, access_decision, allowance, billing_notice }
+  const { state, reason, reassignment_deadline_ms } = access_decision
+  const phase =
+    state === 'free' || state === 'free_exhausted'
+      ? { access: 'active', slot_kind: 'free' }
+      : state === 'paid'
+        ? { access: 'active', slot_kind: 'purchased' }
+        : { access: reason, slot_kind: null }
+  return {
+    ...base,
+    ...phase,
+    access_decision,
+    allowance,
+    billing_notice,
+    reassignment_deadline_ms,
+  }
 }
 const decision = (
   state: string,
@@ -98,7 +116,18 @@ it('rejects access payloads that mix phases', () => {
     character(decision('free_exhausted')),
     character(decision('free_exhausted'), uses(9)),
     character(decision('free'), uses(10)),
+    character(decision('free_exhausted'), {
+      uses: 3,
+      limit: 3,
+      window_end_ms: deadline,
+    }),
     character(decision('free'), { uses: 2, limit: 10, window_end_ms: null }),
+    { ...character(decision('paid')), slot_kind: 'free' },
+    { ...character(decision('inactive', 'unassigned')), access: 'active' },
+    {
+      ...character(decision('paid', null, deadline)),
+      reassignment_deadline_ms: deadline + 1,
+    },
     character(decision('paid'), null, {
       kind: 'renewal_grace',
       deadline_ms: null,

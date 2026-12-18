@@ -840,7 +840,17 @@ it('shows a slot reassignment deadline only when the Character has one', async (
     .parse(listed.body)
   const characters = body.characters.map((value, index) =>
     index === 0
-      ? { ...value, reassignment_deadline_ms: 1_800_086_400_000 }
+      ? {
+          ...value,
+          access_decision: {
+            state: 'paid',
+            reason: null,
+            reassignment_deadline_ms: 1_800_086_400_000,
+          },
+          allowance: null,
+          reassignment_deadline_ms: 1_800_086_400_000,
+          slot_kind: 'purchased',
+        }
       : value,
   )
   const view = renderCharacters(() =>
@@ -864,6 +874,13 @@ it('shows Character times in the browser zone across a date boundary and a dayli
     index === 0
       ? {
           ...value,
+          access_decision: {
+            state: 'paid',
+            reason: null,
+            reassignment_deadline_ms: Date.parse('2027-01-16T03:30:00Z'),
+          },
+          allowance: null,
+          slot_kind: 'purchased',
           // 03:30Z is still the previous evening in New York.
           reassignment_deadline_ms: Date.parse('2027-01-16T03:30:00Z'),
           // One minute before and at the March 2027 spring-forward instant.
@@ -909,7 +926,16 @@ it.each(['no_capacity', 'cooldown'] as const)(
       .parse(listed.body)
     const characters = body.characters.map((value, index) =>
       index === 1
-        ? { ...value, access, reassignment_deadline_ms: 1_800_086_400_000 }
+        ? {
+            ...value,
+            access,
+            access_decision: {
+              state: 'inactive',
+              reason: access,
+              reassignment_deadline_ms: 1_800_086_400_000,
+            },
+            reassignment_deadline_ms: 1_800_086_400_000,
+          }
         : value,
     )
     const view = renderCharacters(() =>
@@ -1132,7 +1158,13 @@ it('reads the Characters again when a change is refused, so the rows offer what 
       ...body,
       characters: body.characters.map((character) => ({
         ...character,
+        access_decision: {
+          state: 'inactive',
+          reason: 'unassigned',
+          reassignment_deadline_ms: null,
+        },
         access: 'unassigned',
+        allowance: null,
         slot_kind: null,
       })),
       slots: body.slots.map((slot) => ({

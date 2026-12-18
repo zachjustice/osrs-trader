@@ -179,7 +179,7 @@ export const billingNoticeSchema = z
 export const allowanceSchema = z
   .object({
     uses: z.number().int().nonnegative(),
-    limit: z.number().int().positive(),
+    limit: z.literal(10),
     window_end_ms: z.number().int().safe().nullable(),
   })
   .refine((a) => a.window_end_ms !== null || a.uses === 0, {
@@ -334,6 +334,30 @@ export const characterSchema = z
         : state ===
           (allowance.uses < allowance.limit ? 'free' : 'free_exhausted'),
     { message: 'The allowance does not match the access state.' },
+  )
+  .refine(
+    ({
+      access,
+      access_decision: decision,
+      reassignment_deadline_ms: characterDeadline,
+      slot_kind,
+    }) => {
+      if (decision.reassignment_deadline_ms !== characterDeadline) return false
+
+      switch (decision.state) {
+        case 'free':
+        case 'free_exhausted':
+          return access === 'active' && slot_kind === 'free'
+        case 'paid':
+          return access === 'active' && slot_kind === 'purchased'
+        case 'inactive':
+          return access === decision.reason && slot_kind === null
+      }
+    },
+    {
+      message:
+        'The Character assignment fields do not match its access decision.',
+    },
   )
 export const charactersSchema = z.object({
   characters: z.array(characterSchema),
