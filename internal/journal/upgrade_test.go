@@ -2106,3 +2106,40 @@ func TestUpgradeToV53RequiresADistinctCountedPairingTarget(t *testing.T) {
 		})
 	}
 }
+
+// A v54 UPDATE trigger cannot see an INSERT OR REPLACE of a counted target.
+func TestUpgradeToV55RejectsReplacedPairingTarget(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "journal.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, stmt := range []string{
+		string(readFile(t, goldenPath(54))),
+		`PRAGMA user_version=54`,
+		`INSERT INTO users(user_id,email,email_key,display_name,status,role,email_verified_at_ms,created_at_ms,updated_at_ms) VALUES ('u1','u1@example.com','u1@example.com','U1','active','user',1,1,1)`,
+		`INSERT INTO characters(user_id,character_id,account_hash,membership,linked_at_ms) VALUES ('u1','c1',1,'unknown',1)`,
+		`INSERT INTO ge_offers(user_id,character_id,uuid,item_id,item_name,is_buy,price,qty_filled,qty_total,state,imported_at_ms,pairing,duplicate_of) VALUES
+            ('u1','c1','target',554,'Fire rune',1,100,0,10,'BUYING',1,'none',NULL),
+            ('u1','c1','duplicate',554,'Fire rune',1,100,0,10,'BUYING',1,'paired','target')`,
+		`INSERT OR REPLACE INTO ge_offers(user_id,character_id,uuid,item_id,item_name,is_buy,price,qty_filled,qty_total,state,imported_at_ms,pairing) VALUES
+            ('u1','c1','target',554,'Fire rune',1,100,0,10,'BUYING',1,'ambiguous')`,
+	} {
+		if _, err := db.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	if j, err := Open(path); err == nil {
+		j.Close()
+		t.Fatal("upgrade accepted a paired Offer whose target was replaced as ambiguous")
+	} else if !strings.Contains(err.Error(), "paired with themselves or an Offer that is not counted") {
+		t.Fatalf("Open error = %v, want pairing validation error", err)
+	}
+	if got := userVersion(t, path); got != 54 {
+		t.Errorf("user_version = %d, want 54 after refused upgrade", got)
+	}
+}
