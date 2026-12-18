@@ -452,3 +452,48 @@ func TestBackfillDecisionOfferStaysWithinOneAccount(t *testing.T) {
 		t.Fatalf("bob backfill = %v, %v; want a row updated", updated, err)
 	}
 }
+
+// The choice is one variant in Go and round trips through the existing SQL columns.
+func TestDecisionStateTransitionsAndRoundTrip(t *testing.T) {
+	j := newTestJournal(t)
+	u := newTestAccount(t, j, "state-owner")
+	runID := mustRecordRecommendation(t, u, mkRun(1_000))
+	seedOffer(t, j, "state-owner", "state-offer")
+	states := []DecisionState{SkippedDecision{}, AcceptedAwaitingOffer{}, AcceptedWithOffer{OfferUUID: "state-offer"}}
+	for i, state := range states {
+		d := mkDecision(runID, int64(600+i), "")
+		d.State = state
+		if err := portfolioOf(t, u).InsertDecision(d); err != nil {
+			t.Fatalf("insert state %T: %v", state, err)
+		}
+	}
+	rows, err := portfolioOf(t, u).AllDecisions()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != len(states) {
+		t.Fatalf("got %d rows", len(rows))
+	}
+	if _, ok := rows[0].State.(SkippedDecision); !ok {
+		t.Fatalf("skip round trip: %T", rows[0].State)
+	}
+	if _, ok := rows[1].State.(AcceptedAwaitingOffer); !ok {
+		t.Fatalf("awaiting round trip: %T", rows[1].State)
+	}
+	if linked, ok := rows[2].State.(AcceptedWithOffer); !ok || linked.OfferUUID != "state-offer" {
+		t.Fatalf("linked round trip: %#v", rows[2].State)
+	}
+	if _, ok := linkAcceptedOffer(rows[0].State, "new-offer"); ok {
+		t.Fatal("skip linked")
+	}
+	if _, ok := linkAcceptedOffer(rows[2].State, "new-offer"); ok {
+		t.Fatal("linked offer replaced")
+	}
+	linked, ok := linkAcceptedOffer(rows[1].State, "new-offer")
+	if !ok {
+		t.Fatal("awaiting offer did not link")
+	}
+	if value, ok := linked.(AcceptedWithOffer); !ok || value.OfferUUID != "new-offer" {
+		t.Fatalf("transition = %#v", linked)
+	}
+}
