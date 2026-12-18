@@ -21,6 +21,7 @@ test("benchmark instruments historical and current clients with eager or deferre
     for (const name of ["agent-worker.mjs", "agent-worker.py", "agent-shell.mjs", "worker-runtime.mjs", "review-findings.schema.json"]) {
       cpSync(fileURLToPath(new URL(name, import.meta.url)), join(scripts, name));
     }
+    cpSync(fileURLToPath(new URL("clove", import.meta.url)), join(scripts, "clove"), { recursive: true });
     const git = (...args) => execFileSync("git", args, { cwd: repo, stdio: "ignore" });
     git("init", "-q");
     git("-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-qm", "fixture");
