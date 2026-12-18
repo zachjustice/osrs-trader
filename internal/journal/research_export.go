@@ -301,9 +301,9 @@ func reachResearchExportStage(s researchExportStage) error {
 // a manifest whose database is missing, which a retry removes only when the
 // lock sidecar identifies it as this export's interrupted publication.
 func ExportResearch(ctx context.Context, journalPath, outPath string, nowMs int64) (ResearchManifest, error) {
-	// The lock file stays in place so every attempt contends on the same inode.
+	// The tagged lock stays in place so every attempt contends on one inode.
 	// Closing it releases the advisory lock even if the process exits.
-	lock, err := os.OpenFile(outPath+".lock", os.O_CREATE|os.O_RDWR, 0o600)
+	lock, err := openResearchExportLock(outPath + ".lock")
 	if err != nil {
 		return ResearchManifest{}, fmt.Errorf("journal: research export: lock: %w", err)
 	}
@@ -312,6 +312,9 @@ func ExportResearch(ctx context.Context, journalPath, outPath string, nowMs int6
 		return ResearchManifest{}, fmt.Errorf("journal: research export: lock: %w", err)
 	}
 	defer syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
+	if _, err := readResearchExportLock(lock); err != nil {
+		return ResearchManifest{}, fmt.Errorf("journal: research export: lock: %w", err)
+	}
 	manifestPath := ResearchManifestPath(outPath)
 	if _, err := os.Lstat(outPath); !errors.Is(err, fs.ErrNotExist) {
 		return ResearchManifest{}, fmt.Errorf("journal: research export: %s already exists", outPath)
@@ -425,12 +428,69 @@ func researchManifestIdentity(path string) (researchPublication, error) {
 	return researchPublication{Device: uint64(stat.Dev), Inode: uint64(stat.Ino), SHA256: hex.EncodeToString(sum[:])}, nil
 }
 
-func recordResearchPublication(lock *os.File, path string) error {
-	identity, err := researchManifestIdentity(path)
+const researchExportLockTag = "flip-research-export-lock-v1"
+
+type researchExportLockState struct {
+	Tag         string               `json:"tag"`
+	Publication *researchPublication `json:"publication,omitempty"`
+}
+
+// Link a fully written temporary inode into place. A crash cannot leave an
+// empty sidecar, and an existing pathname is never opened through a symlink.
+func openResearchExportLock(path string) (*os.File, error) {
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".research-lock-")
 	if err != nil {
-		return err
+		return nil, err
 	}
-	raw, err := json.Marshal(identity)
+	defer os.Remove(tmp.Name())
+	defer tmp.Close()
+	if err := writeResearchExportLock(tmp, researchExportLockState{Tag: researchExportLockTag}); err != nil {
+		return nil, err
+	}
+	if err := os.Link(tmp.Name(), path); err != nil && !errors.Is(err, fs.ErrExist) {
+		return nil, err
+	}
+	if err := syncDir(filepath.Dir(path)); err != nil {
+		return nil, err
+	}
+	fd, err := syscall.Open(path, syscall.O_RDWR|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, err
+	}
+	return os.NewFile(uintptr(fd), path), nil
+}
+
+// The caller holds flock. Check both the opened inode and the directory entry
+// before trusting its tag or changing its contents.
+func readResearchExportLock(lock *os.File) (researchExportLockState, error) {
+	opened, err := lock.Stat()
+	if err != nil {
+		return researchExportLockState{}, err
+	}
+	path, err := os.Lstat(lock.Name())
+	if err != nil {
+		return researchExportLockState{}, err
+	}
+	stat, ok := opened.Sys().(*syscall.Stat_t)
+	if !ok || !opened.Mode().IsRegular() || !path.Mode().IsRegular() || !os.SameFile(opened, path) || stat.Nlink != 1 {
+		return researchExportLockState{}, fmt.Errorf("invalid lock sidecar")
+	}
+	if opened.Size() > 4096 {
+		return researchExportLockState{}, fmt.Errorf("invalid lock sidecar")
+	}
+	raw := make([]byte, opened.Size())
+	if _, err := lock.ReadAt(raw, 0); err != nil {
+		return researchExportLockState{}, err
+	}
+	var state researchExportLockState
+	if err := json.Unmarshal(raw, &state); err != nil || state.Tag != researchExportLockTag {
+		return researchExportLockState{}, fmt.Errorf("invalid lock sidecar")
+	}
+	return state, nil
+}
+
+func writeResearchExportLock(lock *os.File, state researchExportLockState) error {
+	raw, err := json.Marshal(state)
 	if err != nil {
 		return err
 	}
@@ -440,17 +500,28 @@ func recordResearchPublication(lock *os.File, path string) error {
 	if _, err := lock.WriteAt(raw, 0); err != nil {
 		return err
 	}
-	if err := lock.Sync(); err != nil {
+	return lock.Sync()
+}
+
+func recordResearchPublication(lock *os.File, path string) error {
+	if _, err := readResearchExportLock(lock); err != nil {
+		return err
+	}
+	identity, err := researchManifestIdentity(path)
+	if err != nil {
+		return err
+	}
+	if err := writeResearchExportLock(lock, researchExportLockState{Tag: researchExportLockTag, Publication: &identity}); err != nil {
 		return err
 	}
 	return syncDir(filepath.Dir(lock.Name()))
 }
 
 func clearResearchPublication(lock *os.File) error {
-	if err := lock.Truncate(0); err != nil {
+	if _, err := readResearchExportLock(lock); err != nil {
 		return err
 	}
-	return lock.Sync()
+	return writeResearchExportLock(lock, researchExportLockState{Tag: researchExportLockTag})
 }
 
 // researchExportSyncDir is a test seam for publication ordering.
@@ -496,16 +567,15 @@ func removeOrphanedResearchManifest(lock *os.File, path string) error {
 	} else if err != nil {
 		return fmt.Errorf("journal: research export: manifest: %w", err)
 	}
-	raw, err := os.ReadFile(lock.Name())
+	state, err := readResearchExportLock(lock)
 	if err != nil {
 		return fmt.Errorf("journal: research export: read publication: %w", err)
 	}
-	var pending researchPublication
-	if json.Unmarshal(raw, &pending) != nil || pending.SHA256 == "" {
+	if state.Publication == nil || state.Publication.SHA256 == "" {
 		return fmt.Errorf("journal: research export: manifest %s already exists", path)
 	}
 	current, err := researchManifestIdentity(path)
-	if err != nil || current != pending {
+	if err != nil || current != *state.Publication {
 		return fmt.Errorf("journal: research export: manifest %s already exists", path)
 	}
 	if err := os.Remove(path); err != nil {

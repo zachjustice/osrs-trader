@@ -671,6 +671,47 @@ func TestResearchExportInterruptedLeavesNoPairAndRetries(t *testing.T) {
 	}
 }
 
+func TestResearchExportRejectsSymlinkLockWithoutChangingTarget(t *testing.T) {
+	source := researchFixture(t)
+	before, err := os.ReadFile(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(t.TempDir(), "research.db")
+	if err := os.Symlink(source, out+".lock"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ExportResearch(context.Background(), source, out, 1); err == nil {
+		t.Fatal("accepted a symlink lock")
+	}
+	after, err := os.ReadFile(source)
+	if err != nil || !bytes.Equal(after, before) {
+		t.Fatalf("source journal changed through lock symlink: %v", err)
+	}
+	if target, err := os.Readlink(out + ".lock"); err != nil || target != source {
+		t.Fatalf("lock symlink changed: %q, %v", target, err)
+	}
+	researchPairAbsent(t, out)
+}
+
+func TestResearchExportPreservesUnrelatedLock(t *testing.T) {
+	source := researchFixture(t)
+	out := filepath.Join(t.TempDir(), "research.db")
+	lockPath := out + ".lock"
+	original := []byte("another application's lock\n")
+	if err := os.WriteFile(lockPath, original, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ExportResearch(context.Background(), source, out, 1); err == nil {
+		t.Fatal("accepted an unrelated lock")
+	}
+	got, err := os.ReadFile(lockPath)
+	if err != nil || !bytes.Equal(got, original) {
+		t.Fatalf("unrelated lock changed: %q, %v", got, err)
+	}
+	researchPairAbsent(t, out)
+}
+
 // A valid-looking manifest made independently must be preserved.
 func TestResearchExportPreservesIndependentManifest(t *testing.T) {
 	source := researchFixture(t)
@@ -684,7 +725,7 @@ func TestResearchExportPreservesIndependentManifest(t *testing.T) {
 	if err := os.WriteFile(other, raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	lock, err := os.OpenFile(out+".lock", os.O_CREATE|os.O_RDWR, 0o600)
+	lock, err := openResearchExportLock(out + ".lock")
 	if err != nil {
 		t.Fatal(err)
 	}
