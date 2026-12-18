@@ -158,7 +158,7 @@ func TestPasswordResetRequestIsIndistinguishableAcrossAccountStates(t *testing.T
 				f = cand
 			}
 		}
-		seedCredential(t, s.journalPath, id, email, authTestPassword, f.status, true)
+		seedCredential(t, s.journalPath, id, email, authTestPassword, f.status, f.status != "pending")
 	}
 
 	var bodies []string
@@ -416,7 +416,7 @@ func TestPasswordResetRechecksAccountEligibilityAtRedemption(t *testing.T) {
 			s, sink := passwordResetServer(t)
 			id := auth.UserID("78787878-0000-4787-8787-0000000000f2")
 			email := "reset-eligibility-" + strings.ReplaceAll(tc.name, " ", "-") + "@example.com"
-			seedCredential(t, s.journalPath, id, email, authTestPassword, tc.seedStatus, true)
+			seedCredential(t, s.journalPath, id, email, authTestPassword, tc.seedStatus, tc.seedStatus != "pending")
 			token := requestReset(t, sink, newAuthClient(t, s), email)
 
 			db := openJournalFile(t, s.journalPath)

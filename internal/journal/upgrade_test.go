@@ -488,6 +488,7 @@ var upgradeFixtures = map[int]func(t *testing.T, db *sql.DB){
 	46: seedV38Rows,
 	47: seedV38Rows,
 	48: seedV38Rows,
+	49: seedV38Rows,
 }
 
 // seedV13Rows is the base rows plus an adopted Offer, which v13 could store
@@ -1825,5 +1826,56 @@ func TestUpgradeToV48RefusesRetiringAnAssignedSlot(t *testing.T) {
 				t.Fatal("upgraded journal retired a slot with an open assignment")
 			}
 		})
+	}
+}
+
+// A pending Account with a verification time passed the v48 triggers. Every
+// gate already refused it as pending, so the upgrade clears the time and
+// leaves every other status's payload alone.
+func TestUpgradeToV49ClearsAPendingAccountsVerification(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "journal.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, stmt := range []string{
+		string(readFile(t, goldenPath(48))),
+		`PRAGMA user_version=48`,
+		`INSERT INTO users(user_id,email,email_key,display_name,status,role,email_verified_at_ms,created_at_ms,updated_at_ms) VALUES
+			('pending-verified','pv@example.com','pv@example.com','PV','pending','user',5,1,1),
+			('pending','p@example.com','p@example.com','P','pending','user',NULL,1,1),
+			('active','a@example.com','a@example.com','A','active','user',5,1,1),
+			('disabled','d@example.com','d@example.com','D','disabled','user',5,1,1),
+			('deactivated','x@example.com','x@example.com','X','deactivated','user',5,1,1)`,
+		`INSERT INTO characters(character_id,user_id,account_hash,membership,linked_at_ms) VALUES('c1','pending-verified',1001,'unknown',1)`,
+	} {
+		if _, err := db.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	j, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer j.Close()
+	for user, want := range map[string]string{
+		"pending-verified": "pending <nil>",
+		"pending":          "pending <nil>",
+		"active":           "active 5",
+		"disabled":         "disabled 5",
+		"deactivated":      "deactivated 5",
+	} {
+		if got := dumpRows(t, j, `SELECT status, email_verified_at_ms FROM users WHERE user_id = ?`, user); got != want {
+			t.Errorf("%s = %s, want %s", user, got, want)
+		}
+	}
+	if n := countWhere(t, j, `SELECT count(*) FROM characters WHERE user_id = 'pending-verified'`); n != 1 {
+		t.Errorf("upgrade dropped the pending Account's Character: %d rows", n)
+	}
+	if _, err := j.db.Exec(`UPDATE users SET email_verified_at_ms = 6 WHERE user_id = 'pending'`); err == nil {
+		t.Fatal("upgraded journal let a pending Account gain a verification time")
 	}
 }
