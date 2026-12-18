@@ -13,6 +13,7 @@ import com.flipcopilot.PersonalRecommendations;
 import com.flipcopilot.api.DecisionSubmission;
 import com.flipcopilot.api.DetectedCharacter;
 import com.flipcopilot.api.FlipApiClient;
+import com.flipcopilot.api.PluginCredential;
 import com.flipcopilot.api.RecommendationSet;
 import com.flipcopilot.api.TransportException;
 import com.flipcopilot.auth.SessionHarness.Reply;
@@ -23,10 +24,12 @@ import com.flipcopilot.offers.OfferObservation;
 import com.flipcopilot.offers.OfferObservationOutbox;
 import com.flipcopilot.offers.OfferTracker;
 import com.flipcopilot.offers.SessionSlotReader;
+import com.flipcopilot.offers.SlotReader;
 import com.google.gson.Gson;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
+import java.io.IOException;
 import java.lang.reflect.Field;
 import java.lang.reflect.Proxy;
 import java.nio.file.Files;
@@ -487,6 +490,60 @@ public class LoginReconciliationTest
 		reader.characterDetected();
 		device.h.settle();
 		assertEquals("a finished read is not read again", 1, device.h.server.requests(SLOTS).size());
+	}
+
+	@Test
+	public void aRetryTimerThatFiresAsDetectionRetriesStartsNoSecondAttempt() throws Exception
+	{
+		List<FlipApiClient.SlotsCallback> fetches = new ArrayList<>();
+		FlipApiClient held = new FlipApiClient(device.h.http, new Gson())
+		{
+			@Override
+			public void fetchSlots(PluginCredential credential, SlotsCallback callback)
+			{
+				fetches.add(callback);
+			}
+		};
+		SessionSlotReader reader = new SessionSlotReader(held, device.h.session, device.client, device.retries);
+		List<OfferObservation.SlotsResponse> answers = new ArrayList<>();
+		List<Boolean> failures = new ArrayList<>();
+		SessionView view = device.h.last();
+		reader.read(view.origin(), view.accountId(), view.deviceId(), new SlotReader.Listener()
+		{
+			@Override
+			public void onSlots(OfferObservation.SlotsResponse slots)
+			{
+				answers.add(slots);
+			}
+
+			@Override
+			public void onFailure()
+			{
+				failures.add(true);
+			}
+		});
+		device.client.runAll();
+		assertEquals("the undetected attempt fails and waits", 1, failures.size());
+		assertEquals(1, device.retries.tasks.size());
+
+		held.setDetectedCharacter(SessionHarness.CHARACTER);
+		reader.characterDetected();
+		// The timer had already dispatched when detection cancelled it.
+		device.retries.forceFire(0);
+		OfferObservation.SlotsResponse slots = new Gson().fromJson(slotsBody(Map.of()),
+			OfferObservation.SlotsResponse.class);
+		fetches.get(0).onSuccess(slots);
+		for (FlipApiClient.SlotsCallback late : fetches.subList(1, fetches.size()))
+		{
+			late.onFailure(new IOException("late"));
+		}
+		fetches.get(0).onFailure(new IOException("late"));
+		device.client.runAll();
+
+		assertEquals("one attempt for the detected Character", 1, fetches.size());
+		assertEquals(List.of(slots), answers);
+		assertEquals("no failure after the answer", 1, failures.size());
+		assertEquals("no retry after the answer", 1, device.retries.tasks.size());
 	}
 
 	@Test
