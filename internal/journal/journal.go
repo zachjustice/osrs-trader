@@ -118,7 +118,7 @@ const DefaultJournalPath = "data/journal.db"
 // SchemaVersion is the current journal schema. New databases are created at
 // this version and older ones are upgraded to it on open. Every merged schema
 // change bumps it and adds an upgrade step; see upgrade.go.
-const SchemaVersion = 50
+const SchemaVersion = 51
 
 // MaxSafeInteger is the largest integer a JSON number can carry without
 // losing precision in a JavaScript client (2^53 - 1). Database-generated
@@ -795,6 +795,12 @@ CREATE INDEX IF NOT EXISTS plugin_refresh_recoveries_session
 // pluginAuthorizationSchema holds loopback PKCE requests. A request has no
 // owner until an authenticated Browser Principal decides it. Only digests of
 // the authorization code and subsequent access token reach this database.
+//
+// A decision lies in [created_at_ms, request_expires_at_ms) and a consumption
+// in [decided_at_ms, code_expires_at_ms), the windows Approve, Deny and
+// ExchangeCode check. A code decided just before its request expires may be
+// consumed after that, inside its own lifetime
+// (pluginAuthorizationTimingInvariant).
 const pluginAuthorizationSchema = `
 CREATE TABLE IF NOT EXISTS plugin_authorizations (
     request_id           TEXT NOT NULL PRIMARY KEY,
@@ -824,6 +830,26 @@ CREATE TABLE IF NOT EXISTS plugin_authorizations (
 );
 CREATE INDEX IF NOT EXISTS plugin_authorizations_expiry ON plugin_authorizations (request_expires_at_ms);
 CREATE INDEX IF NOT EXISTS plugin_authorizations_user_status ON plugin_authorizations (user_id, status);
+` + pluginAuthorizationTimingInvariant
+
+// pluginAuthorizationTimingInvariant bounds each decision by its request's
+// expiry and each consumption by its code's. Triggers, like
+// actionConsumedInsideInterval, so an upgrade adds the rule without
+// rebuilding the table.
+const pluginAuthorizationTimingInvariant = `
+CREATE TRIGGER IF NOT EXISTS plugin_authorizations_insert_timing
+    BEFORE INSERT ON plugin_authorizations
+    WHEN NEW.decided_at_ms >= NEW.request_expires_at_ms OR NEW.consumed_at_ms >= NEW.code_expires_at_ms
+BEGIN
+    SELECT RAISE(ABORT, 'plugin authorization decided after its request or consumed after its code expired');
+END;
+
+CREATE TRIGGER IF NOT EXISTS plugin_authorizations_update_timing
+    BEFORE UPDATE OF request_expires_at_ms, decided_at_ms, code_expires_at_ms, consumed_at_ms ON plugin_authorizations
+    WHEN NEW.decided_at_ms >= NEW.request_expires_at_ms OR NEW.consumed_at_ms >= NEW.code_expires_at_ms
+BEGIN
+    SELECT RAISE(ABORT, 'plugin authorization decided after its request or consumed after its code expired');
+END;
 `
 
 // SchemaVersionError reports a journal this binary cannot open: one newer than
