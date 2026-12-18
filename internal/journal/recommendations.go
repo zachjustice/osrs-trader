@@ -1,6 +1,7 @@
 package journal
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -344,14 +345,22 @@ var recommendationColumns = []string{
 // out) instead of one failing on an upgrade deadlock. A failure while
 // writing the suggestions rolls the recommendation back too: an invocation never
 // leaves a recommendation row with a partial shortlist under it.
+//
+// It records offline Recommendations only: CLI runs, imports and research
+// fixtures. A record carrying any replay field is ErrReplayFieldsOffline,
+// because a key without a committed response, or a response under a source
+// that never answers a request, is not something a replay can serve.
 func (u *Portfolio) RecordRecommendation(rec RecommendationRecord, rows []Suggestion) (int64, error) {
+	if rec.RequestKey != nil || rec.RequestHash != nil || rec.ResponseJSON != nil {
+		return 0, ErrReplayFieldsOffline
+	}
 	cfgJSON, err := validRecommendationRecord(rec)
 	if err != nil {
 		return 0, err
 	}
 	var recommendationID int64
 	err = u.withImmediateTx(context.Background(), func(ctx context.Context, conn *sql.Conn) error {
-		recommendationID, err = u.insertRecommendation(ctx, conn, rec, cfgJSON)
+		recommendationID, err = u.insertRecommendation(ctx, conn, rec, cfgJSON, nil)
 		if err != nil {
 			return err
 		}
@@ -367,6 +376,17 @@ func (u *Portfolio) RecordRecommendation(rec RecommendationRecord, rows []Sugges
 // record that already carries a response: the response is rendered from
 // the identity the database allocates, so a caller cannot supply one.
 var ErrResponseJSONReserved = errors.New("journal: a served recommendation's response_json is rendered inside the write, not supplied")
+
+// ErrReplayFieldsOffline is RecordRecommendation's refusal of a record that
+// carries a request key, request hash or response: only a served
+// Recommendation stores them, and only through ServeRecommendation.
+var ErrReplayFieldsOffline = errors.New("journal: an offline recommendation cannot carry a request key, request hash or response")
+
+// ErrNotServedRecord is the served path's refusal of a record that is not a
+// served Recommendation: its source must be SourceRecommendation and its
+// semantics served (ServedSemantics), or a replay would answer a request
+// with a row that grades and reads as something else.
+var ErrNotServedRecord = errors.New("journal: a served recommendation needs source recommendation and served semantics")
 
 // ErrRequestKeyRequired is RecordServedRecommendation's refusal of a record
 // without both a request key and a request hash: every served
@@ -511,14 +531,15 @@ func (u *Portfolio) commitServed(ctx context.Context, requestKey, requestHash st
 		}
 		draft.Record.RequestKey = &requestKey
 		draft.Record.RequestHash = &requestHash
-		if draft.Record.ResponseJSON != nil {
-			return ErrResponseJSONReserved
-		}
-		cfgJSON, err := validRecommendationRecord(draft.Record)
+		cfgJSON, err := validServedRecord(draft.Record)
 		if err != nil {
 			return err
 		}
-		recommendationID, err := u.insertRecommendation(ctx, conn, draft.Record, cfgJSON)
+		if draft.Render == nil {
+			return errors.New("journal: a served recommendation draft needs a renderer")
+		}
+		recommendationID, err := u.insertRecommendation(ctx, conn, draft.Record, cfgJSON,
+			&servedKey{key: requestKey, hash: requestHash})
 		if err != nil {
 			return err
 		}
@@ -548,6 +569,17 @@ func (u *Portfolio) commitServed(ctx context.Context, requestKey, requestHash st
 			return fmt.Errorf("journal: store recommendation %d response: %d rows, %v", recommendationID, n, err)
 		}
 		served = ServedRecommendation{RecommendationID: recommendationID, RequestHash: requestHash, Response: response}
+		// The row is read back the way a replay will read it, on this
+		// transaction's own view of the draft: a commit that a later retry
+		// could not replay byte for byte rolls back instead.
+		stored, err := u.servedForKey(ctx, conn, requestKey)
+		if err != nil {
+			return err
+		}
+		if stored == nil || stored.RecommendationID != recommendationID || stored.RequestHash != requestHash ||
+			!bytes.Equal(stored.Response, response) {
+			return fmt.Errorf("journal: recommendation %d does not replay as committed", recommendationID)
+		}
 		return nil
 	})
 	if err != nil {
@@ -585,13 +617,10 @@ func (u *Portfolio) commitServed(ctx context.Context, requestKey, requestHash st
 // rec.ResponseJSON must be nil.
 func (u *Portfolio) RecordServedRecommendation(ctx context.Context, rec RecommendationRecord, rows []Suggestion,
 	render func(recommendationID int64) ([]byte, error)) (ServedRecommendation, error) {
-	if rec.ResponseJSON != nil {
-		return ServedRecommendation{}, ErrResponseJSONReserved
-	}
 	if rec.RequestKey == nil || *rec.RequestKey == "" || rec.RequestHash == nil || *rec.RequestHash == "" {
 		return ServedRecommendation{}, ErrRequestKeyRequired
 	}
-	if _, err := validRecommendationRecord(rec); err != nil {
+	if _, err := validServedRecord(rec); err != nil {
 		return ServedRecommendation{}, err
 	}
 	now := func() int64 { return rec.CreatedAtMs }
@@ -618,16 +647,18 @@ func (u *Portfolio) ServedRecommendationForKey(ctx context.Context, requestKey s
 }
 
 // servedForKey reads this Account's Recommendation for requestKey on conn.
-// A keyed row is only ever committed with its hash and response, so one
-// without them is an integrity error rather than a miss.
+// A keyed row is only ever committed as a served Recommendation with its
+// hash and response, so any other shape is an integrity error rather than a
+// miss or a replay.
 func (u *Portfolio) servedForKey(ctx context.Context, conn *sql.Conn, requestKey string) (*ServedRecommendation, error) {
-	var id int64
+	var id, semantics int64
+	var source string
 	var hash, response sql.NullString
 	err := conn.QueryRowContext(ctx,
-		`SELECT recommendation_id, request_hash, response_json FROM recommendations
+		`SELECT recommendation_id, source, semantics, request_hash, response_json FROM recommendations
 		 WHERE user_id = ? AND character_id = ? AND request_key = ?`,
 		string(u.userID), u.characterID, requestKey,
-	).Scan(&id, &hash, &response)
+	).Scan(&id, &source, &semantics, &hash, &response)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -636,6 +667,10 @@ func (u *Portfolio) servedForKey(ctx context.Context, conn *sql.Conn, requestKey
 	}
 	if !hash.Valid || !response.Valid {
 		return nil, fmt.Errorf("journal: integrity error: recommendation %d holds a request key without its hash or response", id)
+	}
+	if source != SourceRecommendation || !ServedSemantics(semantics) {
+		return nil, fmt.Errorf("journal: integrity error: recommendation %d holds a request key on source %q semantics %d",
+			id, source, semantics)
 	}
 	return &ServedRecommendation{RecommendationID: id, RequestHash: hash.String, Response: []byte(response.String)}, nil
 }
@@ -656,17 +691,39 @@ func validRecommendationRecord(rec RecommendationRecord) (string, error) {
 	return cfgJSON, nil
 }
 
+// validServedRecord checks a served record's facts and returns its
+// config_json. Its response is rendered inside the write, never supplied.
+func validServedRecord(rec RecommendationRecord) (string, error) {
+	if rec.ResponseJSON != nil {
+		return "", ErrResponseJSONReserved
+	}
+	if rec.Source != SourceRecommendation || !ServedSemantics(rec.Semantics) {
+		return "", ErrNotServedRecord
+	}
+	return validRecommendationRecord(rec)
+}
+
+// servedKey is the request identity a served draft is inserted under.
+type servedKey struct{ key, hash string }
+
 // insertRecommendation writes rec's row on conn's open transaction and
-// returns the identity the database allocated for it.
-func (u *Portfolio) insertRecommendation(ctx context.Context, conn *sql.Conn, rec RecommendationRecord, cfgJSON string) (int64, error) {
+// returns the identity the database allocated for it. Only served, a
+// draft's request identity, reaches the replay columns: an offline row
+// (served nil) stores none, and a served draft stores its key and hash with
+// no response until commitServed renders one.
+func (u *Portfolio) insertRecommendation(ctx context.Context, conn *sql.Conn, rec RecommendationRecord, cfgJSON string,
+	served *servedKey) (int64, error) {
+	var key, hash *string
+	if served != nil {
+		key, hash = &served.key, &served.hash
+	}
 	res, err := conn.ExecContext(ctx,
 		`INSERT INTO recommendations (user_id, character_id, created_at_ms, score_generated_at_ms, source,
 		                   git_sha, semantics, config_json, request_key, request_hash,
 		                   response_json)
 		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		string(u.userID), u.characterID, rec.CreatedAtMs, rec.ScoreGeneratedAtMs, rec.Source,
-		rec.GitSHA, rec.Semantics, cfgJSON, rec.RequestKey, rec.RequestHash,
-		rec.ResponseJSON,
+		rec.GitSHA, rec.Semantics, cfgJSON, key, hash, nil,
 	)
 	if err != nil {
 		return 0, fmt.Errorf("journal: insert recommendation: %w", err)
