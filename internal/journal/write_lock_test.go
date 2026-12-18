@@ -86,7 +86,7 @@ func TestWriteLockReportAttributesWrappersClosuresAndOutcome(t *testing.T) {
 			t.Fatalf("closure: %v", err)
 		}
 	})
-	if err := j.Sessions().Commit(ctx, "token-hash", []byte("{}"), 1, 2, nil, ""); err != nil {
+	if err := j.Sessions().commitAtRequestTime(ctx, "token-hash", []byte("{}"), 1, 2, nil, ""); err != nil {
 		t.Fatalf("session commit: %v", err)
 	}
 
