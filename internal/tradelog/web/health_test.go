@@ -569,3 +569,76 @@ func TestHealthRefusesQueryAndBody(t *testing.T) {
 		t.Errorf("POST /health = %d Cache-Control %q, want a refusal that is not cached", rr.Code, rr.Header().Get("Cache-Control"))
 	}
 }
+
+// Probes racing a loader install must describe either whole generation, not
+// the scheduler record from one and the Store view from the other.
+func TestHealthProbeCapturesOneGenerationAcrossInstall(t *testing.T) {
+	s, _ := healthServer(t)
+	admin := healthLogin(t, s, "48484848-4848-4848-8848-484848484848", "active", true, auth.RoleAdmin)
+	makeGeneration := func(n uint64) snapshot.Generation {
+		g := snapshot.Generation{Number: n, StartedAtMs: int64(n) * 1000, CompletedAtMs: int64(n) * 1000}
+		for _, tier := range s.cfg.TradeHorizonMinutes {
+			g.Snapshots = append(g.Snapshots, snapshot.New(tier, healthEpoch*1000+int64(n), nil, nil))
+		}
+		if n%2 == 0 {
+			g.Snapshots = g.Snapshots[:len(g.Snapshots)-1]
+		}
+		return g
+	}
+	if err := snapshot.PublishGeneration(s.generations.dir, makeGeneration(1)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.LoadGeneration(); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		for n := uint64(2); n <= 20; n++ {
+			if err := snapshot.PublishGeneration(s.generations.dir, makeGeneration(n)); err != nil {
+				done <- err
+				return
+			}
+			if err := s.LoadGeneration(); err != nil {
+				done <- err
+				return
+			}
+		}
+		done <- nil
+	}()
+	check := func() {
+		p := probeHealth(t, admin, nil)
+		detail := adminDetail(t, p)
+		started, ok := detail["tick_started_at_ms"].(float64)
+		if !ok {
+			t.Fatalf("missing tick time: %v", detail)
+		}
+		n := int64(started) / 1000
+		if n < 1 || n > 20 || detail["tick_completed_at_ms"] != started {
+			t.Fatalf("mixed generation times: %v", detail)
+		}
+		wantScore := healthEpoch*1000 + n
+		if n%2 == 0 {
+			wantScore--
+			if p.status != http.StatusServiceUnavailable || detail["scheduler"] != schedulerPartial || detail["market"] != string(snapshot.ReasonPartialTick) {
+				t.Fatalf("partial generation %d: %d %v", n, p.status, detail)
+			}
+		} else if p.status != http.StatusOK || detail["scheduler"] != schedulerOK || detail["market"] != healthOK {
+			t.Fatalf("complete generation %d: %d %v", n, p.status, detail)
+		}
+		if detail["last_scored_at_ms"] != float64(wantScore) {
+			t.Fatalf("generation %d score time: %v, want %d", n, detail, wantScore)
+		}
+	}
+	for {
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatal(err)
+			}
+			check()
+			return
+		default:
+			check()
+		}
+	}
+}

@@ -79,6 +79,11 @@ type generationRecord struct {
 func (s *Server) recordGeneration(v snapshot.View) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.recordGenerationLocked(v)
+}
+
+// recordGenerationLocked updates the record while installation holds s.mu.
+func (s *Server) recordGenerationLocked(v snapshot.View) {
 	if v.Generation() <= s.lastGeneration.gen {
 		return
 	}
@@ -106,12 +111,10 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), healthJournalTimeout)
 	defer cancel()
 	resp := healthResponse{HTTP: healthOK, DB: s.journalHealth(ctx)}
-	scheduler, market := s.schedulerHealth(), s.marketHealth()
+	rec, view := s.healthGeneration()
+	scheduler, market := s.schedulerHealthFor(rec), s.marketHealthFor(view)
 	ready := resp.DB == healthOK && scheduler == schedulerOK && market == healthOK
 	if s.healthAdministrator(ctx, r) {
-		s.mu.Lock()
-		rec := s.lastGeneration
-		s.mu.Unlock()
 		resp.Admin = &healthAdmin{
 			Scheduler:         scheduler,
 			Market:            market,
@@ -177,13 +180,21 @@ func (s *Server) journalHealth(ctx context.Context) string {
 	}
 }
 
+func (s *Server) healthGeneration() (generationRecord, snapshot.View) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.lastGeneration, s.snapshots.View()
+}
+
 func (s *Server) schedulerHealth() string {
+	rec, _ := s.healthGeneration()
+	return s.schedulerHealthFor(rec)
+}
+
+func (s *Server) schedulerHealthFor(rec generationRecord) string {
 	if s.generations == nil || s.cfg == nil {
 		return schedulerDisabled
 	}
-	s.mu.Lock()
-	rec := s.lastGeneration
-	s.mu.Unlock()
 	switch {
 	case rec.gen == 0:
 		return schedulerStarting
@@ -200,11 +211,10 @@ func (s *Server) schedulerHealth() string {
 // marketHealth is ok only when every configured tier's Snapshot is usable
 // now, read through one View exactly as Recommendations read it; otherwise
 // it names the first tier's snapshot.Reason.
-func (s *Server) marketHealth() string {
+func (s *Server) marketHealthFor(view snapshot.View) string {
 	if s.cfg == nil || len(s.cfg.TradeHorizonMinutes) == 0 {
 		return marketDisabled
 	}
-	view := s.snapshots.View()
 	for _, tier := range s.cfg.TradeHorizonMinutes {
 		if _, err := view.Lookup(tier); err != nil {
 			var unavailable *snapshot.UnavailableError
