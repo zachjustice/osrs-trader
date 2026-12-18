@@ -170,7 +170,7 @@ for (const { decision, accepted } of [
         await page.evaluate(() =>
           localStorage.getItem('flip.authorizationRequests'),
         ),
-      ).not.toContain('opaque-281')
+      ).toContain('"status":"settled"')
     } else {
       await expect(page).toHaveURL(/\/authorize\?request_id=opaque-281$/)
       await expect(
