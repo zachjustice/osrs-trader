@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { options, command } from "./worker-runtime.mjs";
-import { invoke } from "./agent-client.mjs";
+import { invoke, workerExit } from "./agent-client.mjs";
 
 const limit = 128 * 1024 * 1024;
 const text = file => readFileSync(file, "utf8");
@@ -85,15 +85,22 @@ function attempt(directory) {
   write(join(process.env.RUNNER_TEMP, "agent-changes.json"), JSON.stringify({ patch, report }));
   if (mode === "review") write(output, review);
   process.stdout.write(log);
-  process.exitCode = status > 74 ? 1 : status;
+  process.exitCode = workerExit(response);
 }
 
 const directory = mkdtempSync(join(tmpdir(), "ticket-worker-"));
 try {
   attempt(directory);
 } catch (error) {
+  // The error can carry container output, so its detail stays in private scratch.
+  let detail = "";
+  try {
+    detail = join(process.env.RUNNER_TEMP, "worker-error.txt");
+    rmSync(detail, { force: true }); // mode applies only on create
+    write(detail, `${error.stack || error}\n${error.stderr || ""}`);
+  } catch { detail = ""; /* Keep the pause status. */ }
   console.error(error.message.startsWith("Supervised exchange") ? error.message
-    : "The isolated worker is unavailable or returned invalid output. Check Docker and run bash .github/scripts/agent-setup.sh.");
+    : `The isolated worker is unavailable or returned invalid output. ${detail ? `See ${detail}, check` : "Check"} Docker and run bash .github/scripts/agent-setup.sh.`);
   process.exitCode = 77;
 } finally {
   rmSync(directory, { recursive: true, force: true });

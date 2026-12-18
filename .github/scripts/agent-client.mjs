@@ -8,6 +8,35 @@ import { fileURLToPath } from "node:url";
 const shell = fileURLToPath(new URL("./agent-shell.mjs", import.meta.url));
 const schema = fileURLToPath(new URL("./review-findings.schema.json", import.meta.url));
 
+// A CLI that cannot sign in exits non-zero before its first tool call. Codex
+// echoes its prompt to stderr, and ticket text can mention signing in, so the
+// prompt is cut from the log before matching.
+const SIGNED_OUT = [/\bfailed to authenticate\b/i, /\boauth session expired\b/i, /\bnot logged in\b/i,
+  /\bplease (?:run \/login|log ?in again|sign in again)\b/i, /\binvalid api key\b/i];
+// Exit status run-agent.sh and ticket-afk.sh read as "stop for a sign-in".
+export const EXIT_SIGNED_OUT = 79;
+
+export function isSignedOutMessage(status, log, prompt) {
+  return status !== 0 && SIGNED_OUT.some(pattern => pattern.test(log.split(prompt).join("")));
+}
+
+// Only a status command that ran and said so counts. A timeout, crash or
+// unknown subcommand is an ordinary failure, which can still swap engines.
+export function statusSaysSignedOut(provider, { status, stdout = "", stderr = "" }) {
+  if (status !== 1) return false;
+  if (provider === "codex") return /\bnot logged in\b/i.test(stdout + stderr);
+  try { return JSON.parse(stdout).loggedIn === false; } catch { return false; }
+}
+
+export function workerExit({ status, signedOut }) {
+  return signedOut === true ? EXIT_SIGNED_OUT : status > 74 ? 1 : status;
+}
+
+function authStatus(executable, provider, env) {
+  const args = provider === "claude" ? ["auth", "status"] : ["login", "status"];
+  return spawnSync(executable, args, { env, encoding: "utf8", timeout: 30000 });
+}
+
 function codexArgs(job, server, executable) {
   const disabled = ["shell_tool", "unified_exec", "view_image", "browser_use", "computer_use",
     "apps", "plugins", "hooks", "multi_agent", "image_generation", "shell_snapshot", "code_mode"];
@@ -54,15 +83,19 @@ export function invoke(job, directory, container) {
 Read AGENTS.md there before working. Each Bash call starts in /tmp/work.
 Go and npm dependencies are cached offline. Use npm ci in web. Localhost works.
 Commit any changes in the worker. The driver handles all remote operations.\n\n${job.prompt}`;
+  const env = { HOME: process.env.HOME, TMPDIR: process.env.TMPDIR, USER: process.env.USER,
+    LOGNAME: process.env.LOGNAME, PATH: process.env.PATH, LANG: "en_US.UTF-8" };
   const { status, stdout, stderr } = spawnSync(executable, args, {
-    env: { HOME: process.env.HOME, TMPDIR: process.env.TMPDIR, USER: process.env.USER, LOGNAME: process.env.LOGNAME, PATH: process.env.PATH, LANG: "en_US.UTF-8" },
-    cwd, input, encoding: "utf8", timeout: 3600000, maxBuffer: 64 * 1024 * 1024,
+    env, cwd, input, encoding: "utf8", timeout: 3600000, maxBuffer: 64 * 1024 * 1024,
   });
   const used = existsSync(marker);
   // Codex writes its full prompt and transcript to stderr. Only parse the
   // final message for outcomes. Keep errors for quota detection on failure.
   const log = status === 0 && used ? stdout : (stderr || "") + (stdout || "");
-  if (!used) console.error("No successful ticket shell call. Check provider sign-in, MCP support and Docker.");
+  const signedOut = !used && (isSignedOutMessage(status, log, input)
+    || statusSaysSignedOut(job.provider, authStatus(executable, job.provider, env)));
+  if (signedOut) console.error(`${job.provider} is signed out. Sign in again, then resume.`);
+  else if (!used) console.error("No successful ticket shell call. Check provider sign-in, MCP support and Docker.");
   let review = "";
   if (used && job.mode === "review" && status === 0) {
     if (!claude) review = stdout;
@@ -71,5 +104,5 @@ Commit any changes in the worker. The driver handles all remote operations.\n\n$
       catch { /* Driver validates results and detects provider limits. */ }
     }
   }
-  return { status: used ? status ?? 1 : 1, log, review };
+  return { status: used ? status ?? 1 : 1, log, review, signedOut };
 }

@@ -180,7 +180,15 @@ EXIT_REVIEW_ABORTED=76
 # Required inputs await operator approval. Leave the ticket ready to resume.
 EXIT_INPUT_APPROVAL=77
 EXIT_INPUT_HOLD=78
+# From run-agent.sh: a provider is signed out. Every later ticket would fail the
+# same way, so the run stops with this ticket resumable instead of handing back.
+EXIT_SIGNED_OUT=79
 APPROVAL_FILE="$ROOT_DIR/.scratch/approved-agent-inputs"
+
+# Statuses that end the ticket's phase loop without a hand-back.
+stops_run() {
+  [[ $1 -eq $EXIT_INPUT_APPROVAL || $1 -eq $EXIT_INPUT_HOLD || $1 -eq $EXIT_SIGNED_OUT ]]
+}
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -856,6 +864,8 @@ EOF
     status=$?
     if [[ "$status" == "$EXIT_INPUT_APPROVAL" ]]; then
       say "  Agent paused. Inspect $LOG for the pending input or publication request."
+    elif [[ "$status" == "$EXIT_SIGNED_OUT" ]]; then
+      say "  A provider is signed out. See $LOG for which one."
     fi
   fi
   verify_ticket_inputs "$NUM" || return $?
@@ -969,7 +979,7 @@ run_implement() {
 
   run_phase_agent "$wt" implement "$model" "$effort" "$prompt_file" "$out_file" "$TOOL"
   status=$?
-  if [[ $status -eq $EXIT_USAGE_LIMIT || $status -eq $EXIT_INPUT_APPROVAL || $status -eq $EXIT_INPUT_HOLD ]]; then return "$status"; fi
+  if [[ $status -eq $EXIT_USAGE_LIMIT ]] || stops_run "$status"; then return "$status"; fi
 
   [[ -n "$(git -C "$wt" log --oneline "origin/$BASE_BRANCH..HEAD")" ]] && has_commits=true
   [[ -n "$(git -C "$wt" status --porcelain)" ]] && clean=false
@@ -1111,7 +1121,7 @@ run_conflict() {
   run_phase_agent "$wt" fix "$REVIEW_MODEL" "$REVIEW_EFFORT" \
     "$prompt_file" "$out_file" "$REVIEW_ENGINE"
   status=$?
-  if [[ $status -eq $EXIT_USAGE_LIMIT || $status -eq $EXIT_INPUT_APPROVAL || $status -eq $EXIT_INPUT_HOLD ]]; then return "$status"; fi
+  if [[ $status -eq $EXIT_USAGE_LIMIT ]] || stops_run "$status"; then return "$status"; fi
   if [[ $status -ne 0 ]]; then
     PHASE_FAILURE="conflict resolution agent failed (status $status); merge and worktree kept"
     return 1
@@ -1179,7 +1189,7 @@ EOF
   run_phase_agent "$wt" review "$REVIEW_MODEL" "$REVIEW_EFFORT" \
     "$prompt_file" "$findings" "$REVIEW_ENGINE" "$history"
   status=$?
-  if [[ $status -eq $EXIT_USAGE_LIMIT || $status -eq $EXIT_INPUT_APPROVAL || $status -eq $EXIT_INPUT_HOLD ]]; then return "$status"; fi
+  if [[ $status -eq $EXIT_USAGE_LIMIT ]] || stops_run "$status"; then return "$status"; fi
   # run-agent.sh already retried on the other engine. Nothing reaches the PR, so
   # its head still reads as unreviewed once the engines recover.
   if [[ $status -eq $EXIT_REVIEW_ABORTED ]]; then
@@ -1264,7 +1274,7 @@ run_fix() {
   run_phase_agent "$wt" fix "$model" "$effort" \
     "$prompt_file" "$out_file" "$REVIEW_ENGINE"
   status=$?
-  if [[ $status -eq $EXIT_USAGE_LIMIT || $status -eq $EXIT_INPUT_APPROVAL || $status -eq $EXIT_INPUT_HOLD ]]; then return "$status"; fi
+  if [[ $status -eq $EXIT_USAGE_LIMIT ]] || stops_run "$status"; then return "$status"; fi
 
   # Only a successful worker with approved output can publish a fix.
   if [[ $status -ne 0 ]]; then
@@ -1350,7 +1360,7 @@ EOF
   run_phase_agent "$wt" fix "$CI_FIX_MODEL" "$CI_FIX_EFFORT" \
     "$prompt_file" "$out_file" "$REVIEW_ENGINE"
   status=$?
-  if [[ $status -eq $EXIT_USAGE_LIMIT || $status -eq $EXIT_INPUT_APPROVAL || $status -eq $EXIT_INPUT_HOLD ]]; then return "$status"; fi
+  if [[ $status -eq $EXIT_USAGE_LIMIT ]] || stops_run "$status"; then return "$status"; fi
 
   if [[ $status -ne 0 || -z "$(git -C "$wt" log --oneline "origin/ticket/$num..HEAD")" ]]; then
     PHASE_FAILURE="ci-fix round produced no commit; CI is still red"
@@ -1633,7 +1643,7 @@ run_research() {
     wait_for_limit "$num" research
   done
 
-  if [[ $status -eq $EXIT_INPUT_APPROVAL || $status -eq $EXIT_INPUT_HOLD ]]; then return "$status"; fi
+  if stops_run "$status"; then return "$status"; fi
   report="$(tail -20 "$out_file" 2>/dev/null || true)"
   if grep -q '^BLOCKER: ' <<< "$report"; then
     hand_back "$num" "$(grep '^BLOCKER: ' <<< "$report" | tail -1 | cut -c10-)" "$LOG"
@@ -1722,7 +1732,7 @@ work_ticket() {
       pass=$((pass - 1))
       continue
     fi
-    if [[ $status -eq $EXIT_INPUT_APPROVAL || $status -eq $EXIT_INPUT_HOLD ]]; then return "$status"; fi
+    if stops_run "$status"; then return "$status"; fi
     if [[ $status -ne 0 ]]; then
       hand_back "$num" "${PHASE_FAILURE:-$PHASE phase failed with status $status}" "$LOG"
       return 1
@@ -1919,6 +1929,12 @@ while [[ -z "$MAX_TICKETS" || $i -lt $MAX_TICKETS ]]; do
     say "  #$NUM paused for supervised approval or worker setup. See $LOG."
     unlock_ticket
     continue
+  fi
+  if [[ $ticket_status -eq $EXIT_SIGNED_OUT ]]; then
+    record_outcome "stopped — a provider is signed out; sign in again and resume"
+    say "  #$NUM stopped: a provider is signed out. Sign in again, then resume with the same options."
+    unlock_ticket
+    exit 1
   fi
   if [[ $ticket_status -eq $EXIT_INPUT_HOLD ]]; then
     hand_back "$NUM" "${PHASE_FAILURE:-untrusted, incomplete or changed ticket inputs}" "$LOG"

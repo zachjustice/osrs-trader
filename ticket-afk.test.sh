@@ -450,6 +450,9 @@ if [[ "\${AGENT_REPLY_MODE:-}" == "research" && "$engine" == "claude" ]]; then
   printf 'Wrote the findings.\\n\\nOUTCOME: complete\\n'
   exit 0
 fi
+if [[ "\${AGENT_REPLY_MODE:-}" == "signed-out" && "$engine" == "claude" ]]; then
+  exit 79
+fi
 if [[ "\${AGENT_REPLY_MODE:-}" == "blocked" && "$engine" == "claude" ]]; then
   git commit --quiet --allow-empty -m "stub partial work" && touch "\$STATE/committed"
   printf 'Partial implementation committed.\\n\\nOUTCOME: blocked\\nBLOCKER: Needs an operator decision.\\n'
@@ -1136,6 +1139,24 @@ check "the changed issue launches no agent" test ! -e "$STATE/claude-count"
 check "the changed issue opens no PR" not_in_rec "pr create"
 check "changed instructions require human review" in_rec "--add-label ready-for-human"
 
+printf '\n--- scenario 19b: a signed-out provider stops even with --keep-going ---\n'
+# #668: an expired login handed back every remaining ticket within seconds.
+rm -rf "$STATE"; mkdir -p "$STATE"
+: > "$RECORD"
+AGENT_REPLY_MODE=signed-out PHASE_CAP=8 \
+  "$REPO_DIR/ticket-afk.sh" 6 --base-branch main --keep-going \
+  --worktree-dir "$WORK/wt19b" > "$WORK/signed-out-out.txt" 2>&1
+SIGNED_OUT_STATUS=$?
+
+OUT="$WORK/signed-out-out.txt"
+check "the run stops for a sign-in" test "$SIGNED_OUT_STATUS" -eq 1
+check "the stop names the sign-in" in_out "#87 stopped: a provider is signed out"
+check "the signed-out engine is not swapped" test ! -e "$STATE/codex-count"
+check "the ticket is not handed back" not_in_rec "--add-label ready-for-human"
+check "no later ticket is taken" test "$(grep -c 'ticket:   #' "$OUT")" -eq 1
+git -C "$REPO_DIR" worktree remove --force "$WORK/wt19b/osrs-ticket-87" >/dev/null 2>&1 || true
+git -C "$REPO_DIR" branch -D ticket/87 >/dev/null 2>&1 || true
+
 printf '\n--- scenario 20: an edited finding pauses a fix round ---\n'
 rm -rf "$STATE"; mkdir -p "$STATE"
 rm -rf "$REPO_DIR/.scratch/review-records"
@@ -1218,6 +1239,8 @@ if [[ $FAILURES -ne 0 ]]; then
   cat "$WORK/requeue-dry-out.txt" 2>/dev/null
   printf '\n--- scenario 18 driver output ---\n'
   cat "$WORK/research-out.txt" 2>/dev/null
+  printf '\n--- scenario 19b driver output ---\n'
+  cat "$WORK/signed-out-out.txt" 2>/dev/null
   printf '\n--- gh calls (last scenario) ---\n'
   cat "$RECORD"
   printf '\nticket-afk.sh: %s check(s) failed\n' "$FAILURES"
