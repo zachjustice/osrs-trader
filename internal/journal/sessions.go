@@ -50,7 +50,8 @@ var ErrSessionExpired = errors.New("journal: session has expired")
 // here: this package owns SQL and transactional invariants, while web owns
 // token generation, idle/absolute expiry arithmetic, and cookie writing.
 type Sessions struct {
-	db *journalDB
+	db    *journalDB
+	clock func() int64
 }
 
 // BrowserSession is the safe metadata an Account may inspect for one of
@@ -66,7 +67,7 @@ type BrowserSession struct {
 
 // Sessions returns a fresh repository over browser_sessions.
 func (j *Journal) Sessions() *Sessions {
-	return &Sessions{db: j.db}
+	return &Sessions{db: j.db, clock: func() int64 { return time.Now().UnixMilli() }}
 }
 
 // Find returns the stored data blob for tokenHash, or found=false when no
@@ -174,7 +175,8 @@ type SessionOwner struct {
 //     to resurrect the session it lost the race to -- the row this
 //     transaction sees already carries the tombstone, so there is nothing
 //     for it to do but refuse.
-//   - A row exists, is not revoked, but its expiry is at or before nowMs:
+//   - A row exists, is not revoked, but its expiry is at or before the
+//     repository clock sampled under the write lock:
 //     refused with ErrSessionExpired. Find already reports that token as
 //     absent, so a save loaded before expiry must not extend it either.
 //   - sessionCommitAttachOwner, a live row with no owner yet: attaching one
@@ -212,7 +214,8 @@ func (s *Sessions) Commit(ctx context.Context, tokenHash string, data []byte, no
 		}
 	}()
 
-	transition, err := classifySessionCommit(ctx, conn, tokenHash, nowMs, owner)
+	liveNowMs := s.clock()
+	transition, err := classifySessionCommit(ctx, conn, tokenHash, liveNowMs, owner)
 	if err != nil {
 		return err
 	}

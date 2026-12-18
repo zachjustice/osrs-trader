@@ -74,7 +74,7 @@ func seedSession(t *testing.T, j *Journal, userID auth.UserID, tokenHash string,
 	if userID != "" {
 		owner = &SessionOwner{UserID: userID, AuthenticatedAtMs: nowMs}
 	}
-	if err := j.Sessions().Commit(context.Background(), tokenHash, []byte("data"), nowMs, expiresAtMs, owner, "Browser"); err != nil {
+	if err := j.Sessions().commitAtRequestTime(context.Background(), tokenHash, []byte("data"), nowMs, expiresAtMs, owner, "Browser"); err != nil {
 		t.Fatalf("seed session %s: %v", tokenHash, err)
 	}
 	return tokenHash
@@ -326,7 +326,7 @@ func TestRevokedSessionsAndActionsSurviveAReopen(t *testing.T) {
 	if _, found, err := reopened.Sessions().Find(ctx, "durable-session", 3_000); err != nil || found {
 		t.Errorf("Find after reopen = found=%v err=%v, want found=false", found, err)
 	}
-	if err := reopened.Sessions().Commit(ctx, "durable-session", []byte("resurrect"), 3_000, farFuture,
+	if err := reopened.Sessions().commitAtRequestTime(ctx, "durable-session", []byte("resurrect"), 3_000, farFuture,
 		&SessionOwner{UserID: "u1", AuthenticatedAtMs: 3_000}, "Browser"); !errors.Is(err, ErrSessionRevoked) {
 		t.Errorf("Commit after reopen = %v, want ErrSessionRevoked", err)
 	}
@@ -380,7 +380,7 @@ func TestAnInFlightSessionSaveCannotSurviveAFamilyRevocation(t *testing.T) {
 		}
 		close(loaded)
 		<-allowSave
-		saveResult <- saver.Sessions().Commit(ctx, "in-flight", []byte("after"), 3_000, farFuture, owner, "Browser")
+		saveResult <- saver.Sessions().commitAtRequestTime(ctx, "in-flight", []byte("after"), 3_000, farFuture, owner, "Browser")
 	}()
 
 	<-loaded
