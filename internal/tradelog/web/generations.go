@@ -115,7 +115,9 @@ func (s *Server) LoadGeneration() error {
 	// The on-demand Quote results evaluated against the generation this one
 	// replaces are dropped with it.
 	s.quoteEvals.rotate(g.Number)
-	s.recordGeneration(g)
+	// Installs are serialized under l.mu, so this View is the generation
+	// just installed.
+	s.recordGeneration(s.snapshots.View())
 	s.logger.Printf("flip web: installed generation %d", g.Number)
 	return nil
 }

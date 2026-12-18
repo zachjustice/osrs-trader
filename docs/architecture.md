@@ -184,7 +184,8 @@ another's candidates.
   ago answers 503, judged by `flip web`'s own interval and clock, so a stopped
   scorer needs no signal. `GET /health` answers 503 by the same rule, and when
   the journal or scheduler is unhealthy (no generation installed within two
-  intervals, the newest is failed, or none loaded since startup). It reads only
+  intervals, the newest is failed or partial, or none loaded since startup).
+  Its last score time comes only from a generation the Store serves. It reads only
   held state, so polling cannot fetch, score, write or spend upstream budget;
   that is why `flip web` opens the journal at startup.
 - **On-demand Quotes** for items outside the Snapshot fetch that item and run
