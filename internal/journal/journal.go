@@ -118,7 +118,7 @@ const DefaultJournalPath = "data/journal.db"
 // SchemaVersion is the current journal schema. New databases are created at
 // this version and older ones are upgraded to it on open. Every merged schema
 // change bumps it and adds an upgrade step; see upgrade.go.
-const SchemaVersion = 48
+const SchemaVersion = 49
 
 // MaxSafeInteger is the largest integer a JSON number can carry without
 // losing precision in a JavaScript client (2^53 - 1). Database-generated
@@ -176,7 +176,7 @@ CREATE TRIGGER IF NOT EXISTS users_active_update_verified
 BEGIN
     SELECT RAISE(ABORT, 'an active Account needs email_verified_at_ms');
 END;
-
+` + pendingUnverifiedInvariant + `
 CREATE TABLE IF NOT EXISTS password_credentials (
     user_id       TEXT NOT NULL PRIMARY KEY REFERENCES users(user_id) ON DELETE CASCADE,
     password_hash TEXT NOT NULL,
@@ -202,6 +202,26 @@ CREATE TABLE IF NOT EXISTS bootstrap_state (
     completed_at_ms  INTEGER NOT NULL,
     initial_owner_id TEXT REFERENCES users(user_id) ON DELETE SET NULL
 );
+`
+
+// pendingUnverifiedInvariant is the other half of the verification payload:
+// a pending Account has no verification time, because only activation
+// records one. Disabled and legacy deactivated Accounts are left free, since
+// either can be reached from pending or from active.
+const pendingUnverifiedInvariant = `
+CREATE TRIGGER IF NOT EXISTS users_pending_insert_unverified
+    BEFORE INSERT ON users
+    WHEN NEW.status = 'pending' AND NEW.email_verified_at_ms IS NOT NULL
+BEGIN
+    SELECT RAISE(ABORT, 'a pending Account cannot have email_verified_at_ms');
+END;
+
+CREATE TRIGGER IF NOT EXISTS users_pending_update_unverified
+    BEFORE UPDATE OF status, email_verified_at_ms ON users
+    WHEN NEW.status = 'pending' AND NEW.email_verified_at_ms IS NOT NULL
+BEGIN
+    SELECT RAISE(ABORT, 'a pending Account cannot have email_verified_at_ms');
+END;
 `
 
 // ownedSchema is every personal table in its Account-owned shape, plus
