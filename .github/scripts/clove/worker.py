@@ -1,0 +1,127 @@
+"""Supervised experiment only. Run inside Colima with a dedicated lab HOME."""
+import fcntl
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+
+HOME = Path.home()
+SEED = HOME / "seed"
+POOL = HOME / "seed.clove"
+# Fixed reservations bound worker writes to 128 MiB in the 1 GiB pool.
+LIMIT = 64 << 20
+SLOTS = ("a", "b")
+LABEL = "flip.lab=" + str(HOME)
+
+
+def run(*args):
+    return subprocess.check_output(args, cwd=SEED, text=True, pass_fds=lock_fds).strip()
+
+
+def container(slot):
+    return "flip809-" + slot
+
+
+def quotas():
+    uuid = run("findmnt", "-n", "-o", "UUID", "-M", POOL, "-t", "btrfs")
+    root = Path("/sys/fs/btrfs") / uuid / "qgroups"
+    for key, expected in {"enabled": "1", "mode": "squota", "inconsistent": "0"}.items():
+        if (root / key).read_text().strip() != expected:
+            raise RuntimeError("Unreliable quota accounting")
+    for slot in SLOTS:
+        clone = POOL / container(slot)
+        if not clone.exists():
+            continue
+        ident = run("btrfs", "inspect-internal", "rootid", clone)
+        group = root / ("0_" + ident)
+        if (int((group / "limit_flags").read_text()) != 1 or
+                int((group / "max_referenced").read_text()) != LIMIT or
+                int((group / "referenced").read_text()) > LIMIT):
+            raise RuntimeError("Invalid worker quota")
+
+
+def start(slot):
+    quotas()
+    name = container(slot)
+    if (POOL / name).exists():
+        raise RuntimeError("Worker slot occupied")
+    info = json.loads(run("clove", "new", "--detach", "--name", name,
+                          "--no-fetch", "--no-setup", "--json"))
+    work = POOL / name / "seed"
+    if info["path"] != str(work):
+        raise RuntimeError("Unexpected Clove layout")
+    run("sudo", "btrfs", "qgroup", "limit", str(LIMIT), work.parent)
+    quotas()
+    # Never expose the linked worktree administrator or the seed's refs.
+    (work / ".git").unlink()
+    run("sudo", "chown", "-hR", "10001:10001", work)
+    run("docker", "run", "-d", "--name", name, "--label", LABEL, "--pull=never", "--network=none",
+        "--read-only", "--user=10001:10001", "--cap-drop=ALL",
+        "--security-opt=no-new-privileges", "--pids-limit=128", "--memory=512m",
+        "--log-driver=none", "--tmpfs=/tmp:size=64m,nosuid,nodev",
+        "--mount", f"type=bind,src={work},dst=/work",
+        "--mount", f"type=bind,src={SEED}/.git/objects,dst=/base,readonly",
+        "-w", "/work", "--entrypoint=/usr/bin/timeout", os.environ["IMAGE"],
+        "600", "bash", "-c", "until test -f /tmp/finished; do sleep 0.2; done")
+    execute(slot, """
+        git init -q -b main
+        echo /base > .git/objects/info/alternates
+        git config user.name Worker
+        git config user.email worker@example.invalid
+        git reset -q --mixed "$1"
+    """, run("git", "rev-parse", "HEAD"))
+
+
+def execute(slot, script, *args):
+    subprocess.run(["docker", "exec", container(slot), "env", "-i", "HOME=/tmp",
+                    "PATH=/usr/bin:/bin", "python3", "-I", "-c",
+                    (HOME / "guard.py").read_text(), script, "worker", *args],
+                   check=True)
+
+
+def reap():
+    state, = (HOME / ".clove/repos").glob("seed-*")
+    run("findmnt", "-M", POOL, "-t", "btrfs")
+    for slot in SLOTS:
+        name = container(slot)
+        cid = run("docker", "ps", "-aq", "--filter", f"name=^/{name}$")
+        if cid:
+            info, = json.loads(run("docker", "inspect", cid))
+            if info["Config"]["Labels"].get("flip.lab") != str(HOME):
+                raise RuntimeError("Foreign container")
+            if info["State"]["Running"]:
+                if not (POOL / name).exists():
+                    raise RuntimeError("Missing live clone")
+                continue
+            run("docker", "rm", cid)
+        # Never run Git, Clove teardown or a recursive walk on worker data.
+        # Only the subvolume's interior was writable by the worker.
+        if (POOL / name).exists():
+            run("sudo", "btrfs", "subvolume", "delete", "-c", POOL / name)
+        for path in (SEED / ".git/worktrees" / ("clove-" + name),
+                     state / "clones" / name):
+            if path.exists():
+                shutil.rmtree(path)
+    run("sudo", "btrfs", "subvolume", "sync", "-s", "1", POOL)
+    run("btrfs", "filesystem", "sync", POOL)
+    run("sudo", "btrfs", "qgroup", "clear-stale", POOL)
+
+
+# Keep the lock in mutating subprocesses if the driver is killed.
+lock_fds = ()
+if __name__ == "__main__":
+    action, *args = sys.argv[1:]
+    if action == "exec" and len(args) >= 2 and args[0] in SLOTS:
+        execute(*args)
+        sys.exit()
+    if not ((action == "reap" and not args) or
+            (action == "start" and len(args) == 1 and args[0] in SLOTS)):
+        sys.exit("Expected reap, start SLOT, or exec SLOT SCRIPT [ARG ...]")
+    with (HOME / "lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        lock_fds = (lock.fileno(),)
+        reap()
+        if action == "start":
+            start(*args)
