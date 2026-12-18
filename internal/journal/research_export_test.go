@@ -11,6 +11,8 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -747,6 +749,166 @@ func TestResearchExportPreservesIndependentManifest(t *testing.T) {
 	}
 }
 
+func TestResearchExportRecoversTemporaryLockLink(t *testing.T) {
+	source := researchFixture(t)
+	out := filepath.Join(t.TempDir(), "research.db")
+	lock, err := openResearchExportLock(out + ".lock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	leftover := filepath.Join(filepath.Dir(out), ".research-lock-crashed")
+	if err := os.Link(lock.Name(), leftover); err != nil {
+		t.Fatal(err)
+	}
+	unrelated := filepath.Join(filepath.Dir(out), ".research-lock-unrelated")
+	if err := os.WriteFile(unrelated, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	lock.Close()
+	if _, err := ExportResearch(context.Background(), source, out, 1); err != nil {
+		t.Fatalf("retry with leftover link: %v", err)
+	}
+	if _, err := os.Lstat(leftover); !os.IsNotExist(err) {
+		t.Fatalf("leftover lock link remains: %v", err)
+	}
+	if got, err := os.ReadFile(unrelated); err != nil || string(got) != "keep" {
+		t.Fatalf("unrelated temporary name changed: %q, %v", got, err)
+	}
+	if _, err := VerifyResearchExport(out); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestResearchExportSimultaneousLockCreation(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "research.db")
+	const count = 16
+	start := make(chan struct{})
+	results := make(chan error, count)
+	var wg sync.WaitGroup
+	for range count {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			lock, err := openResearchExportLock(out + ".lock")
+			if err == nil {
+				err = lock.Close()
+			}
+			results <- err
+		}()
+	}
+	close(start)
+	wg.Wait()
+	close(results)
+	for err := range results {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	lock, err := openResearchExportLock(out + ".lock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	if err := lockResearchExport(context.Background(), lock); err != nil {
+		t.Fatal(err)
+	}
+	defer syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
+	if err := recoverResearchExportLockLinks(lock); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestResearchExportInterruptedPublicationMarkerWrite(t *testing.T) {
+	source := researchFixture(t)
+	out := filepath.Join(t.TempDir(), "research.db")
+	reached := false
+	researchExportStageHook = func(s researchExportStage) error {
+		if s == researchStagePublicationWrite {
+			reached = true
+			return context.Canceled
+		}
+		return nil
+	}
+	defer func() { researchExportStageHook = nil }()
+	if _, err := ExportResearch(context.Background(), source, out, 1); err == nil {
+		t.Fatal("interrupted marker write succeeded")
+	}
+	if !reached {
+		t.Fatal("marker write was not reached")
+	}
+	researchPairAbsent(t, out)
+	if _, err := os.Lstat(out + ".lock.publication"); !os.IsNotExist(err) {
+		t.Fatalf("partial marker published: %v", err)
+	}
+	lock, err := openResearchExportLock(out + ".lock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := validateResearchExportLock(lock, true); err != nil {
+		t.Fatalf("stable lock was changed: %v", err)
+	}
+	lock.Close()
+	researchExportStageHook = nil
+	if _, err := ExportResearch(context.Background(), source, out, 2); err != nil {
+		t.Fatalf("retry: %v", err)
+	}
+	if _, err := VerifyResearchExport(out); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestResearchExportClearsMarkerBeforeManifestLink(t *testing.T) {
+	source := researchFixture(t)
+	out := filepath.Join(t.TempDir(), "research.db")
+	lock, err := openResearchExportLock(out + ".lock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	staged := filepath.Join(filepath.Dir(out), "staged.manifest.json")
+	if err := os.WriteFile(staged, []byte(`{"database_sha256":"abc"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := recordResearchPublication(lock, staged); err != nil {
+		t.Fatal(err)
+	}
+	lock.Close()
+	if _, err := ExportResearch(context.Background(), source, out, 2); err != nil {
+		t.Fatalf("retry after marker publication: %v", err)
+	}
+	if _, err := os.Lstat(out + ".lock.publication"); !os.IsNotExist(err) {
+		t.Fatalf("marker remains: %v", err)
+	}
+	if _, err := VerifyResearchExport(out); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestResearchExportClearsMarkerAfterCompletedPair(t *testing.T) {
+	source := researchFixture(t)
+	out := filepath.Join(t.TempDir(), "research.db")
+	if _, err := ExportResearch(context.Background(), source, out, 1); err != nil {
+		t.Fatal(err)
+	}
+	lock, err := openResearchExportLock(out + ".lock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := recordResearchPublication(lock, ResearchManifestPath(out)); err != nil {
+		t.Fatal(err)
+	}
+	lock.Close()
+	if _, err := ExportResearch(context.Background(), source, out, 2); err == nil {
+		t.Fatal("overwrote completed pair")
+	}
+	if _, err := os.Lstat(out + ".lock.publication"); !os.IsNotExist(err) {
+		t.Fatalf("marker remains: %v", err)
+	}
+	if got, err := VerifyResearchExport(out); err != nil || got.ExportedAtMs != 1 {
+		t.Fatalf("original pair changed: %+v, %v", got, err)
+	}
+}
+
 // A panic at the boundary simulates process death, leaving the linked
 // manifest and durable pending marker for retry.
 func TestResearchExportRetriesInterruptedPublication(t *testing.T) {
@@ -771,6 +933,9 @@ func TestResearchExportRetriesInterruptedPublication(t *testing.T) {
 	if _, err := os.Stat(ResearchManifestPath(out)); err != nil {
 		t.Fatalf("orphaned manifest missing: %v", err)
 	}
+	if _, err := os.Stat(out + ".lock.publication"); err != nil {
+		t.Fatalf("publication marker missing: %v", err)
+	}
 	if _, err := VerifyResearchExport(out); err == nil {
 		t.Fatal("verified a manifest without its database")
 	}
@@ -780,6 +945,9 @@ func TestResearchExportRetriesInterruptedPublication(t *testing.T) {
 	}
 	if got, err := VerifyResearchExport(out); err != nil || got.DatabaseSHA256 != m.DatabaseSHA256 {
 		t.Fatalf("VerifyResearchExport = %+v, %v", got, err)
+	}
+	if _, err := os.Lstat(out + ".lock.publication"); !os.IsNotExist(err) {
+		t.Fatalf("publication marker remains after recovery: %v", err)
 	}
 }
 
