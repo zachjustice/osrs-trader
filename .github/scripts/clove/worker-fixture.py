@@ -76,7 +76,7 @@ class Fixture(unittest.TestCase):
             subprocess.run(["tar", "-xf", "-", "-C", worker.WORK], input=archive, check=True)
             dependencies = worker.WORK / "web/node_modules"
             dependencies.mkdir()
-            (dependencies / ".package-lock.json").write_text("{}")
+            (dependencies / ".package-lock.json").write_text('{"packages":{}}')
             if corrupt:
                 (worker.WORK / "hello").write_text("corrupted")
         else:
@@ -157,6 +157,42 @@ class Fixture(unittest.TestCase):
                 with patch.object(worker.subprocess, "run", side_effect=run):
                     with self.assertRaisesRegex(RuntimeError, "needs explicit worker execution"):
                         self.prepare(True)
+
+    def test_implicit_node_gyp_falls_back_before_running_npm(self):
+        self.seed()
+        (self.repo / "web/binding.gyp").write_text("{}")
+        self.git("add", "web/binding.gyp")
+        self.git("commit", "-qm", "implicit node-gyp")
+        with self.assertRaisesRegex(RuntimeError, "needs explicit worker execution"):
+            self.prepare(True)
+
+    def test_removing_seed_lifecycle_still_requires_explicit_install(self):
+        self.git("switch", "-q", "main")
+        self.commit("web/package.json", '{"name":"web","scripts":{"preinstall":"sh build.sh"}}')
+        self.base = self.git("rev-parse", "HEAD")
+        self.git("switch", "-q", "ticket/42")
+        self.git("reset", "--hard", self.base)
+        self.commit("web/package.json", '{"name":"web"}')
+        self.seed()
+        with self.assertRaisesRegex(RuntimeError, "needs explicit worker execution"):
+            self.prepare(True)
+
+    def test_installed_manifest_detects_unreported_lifecycle(self):
+        self.seed()
+        self.commit("web/package-lock.json", (self.repo / "web/package-lock.json").read_text() + "\n")
+        real_run = subprocess.run
+        def run(args, **kwargs):
+            if args[0] == "npm":
+                self.assertIn("--ignore-scripts", args)
+                deps = worker.WORK / "web/node_modules"
+                (deps / "example").mkdir()
+                (deps / "example/package.json").write_text('{"scripts":{"postinstall":"sh mutate.sh"}}')
+                (deps / ".package-lock.json").write_text('{"packages":{"node_modules/example":{}}}')
+                return subprocess.CompletedProcess(args, 0)
+            return real_run(args, **kwargs)
+        with patch.object(worker.subprocess, "run", side_effect=run):
+            with self.assertRaisesRegex(RuntimeError, "Installed packages need explicit worker execution"):
+                self.prepare(True)
 
     def test_install_cannot_move_requested_refs(self):
         self.seed()

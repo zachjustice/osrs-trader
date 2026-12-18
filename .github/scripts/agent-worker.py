@@ -50,7 +50,7 @@ def web_inputs():
     # the two manifests. Compare bytes and require regular files.
     inputs = []
     for directory in (Path("."), Path("web")):
-        for name in ("package.json", "package-lock.json", "npm-shrinkwrap.json", ".npmrc"):
+        for name in ("package.json", "package-lock.json", "npm-shrinkwrap.json", ".npmrc", "binding.gyp"):
             path = directory / name
             if not path.exists() and not path.is_symlink():
                 inputs.append(None)
@@ -65,8 +65,8 @@ def local_install_inputs():
     # Automatic installation runs before provider work. Only install when
     # ignoring scripts has the same semantics and no local executable inputs
     # can influence npm. Otherwise the explicit standard install is needed.
-    if any(Path(name).exists() for name in ("package.json", ".npmrc", "npm-shrinkwrap.json",
-                                            "web/.npmrc", "web/npm-shrinkwrap.json")):
+    if any(Path(name).exists() or Path(name).is_symlink() for name in ("package.json", ".npmrc", "npm-shrinkwrap.json",
+                                            "web/.npmrc", "web/npm-shrinkwrap.json", "web/binding.gyp")):
         return True
     package = json.loads(Path("web/package.json").read_text())
     lifecycle = ("preinstall", "install", "postinstall", "prepublish", "preprepare", "prepare", "postprepare")
@@ -95,6 +95,33 @@ def local_install_inputs():
             return True
     return any(entry.get("hasInstallScript") for entry in installed.get("packages", {}).values())
 
+def installed_requires_code():
+    # npm's input lock can omit lifecycle metadata. Inspect the installed
+    # registry packages after the script-free install before allowing reuse.
+    root = Path("web").absolute()
+    installed = json.loads((root / "node_modules/.package-lock.json").read_text())
+    packages = installed.get("packages")
+    if not isinstance(packages, dict):
+        return True
+    for name, entry in packages.items():
+        if not name:
+            continue  # The root package was checked before installation.
+        relative = Path(name)
+        if not relative.parts or relative.parts[0] != "node_modules" or ".." in relative.parts:
+            return True
+        package = root / relative
+        manifest = package / "package.json"
+        if (package.resolve() != package or not stat.S_ISREG(manifest.lstat().st_mode) or
+                entry.get("hasInstallScript") or (package / "binding.gyp").exists() or
+                (package / "binding.gyp").is_symlink()):
+            return True
+        contents = json.loads(manifest.read_text())
+        if (any(key in contents.get("scripts", {}) for key in ("preinstall", "install", "postinstall")) or
+                any(contents.get(key) for key in ("bundleDependencies", "bundledDependencies"))):
+            return True
+    return False
+
+
 def verify_refs(job):
     if (git("rev-parse", "HEAD") != job["head"] or
             git("rev-parse", "refs/remotes/origin/" + job["baseBranch"]) != job["base"]):
@@ -120,6 +147,7 @@ def prepare(job):
         if not dependencies.is_dir() or dependencies.is_symlink() or not (dependencies / ".package-lock.json").is_file():
             raise RuntimeError("Prepared web dependencies missing")
         seed_inputs = web_inputs()
+        seed_requires_code = job["head"] != job["base"] and (local_install_inputs() or installed_requires_code())
     if not prepared or (TASK / "repo.bundle").exists():
         git("bundle", "unbundle", str(TASK / "repo.bundle"))
     git("update-ref", "refs/remotes/origin/" + job["baseBranch"], job["base"])
@@ -135,7 +163,7 @@ def prepare(job):
         if git("ls-files", "web/node_modules"):
             raise RuntimeError("Cannot reuse tracked dependencies")
         changed = web_inputs() != seed_inputs
-        if (changed or job["head"] != job["base"]) and local_install_inputs():
+        if (changed or job["head"] != job["base"]) and (seed_requires_code or local_install_inputs()):
             raise RuntimeError("Dependency installation needs explicit worker execution")
         if changed:
             if job["phase"] == "conflict":
@@ -143,6 +171,8 @@ def prepare(job):
             env = {**os.environ, "PATH": "/opt/agent/bin:" + os.environ["PATH"],
                    "npm_config_offline": "true", "npm_config_cache": "/tmp/home/.npm"}
             subprocess.run(["npm", "ci", "--offline", "--ignore-scripts"], cwd="web", env=env, check=True)
+            if installed_requires_code():
+                raise RuntimeError("Installed packages need explicit worker execution")
             if git("status", "--porcelain", "--untracked-files=no"):
                 raise RuntimeError("Dependency installation modified tracked files")
     # Installation lifecycle scripts or merge hooks can move refs without
