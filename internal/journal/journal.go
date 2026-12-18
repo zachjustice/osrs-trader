@@ -118,7 +118,7 @@ const DefaultJournalPath = "data/journal.db"
 // SchemaVersion is the current journal schema. New databases are created at
 // this version and older ones are upgraded to it on open. Every merged schema
 // change bumps it and adds an upgrade step; see upgrade.go.
-const SchemaVersion = 51
+const SchemaVersion = 52
 
 // MaxSafeInteger is the largest integer a JSON number can carry without
 // losing precision in a JavaScript client (2^53 - 1). Database-generated
@@ -730,6 +730,8 @@ CREATE INDEX IF NOT EXISTS plugin_access_tokens_expiry
 //   - The row has no expiry of its own. Its session's expires_at_ms (the idle
 //     deadline) and created_at_ms (the absolute limit) bound it, so a refresh
 //     credential cannot outlive the session it belongs to.
+//   - UNIQUE (user_id, session_id, token_hash) exists only so recovery rows
+//     can name a credential of their own session by composite key.
 const pluginRefreshSchema = `
 CREATE TABLE IF NOT EXISTS plugin_refresh_tokens (
     token_hash            TEXT NOT NULL PRIMARY KEY,
@@ -745,8 +747,8 @@ CREATE TABLE IF NOT EXISTS plugin_refresh_tokens (
 CREATE UNIQUE INDEX IF NOT EXISTS plugin_refresh_tokens_one_live
     ON plugin_refresh_tokens (session_id) WHERE consumed_at_ms IS NULL;
 
-CREATE UNIQUE INDEX IF NOT EXISTS plugin_refresh_tokens_owner_hash
-    ON plugin_refresh_tokens (user_id, token_hash);
+CREATE UNIQUE INDEX IF NOT EXISTS plugin_refresh_tokens_family_hash
+    ON plugin_refresh_tokens (user_id, session_id, token_hash);
 ` + pluginRecoverySchema
 
 // pluginRecoverySchema holds the encrypted result of each committed refresh
@@ -768,6 +770,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS plugin_refresh_tokens_owner_hash
 //     bounded and runs inside refresh transactions.
 //   - access_expires_at_ms is the issued access credential's own expiry;
 //     recovery recalculates the remaining lifetime from it and never moves it.
+//   - Both credential keys include session_id, so a row can only name
+//     credentials of its own session, never another session of the Account.
 const pluginRecoverySchema = `
 CREATE TABLE IF NOT EXISTS plugin_refresh_recoveries (
     consumed_hash        TEXT NOT NULL PRIMARY KEY,
@@ -781,8 +785,8 @@ CREATE TABLE IF NOT EXISTS plugin_refresh_recoveries (
     key_check            TEXT NOT NULL,
     ciphertext           BLOB NOT NULL,
     FOREIGN KEY (user_id, session_id) REFERENCES plugin_sessions (user_id, session_id) ON DELETE CASCADE,
-    FOREIGN KEY (user_id, consumed_hash) REFERENCES plugin_refresh_tokens (user_id, token_hash) ON DELETE CASCADE,
-    FOREIGN KEY (user_id, successor_hash) REFERENCES plugin_refresh_tokens (user_id, token_hash) ON DELETE CASCADE
+    FOREIGN KEY (user_id, session_id, consumed_hash) REFERENCES plugin_refresh_tokens (user_id, session_id, token_hash) ON DELETE CASCADE,
+    FOREIGN KEY (user_id, session_id, successor_hash) REFERENCES plugin_refresh_tokens (user_id, session_id, token_hash) ON DELETE CASCADE
 );
 
 CREATE INDEX IF NOT EXISTS plugin_refresh_recoveries_expiry
