@@ -15,8 +15,10 @@ The measured candidate is `5929bda8`. A separate Colima Docker profile with
 3 GiB private tmpfs limits. Both images are read-only and both workers use the
 real shell tool. Only a synthetic provider runs, with no publication.
 
-The host is Apple arm64 with Apple Git 2.50.1, Node 25.9.0, Colima 0.10.3
-and Docker CLI 29.10.1 (build c48360f51c). Both guest images use pinned Go
+The host is Apple arm64 with Homebrew Git 2.54.0, Node 25.9.0, Colima 0.10.3
+and Docker CLI 29.10.1 (build c48360f51c). The original report sampled Apple Git
+2.50.1 from a worktree shell; the supervised benchmark directory resolves Git
+2.54.0 through its host PATH. Both guest images use pinned Go
 1.26.12 and Node 22.24.0; npm 10.9.9 is confirmed in the image build logs.
 The Docker engine and guest Git versions were not captured before deleting
 the experiment profile. The earlier #793 report observed Docker engine
