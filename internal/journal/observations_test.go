@@ -49,3 +49,53 @@ func TestObservationQueriesAgainstSQLite(t *testing.T) {
 		t.Fatalf("retry rewrote immutable history: %+v, %v", aRows, err)
 	}
 }
+
+// TestImportedPairReobservation keeps both sides writable after pairing.
+// An import can repeat a counted target and its established duplicate in one
+// batch; neither write may enter the BEFORE INSERT guards.
+func TestImportedPairReobservation(t *testing.T) {
+	j := newTestJournal(t)
+	u := newTestAccount(t, j, "operator")
+	offers := portfolioOf(t, u).Offers()
+	slot := int64(2)
+	counted := OfferRecord{UUID: "counted", ItemID: 561, ItemName: "Nature rune", IsBuy: true, Price: 100, QtyTotal: 10, Slot: &slot, State: "BUYING"}
+	duplicate := counted
+	duplicate.UUID = "duplicate"
+	if _, err := offers.UpsertObservationBatch([]OfferRecord{counted, duplicate}, nil, 1_000); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := j.db.Exec(`UPDATE ge_offers SET pairing='paired', duplicate_of='counted' WHERE uuid='duplicate'`); err != nil {
+		t.Fatal(err)
+	}
+
+	counted.QtyFilled, duplicate.QtyFilled = 5, 6
+	result, err := offers.UpsertObservationBatch([]OfferRecord{counted, duplicate},
+		[]ObservationRecord{
+			{EventID: "counted-fill", OfferUUID: "counted", OfferSeq: 0, ObservedAtMs: 2_000, QtyFilled: 5, State: "BUYING", Kind: "fill_change"},
+			{EventID: "duplicate-fill", OfferUUID: "duplicate", OfferSeq: 0, ObservedAtMs: 2_000, QtyFilled: 6, State: "BUYING", Kind: "fill_change"},
+		}, 3_000)
+	if err != nil {
+		t.Fatalf("reobserve pair: %v", err)
+	}
+	if len(result.AcknowledgedEventIDs) != 2 || len(result.RejectedEvents) != 0 {
+		t.Fatalf("batch result = %+v", result)
+	}
+	var countedFill, duplicateFill int64
+	var pairing, target string
+	if err := j.db.QueryRow(`SELECT qty_filled FROM ge_offers WHERE uuid='counted'`).Scan(&countedFill); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.db.QueryRow(`SELECT qty_filled, pairing, duplicate_of FROM ge_offers WHERE uuid='duplicate'`).Scan(&duplicateFill, &pairing, &target); err != nil {
+		t.Fatal(err)
+	}
+	if countedFill != 5 || duplicateFill != 6 || pairing != "paired" || target != "counted" {
+		t.Fatalf("pair progress = %d, %d; pairing = %s %s", countedFill, duplicateFill, pairing, target)
+	}
+	occupants, err := offers.SlotOccupants()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(occupants[slot]) != 1 || occupants[slot][0].UUID != "counted" || occupants[slot][0].QtyFilled != 5 {
+		t.Fatalf("slot occupants = %+v; want counted only at fill 5", occupants[slot])
+	}
+}
