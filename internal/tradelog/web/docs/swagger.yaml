@@ -272,6 +272,7 @@ definitions:
         - disabled
         - starting
         - failing
+        - partial
         - stalled
         type: string
       tick_completed_at_ms:
@@ -5742,21 +5743,24 @@ paths:
   /health:
     get:
       description: 'Public and read-only. Anyone receives http and db; admin appears
-        only for a verified, active Browser session whose Account currently holds
-        the administrator role, reread on every probe. A pending or non-administrator
+        only for a verified, active Browser session whose Account currently holds the
+        administrator role, reread on every probe. A pending or non-administrator
         Browser, an anonymous caller, and any request carrying an Authorization header
         (even beside an administrator cookie) receive the public body. db is ok only
         when the server''s already-open journal answers a read at this build''s schema
-        version within one second; a journal the server has not opened, or one that
-        is locked, slow or unusable, is unavailable. The status is 503 when the journal
-        is unavailable, when the scheduler is unhealthy (no market generation from
-        the scorer has been installed within two Market Snapshot intervals, the newest
-        installed generation is a failed cycle, or none has loaded since startup;
-        an unreadable generation installs nothing), or when any configured tier''s
-        Market Snapshot is unusable by the same rule Recommendations apply; the public
-        body does not say which. Unconfigured mail never changes the status. The probe
-        never fetches the market, scores, writes or opens a database or generation
-        file. Times are Unix milliseconds, null when unknown; tick_started_at_ms and
+        version within one second; a journal the server has not opened, or one that is
+        locked, slow or unusable, is unavailable. The status is 503 when the journal is
+        unavailable, when the scheduler is unhealthy (no market generation from the
+        scorer has been installed within two Market Snapshot intervals, the newest
+        installed generation is a failed or partial cycle, or none has loaded since
+        startup; an unreadable generation installs nothing), or when any configured
+        tier''s Market Snapshot is unusable by the same rule Recommendations apply; the
+        public body does not say which. Unconfigured mail never changes the status. The
+        probe never fetches the market, scores, writes or opens a database or
+        generation file. Times are Unix milliseconds, null when unknown;
+        last_scored_at_ms and latest_market_at_ms come from the newest installed
+        generation whose Market Snapshots were served (a complete cycle) and are not
+        advanced by a partial or failed one; tick_started_at_ms and
         tick_completed_at_ms use the scorer''s wall time to measure the cycle that
         produced the newest installed generation, including a cache-served one. Any
         query parameter or body is 422. Every response is Cache-Control: no-store.'
