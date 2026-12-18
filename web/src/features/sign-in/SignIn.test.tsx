@@ -112,7 +112,15 @@ it('hands an authenticated session to navigation once', async () => {
   await signIn()
   await vi.waitFor(() => expect(completed).toHaveBeenCalledTimes(1))
   expect(logins(fetcher)).toBe(1)
-  expect(screen.queryByRole('alert')).toBeNull()
+  expect((await screen.findByRole('status')).textContent).toContain(
+    'You’re signed in',
+  )
+  expect(screen.queryByRole('form', { name: 'Sign in' })).toBeNull()
+  await userEvent
+    .setup()
+    .click(screen.getByRole('button', { name: 'Continue' }))
+  await vi.waitFor(() => expect(completed).toHaveBeenCalledTimes(2))
+  expect(logins(fetcher)).toBe(1)
 })
 
 it('offers a continuation without resending credentials when navigation after sign-in is rejected', async () => {

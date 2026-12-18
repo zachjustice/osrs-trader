@@ -15,12 +15,13 @@ const credentialsSchema = z.object({
 })
 type Errors = { email?: string; password?: string }
 // Credentials are checked (`authenticating`), then the signed-in Account is
-// handed to navigation (`handoff`); a rejected handoff `stalled` keeps the
-// session and offers only the continuation.
+// handed to navigation (`handoff`). The terminal `signed-in` and failed
+// `stalled` presentations keep the session and offer only the continuation.
 type Phase =
   | { step: 'editing'; errors: Errors; failure?: string }
   | { step: 'authenticating' }
-  | { step: 'handoff'; resumed: boolean }
+  | { step: 'handoff'; continuation: boolean }
+  | { step: 'signed-in' }
   | { step: 'stalled' }
 export function SignIn({
   session,
@@ -95,11 +96,11 @@ export function SignIn({
     submitting.current = true
     setPhase((current) => ({
       step: 'handoff',
-      resumed: current.step === 'stalled',
+      continuation: current.step === 'stalled' || current.step === 'signed-in',
     }))
     try {
       await onSignedIn()
-      if (!signal.aborted) setPhase({ step: 'editing', errors: {} })
+      if (!signal.aborted) setPhase({ step: 'signed-in' })
     } catch {
       if (!signal.aborted) {
         setAttempt((value) => value + 1)
@@ -113,16 +114,25 @@ export function SignIn({
   const pending = phase.step === 'authenticating' || phase.step === 'handoff'
   const errors = phase.step === 'editing' ? phase.errors : {}
   const failure = phase.step === 'editing' ? (phase.failure ?? '') : ''
-  if (phase.step === 'stalled' || (phase.step === 'handoff' && phase.resumed))
+  const continuation =
+    phase.step === 'stalled' ||
+    phase.step === 'signed-in' ||
+    (phase.step === 'handoff' && phase.continuation)
+  if (continuation)
     return (
       <Page
         title="Sign in"
         eyebrow={connecting ? 'CONNECT RUNELITE' : 'YOUR FLIP ACCOUNT'}
       >
         <div ref={formRef} className="form-panel">
-          <Notice key={attempt} tone="error" focusOnMount>
-            You’re signed in, but the next page couldn’t be opened. Continue to
-            try again.
+          <Notice
+            key={attempt}
+            tone={phase.step === 'stalled' ? 'error' : 'success'}
+            focusOnMount
+          >
+            {phase.step === 'stalled'
+              ? 'You’re signed in, but the next page couldn’t be opened. Continue to try again.'
+              : 'You’re signed in. Continue if the next page does not open automatically.'}
           </Notice>
           <Button
             pending={pending}
