@@ -177,7 +177,7 @@ public final class BrowserAuthorization
 			catch (IOException e)
 			{
 				log.debug("authorization listener could not bind");
-				emit(AuthorizationStatus.of(0, AuthorizationStatus.Phase.BIND_FAILED));
+				emit(AuthorizationStatus.bindFailed());
 				return 0;
 			}
 			attempt.authorizationUrl = authorizationUrl(base, attempt.listener.redirectUri(), attempt.pkce);
@@ -241,7 +241,7 @@ public final class BrowserAuthorization
 		{
 			if (current == attempt && attempt.step == Step.AWAITING)
 			{
-				finish(attempt, AuthorizationStatus.of(attempt.id, AuthorizationStatus.Phase.TIMED_OUT));
+				finish(attempt, AuthorizationStatus.timedOut(attempt.id));
 			}
 		}
 	}
@@ -258,16 +258,15 @@ public final class BrowserAuthorization
 			attempt.deadline = null;
 			if (result.isError())
 			{
-				AuthorizationStatus.Phase phase = "access_denied".equals(result.error())
-					? AuthorizationStatus.Phase.DENIED : AuthorizationStatus.Phase.REFUSED;
-				finish(attempt, AuthorizationStatus.of(attempt.id, phase));
+				finish(attempt, "access_denied".equals(result.error())
+					? AuthorizationStatus.denied(attempt.id) : AuthorizationStatus.refused(attempt.id));
 				return;
 			}
 			TokenExchanger.Grant grant = new TokenExchanger.Grant(result.code(), attempt.listener.redirectUri(),
 				attempt.pkce.verifier());
 			attempt.step = Step.EXCHANGING;
 			attempt.pkce = null;
-			emit(AuthorizationStatus.of(attempt.id, AuthorizationStatus.Phase.EXCHANGING));
+			emit(AuthorizationStatus.exchanging(attempt.id));
 			attempt.exchange = parts.exchanger.exchange(attempt.origin, grant, new TokenExchanger.Result()
 			{
 				@Override
@@ -305,7 +304,7 @@ public final class BrowserAuthorization
 		{
 			if (current == attempt)
 			{
-				finish(attempt, AuthorizationStatus.of(attempt.id, AuthorizationStatus.Phase.EXCHANGE_FAILED));
+				finish(attempt, AuthorizationStatus.exchangeFailed(attempt.id));
 			}
 		}
 	}
@@ -317,7 +316,7 @@ public final class BrowserAuthorization
 		{
 			if (current != null)
 			{
-				finish(current, AuthorizationStatus.of(current.id, AuthorizationStatus.Phase.CANCELLED));
+				finish(current, AuthorizationStatus.cancelled(current.id));
 			}
 		}
 	}
