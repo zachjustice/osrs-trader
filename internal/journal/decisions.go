@@ -16,12 +16,16 @@ import (
 // no Recommendation with the decision's recommendation_id.
 var ErrRecommendationNotFound = errors.New("journal: recommendation_id not found for decision")
 
+// ErrSkipWithOffer is InsertDecision's refusal of a skip naming an Offer: a
+// linked Offer is evidence for an accepted Decision only.
+var ErrSkipWithOffer = errors.New("journal: only an accepted decision can link an offer")
+
 // -- decisions ---------------------------------------------------------------
 
 // Decision is one `decisions` row: this Account's accept/skip choice for one
 // item shown on one of its recommendations, with the numbers that were actually on
 // screen at that moment. OfferUUID is filled in later by
-// backfillDecisionOffer.
+// backfillDecisionOffer, and only ever on an accept (storage enforces it).
 //
 // DecisionID is nil for a client that has no identity of its own to send
 // (the pre-decision-id plugin builds). The column itself is NOT NULL and
@@ -51,8 +55,8 @@ type Decision struct {
 // differ from the Suggestion. Fixtures seed decisions with it; the HTTP path
 // is RecordDecision.
 //
-// The Recommendation must already exist within this Account, otherwise
-// ErrRecommendationNotFound. A client-supplied decision id this Account
+// A skip naming an Offer is ErrSkipWithOffer. The Recommendation must
+// already exist within this Account, otherwise ErrRecommendationNotFound. A client-supplied decision id this Account
 // already holds writes nothing. A nil DecisionID gets a minted UUID (see
 // Decision).
 func (u *Portfolio) InsertDecision(d Decision) error {
@@ -62,6 +66,9 @@ func (u *Portfolio) InsertDecision(d Decision) error {
 		if len(b) == 0 || len(b) > 128 || !utf8.Valid(b) || strings.TrimSpace(*d.DecisionID) == "" {
 			return fmt.Errorf("journal: decision_id must be 1..128 UTF-8 bytes")
 		}
+	}
+	if d.OfferUUID != nil && d.Action != "accept" {
+		return ErrSkipWithOffer
 	}
 	var one int
 	err := u.j.db.QueryRowContext(ctx,
