@@ -41,10 +41,14 @@ const scenario = fs.readFileSync(home + '/scenario', 'utf8');
 const log = value => fs.appendFileSync(home + '/trace', JSON.stringify(value) + '\\n');
 let args = process.argv.slice(2);
 if (process.argv[1].endsWith('colima')) {
-  const action = args.includes('start-auto') ? 'start-auto' : 'stop';
-  log({ action });
-  if (scenario === 'unavailable' && action === 'start-auto') process.exit(1);
-  if (action === 'start-auto') console.log('${cloveId}');
+  const action = ['register-attempt', 'start-auto', 'stop-attempt'].find(value => args.includes(value));
+  const attempt = args[args.indexOf(action) + 1];
+  log({ action, attempt });
+  if (action === 'start-auto') {
+    if (scenario === 'unavailable') process.exit(1);
+    if (scenario === 'lost-response') { log({ action: 'allocated', attempt }); process.exit(1); }
+    console.log('${cloveId}');
+  }
   process.exit(0);
 }
 if (args[0] === '--context') args = args.slice(2);
@@ -85,16 +89,24 @@ if (args.some(arg => arg.includes('worker.py prepare'))) {
       "implement", "codex", "fixture", "", prompt, join(dir, "out")], { cwd: repo, encoding: "utf8",
       env: { ...env, AGENT_CLOVE_PROFILE: optIn ? env.AGENT_CLOVE_PROFILE : "" } });
     assert.equal(result.status, expected, result.stderr);
-    return readFileSync(join(dir, "trace"), "utf8").trim().split("\n").map(JSON.parse);
+    const trace = readFileSync(join(dir, "trace"), "utf8").trim().split("\n").map(JSON.parse);
+    const tokens = trace.filter(entry => entry.attempt).map(entry => entry.attempt);
+    if (optIn) {
+      assert.ok(tokens.every(token => /^[0-9a-f]{32}$/.test(token)));
+      assert.equal(new Set(tokens).size, 1, "cleanup uses the same attempt identity even without a container ID");
+    }
+    return trace.map(({ attempt, ...entry }) => entry);
   }
   const standard = [{ action: "standard-start" }, { action: "prepare", candidate: false, guarded: false, bundle: true },
     { action: "shell", candidate: false, guarded: false }, { action: "collect", candidate: false, guarded: false }, { action: "standard-stop" }];
-  const candidate = bundle => [{ action: "start-auto" }, { action: "prepare", candidate: true, guarded: true, bundle },
-    { action: "shell", candidate: true, guarded: true }, { action: "collect", candidate: true, guarded: true }, { action: "stop" }];
+  const candidate = bundle => [{ action: "register-attempt" }, { action: "start-auto" }, { action: "prepare", candidate: true, guarded: true, bundle },
+    { action: "shell", candidate: true, guarded: true }, { action: "collect", candidate: true, guarded: true }, { action: "stop-attempt" }];
   assert.deepEqual(run("success", head, 0, false), standard);
   assert.deepEqual(run("success", base, 0), candidate(false));
   assert.deepEqual(run("success", head, 0), candidate(true));
-  assert.deepEqual(run("unavailable", head, 0), [{ action: "start-auto" }, ...standard]);
-  assert.deepEqual(run("prepare-fails", head, 0), [...candidate(true).slice(0, 2), { action: "stop" }, ...standard]);
+  assert.deepEqual(run("unavailable", head, 0), [{ action: "register-attempt" }, { action: "start-auto" }, { action: "stop-attempt" }, ...standard]);
+  assert.deepEqual(run("lost-response", head, 0), [{ action: "register-attempt" }, { action: "start-auto" },
+    { action: "allocated" }, { action: "stop-attempt" }, ...standard]);
+  assert.deepEqual(run("prepare-fails", head, 0), [...candidate(true).slice(0, 3), { action: "stop-attempt" }, ...standard]);
   assert.deepEqual(run("collect-fails", head, 77), candidate(true));
 });

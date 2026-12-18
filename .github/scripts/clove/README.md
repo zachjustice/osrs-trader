@@ -1,8 +1,8 @@
 # Supervised Clove isolation experiment (#809)
 
 Use a disposable directory inside Colima, one lab per VM at a time.
-The runner and publisher never call these scripts. Only synthetic inputs belong
-here. Clove's metadata layout and the image are part of the experiment.
+The runner and publisher never call this lab mode. Only synthetic inputs belong
+in the lab. Clove's metadata layout and the image are part of the experiment.
 
 Use Linux with Btrfs simple quotas, loop devices, Git, Python 3, Docker,
 btrfs-progs and Clove 0.1.59. The VM user needs Docker access and sudo for
@@ -76,7 +76,10 @@ attempt. It sends only a required incremental bundle and verifies exact refs
 before provider work. Web packages are already installed when the manifests
 and install inputs match. Changes to those inputs force a clean offline
 install. If preparation fails, a fresh standard worker receives a full bundle.
-Provider and collection failures retain the usual retry behavior.
+Provider and collection failures retain the usual retry behavior. A one-shot
+guest admission identifies each generation before startup, so cleanup can stop
+a worker even if SSH loses the container ID. Unused admissions expire in two
+minutes; a canceled admission cannot start a delayed worker.
 
 Two private snapshots reserve at most 2 GiB each in the 6 GiB pool. Every
 container exec is guarded against nested Btrfs subvolumes. Use one prepared

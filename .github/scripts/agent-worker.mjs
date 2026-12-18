@@ -2,7 +2,7 @@
 // only a private guest snapshot and read-only base objects; all other workers
 // use private tmpfs. No host checkout, Docker socket, or network crosses in.
 import { execFileSync, spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -41,6 +41,7 @@ function isolated(job, directory, input, clove) {
     return JSON.parse(docker([...options, "-i", job.image, ...command, setup + " && exec python3 worker.py"], input));
   }
   let id;
+  const attempt = clove && randomUUID().replaceAll("-", "");
   let prepared = false;
   const exec = (args, script, data) => {
     const bash = [...command.slice(-2), script];
@@ -48,7 +49,8 @@ function isolated(job, directory, input, clove) {
       "/usr/bin/env", ...command.slice(0, -2), ...(clove ? guardedCommand(bash) : bash)], data);
   };
   try {
-    id = clove ? guest(clove.profile, clove.directory, "start-auto", job.base, job.image, clove.version)
+    if (clove) guest(clove.profile, clove.directory, "register-attempt", attempt);
+    id = clove ? guest(clove.profile, clove.directory, "start-auto", attempt, job.base, job.image, clove.version)
       : docker([...options, "-d", job.image, ...command, "exec sleep 3700"]).trim();
     if (!/^[0-9a-f]{64}$/.test(id)) throw new Error("Invalid worker");
     exec(["-i"], setup + " && exec python3 worker.py prepare", input);
@@ -64,15 +66,15 @@ function isolated(job, directory, input, clove) {
     if (!clove || prepared) throw error;
     console.error("Clove preparation unavailable; starting a standard worker.");
   } finally {
-    if (/^[0-9a-f]{64}$/.test(id || "")) {
-      if (clove) {
-        try { guest(clove.profile, clove.directory, "stop", id); }
-        catch (error) {
-          console.error("Clove cleanup failed; reap the guest before reuse (workers expire after one hour).");
-          if (prepared) throw error;
-        }
-      } else docker(["rm", "-f", id]);
-    }
+    if (clove) {
+      // The guest may have started a container even if its SSH response was
+      // lost. Cleanup always uses the host's one-shot admission identity.
+      try { guest(clove.profile, clove.directory, "stop-attempt", attempt); }
+      catch (error) {
+        console.error("Clove cleanup failed; reap the guest before reuse (workers expire after one hour).");
+        if (prepared) throw error;
+      }
+    } else if (/^[0-9a-f]{64}$/.test(id || "")) docker(["rm", "-f", id]);
   }
 }
 

@@ -140,6 +140,22 @@ class Fixture(unittest.TestCase):
                     self.prepare(True)
                 self.assertEqual(installs, [["npm", "ci", "--offline"]])
 
+    def test_install_cannot_move_requested_refs(self):
+        self.seed()
+        self.commit("web/package.json", (self.repo / "web/package.json").read_text() + "\n")
+        real_run = subprocess.run
+        for ref in ("HEAD", "origin/main"):
+            with self.subTest(ref=ref):
+                def run(args, **kwargs):
+                    if args[0] == "npm":
+                        mutation = ["git", "commit", "--allow-empty", "-qm", "lifecycle"] if ref == "HEAD" else ["git", "update-ref", "refs/remotes/origin/main", "HEAD"]
+                        real_run(mutation, cwd=worker.WORK, check=True)
+                        return subprocess.CompletedProcess(args, 0)
+                    return real_run(args, **kwargs)
+                with patch.object(worker.subprocess, "run", side_effect=run):
+                    with self.assertRaisesRegex(RuntimeError, "refs differ from task"):
+                        self.prepare(True)
+
     def test_invalid_seed_rejected(self):
         self.seed()
         with self.assertRaisesRegex(RuntimeError, "differs from pinned base"):

@@ -75,6 +75,12 @@ def local_install_inputs():
             any(entry.get("hasInstallScript") for entry in installed.get("packages", {}).values()))
 
 
+def verify_refs(job):
+    if (git("rev-parse", "HEAD") != job["head"] or
+            git("rev-parse", "refs/remotes/origin/" + job["baseBranch"]) != job["base"]):
+        raise RuntimeError("Worker refs differ from task")
+
+
 def prepare(job):
     prepared = job.get("prepared") is True
     if not prepared:
@@ -98,9 +104,7 @@ def prepare(job):
         git("bundle", "unbundle", str(TASK / "repo.bundle"))
     git("update-ref", "refs/remotes/origin/" + job["baseBranch"], job["base"])
     git("reset", "--hard", job["head"])
-    if (git("rev-parse", "HEAD") != job["head"] or
-            git("rev-parse", "refs/remotes/origin/" + job["baseBranch"]) != job["base"]):
-        raise RuntimeError("Worker refs differ from task")
+    verify_refs(job)
     Path(".scratch").mkdir(exist_ok=True)
     if job["phase"] == "conflict":
         merge = subprocess.run(["git", "merge", "--no-commit", "--no-ff", job["base"]],
@@ -118,6 +122,9 @@ def prepare(job):
             subprocess.run(["npm", "ci", "--offline"], cwd="web", env=env, check=True)
             if git("status", "--porcelain", "--untracked-files=no"):
                 raise RuntimeError("Dependency installation modified tracked files")
+    # Installation lifecycle scripts or merge hooks can move refs without
+    # leaving tracked changes. Bind the final checkout to the requested task.
+    verify_refs(job)
 
 def collect(job, result):
     response = {"status": result.returncode, "log": (result.stderr or "") + result.stdout,

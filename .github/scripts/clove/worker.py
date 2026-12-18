@@ -7,12 +7,15 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 import uuid
 
 HOME = Path.home()
 SEED = HOME / "seed"
 POOL = HOME / "seed.clove"
 RESERVATIONS = HOME / "reservations"
+ADMISSIONS = HOME / "admissions"
+ADMISSION_SECONDS = 120
 # Fixed reservations bound writes to 4 GiB in the runner’s 6 GiB pool,
 # or 128 MiB in the supervised isolation lab’s 1 GiB pool.
 RUNNER = os.environ.get("FLIP_CLOVE_RUNNER") == "1"
@@ -36,13 +39,13 @@ def reservations():
         yield path
 
 
-def reserve(slot):
+def reserve(slot, attempt=None):
     prefix = "flip809-" + slot + "-"
     if any(path.name.startswith(prefix) for path in reservations()):
         raise RuntimeError("Worker slot occupied")
     # An atomic directory records the unique name before provisioning. A
     # delayed sudo command may outlive the lock but cannot target a replacement.
-    path = RESERVATIONS / (prefix + uuid.uuid4().hex)
+    path = RESERVATIONS / (prefix + (attempt or uuid.uuid4().hex))
     path.mkdir()
     return path.name
 
@@ -75,9 +78,9 @@ def quotas():
             raise RuntimeError("Insufficient Clove pool capacity")
 
 
-def start(slot, meta=None):
+def start(slot, meta=None, attempt=None):
     quotas()
-    name = reserve(slot)
+    name = reserve(slot, attempt)
     try:
         info = json.loads(run("clove", "new", "--detach", "--name", name,
                               "--no-fetch", "--no-setup", "--json"))
@@ -130,11 +133,40 @@ def runner_meta(base, image, version):
     return meta
 
 
+def attempt_names(attempt):
+    return [path.name for path in reservations() if path.name.endswith("-" + attempt)]
+
+
+def expire_admissions():
+    for path in ADMISSIONS.iterdir():
+        if not re.fullmatch(r"[0-9a-f]{32}", path.name) or not path.is_dir():
+            raise RuntimeError("Invalid admission record")
+        if time.time() - path.stat().st_mtime > ADMISSION_SECONDS:
+            path.rmdir()
+
+
+def register_attempt(attempt):
+    if not (HOME / "ready").is_file() or attempt_names(attempt):
+        raise RuntimeError("Invalid Clove admission")
+    (ADMISSIONS / attempt).mkdir()
+
+
+def stop_attempt(attempt):
+    pending = ADMISSIONS / attempt
+    if pending.exists():
+        pending.rmdir()
+    names = attempt_names(attempt)
+    if len(names) > 1:
+        raise RuntimeError("Duplicate Clove attempt")
+    if (HOME / "ready").exists() or names:
+        reap(force_name=names[0] if names else None)
+
+
 def discard():
     if (HOME / "ready").exists():
         reap()
-    if list(reservations()):
-        raise RuntimeError("Clove workers still active")
+    if list(reservations()) or list(ADMISSIONS.iterdir()):
+        raise RuntimeError("Clove workers or admissions still active")
     mounted = subprocess.run(["findmnt", "-M", POOL], stdout=subprocess.DEVNULL).returncode == 0
     if mounted:
         run("sudo", "umount", POOL)
@@ -193,32 +225,40 @@ if __name__ == "__main__":
     if RUNNER and (not re.fullmatch(r"/var/tmp/flip-clove\.[a-zA-Z0-9]+", str(HOME)) or
                    HOME.resolve() != HOME or HOME.stat().st_uid != os.getuid()):
         sys.exit("Expected dedicated Clove guest directory")
+    token = args and re.fullmatch(r"[0-9a-f]{32}", args[0])
     if not ((action == "reap" and not args) or
             (not RUNNER and action == "start" and len(args) == 1 and args[0] in SLOTS) or
-            (RUNNER and action == "start-auto" and len(args) == 3) or
-            (RUNNER and action == "stop" and len(args) == 1 and re.fullmatch(r"[0-9a-f]{64}", args[0])) or
+            (RUNNER and action == "start-auto" and len(args) == 4 and token) or
+            (RUNNER and action in ("register-attempt", "stop-attempt") and len(args) == 1 and token) or
             (RUNNER and action == "discard" and not args)):
         sys.exit("Invalid Clove worker operation")
     with (HOME / "lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         lock_fds = (lock.fileno(),)
         RESERVATIONS.mkdir(exist_ok=True)
+        if RUNNER:
+            ADMISSIONS.mkdir(exist_ok=True)
+            expire_admissions()
         if action == "discard":
             discard()
-            sys.exit()
-        if action == "start-auto":
-            meta = runner_meta(*args)
-        if action == "stop":
-            cid, = args
-            if run("docker", "ps", "-aq", "--no-trunc", "--filter", "id=" + cid):
-                inspect_worker(cid)
-                run("docker", "rm", "-f", cid)
-        reap()
-        if action == "start":
-            start(*args)
+        elif action == "register-attempt":
+            register_attempt(*args)
+        elif action == "stop-attempt":
+            stop_attempt(*args)
         elif action == "start-auto":
+            attempt, *expected = args
+            # A canceled or expired admission must never provision a late
+            # worker. Consume the token under the same lock as reservation.
+            (ADMISSIONS / attempt).rmdir()
+            if (HOME / "ready").is_file():
+                reap()
+            meta = runner_meta(*expected)
             occupied = {p.name.split("-")[1] for p in reservations()}
             slot = next((slot for slot in SLOTS if slot not in occupied), None)
             if slot is None:
                 raise RuntimeError("All Clove worker slots occupied")
-            start(slot, meta)
+            start(slot, meta, attempt)
+        else:
+            reap()
+            if action == "start":
+                start(*args)
