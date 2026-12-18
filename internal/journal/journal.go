@@ -118,7 +118,7 @@ const DefaultJournalPath = "data/journal.db"
 // SchemaVersion is the current journal schema. New databases are created at
 // this version and older ones are upgraded to it on open. Every merged schema
 // change bumps it and adds an upgrade step; see upgrade.go.
-const SchemaVersion = 49
+const SchemaVersion = 50
 
 // MaxSafeInteger is the largest integer a JSON number can carry without
 // losing precision in a JavaScript client (2^53 - 1). Database-generated
@@ -595,6 +595,10 @@ CREATE INDEX IF NOT EXISTS browser_sessions_expiry
 //     thing -- a bearer redeemed this -- and redemption treats expired,
 //     superseded and revoked identically, so a submitter cannot tell them
 //     apart.
+//   - A consumption lies inside [created_at_ms, expires_at_ms), the same
+//     interval Redeem checks, so a stored redemption cannot predate its
+//     action or land at or after its end; and no later end may collapse
+//     over a redemption already recorded (actionConsumedInsideInterval).
 //   - expires_at_ms >= created_at_ms is what keeps that collapse honest. An
 //     action may be ended the instant it was created, but never earlier: a
 //     clock that ran backwards between creating an action and ending it is
@@ -624,6 +628,27 @@ CREATE TABLE IF NOT EXISTS account_actions (
 
 CREATE INDEX IF NOT EXISTS account_actions_user_purpose_expiry
     ON account_actions (user_id, purpose, expires_at_ms);
+` + actionConsumedInsideInterval
+
+// actionConsumedInsideInterval keeps consumed_at_ms inside the interval an
+// action was redeemable in. Triggers, like pendingUnverifiedInvariant, so an
+// upgrade adds the rule without rebuilding the table.
+const actionConsumedInsideInterval = `
+CREATE TRIGGER IF NOT EXISTS account_actions_insert_consumed_inside_interval
+    BEFORE INSERT ON account_actions
+    WHEN NEW.consumed_at_ms IS NOT NULL
+        AND (NEW.consumed_at_ms < NEW.created_at_ms OR NEW.consumed_at_ms >= NEW.expires_at_ms)
+BEGIN
+    SELECT RAISE(ABORT, 'consumed_at_ms must lie in [created_at_ms, expires_at_ms)');
+END;
+
+CREATE TRIGGER IF NOT EXISTS account_actions_update_consumed_inside_interval
+    BEFORE UPDATE OF created_at_ms, expires_at_ms, consumed_at_ms ON account_actions
+    WHEN NEW.consumed_at_ms IS NOT NULL
+        AND (NEW.consumed_at_ms < NEW.created_at_ms OR NEW.consumed_at_ms >= NEW.expires_at_ms)
+BEGIN
+    SELECT RAISE(ABORT, 'consumed_at_ms must lie in [created_at_ms, expires_at_ms)');
+END;
 `
 
 // pluginSessionSchema is the Plugin session an approved PKCE code is
