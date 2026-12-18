@@ -1,5 +1,5 @@
 import { QueryClientProvider } from '@tanstack/react-query'
-import { render, screen, within } from '@testing-library/react'
+import { act, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { z } from 'zod'
 import { afterEach, expect, it, vi } from 'vitest'
@@ -17,7 +17,10 @@ import {
   sessionFixtures,
 } from '../../../tests/fixtures'
 import type { Fixture } from '../../../tests/fixtures'
-import { charactersSchema } from '../../infrastructure/schemas'
+import {
+  charactersSchema,
+  linkedDevicesSchema,
+} from '../../infrastructure/schemas'
 
 function inputValue(element: HTMLElement) {
   if (!(element instanceof HTMLInputElement))
@@ -298,6 +301,115 @@ it.each([
     const error = await within(confirmation).findByRole('alert')
     expect(error.textContent).toContain('Something went wrong. Try again.')
     expect(document.activeElement).toBe(error)
+  },
+)
+
+it.each([
+  {
+    hash: 'sessions',
+    target: /Revoke Other browser, created/,
+    other: /Revoke Plugin session, created/,
+    path: '/api/sessions/session-browser-other',
+    refused: getFixture(accountSessionsFixtures, 'session_gone'),
+    done: getFixture(accountSessionsFixtures, 'session_revoked'),
+    success: 'Session revoked.',
+  },
+  {
+    hash: 'devices',
+    target: /Disconnect Laptop <img src=x onerror=alert\(1\)>, created/,
+    other: /Disconnect Desktop, created/,
+    path: '/api/devices/device-laptop',
+    refused: getFixture(accountSessionsFixtures, 'device_gone'),
+    done: getFixture(accountSessionsFixtures, 'device_revoked'),
+    success: 'Device disconnected.',
+  },
+])(
+  'keeps a deferred $hash revocation and its retry bound to the submitted row',
+  async ({ hash, target, other, path, refused, done, success }) => {
+    const laptop = getFixture(accountSessionsFixtures, 'devices')
+    const listed = linkedDevicesSchema.parse(laptop.body).devices
+    const devices = {
+      ...laptop,
+      body: {
+        devices: [
+          ...listed,
+          ...listed.map((device) => ({
+            ...device,
+            id: 'device-desktop',
+            name: 'Desktop',
+          })),
+        ],
+      },
+    }
+    const deletes: string[] = []
+    const replies: ((reply: Fixture) => void)[] = []
+    const fetcher = vi.fn<typeof fetch>((path, init) => {
+      if (path === '/api/me')
+        return Promise.resolve(response(getFixture(sessionFixtures, 'me')))
+      if (path === '/api/auth/csrf')
+        return Promise.resolve(response(getFixture(sessionFixtures, 'csrf')))
+      if (path === '/api/sessions')
+        return Promise.resolve(
+          response(getFixture(accountSessionsFixtures, 'sessions')),
+        )
+      if (path === '/api/devices') return Promise.resolve(response(devices))
+      if (init?.method === 'DELETE' && typeof path === 'string') {
+        deletes.push(path)
+        return new Promise((resolve) =>
+          replies.push((reply) => resolve(response(reply))),
+        )
+      }
+      throw new Error('Unexpected request')
+    })
+    const session = createSession({ fetcher })
+    await session.resolveIdentity()
+    const user = userEvent.setup()
+    render(
+      <SessionProvider value={session}>
+        <QueryClientProvider client={session.queryClient}>
+          <Account
+            session={session}
+            identity={session.getSnapshot()}
+            hash={hash}
+          />
+        </QueryClientProvider>
+      </SessionProvider>,
+    )
+
+    await user.click(await screen.findByRole('button', { name: target }))
+    const confirmation = screen.getByRole('form', { name: /confirmation/ })
+    if (!(confirmation instanceof HTMLFormElement))
+      throw new Error('Expected a confirmation form.')
+    act(() => {
+      confirmation.requestSubmit()
+      confirmation.requestSubmit()
+    })
+    await vi.waitFor(() => expect(deletes).toEqual([path]))
+
+    const otherRow = screen.getByRole('button', { name: other })
+    expect(otherRow).toHaveProperty('disabled', true)
+    await user.click(otherRow)
+    expect(screen.getAllByRole('form', { name: /confirmation/ })).toEqual([
+      confirmation,
+    ])
+
+    act(() => replies.shift()?.(refused))
+    const error = await within(confirmation).findByRole('alert')
+    expect(error.textContent).toContain('Something went wrong. Try again.')
+    expect(document.activeElement).toBe(error)
+    expect(screen.getAllByRole('alert')).toEqual([error])
+    expect(screen.getByRole('button', { name: other })).toHaveProperty(
+      'disabled',
+      false,
+    )
+
+    await user.click(within(confirmation).getByRole('button', { name: target }))
+    await vi.waitFor(() => expect(deletes).toEqual([path, path]))
+    act(() => replies.shift()?.(done))
+    const notice = await screen.findByText(success)
+    expect(document.activeElement).toBe(notice)
+    expect(screen.queryByRole('form', { name: /confirmation/ })).toBeNull()
+    expect(screen.queryByRole('alert')).toBeNull()
   },
 )
 
