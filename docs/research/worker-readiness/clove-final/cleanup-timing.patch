@@ -1,0 +1,16 @@
+--- a/.github/scripts/benchmark-worker.mjs
++++ b/.github/scripts/benchmark-worker.mjs
+@@ -75,6 +75,13 @@
+     ["&& tar -xf -", "&& { echo $EPOCHREALTIME >times; tar -xf -; }"],
+     [cache, eager ? 'echo $EPOCHREALTIME >>times; ' + cache + '; echo $EPOCHREALTIME >>times' : 'echo $EPOCHREALTIME >>times; echo $EPOCHREALTIME >>times; ' + cache],
+     [prepare, '    mark("prepared");\n' + prepare],
++    ...(hasClove ? [
++      ['  } finally {\n    if (clove) {', '  } finally {\n    mark("cleanup-start");\n    if (clove) {'],
++      ['} else if (/^[0-9a-f]{64}$/.test(id || "")) docker(["rm", "-f", id]);',
++        '} else if (/^[0-9a-f]{64}$/.test(id || "")) docker(["rm", "-f", id]);\n    mark("cleaned");'],
++      ['  const { status, log, review, patch, report } = response;',
++        '  response.log = JSON.stringify({ ...JSON.parse(response.log), times });\n  const { status, log, review, patch, report } = response;']
++    ] : []),
+     [hasClove ? '} catch (error) {\n  // The error can carry' : '} catch (error) {',
+       hasClove ? '} catch (error) {\n  console.error(error.message);\n  // The error can carry' : '} catch (error) {\n  console.error(error.message);'],
+   ]);
