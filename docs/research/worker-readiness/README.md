@@ -1,5 +1,9 @@
 # Docker worker readiness · #793
 
+The [final retained configuration comparison](final/README.md) reruns the
+original control against the combined Go and deferred web setup changes,
+after the #794 follow-up. The initial trials and Go-only comparison follow.
+
 [Private Btrfs snapshot trial (#808)](btrfs.md) · [Clove with preinstalled dependencies](clove.md)
 
 Keep the lazy Go compilation cache. The other candidates failed to show a repeatable win without a readiness trade-off. All 374 timed and warmup attempts passed, with zero worker timeouts and OOMs. A setup attempt reached the Docker socket before the engine was ready. The cold build below started after a successful info probe.
