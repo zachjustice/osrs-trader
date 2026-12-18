@@ -216,4 +216,38 @@ describe('revisiting a remembered Plugin context', () => {
       JSON.parse(window.localStorage.getItem(storageKey) ?? '[]'),
     ).toHaveLength(5)
   })
+
+  it('keeps a settled handle retired after its context slots fill', () => {
+    const start = 1_000_000_000
+    at(start)
+    rememberAuthorization('settled-716')
+    forgetPluginContext('settled-716')
+    for (const handle of ['one', 'two', 'three', 'four', 'five'])
+      rememberAuthorization(handle)
+    expect(
+      JSON.parse(window.localStorage.getItem(storageKey) ?? '[]'),
+    ).toHaveLength(5)
+
+    at(start + 31 * 60_000)
+    rememberReturn('/authorize?request_id=settled-716')
+    expect(pendingPluginContext()).toBeNull()
+    expect(signInDestination('/account')).toBe('/account')
+  })
+
+  it('keeps an expired handle expired after its context slots fill', () => {
+    const start = 1_000_000_000
+    at(start)
+    rememberAuthorization('expired-716')
+    at(start + 31 * 60_000)
+    for (const handle of ['one', 'two', 'three', 'four', 'five'])
+      rememberAuthorization(handle)
+    expect(
+      JSON.parse(window.localStorage.getItem(storageKey) ?? '[]'),
+    ).toHaveLength(5)
+
+    at(start + 62 * 60_000)
+    rememberReturn('/authorize?request_id=expired-716')
+    expect(pendingPluginContext()).toBeNull()
+    expect(signInDestination('/account')).toBe('/account')
+  })
 })

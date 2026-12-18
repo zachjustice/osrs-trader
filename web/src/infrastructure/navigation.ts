@@ -21,19 +21,18 @@ type PluginContext = {
   kind: 'authorization' | 'connection' | 'purchase'
   handle: string
 }
-const storedSchema = z
-  .array(
-    z.object({
-      kind: z
-        .enum(['authorization', 'connection', 'purchase'])
-        .default('authorization'),
-      handle: handleSchema,
-      started: z.number().finite(),
-      status: z.enum(['remembered', 'settled']).default('remembered'),
-    }),
-  )
-  .max(5)
+const storedContextSchema = z.object({
+  kind: z
+    .enum(['authorization', 'connection', 'purchase'])
+    .default('authorization'),
+  handle: handleSchema,
+  started: z.number().finite(),
+  status: z.enum(['remembered', 'settled']).default('remembered'),
+})
+const storedSchema = z.array(storedContextSchema).max(5)
+const metadataSchema = z.array(storedContextSchema)
 const storageKey = 'flip.authorizationRequests'
+const metadataStorageKey = 'flip.pluginContextMetadata'
 const contextPages = {
   authorization: ['/authorize', 'request_id'],
   connection: ['/characters/confirm', 'connection'],
@@ -98,8 +97,31 @@ function storedContexts(): StoredContext[] {
     return []
   }
 }
+function storedMetadata(): StoredContext[] {
+  try {
+    const parsed: unknown = JSON.parse(
+      window.localStorage.getItem(metadataStorageKey) ?? '[]',
+    )
+    const result = metadataSchema.safeParse(parsed)
+    return result.success ? result.data : []
+  } catch {
+    return []
+  }
+}
+// Context slots are capped, but their lifetimes and settled state are not.
+// Existing slots seed the metadata so upgrading a browser does not renew one.
+function contextMetadata() {
+  const byHandle = new Map<string, StoredContext>()
+  for (const entry of storedContexts()) byHandle.set(entry.handle, entry)
+  for (const entry of storedMetadata()) byHandle.set(entry.handle, entry)
+  return [...byHandle.values()]
+}
+function storeMetadata(entries: StoredContext[]) {
+  window.localStorage.setItem(metadataStorageKey, JSON.stringify(entries))
+}
 // Retired entries stay as tombstones so revisiting their handle cannot start
-// them again. They are evicted before any live context.
+// them again. They are evicted before any live context; metadata retains their
+// status and original start after the five context slots fill.
 function store(entries: StoredContext[]) {
   const now = Date.now()
   const ordered = [
@@ -115,14 +137,20 @@ function remember(context: PluginContext) {
   try {
     const now = Date.now()
     const entries = storedContexts()
-    const previous = entries.find((entry) => entry.handle === context.handle)
+    const metadata = contextMetadata()
+    const previous = metadata.find((entry) => entry.handle === context.handle)
+    const entry = {
+      ...context,
+      started: previous && previous.started <= now ? previous.started : now,
+      status: previous?.status ?? 'remembered',
+    } satisfies StoredContext
+    storeMetadata([
+      ...metadata.filter((known) => known.handle !== context.handle),
+      entry,
+    ])
     store([
-      ...entries.filter((entry) => entry.handle !== context.handle),
-      {
-        ...context,
-        started: previous && previous.started <= now ? previous.started : now,
-        status: previous?.status ?? 'remembered',
-      },
+      ...entries.filter((known) => known.handle !== context.handle),
+      entry,
     ])
   } catch {
     /* The validated return URL also carries the opaque handle. */
@@ -146,12 +174,24 @@ export function rememberReturn(returnTo: unknown) {
 }
 // A decided or unavailable context no longer outranks ordinary destinations.
 export function forgetPluginContext(handle: string) {
+  if (!authorizationHandle(handle)) return
   try {
-    store(
-      storedContexts().map((entry) =>
-        entry.handle === handle ? { ...entry, status: 'settled' } : entry,
-      ),
-    )
+    const entries = storedContexts()
+    const metadata = contextMetadata()
+    const previous = metadata.find((entry) => entry.handle === handle)
+    const settled = previous
+      ? { ...previous, status: 'settled' as const }
+      : {
+          kind: 'authorization' as const,
+          handle,
+          started: Date.now(),
+          status: 'settled' as const,
+        }
+    storeMetadata([
+      ...metadata.filter((entry) => entry.handle !== handle),
+      settled,
+    ])
+    store([...entries.filter((entry) => entry.handle !== handle), settled])
   } catch {
     /* Expiry still retires the handle. */
   }
@@ -159,6 +199,7 @@ export function forgetPluginContext(handle: string) {
 export function clearPluginContexts() {
   try {
     window.localStorage.removeItem(storageKey)
+    window.localStorage.removeItem(metadataStorageKey)
   } catch {
     /* Storage may be unavailable; expired handles still cannot grant access. */
   }
