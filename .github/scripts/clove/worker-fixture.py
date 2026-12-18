@@ -32,7 +32,7 @@ class Fixture(unittest.TestCase):
         (self.repo / "hello").write_text("original\n")
         (self.repo / ".gitignore").write_text("node_modules/\n.scratch/\n")
         (self.repo / "web/package.json").write_text('{"name":"web","version":"1.0.0"}\n')
-        (self.repo / "web/package-lock.json").write_text('{"name":"web","packages":{}}\n')
+        (self.repo / "web/package-lock.json").write_text('{"name":"web","lockfileVersion":3,"packages":{}}\n')
         self.git("add", ".")
         self.git("commit", "-qm", "root")
         self.initial = self.git("rev-parse", "HEAD")
@@ -138,7 +138,25 @@ class Fixture(unittest.TestCase):
                     return real_run(args, **kwargs)
                 with patch.object(worker.subprocess, "run", side_effect=run):
                     self.prepare(True)
-                self.assertEqual(installs, [["npm", "ci", "--offline"]])
+                self.assertEqual(installs, [["npm", "ci", "--offline", "--ignore-scripts"]])
+
+    def test_executable_install_inputs_fall_back_before_running_npm(self):
+        self.seed()
+        inputs = {
+            "web/package.json": '{"scripts":{"preinstall":"setsid sh mutate.sh &"}}',
+            "web/package-lock.json": '{"lockfileVersion":3,"packages":{"node_modules/example":{"hasInstallScript":true}}}',
+        }
+        for path, contents in inputs.items():
+            with self.subTest(path=path):
+                self.git("reset", "--hard", self.base)
+                self.commit(path, contents)
+                real_run = subprocess.run
+                def run(args, **kwargs):
+                    self.assertNotEqual(args[0], "npm", "must not run ticket lifecycle code before provider")
+                    return real_run(args, **kwargs)
+                with patch.object(worker.subprocess, "run", side_effect=run):
+                    with self.assertRaisesRegex(RuntimeError, "needs explicit worker execution"):
+                        self.prepare(True)
 
     def test_install_cannot_move_requested_refs(self):
         self.seed()

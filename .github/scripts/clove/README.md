@@ -75,7 +75,9 @@ The runner verifies the prepared base, image and driver version before each
 attempt. It sends only a required incremental bundle and verifies exact refs
 before provider work. Web packages are already installed when the manifests
 and install inputs match. Changes to those inputs force a clean offline
-install. If preparation fails, a fresh standard worker receives a full bundle.
+install when no lifecycle or local install code is required. Otherwise the
+fresh standard worker receives a full bundle and the provider can run the
+explicit offline install. Other preparation failures also use that fallback.
 Provider and collection failures retain the usual retry behavior. A one-shot
 guest admission identifies each generation before startup, so cleanup can stop
 a worker even if SSH loses the container ID. Unused admissions expire in two

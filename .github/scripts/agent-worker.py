@@ -62,18 +62,38 @@ def web_inputs():
 
 
 def local_install_inputs():
-    if Path("package.json").exists():
-        return True  # Workspace installation can depend on other workspace files.
+    # Automatic installation runs before provider work. Only install when
+    # ignoring scripts has the same semantics and no local executable inputs
+    # can influence npm. Otherwise the explicit standard install is needed.
+    if any(Path(name).exists() for name in ("package.json", ".npmrc", "npm-shrinkwrap.json",
+                                            "web/.npmrc", "web/npm-shrinkwrap.json")):
+        return True
     package = json.loads(Path("web/package.json").read_text())
     lifecycle = ("preinstall", "install", "postinstall", "prepublish", "preprepare", "prepare", "postprepare")
-    if any(key in package.get("scripts", {}) for key in lifecycle):
+    if (any(key in package.get("scripts", {}) for key in lifecycle) or
+            any(key in package for key in ("workspaces", "overrides", "bundledDependencies", "bundleDependencies"))):
         return True
+    for kind in ("dependencies", "devDependencies", "optionalDependencies", "peerDependencies"):
+        for dependency in package.get(kind, {}).values():
+            if (not isinstance(dependency, str) or "/" in dependency or
+                    dependency.startswith(("file:", "link:", "workspace:", "git", "github:", "gitlab:", "bitbucket:", "ssh:"))):
+                return True
     lock = json.loads(Path("web/package-lock.json").read_text())
     installed = json.loads(Path("web/node_modules/.package-lock.json").read_text())
-    return (any(entry.get("link") or (entry.get("resolved") or "").startswith("file:")
-                for entry in lock.get("packages", {}).values()) or
-            any(entry.get("hasInstallScript") for entry in installed.get("packages", {}).values()))
-
+    if lock.get("lockfileVersion") not in (2, 3) or not isinstance(lock.get("packages"), dict):
+        return True
+    for entry in lock["packages"].values():
+        resolved = entry.get("resolved") or ""
+        if entry.get("link") or (resolved and not resolved.startswith(("https://", "http://"))):
+            return True
+        platforms = entry.get("os", [])
+        # An optional package restricted to another OS (for example fsevents)
+        # will not be installed by this Linux worker.
+        excluded = entry.get("optional") and ("!linux" in platforms or
+            (any(not platform.startswith("!") for platform in platforms) and "linux" not in platforms))
+        if entry.get("hasInstallScript") and not excluded:
+            return True
+    return any(entry.get("hasInstallScript") for entry in installed.get("packages", {}).values())
 
 def verify_refs(job):
     if (git("rev-parse", "HEAD") != job["head"] or
@@ -114,12 +134,15 @@ def prepare(job):
     if prepared:
         if git("ls-files", "web/node_modules"):
             raise RuntimeError("Cannot reuse tracked dependencies")
-        if web_inputs() != seed_inputs or (job["head"] != job["base"] and local_install_inputs()):
+        changed = web_inputs() != seed_inputs
+        if (changed or job["head"] != job["base"]) and local_install_inputs():
+            raise RuntimeError("Dependency installation needs explicit worker execution")
+        if changed:
             if job["phase"] == "conflict":
                 raise RuntimeError("Install dependencies after resolving the merge")
             env = {**os.environ, "PATH": "/opt/agent/bin:" + os.environ["PATH"],
                    "npm_config_offline": "true", "npm_config_cache": "/tmp/home/.npm"}
-            subprocess.run(["npm", "ci", "--offline"], cwd="web", env=env, check=True)
+            subprocess.run(["npm", "ci", "--offline", "--ignore-scripts"], cwd="web", env=env, check=True)
             if git("status", "--porcelain", "--untracked-files=no"):
                 raise RuntimeError("Dependency installation modified tracked files")
     # Installation lifecycle scripts or merge hooks can move refs without
