@@ -570,3 +570,72 @@ func TestSessionListAcrossConnectionsObservesCreateAndRefresh(t *testing.T) {
 		t.Fatalf("ListActive after refresh = %+v, err=%v", got, err)
 	}
 }
+
+// TestSessionCommitRefusesToRefreshAnExpiredToken walks one token through
+// refresh, expiry, and revocation: a save that reaches storage after the
+// row's expiry must not push it forward, while a fresh token still starts.
+func TestSessionCommitRefusesToRefreshAnExpiredToken(t *testing.T) {
+	j := newTestJournal(t)
+	seedUser(t, j, "u1", "expired@example.com", "Owner", "active", "user", 1)
+	sessions := j.Sessions()
+	ctx := context.Background()
+	owner := &SessionOwner{UserID: "u1", AuthenticatedAtMs: 100}
+
+	if err := sessions.Commit(ctx, "th-owned", []byte("v1"), 100, 200, owner, "ua"); err != nil {
+		t.Fatalf("initial Commit: %v", err)
+	}
+	if err := sessions.Commit(ctx, "th-owned", []byte("v2"), 150, 300, owner, "ua"); err != nil {
+		t.Fatalf("refresh before expiry: %v", err)
+	}
+	// Expiry is half-open, matching Find: a save at exactly expires_at_ms
+	// is already too late.
+	for _, nowMs := range []int64{300, 400} {
+		err := sessions.Commit(ctx, "th-owned", []byte("late"), nowMs, nowMs+100, owner, "ua")
+		if !errors.Is(err, ErrSessionExpired) {
+			t.Fatalf("Commit at %d after expiry = %v, want ErrSessionExpired", nowMs, err)
+		}
+	}
+	var data []byte
+	var lastSeen, expiresAt int64
+	if err := j.db.QueryRow(`SELECT data, last_seen_at_ms, expires_at_ms FROM browser_sessions
+		WHERE token_hash = 'th-owned'`).Scan(&data, &lastSeen, &expiresAt); err != nil {
+		t.Fatalf("read row: %v", err)
+	}
+	if string(data) != "v2" || lastSeen != 150 || expiresAt != 300 {
+		t.Errorf("row = data %q last_seen %d expires %d, want v2/150/300 (unchanged by the late save)", data, lastSeen, expiresAt)
+	}
+	if _, found, err := sessions.Find(ctx, "th-owned", 400); err != nil || found {
+		t.Fatalf("Find after refused refresh = found=%v err=%v, want found=false", found, err)
+	}
+
+	// An expired pre-auth row cannot be authenticated in place either.
+	if err := sessions.Commit(ctx, "th-preauth", []byte("csrf"), 100, 200, nil, "ua"); err != nil {
+		t.Fatalf("pre-auth Commit: %v", err)
+	}
+	err := sessions.Commit(ctx, "th-preauth", []byte("login"), 250, 350, owner, "ua")
+	if !errors.Is(err, ErrSessionExpired) {
+		t.Fatalf("attach owner after expiry = %v, want ErrSessionExpired", err)
+	}
+	var userID sql.NullString
+	if err := j.db.QueryRow(`SELECT user_id FROM browser_sessions WHERE token_hash = 'th-preauth'`).Scan(&userID); err != nil {
+		t.Fatalf("read pre-auth row: %v", err)
+	}
+	if userID.Valid {
+		t.Errorf("expired pre-auth row user_id = %v, want still unowned", userID)
+	}
+
+	// Revocation outranks expiry: the tombstone is the durable answer.
+	if err := sessions.Revoke(ctx, "th-owned", 500); err != nil {
+		t.Fatalf("Revoke: %v", err)
+	}
+	if err := sessions.Commit(ctx, "th-owned", []byte("late"), 600, 700, owner, "ua"); !errors.Is(err, ErrSessionRevoked) {
+		t.Fatalf("Commit after expiry and revoke = %v, want ErrSessionRevoked", err)
+	}
+
+	if err := sessions.Commit(ctx, "th-fresh", []byte("new"), 600, 700, owner, "ua"); err != nil {
+		t.Fatalf("fresh session after expiry: %v", err)
+	}
+	if data, found, err := sessions.Find(ctx, "th-fresh", 650); err != nil || !found || string(data) != "new" {
+		t.Fatalf("Find(fresh) = data=%q found=%v err=%v, want new/true/nil", data, found, err)
+	}
+}
