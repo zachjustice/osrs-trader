@@ -916,7 +916,8 @@ end: \`go vet ./...\`, \`go build -o bin/flip ./cmd/flip\`,
 \`go test ./internal/... ./cmd/...\`, and
 \`cd e2e && FLIP_BIN=/tmp/work/bin/flip go test ./...\`. Build the frontend first
 with \`cd web && agent-web-install && npm run build\` so the page-shell e2e tests can
-find web/dist beside that binary. When the ticket touches \`web/\`, also run
+find web/dist beside that binary. If the supervised image lacks agent-web-install,
+use npm ci --offline instead. When the ticket touches \`web/\`, also run
 \`cd web && npm run check && npm run test:browser\`. Use only the offline
 tools and caches in the image. When browsers or Java are unavailable, run the local
 subset with \`cd e2e && FLIP_BIN=/tmp/work/bin/flip go test -skip '^Test(ProductionBrowserJourneysUseQAHTTPSDeployment|CompiledWebPluginSessionTransport|RuneLiteOkHttpKeyExchange)$' ./...\`
@@ -1340,7 +1341,8 @@ cause, and verify with the same commands \`.github/workflows/pr-ci.yml\` runs:
 \`gofmt -l .\`, \`go vet ./...\`, \`go build -o bin/flip ./cmd/flip\`,
 \`go test ./internal/... ./cmd/...\`, and
 \`cd e2e && FLIP_BIN=/tmp/work/bin/flip go test ./...\` (the frontend must be built
-first: \`cd web && agent-web-install && npm run build\`). For a web failure, also
+first: \`cd web && agent-web-install && npm run build\`). If the supervised image lacks
+agent-web-install, use npm ci --offline instead. For a web failure, also
 \`cd web && npm run check && npm run test:browser\`.
 
 Fix the failure, not the test that exposed it, unless the test is itself wrong

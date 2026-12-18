@@ -256,6 +256,15 @@ if command -v agent-web-install >/dev/null; then
         npm run --silent 2>/dev/null
         test -e node_modules/.previous-worker
         test ! -e "$HOME/.npm-seeded"
+        echo '{"workspaces":["web"]}' > ../package.json
+        agent-web-install >/tmp/workspace-install.log 2>&1 || grep -q "npm error" /tmp/workspace-install.log
+        test -e "$HOME/.npm-seeded"
+        rm ../package.json
+        rm -rf "$HOME/.npm" "$HOME/.npm-seeded"
+        cd ..
+        npx --offline --yes --package=https://registry.npmjs.org/typescript/-/typescript-6.0.3.tgz tsc --version
+        test -e "$HOME/.npm-seeded"
+        cd web
         echo '{}' > package-lock.json
         if agent-web-install >/tmp/invalid-lock.log 2>&1; then exit 1; fi
         test -e "$HOME/.npm-seeded"

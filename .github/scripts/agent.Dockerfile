@@ -42,19 +42,30 @@ RUN set -eu; cd /opt/deps/web; \
   fi; rm -rf node_modules; \
   printf '%s\n' '#!/bin/sh' \
     'set -eu' \
+    'if [ "${HOME:-}" = /tmp/home ] && [ ! -e "$HOME/.npm-seeded" ]; then' \
+    '  flock "$HOME/.npm-seed.lock" sh -ec '"'"'if [ ! -e "$HOME/.npm-seeded" ]; then mkdir -p "$HOME/.npm"; cp -Rn /opt/npm/. "$HOME/.npm/"; touch "$HOME/.npm-seeded"; fi'"'" \
+    'fi' > /opt/agent/bin/agent-npm-cache; \
+  printf '%s\n' '#!/bin/sh' \
+    'set -eu' \
     'case "${1:-}" in' \
     '  run|run-script|test|t|start|stop|restart|--version|-v) ;;' \
-    '  *)' \
-    '    if [ "${HOME:-}" = /tmp/home ] && [ ! -e "$HOME/.npm-seeded" ]; then' \
-    '      flock "$HOME/.npm-seed.lock" sh -ec '"'"'if [ ! -e "$HOME/.npm-seeded" ]; then mkdir -p "$HOME/.npm"; cp -Rn /opt/npm/. "$HOME/.npm/"; touch "$HOME/.npm-seeded"; fi'"'" \
-    '    fi ;;' \
+    '  *) /opt/agent/bin/agent-npm-cache ;;' \
     'esac' \
     'exec /usr/local/bin/npm "$@"' > /opt/agent/bin/npm; \
   printf '%s\n' '#!/bin/sh' \
     'set -eu' \
+    '/opt/agent/bin/agent-npm-cache' \
+    'exec /usr/local/bin/npx "$@"' > /opt/agent/bin/npx; \
+  printf '%s\n' '#!/bin/sh' \
+    'set -eu' \
     'if [ "$#" -ne 0 ]; then echo "Use agent-web-install without arguments, or npm ci --offline for custom options." >&2; exit 2; fi' \
+    'for parent in /tmp/work /tmp /; do' \
+    '  for file in package.json package-lock.json npm-shrinkwrap.json .npmrc; do' \
+    '    if [ -e "$parent/$file" ]; then exec npm ci --offline; fi' \
+    '  done' \
+    'done' \
     'if [ "$PWD" != /tmp/work/web ] || [ ! -f /opt/web.tar ] ||' \
-    '    [ -e .npmrc ] || [ -e npm-shrinkwrap.json ] || [ -e ../.npmrc ] ||' \
+    '    [ -e .npmrc ] || [ -e npm-shrinkwrap.json ] ||' \
     '    [ -e "$HOME/.npmrc" ] || [ -e /usr/local/etc/npmrc ] ||' \
     '    [ "${NODE_ENV+x}" ] || [ "${NODE_OPTIONS+x}" ] ||' \
     '    env | grep -i "^npm_config_" | grep -vE "^(npm_config_offline=true|npm_config_cache=/tmp/home/\.npm)$" >/dev/null ||' \
@@ -64,4 +75,4 @@ RUN set -eu; cd /opt/deps/web; \
     'fi' \
     'rm -rf node_modules' \
     'exec tar -xf /opt/web.tar' > /opt/agent/bin/agent-web-install; \
-  chmod 755 /opt/agent/bin/npm /opt/agent/bin/agent-web-install
+  chmod 755 /opt/agent/bin/npm /opt/agent/bin/npx /opt/agent/bin/agent-npm-cache /opt/agent/bin/agent-web-install
