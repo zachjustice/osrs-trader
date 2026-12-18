@@ -163,6 +163,8 @@ final class AuthorizationHarness
 	final MovableClock clock = new MovableClock();
 	final Map<String, String> storage = new HashMap<>();
 	final List<AuthorizationStatus> statuses = new CopyOnWriteArrayList<>();
+	/** Statuses whose payload does not fit their phase; see {@link #payloadMismatch}. */
+	final List<String> payloadMismatches = new CopyOnWriteArrayList<>();
 	final List<InetAddress> bound = new CopyOnWriteArrayList<>();
 	final BrowserAuthorization.Parts parts = new BrowserAuthorization.Parts();
 	final LinkedDeviceHints hints = new LinkedDeviceHints(new LinkedDeviceHints.Storage()
@@ -204,6 +206,11 @@ final class AuthorizationHarness
 	BrowserAuthorization build(Consumer<AuthorizationStatus> extra)
 	{
 		return new BrowserAuthorization(parts, "Test PC", status -> {
+			String mismatch = payloadMismatch(status);
+			if (mismatch != null)
+			{
+				payloadMismatches.add(mismatch);
+			}
 			statuses.add(status);
 			synchronized (statuses)
 			{
@@ -258,6 +265,31 @@ final class AuthorizationHarness
 				statuses.wait(Math.max(1, left / 1_000_000));
 			}
 		}
+	}
+
+	/**
+	 * Why {@code status} breaks the payload its phase promises, or null when it
+	 * fits: only AWAITING_BROWSER carries a URL and only AUTHORIZED a token, and
+	 * every phase but BIND_FAILED belongs to an attempt.
+	 */
+	static String payloadMismatch(AuthorizationStatus status)
+	{
+		AuthorizationStatus.Phase phase = status.phase();
+		boolean awaiting = phase == AuthorizationStatus.Phase.AWAITING_BROWSER;
+		boolean authorized = phase == AuthorizationStatus.Phase.AUTHORIZED;
+		if ((phase == AuthorizationStatus.Phase.BIND_FAILED) != (status.attempt() == 0))
+		{
+			return phase + " with attempt " + status.attempt();
+		}
+		if (awaiting != (status.copyableUrl() != null && !status.copyableUrl().isEmpty()))
+		{
+			return phase + (awaiting ? " without" : " with") + " a copyable URL";
+		}
+		if (authorized != (status.token() != null))
+		{
+			return phase + (authorized ? " without" : " with") + " a token";
+		}
+		return null;
 	}
 
 	AuthorizationStatus last()

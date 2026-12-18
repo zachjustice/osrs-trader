@@ -47,6 +47,9 @@ public class BrowserAuthorizationTest
 		{
 			auth.shutdown();
 		}
+		// Every journey below, including connect, refusal, timeout, cancellation
+		// and exchange completion, must emit only payloads that fit their phase.
+		assertEquals(List.of(), h.payloadMismatches);
 	}
 
 	private BrowserAuthorization connect()
