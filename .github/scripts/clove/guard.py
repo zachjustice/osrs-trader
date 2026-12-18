@@ -20,4 +20,6 @@ if (not ctx or ioctl < 0 or
         lib.seccomp_rule_add_array(ctx, 0x50000 | errno.EPERM, ioctl, 1, c.byref(rule))
         or lib.seccomp_load(ctx)):
     sys.exit("Cannot restrict Btrfs ioctls")
+if sys.argv[1] == "--exec":
+    os.execv(sys.argv[2], sys.argv[2:])
 os.execv("/bin/bash", ["bash", "-euc", *sys.argv[1:]])
