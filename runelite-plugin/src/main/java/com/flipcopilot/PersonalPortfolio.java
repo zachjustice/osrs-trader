@@ -316,8 +316,12 @@ public final class PersonalPortfolio
 		{
 			return;
 		}
+		FetchState.Ticket ticket = flips.begin(clock.millis());
+		if (ticket == null)
+		{
+			return;
+		}
 		long sent = epoch;
-		FetchState.Ticket ticket = flips.begin();
 		api.fetchFlips(auth.credential(), new FlipApiClient.FlipStatsCallback()
 		{
 			@Override
