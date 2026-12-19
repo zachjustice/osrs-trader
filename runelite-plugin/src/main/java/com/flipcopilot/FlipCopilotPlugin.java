@@ -1054,6 +1054,12 @@ public class FlipCopilotPlugin extends Plugin
 				invalidatePersonalContext();
 				adviceRefreshPending.set(true);
 				onPersonalQuoteChanged();
+				// So may this Character's last buys and Flips; the last good ones show meanwhile.
+				PersonalPortfolio portfolio = personalPortfolio;
+				if (portfolio != null)
+				{
+					portfolio.evidenceAccepted();
+				}
 			}
 		}
 	}
@@ -1561,8 +1567,8 @@ public class FlipCopilotPlugin extends Plugin
 
 	/**
 	 * Refetches the whole flip log over the Plugin session. Called at startup
-	 * and when a session becomes connected; the portfolio refreshes itself
-	 * when the server has accepted new evidence, so there is no poll.
+	 * and when a session becomes connected; accepted Offer evidence refreshes
+	 * it through {@link PersonalPortfolio#evidenceAccepted}, so there is no poll.
 	 */
 	private void fetchFlipStats()
 	{

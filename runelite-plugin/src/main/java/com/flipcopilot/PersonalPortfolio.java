@@ -33,8 +33,20 @@ import org.slf4j.LoggerFactory;
  * an item not yet known is asked for once (identical requests in flight are
  * one call) and answers on a later call. A price is a fixed fact until the
  * Account buys again, so an entry stays until {@link #reset}, {@link
- * #setLastBuy} (the client saw a buy complete) or a change of binding. A
- * local buy also settles that item's failure, before or after its read fails.
+ * #setLastBuy} (the client saw a buy complete), {@link #evidenceAccepted} or
+ * a change of binding. A local buy also settles that item's failure, before
+ * or after its read fails.
+ *
+ * <b>Evidence revisions.</b> {@link #evidenceAccepted} (the server accepted
+ * Offer evidence for the bound Character) bumps the revision without
+ * dropping anything: every cached price, a known absence included, and the
+ * ledger stay as the last good display. A price older than the revision is
+ * asked again on its next {@link #lastBuy}, and the Flips are read again at
+ * once. A reply carries the revision it was sent under and never replaces an
+ * entry of that revision or a later one (a local buy is of the revision it
+ * was seen in); an older reply still fills an unknown or older entry but
+ * leaves it stale, so it is asked again. A failed refresh keeps the stale
+ * price behind the Offline notice and the usual cooldown.
  *
  * <b>Flips.</b> {@link #refreshFlips} reads the whole log into a {@link
  * StatsLedger}; a range is then a search over it, so a change of range makes
@@ -98,9 +110,11 @@ public final class PersonalPortfolio
 	private String binding;
 	/** Bumped by every reset; a reply sent under an older one is dropped. */
 	private long epoch;
+	/** Bumped by accepted Offer evidence under the same binding; older entries are stale, not dropped. */
+	private long revision;
 
-	/** Absent: never asked. Present with null: asked, and the Account has no buy on record. */
-	private final Map<Integer, Long> lastBuys = new HashMap<>();
+	/** Absent: never asked. Present with a null price: asked, and the Account has no buy on record. */
+	private final Map<Integer, LastBuy> lastBuys = new HashMap<>();
 	private final Set<Integer> lastBuysInFlight = new HashSet<>();
 	private final Map<Integer, Long> lastBuyNotBefore = new HashMap<>();
 	private final Set<Integer> failedLastBuys = new HashSet<>();
@@ -143,17 +157,19 @@ public final class PersonalPortfolio
 		synchronized (lock)
 		{
 			bind(auth);
-			if (lastBuys.containsKey(itemId))
+			LastBuy known = lastBuys.get(itemId);
+			Long price = known == null ? null : known.price;
+			if (known != null && known.revision >= revision)
 			{
-				return lastBuys.get(itemId);
+				return price;
 			}
 			long now = clock.millis();
 			if (lastBuysInFlight.contains(itemId) || now < lastBuyNotBefore.getOrDefault(itemId, 0L))
 			{
-				return null;
+				return price;
 			}
 			sendLastBuy(auth, itemId);
-			return null;
+			return price;
 		}
 	}
 
@@ -170,7 +186,7 @@ public final class PersonalPortfolio
 		synchronized (lock)
 		{
 			bind(auth);
-			lastBuys.put(itemId, price);
+			lastBuys.put(itemId, new LastBuy(price, revision));
 			// The price is known now, so nothing will ask again to clear a failure.
 			lastBuyNotBefore.remove(itemId);
 			recovered = failedLastBuys.remove(itemId);
@@ -209,6 +225,26 @@ public final class PersonalPortfolio
 		}
 	}
 
+	/**
+	 * The server accepted Offer evidence for the bound Character: keeps every
+	 * cached price and the ledger as the last good display, asks for each
+	 * price again on its next read and reads the Flips again now.
+	 */
+	public void evidenceAccepted()
+	{
+		SessionAuthorization auth = session.authorization();
+		if (auth == null)
+		{
+			return;
+		}
+		synchronized (lock)
+		{
+			bind(auth);
+			revision++;
+		}
+		refreshFlips();
+	}
+
 	/** Drops every cached price, the ledger and every reply in flight. */
 	public void reset()
 	{
@@ -227,6 +263,7 @@ public final class PersonalPortfolio
 			return;
 		}
 		long sent = epoch;
+		long asOf = revision;
 		lastBuysInFlight.add(itemId);
 		try
 		{
@@ -235,13 +272,13 @@ public final class PersonalPortfolio
 				@Override
 				public void onSuccess(LastBuyPrice price)
 				{
-					lastBuyReceived(auth, sent, itemId, price);
+					lastBuyReceived(auth, sent, asOf, itemId, price);
 				}
 
 				@Override
 				public void onFailure(IOException e)
 				{
-					lastBuyRefused(auth, sent, itemId, e);
+					lastBuyRefused(auth, sent, asOf, itemId, e);
 				}
 			});
 		}
@@ -253,7 +290,7 @@ public final class PersonalPortfolio
 		}
 	}
 
-	private void lastBuyReceived(SessionAuthorization auth, long sent, int itemId, LastBuyPrice price)
+	private void lastBuyReceived(SessionAuthorization auth, long sent, long asOf, int itemId, LastBuyPrice price)
 	{
 		synchronized (lock)
 		{
@@ -261,15 +298,19 @@ public final class PersonalPortfolio
 			{
 				return;
 			}
-			// A buy the client saw complete while this was in flight is newer.
-			lastBuys.putIfAbsent(itemId, price.getLastBuyPrice());
+			if (answered(itemId, asOf))
+			{
+				// A buy the client saw complete while this was in flight is newer.
+				return;
+			}
+			lastBuys.put(itemId, new LastBuy(price.getLastBuyPrice(), asOf));
 			lastBuyNotBefore.remove(itemId);
 			failedLastBuys.remove(itemId);
 		}
 		notifyAvailability(auth, sent);
 	}
 
-	private void lastBuyRefused(SessionAuthorization auth, long sent, int itemId, IOException failure)
+	private void lastBuyRefused(SessionAuthorization auth, long sent, long asOf, int itemId, IOException failure)
 	{
 		report(auth, failure);
 		boolean unreachable;
@@ -279,7 +320,7 @@ public final class PersonalPortfolio
 			{
 				return;
 			}
-			if (lastBuys.containsKey(itemId))
+			if (answered(itemId, asOf))
 			{
 				// A buy the client saw complete while this was in flight answers it.
 				return;
@@ -425,6 +466,13 @@ public final class PersonalPortfolio
 		});
 	}
 
+	/** True when the entry for {@code itemId} is of revision {@code asOf} or later, so a reply sent then changes nothing. */
+	private boolean answered(int itemId, long asOf)
+	{
+		LastBuy known = lastBuys.get(itemId);
+		return known != null && known.revision >= asOf;
+	}
+
 	/**
 	 * Settles the one last-buy read in flight for {@code itemId}: its marker
 	 * clears under the epoch alone, whatever its bearer. True when its answer
@@ -549,6 +597,20 @@ public final class PersonalPortfolio
 		{
 			flipsRetry.cancel();
 			flipsRetry = null;
+		}
+	}
+
+	/** A price (null: no buy on record) and the evidence revision it was asked or seen under. */
+	private static final class LastBuy
+	{
+		@Nullable
+		final Long price;
+		final long revision;
+
+		LastBuy(@Nullable Long price, long revision)
+		{
+			this.price = price;
+			this.revision = revision;
 		}
 	}
 }
