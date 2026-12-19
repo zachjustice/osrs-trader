@@ -255,7 +255,7 @@ func (s *Server) healthAdministrator(ctx context.Context, r *http.Request) bool 
 	if id == "" {
 		return false
 	}
-	u, err := j.Accounts().LookupUserContext(ctx, auth.UserID(id))
+	u, err := j.Sessions().LookupBrowserUser(ctx, auth.UserID(id), sessionTokenHash(sessions.Token(loaded)), nowMS())
 	return err == nil && u != nil && isVerifiedActive(u) && u.Role == auth.RoleAdmin
 }
 

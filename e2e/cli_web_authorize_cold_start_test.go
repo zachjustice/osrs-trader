@@ -286,17 +286,15 @@ func TestWebAuthorizeColdStartCompletesTheLoopbackApproval(t *testing.T) {
 		t.Fatalf("verification link = %q, want the configured origin's /verify-email page", link)
 	}
 	visit("/verify-email", http.StatusOK)
-	resp = e2ePostJSON(t, browser, proc.BaseURL, "/api/auth/email/verify",
-		func() []byte { b, _ := json.Marshal(map[string]string{"token": tokenFromLink(t, link)}); return b }())
-	body = readAndClose(t, resp)
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("verify = %d: %s", resp.StatusCode, body)
+	status, body = verifyAt(t, browser, proc.BaseURL, tokenFromLink(t, link))
+	if status != http.StatusOK {
+		t.Fatalf("verify = %d: %s", status, body)
 	}
-	live.record(t, "verify", resp.StatusCode, body)
+	live.record(t, "verify", status, body)
 
 	// -- sign in again and review the request ------------------------------
 	visit(loginPage, http.StatusOK)
-	resp = e2eLoginClient(t, browser, proc.BaseURL, coldStartEmail, registerPassword)
+	resp = e2eLoginClient(t, browser, proc.BaseURL, coldStartEmail, verifiedPassword)
 	body = readAndClose(t, resp)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("login = %d: %s", resp.StatusCode, body)

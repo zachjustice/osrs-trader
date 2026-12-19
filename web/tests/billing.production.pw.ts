@@ -1,7 +1,7 @@
 import { inspectBilling, openBillingTask } from './billing-helpers'
 import { expect, test } from '@playwright/test'
 import { z } from 'zod'
-import { mailedLink } from './qa'
+import { activateAndSignIn } from './qa'
 
 const stripeURL = process.env.FLIP_QA_STRIPE_URL
 if (!stripeURL)
@@ -59,9 +59,7 @@ test('signup keeps a purchase choice; declined and pending payments grant no cap
   await expect(
     page.getByRole('form', { name: 'Choose Character capacity' }),
   ).toHaveCount(0)
-  await page.goto(await mailedLink(email, 'Verify your email address'))
-  await page.getByRole('button', { name: 'Verify email' }).click()
-  await page.getByRole('link', { name: 'Continue to purchase' }).click()
+  await activateAndSignIn(page, email, 'purchase chosen password')
   await expect(page.getByText('$20.00 each year')).toBeVisible()
   await expect(page.getByLabel('3 Characters')).toBeChecked()
   await expect(page.getByLabel('Annual · pay for 10 months')).toBeChecked()
@@ -219,16 +217,10 @@ test('monthly pack preview and failed invoice leave the original slots usable', 
   await page.getByLabel('Email address').fill(email)
   await page.getByLabel('Password', { exact: true }).fill(password)
   await page.getByRole('button', { name: 'Create Account' }).click()
-  await page.getByRole('link', { name: 'Go to sign in' }).click()
-  await page.getByLabel('Email address').fill(email)
-  await page.getByLabel('Password', { exact: true }).fill(password)
-  await page.getByRole('button', { name: 'Sign in', exact: true }).click()
-  await page.goto(await mailedLink(email, 'Verify your email address'))
-  await page.getByRole('button', { name: 'Verify email' }).click()
-  await page.getByRole('link', { name: 'Continue to sign in' }).click()
-  await page.getByLabel('Email address').fill(email)
-  await page.getByLabel('Password', { exact: true }).fill(password)
-  await page.getByRole('button', { name: 'Sign in', exact: true }).click()
+  await expect(
+    page.getByRole('heading', { name: 'Check your email' }),
+  ).toBeVisible()
+  await activateAndSignIn(page, email, 'monthly chosen password')
   await page
     .getByRole('button', { name: 'Review purchase', exact: true })
     .click()

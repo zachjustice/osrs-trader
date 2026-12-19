@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test'
 import type { Page } from '@playwright/test'
-import { mailedLink } from './qa'
+import { mailedLink, registerVerified } from './qa'
 
 const firstEmail = 'account-inline-production@example.com'
 const secondEmail = 'account-inline-second@example.com'
@@ -44,39 +44,7 @@ test('Account manages identity and access', async ({
   )
   test.setTimeout(120_000)
 
-  await page.goto('/register')
-  await page.getByLabel('Display name').fill('Inline Operator')
-  await page.getByLabel('Email address').fill(firstEmail)
-  await page.getByLabel('Password', { exact: true }).fill(firstPassword)
-  await page.getByRole('button', { name: 'Create Account' }).click()
-  await expect(heading(page, 'Check your email')).toBeVisible()
-  await page.getByRole('link', { name: 'Go to sign in' }).click()
-  await signIn(page, firstEmail, firstPassword)
-  await expect(heading(page, 'Verify your email')).toBeVisible()
-  await nav(page).getByRole('link', { name: 'Account' }).click()
-  await expect(heading(page, 'Account')).toBeVisible()
-  await expect(page.getByRole('main')).toContainText(
-    'You can still update your name, email address and password here.',
-  )
-
-  await open(page, 'profile')
-  await page.locator('#profile').getByLabel('Display name').fill('   ')
-  await page.getByRole('button', { name: 'Save display name' }).click()
-  await expect(page.getByRole('alert')).toBeFocused()
-  await page
-    .locator('#profile')
-    .getByLabel('Display name')
-    .fill('Pending Operator')
-  await page.getByRole('button', { name: 'Save display name' }).click()
-  await expect(page.locator('#profile').getByRole('status')).toContainText(
-    'Display name saved.',
-  )
-
-  await page.goto(await mailedLink(firstEmail, 'Verify your email address'))
-  await page.getByRole('button', { name: 'Verify email' }).click()
-  await expect(heading(page, 'Email verified')).toBeVisible()
-  await page.getByRole('link', { name: 'Continue to Analytics' }).click()
-  await expect(heading(page, 'Analytics')).toBeVisible()
+  await registerVerified(page, firstEmail, firstPassword, 'Pending Operator')
   await nav(page).getByRole('link', { name: 'Account' }).click()
   await expect(heading(page, 'Account')).toBeVisible()
 

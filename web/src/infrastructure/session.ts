@@ -340,41 +340,45 @@ export class Session {
       )
     ).message
   }
-  // A signed-in pending Account becomes verified on its next identity read.
-  async verifyEmail(token: string, signal?: AbortSignal) {
-    const pendingUserId =
-      this.state.status === 'pending' ? this.state.user?.user_id : undefined
-    await this.act('/api/auth/email/verify', messageSchema, { token }, signal)
-    if (this.state.user) await this.resolveIdentity().catch(() => null)
-    return (
-      !!pendingUserId &&
-      this.state.status === 'verified' &&
-      this.state.user?.user_id === pendingUserId
-    )
-  }
-  // Both redemptions revoke every Browser session and expire the presented
-  // cookie, whichever Account this browser held.
-  async resetPassword(
-    token: string,
-    newPassword: string,
+  // Successful redemptions retire the Browser identity and require sign-in.
+  private async redeem<T>(
+    path: string,
+    schema: z.ZodType<T>,
+    body: unknown,
     signal?: AbortSignal,
   ) {
-    await this.act(
+    const lease = this.capture()
+    await this.http.request(path, schema, lease, {
+      method: 'POST',
+      body,
+      signal,
+    })
+    this.http.assertCurrent(lease, signal)
+    this.retire('anonymous')
+  }
+  verifyEmail(token: string, newPassword: string, signal?: AbortSignal) {
+    return this.redeem(
+      '/api/auth/email/verify',
+      messageSchema,
+      { token, new_password: newPassword },
+      signal,
+    )
+  }
+  resetPassword(token: string, newPassword: string, signal?: AbortSignal) {
+    return this.redeem(
       '/api/auth/password/reset',
       noContentSchema,
       { token, new_password: newPassword },
       signal,
     )
-    this.retire('anonymous')
   }
-  async confirmEmailChange(token: string, signal?: AbortSignal) {
-    await this.act(
+  confirmEmailChange(token: string, signal?: AbortSignal) {
+    return this.redeem(
       '/api/auth/email/change-confirm',
       noContentSchema,
       { token },
       signal,
     )
-    this.retire('anonymous')
   }
   async updateDisplayName(displayName: string, signal?: AbortSignal) {
     const lease = this.capture()

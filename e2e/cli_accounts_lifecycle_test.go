@@ -77,7 +77,7 @@ func TestCompiledMultiAccountLifecycleThroughDeletionAndRestore(t *testing.T) {
 			t.Fatalf("verify %s = %d: %s", acct.email, status, body)
 		}
 		acct.browser = followingWebClient(t)
-		resp := e2eLoginClient(t, acct.browser, proc.BaseURL, acct.email, registerPassword)
+		resp := e2eLoginClient(t, acct.browser, proc.BaseURL, acct.email, verifiedPassword)
 		if body := readAndClose(t, resp); resp.StatusCode != http.StatusOK {
 			t.Fatalf("login %s = %d: %s", acct.email, resp.StatusCode, body)
 		}
@@ -248,13 +248,13 @@ func TestCompiledMultiAccountLifecycleThroughDeletionAndRestore(t *testing.T) {
 			t.Errorf("%s pre-restore refresh token = %d %s", acct.email, status, body)
 		}
 	}
-	if resp := e2eLoginClient(t, independentWebClient(t), proc.BaseURL, a.email, registerPassword); resp.StatusCode == http.StatusOK {
+	if resp := e2eLoginClient(t, independentWebClient(t), proc.BaseURL, a.email, verifiedPassword); resp.StatusCode == http.StatusOK {
 		t.Error("the deleted Account signed in to the restored copy")
 	} else {
 		readAndClose(t, resp)
 	}
 	b.browser = followingWebClient(t)
-	if resp := e2eLoginClient(t, b.browser, proc.BaseURL, b.email, registerPassword); resp.StatusCode != http.StatusOK {
+	if resp := e2eLoginClient(t, b.browser, proc.BaseURL, b.email, verifiedPassword); resp.StatusCode != http.StatusOK {
 		t.Fatalf("B login to the restored copy = %d: %s", resp.StatusCode, readAndClose(t, resp))
 	} else {
 		readAndClose(t, resp)

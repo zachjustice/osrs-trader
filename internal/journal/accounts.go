@@ -105,13 +105,31 @@ func (a *Accounts) LookupUserContext(ctx context.Context, userID auth.UserID) (*
 	if userID == "" {
 		return nil, nil
 	}
+	return scanUser(a.db.QueryRowContext(ctx,
+		"SELECT user_id, email, display_name, status, role, email_verified_at_ms, live_mode FROM users WHERE user_id = ?",
+		string(userID),
+	))
+}
+
+// LookupBrowserUser reads the live session and its Account in one snapshot.
+// SCS may already have loaded a pending session when activation revokes it.
+// Reading only the Account here could give that session verified access.
+func (s *Sessions) LookupBrowserUser(ctx context.Context, userID auth.UserID, tokenHash string, nowMs int64) (*User, error) {
+	if userID == "" || tokenHash == "" {
+		return nil, nil
+	}
+	return scanUser(s.db.QueryRowContext(ctx, `SELECT u.user_id, u.email, u.display_name, u.status, u.role, u.email_verified_at_ms, u.live_mode
+		FROM browser_sessions s JOIN users u ON u.user_id = s.user_id
+		WHERE s.token_hash = ? AND s.user_id = ? AND s.revoked_at_ms IS NULL AND s.expires_at_ms > ?`,
+		tokenHash, string(userID), nowMs,
+	))
+}
+
+func scanUser(row *sql.Row) (*User, error) {
 	var u User
 	var id, status, role string
 	var verifiedAtMs sql.NullInt64
-	err := a.db.QueryRowContext(ctx,
-		"SELECT user_id, email, display_name, status, role, email_verified_at_ms, live_mode FROM users WHERE user_id = ?",
-		string(userID),
-	).Scan(&id, &u.Email, &u.DisplayName, &status, &role, &verifiedAtMs, &u.LiveMode)
+	err := row.Scan(&id, &u.Email, &u.DisplayName, &status, &role, &verifiedAtMs, &u.LiveMode)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}

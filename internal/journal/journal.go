@@ -609,9 +609,8 @@ CREATE INDEX IF NOT EXISTS browser_sessions_expiry
 //   - delivery_state records whether transport acceptance is pending, accepted
 //     (including uncertain delivery), or definitively refused. Refused rows
 //     stay dead even when a later refusal exposes their predecessor.
-//     Revocation, by contrast, still collapses expires_at_ms to the moment it
-//     happened (never later than it already was), superseded rows included,
-//     so nothing can revive a revoked link. consumed_at_ms means exactly one
+//     Revocation collapses the validity interval to zero, superseded rows
+//     included, so a stale clock cannot revive a link. consumed_at_ms means one
 //     thing -- a bearer redeemed this -- and redemption treats expired,
 //     superseded and revoked identically, so a submitter cannot tell them
 //     apart.

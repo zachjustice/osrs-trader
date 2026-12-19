@@ -217,15 +217,11 @@ func TestWebAuthorizePreviewAfterRegistrationAndVerificationReturn(t *testing.T)
 
 	msgs := smtp.WaitForMessages(1)
 	token := tokenFromLink(t, msgs[0].Links()[0])
-	verifyResp := e2ePostJSON(t, registerClient, proc.BaseURL, "/api/auth/email/verify",
-		func() []byte { b, _ := json.Marshal(map[string]string{"token": token}); return b }())
-	if verifyResp.StatusCode != http.StatusOK {
-		t.Fatalf("POST /api/auth/email/verify = %d, want 200: %s", verifyResp.StatusCode, readAndClose(t, verifyResp))
-	} else {
-		readAndClose(t, verifyResp)
+	if status, body := verifyAt(t, registerClient, proc.BaseURL, token); status != http.StatusOK {
+		t.Fatalf("POST /api/auth/email/verify = %d, want 200: %s", status, body)
 	}
 
-	loginResp := e2eLoginClient(t, registerClient, proc.BaseURL, newAddress, registerPassword)
+	loginResp := e2eLoginClient(t, registerClient, proc.BaseURL, newAddress, verifiedPassword)
 	if loginResp.StatusCode != http.StatusOK {
 		t.Fatalf("login after verification = %d, want 200: %s", loginResp.StatusCode, readAndClose(t, loginResp))
 	}
