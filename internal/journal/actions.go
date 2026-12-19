@@ -398,6 +398,43 @@ func (a *AccountActions) Redeem(
 	return action, nil
 }
 
+// CanDeliver checks the committed action, Account and intended mailbox in
+// one snapshot after queueing. Never hold a transaction across SMTP.
+func (a *AccountActions) CanDeliver(ctx context.Context, issued IssuedAction, to string, nowMs int64) (bool, error) {
+	email, err := auth.NormalizeEmail(to)
+	if err != nil {
+		return false, nil
+	}
+	var status auth.Status
+	var current, target, available bool
+	err = a.db.QueryRowContext(ctx, `SELECT u.status,
+		u.email_key = ?1 AND u.email = ?2,
+		COALESCE(a.target_email_key = ?1 AND a.target_email = ?2, 0),
+		NOT EXISTS(SELECT 1 FROM users WHERE email_key = ?1)
+		FROM account_actions a JOIN users u ON u.user_id = a.user_id
+		WHERE a.action_id = ?3 AND a.user_id = ?4 AND a.purpose = ?5 AND a.token_hash = ?6
+		AND a.consumed_at_ms IS NULL AND a.superseded_by_action_id IS NULL
+		AND a.delivery_state = 'pending' AND a.created_at_ms <= ?7 AND a.expires_at_ms > ?7`,
+		email.Key, email.Display, issued.ID, issued.UserID, issued.Purpose, issued.Token.Hash(), nowMs,
+	).Scan(&status, &current, &target, &available)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("journal: check pending delivery: %w", err)
+	}
+	switch issued.Purpose {
+	case auth.ActionVerifyEmail:
+		return status == auth.StatusPending && current && target, nil
+	case auth.ActionResetPassword:
+		return liveAccountStatus(status) && current, nil
+	case auth.ActionChangeEmail:
+		return liveAccountStatus(status) && available && target, nil
+	default:
+		return false, ErrActionPurposeUnsupported
+	}
+}
+
 // MarkDelivered records acceptance or an uncertain transport result. Both
 // leave the link usable; uncertainty must be treated as potential delivery.
 func (a *AccountActions) MarkDelivered(ctx context.Context, action Action) error {
@@ -425,8 +462,9 @@ func (a *AccountActions) WithdrawUndelivered(ctx context.Context, replacement Ac
 	return withImmediateTx(ctx, a.db, func(ctx context.Context, conn *sql.Conn) error {
 		var successor sql.NullString
 		var state string
-		err := conn.QueryRowContext(ctx, `SELECT superseded_by_action_id, delivery_state FROM account_actions
-            WHERE action_id = ? AND user_id = ?`, replacement.ID, string(replacement.UserID)).Scan(&successor, &state)
+		var purpose auth.ActionPurpose
+		err := conn.QueryRowContext(ctx, `SELECT superseded_by_action_id, delivery_state, purpose FROM account_actions
+            WHERE action_id = ? AND user_id = ?`, replacement.ID, string(replacement.UserID)).Scan(&successor, &state, &purpose)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}
@@ -438,11 +476,13 @@ func (a *AccountActions) WithdrawUndelivered(ctx context.Context, replacement Ac
 		}
 		if _, err := conn.ExecContext(ctx, `UPDATE account_actions
             SET delivery_state = 'refused', expires_at_ms = CASE WHEN consumed_at_ms IS NULL
-                THEN MAX(created_at_ms, MIN(expires_at_ms, ?)) ELSE expires_at_ms END
-            WHERE action_id = ? AND user_id = ?`, nowMs, replacement.ID, string(replacement.UserID)); err != nil {
+                THEN created_at_ms ELSE expires_at_ms END
+            WHERE action_id = ? AND user_id = ?`, replacement.ID, string(replacement.UserID)); err != nil {
 			return fmt.Errorf("journal: withdraw account action: %w", err)
 		}
-		if successor.Valid {
+		// A corrected proposal must never revive a link to an earlier,
+		// possibly mistyped address. Claimed targets supersede it too.
+		if successor.Valid || purpose == auth.ActionChangeEmail {
 			return nil
 		}
 		current := replacement.ID

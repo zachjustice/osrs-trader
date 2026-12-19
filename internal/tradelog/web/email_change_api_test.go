@@ -37,15 +37,9 @@ const (
 // emailChangeServer is a secure test server with a hermetic mail boundary:
 // the Sink records every message, the LinkBuilder renders against the same
 // canonical origin the request fixtures use, and the limiters are real.
-func emailChangeServer(t *testing.T) (*Server, *mail.Sink) {
+func emailChangeServer(t *testing.T) (*Server, *testMailbox) {
 	t.Helper()
-	s := secureTestServer(t)
-	sink := &mail.Sink{}
-	links, err := mail.NewLinkBuilder("https://example.com")
-	if err != nil {
-		t.Fatalf("NewLinkBuilder: %v", err)
-	}
-	s.mail = mail.Service{Transport: sink, Links: links, Limits: mail.NewLimiters(bytes.Repeat([]byte{0x33}, 32))}
+	s, sink := mailServer(t)
 	seedCredential(t, s.journalPath, emailChangeOwnerID, emailChangeOwner, authTestPassword, "active", true)
 	seedCredential(t, s.journalPath, emailChangeForeignID, emailChangeForeign, authTestPassword, "active", true)
 	return s, sink
@@ -84,7 +78,7 @@ func tokenFrom(t *testing.T, link string) string {
 
 // requestChange performs a successful email-change request and returns the
 // token from the message the Sink recorded.
-func requestChange(t *testing.T, s *Server, sink *mail.Sink, c *authClient, target string) string {
+func requestChange(t *testing.T, s *Server, sink *testMailbox, c *authClient, target string) string {
 	t.Helper()
 	before := len(sink.Messages())
 	rr := c.postJSONCSRF("/api/me/email", emailChangeBody(target, authTestPassword))
@@ -401,17 +395,31 @@ func TestEmailChangeRequestIsUnavailableWithoutAConfiguredTransport(t *testing.T
 	}
 }
 
-func TestEmailChangeRequestReportsADeliveryFailure(t *testing.T) {
-	s, sink := emailChangeServer(t)
-	sink.Err = mail.ErrMailUnavailable
-	c := loggedIn(t, s, emailChangeOwner)
-
-	rr := c.postJSONCSRF("/api/me/email", emailChangeBody(emailChangeTarget, authTestPassword))
-	if rr.Code != http.StatusServiceUnavailable {
-		t.Fatalf("status = %d, want 503: %s", rr.Code, rr.Body.String())
-	}
-	if len(sink.Messages()) != 0 {
-		t.Errorf("a failed send recorded %d messages", len(sink.Messages()))
+func TestEmailChangeNeverRestoresAnEarlierProposal(t *testing.T) {
+	for _, tc := range replacementFailures {
+		t.Run(tc.name, func(t *testing.T) {
+			s, sink := emailChangeServer(t)
+			c := loggedIn(t, s, emailChangeOwner)
+			control := c.postJSONCSRF("/api/me/email", emailChangeBody(emailChangeForeign, authTestPassword))
+			earlier := requestChange(t, s, sink, c, "typo@example.com")
+			refused := failNextSend(t, sink, tc.err)
+			rr := c.postJSONCSRF("/api/me/email", emailChangeBody(emailChangeTarget, authTestPassword))
+			assertSamePublicReply(t, control, rr)
+			s.mailQueue.workers.Wait()
+			if len(*refused) != 1 {
+				t.Fatal("missing attempted delivery")
+			}
+			if got := c.postJSONCSRF("/api/auth/email/change-confirm", confirmBody(earlier)); got.Code != http.StatusUnprocessableEntity {
+				t.Fatalf("earlier proposal = %d, want 422", got.Code)
+			}
+			want := http.StatusUnprocessableEntity
+			if tc.replacementLive {
+				want = http.StatusNoContent
+			}
+			if got := c.postJSONCSRF("/api/auth/email/change-confirm", confirmBody(tokenFrom(t, (*refused)[0]))); got.Code != want {
+				t.Fatalf("replacement proposal = %d, want %d", got.Code, want)
+			}
+		})
 	}
 }
 
@@ -428,6 +436,7 @@ func TestEmailChangeRequestSendsOnlyAfterTheActionCommits(t *testing.T) {
 	if rr := c.postJSONCSRF("/api/me/email", emailChangeBody(emailChangeTarget, authTestPassword)); rr.Code != http.StatusAccepted {
 		t.Fatalf("POST /api/me/email = %d, want 202: %s", rr.Code, rr.Body.String())
 	}
+	s.mailQueue.workers.Wait()
 	if committed != 1 {
 		t.Errorf("%d committed actions at the moment of Send, want 1", committed)
 	}
@@ -744,6 +753,7 @@ func TestEmailChangeLogsCarryNoSecretOrAddress(t *testing.T) {
 		t.Fatalf("confirmation = %d, want 204: %s", rr.Code, rr.Body.String())
 	}
 
+	s.mailQueue.workers.Wait()
 	for _, secret := range []string{token, authTestPassword, emailChangeOwner, emailChangeTarget} {
 		if strings.Contains(logs.String(), secret) {
 			t.Errorf("logs leak %q:\n%s", secret, logs.String())
@@ -755,7 +765,7 @@ func TestEmailChangeLogsCarryNoSecretOrAddress(t *testing.T) {
 
 // requestChangeForForeign gives a test a second, independently confirmable
 // token belonging to the OTHER Account.
-func requestChangeForForeign(t *testing.T, s *Server, sink *mail.Sink) string {
+func requestChangeForForeign(t *testing.T, s *Server, sink *testMailbox) string {
 	t.Helper()
 	c := loggedIn(t, s, emailChangeForeign)
 	return requestChange(t, s, sink, c, "foreign-target@example.com")

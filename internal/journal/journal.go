@@ -605,7 +605,8 @@ CREATE INDEX IF NOT EXISTS browser_sessions_expiry
 //     the replacement rather than collapsing the expiry because a
 //     replacement whose mail was definitely refused must be withdrawn and
 //     the link it superseded -- possibly one already sitting in the inbox --
-//     must come back exactly as it was (AccountActions.WithdrawUndelivered).
+//     can come back exactly as it was (AccountActions.WithdrawUndelivered).
+//     A new email proposal permanently supersedes the earlier target.
 //   - delivery_state records whether transport acceptance is pending, accepted
 //     (including uncertain delivery), or definitively refused. Refused rows
 //     stay dead even when a later refusal exposes their predecessor.

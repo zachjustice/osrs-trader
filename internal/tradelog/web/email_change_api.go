@@ -1,44 +1,8 @@
 package web
 
-// email_change_api.go is the two-endpoint email change:
-// POST /api/me/email proposes an address and proves the caller's current
-// password; POST /api/auth/email/change-confirm proves control of that
-// address and makes it authoritative.
-//
-// The split is the security property. A request is authenticated and
-// changes nothing -- the current address stays authoritative, and all the
-// request produces is a 30-minute single-use action whose link goes to the
-// PROPOSED address and nowhere else. Confirmation is public (whoever opened
-// the link is, by definition, not signed in as anyone yet) and carries its
-// whole authority in the token, which is why it redeems through
-// journal.AccountActions.ConfirmEmailChange: one transaction that replaces
-// the identity, closes every credential family and every outstanding
-// action, and appends the audit event, or commits nothing at all.
-//
-// Two rules run through every branch below:
-//
-//   - Nothing an attacker submits may reveal whether an address is
-//     registered. A proposed address that somebody already holds -- a
-//     stranger's, or the caller's own -- produces a byte-identical 202,
-//     consumes the same send budget, and ends the caller's outstanding
-//     change action just as a free address would, so neither the response,
-//     nor the rate at which responses change, nor a link the caller is
-//     already holding can be read as an answer. And every way a
-//     confirmation can fail is one generic 422 invalid_action (see
-//     journal.ErrInvalidAction).
-//
-//     One difference does remain, and it is worth naming rather than
-//     implying otherwise: a free address is mailed and a claimed one is
-//     not, so the claimed answer returns without waiting for an SMTP
-//     round trip and is measurably faster. Closing that would mean taking
-//     delivery off the response path entirely, which would also take
-//     delivery failure off it -- a trade for whichever slice makes sending
-//     asynchronous, not this one. The budget both paths consume is what
-//     bounds how often the difference can be sampled.
-//   - HTTP input never selects an owner. The request's Account is the
-//     Principal the policy layer authorized; the confirmation's is whatever
-//     the redeemed token names. Neither reads an id from a query parameter,
-//     a header, or a body field.
+// The Browser Principal proposes a change. Only the mailed token can
+// confirm it. Every proposal ends earlier links, even for a claimed
+// address, or a surviving link would disclose who holds that address.
 
 import (
 	"errors"
@@ -47,7 +11,6 @@ import (
 
 	"github.com/zachjustice/osrs-trader/internal/auth"
 	"github.com/zachjustice/osrs-trader/internal/journal"
-	"github.com/zachjustice/osrs-trader/internal/mail"
 )
 
 type requestEmailChangeRequest struct {
@@ -85,9 +48,7 @@ const emailChangeAcceptedMessage = "If that address can be used, a confirmation 
 // from already-used from claimed-by-someone-else.
 const invalidActionDetail = "This link is no longer valid. Request a new one."
 
-// mailUnavailableDetail is the uniform answer when this deployment has no
-// mail transport configured, or its transport could not deliver: the
-// operation cannot be proved, so it is not half-performed.
+// Mail configuration is checked before spending a budget or issuing a link.
 const mailUnavailableDetail = "Email delivery is unavailable. Try again later."
 
 // @Summary      Propose a new email address for the caller's Account
@@ -249,31 +210,7 @@ func (s *Server) handleRequestEmailChange(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	// Only now, with the action durably committed, may a message describing
-	// it leave the process (internal/mail's package doc comment: a
-	// Transport cannot un-send). The link is built from the deployment's
-	// canonical origin -- mail.LinkBuilder takes no request and reads no
-	// header, so no Host, Origin, Referer or forwarding value can influence
-	// it -- and carries the token in a fragment.
-	link, err := s.mail.Links.Link(auth.ActionChangeEmail, issued.Token)
-	if err != nil {
-		s.logger.Printf("flip web: render email-change link: %v", err)
-		writeErrorCode(w, http.StatusServiceUnavailable, "unavailable", mailUnavailableDetail)
-		return
-	}
-	if err := s.mail.Transport.Send(r.Context(), mail.Message{
-		To:   proposed.Display,
-		Kind: mail.KindChangeEmail,
-		Link: link,
-	}); err != nil {
-		// The action stays committed and simply expires unredeemed: it
-		// authorizes nothing until somebody presents its token, and nobody
-		// has it. Reporting the delivery failure is the honest answer --
-		// the person is waiting for a message that is not coming.
-		s.logger.Printf("flip web: send email-change confirmation: %v", err)
-		writeErrorCode(w, http.StatusServiceUnavailable, "unavailable", mailUnavailableDetail)
-		return
-	}
+	s.queueMail(j, mailJob{issued: &issued, to: proposed.Display})
 	writeJSON(w, http.StatusAccepted, messageResponse{Message: emailChangeAcceptedMessage})
 }
 
@@ -357,12 +294,7 @@ func (s *Server) handleConfirmEmailChange(w http.ResponseWriter, r *http.Request
 	// sent to the FORMER address only, carries no token and no link, and is
 	// logged without either address.
 	if s.mail.Configured() {
-		if err := s.mail.Transport.Send(r.Context(), mail.Message{
-			To:   change.FormerAddress,
-			Kind: mail.KindEmailChanged,
-		}); err != nil {
-			s.logger.Printf("flip web: send email-change advisory to the former address: %v", err)
-		}
+		s.queueMail(j, mailJob{to: change.FormerAddress})
 	} else {
 		s.logger.Printf("flip web: email change committed with no mail transport configured; the former address was not notified")
 	}
