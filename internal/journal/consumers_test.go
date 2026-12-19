@@ -16,8 +16,7 @@ import (
 	"testing"
 )
 
-// Every journal table stays private to this package. Account and Portfolio
-// operations go through ForUser, including Character and billing changes.
+// Journal SQL stays in this package. Account-scoped callers use ForUser.
 var personalTables = []string{
 	"recommendations", "suggestions", "decisions", "ge_offers", "ge_offer_observations", "flip_overrides", "notified_fills",
 	"plugin_devices", "characters", "primary_characters", "character_slots", "character_assignments", "character_connections",
@@ -35,29 +34,33 @@ var personalTables = []string{
 	"billing_contexts", "billing_events", "billing_cancellations",
 }
 
-// Match SQL clauses in source literals, including quoted and qualified names.
+// Match SQL in source literals. Include schema qualifiers and comma joins.
 // Dynamically constructed table names still require review.
-var personalSQL = regexp.MustCompile(
-	`(?i)\b(?:FROM|INTO|JOIN|ON|REFERENCES|UPDATE(?:\s+OR\s+\w+)?|ALTER\s+TABLE|DROP\s+TABLE(?:\s+IF\s+EXISTS)?|CREATE\s+TABLE(?:\s+IF\s+NOT\s+EXISTS)?)\s+` +
-		`(?:["'\x60\[]?\w+["'\x60\]]?\s*\.\s*)?["'\x60\[]?(?:` + strings.Join(personalTables, "|") + `)\b`)
+const (
+	sqlIdentifier = `["'\x60\[]?\w+["'\x60\]]?`
+	sqlSchema     = `(?:` + sqlIdentifier + `\s*\.\s*)?`
+	priorSources  = `(?:` + sqlSchema + sqlIdentifier + `(?:\s+(?:AS\s+)?` + sqlIdentifier + `)?\s*,\s*)*`
+)
 
-// Non-test files may only drop market.db's ownerless pre-port suggestions
-// or seed slots in the test helper. The helper itself is test-only.
-var allowedPersonalSQL = map[string]func(string) bool{
-	filepath.Join("internal", "store", "store.go"): func(query string) bool {
-		return query == "DROP TABLE IF EXISTS suggestions"
-	},
-	filepath.Join("internal", "journal", "journaltest", "slots.go"): func(query string) bool {
-		if len(personalSQL.FindAllString(query, 2)) != 1 {
-			return false
-		}
-		return strings.HasPrefix(query, "INSERT INTO character_slots ") ||
-			strings.HasPrefix(query, "UPDATE character_slots ") || strings.HasPrefix(query, "UPDATE character_assignments ")
-	},
+var personalSQL = regexp.MustCompile(
+	`(?i)\b(?:FROM\s+` + priorSources +
+		`|(?:INTO|JOIN|ON|REFERENCES|UPDATE(?:\s+OR\s+\w+)?|ALTER\s+TABLE|DROP\s+TABLE(?:\s+IF\s+EXISTS)?|CREATE\s+TABLE(?:\s+IF\s+NOT\s+EXISTS)?)\s+)` +
+		sqlSchema + `["'\x60\[]?(?:` + strings.Join(personalTables, "|") + `)\b`)
+
+type sqlException struct{ file, statement string }
+
+var slotFixture = filepath.Join("internal", "journal", "journaltest", "slots.go")
+
+var allowedPersonalSQL = []sqlException{
+	// The ownerless pre-port market table. store.Open first checks for user_id.
+	{filepath.Join("internal", "store", "store.go"), "DROP TABLE IF EXISTS suggestions"},
+	// Test fixtures seed purchased slots. Production callers cannot import them.
+	{slotFixture, "INSERT INTO character_slots"},
+	{slotFixture, "UPDATE character_slots"},
+	{slotFixture, "UPDATE character_assignments"},
 }
 
-// Track exemptions used by the scan so a deleted caller cannot leave a hole.
-type usedExceptions map[string]bool
+type usedExceptions map[sqlException]bool
 
 func (used usedExceptions) violation(path, literal string) string {
 	if literal == "github.com/zachjustice/osrs-trader/internal/journal/journaltest" {
@@ -67,11 +70,34 @@ func (used usedExceptions) violation(path, literal string) string {
 		return ""
 	}
 	match := personalSQL.FindString(literal)
-	if allow := allowedPersonalSQL[path]; match != "" && allow != nil && allow(literal) {
-		used[path] = true
+	if match == "" {
+		return ""
+	}
+	for _, rule := range allowedPersonalSQL {
+		if rule.file != path {
+			continue
+		}
+		if path == slotFixture {
+			if !strings.HasPrefix(literal, rule.statement+" ") || len(personalSQL.FindAllString(literal, 2)) != 1 {
+				continue
+			}
+		} else if rule.statement != literal {
+			continue
+		}
+		used[rule] = true
 		return ""
 	}
 	return match
+}
+
+func (used usedExceptions) unused() string {
+	var stale []string
+	for _, rule := range allowedPersonalSQL {
+		if !used[rule] {
+			stale = append(stale, rule.file+": "+rule.statement)
+		}
+	}
+	return strings.Join(stale, ", ")
 }
 
 var legacyTimeColumn = regexp.MustCompile(`\b(imported_at|updated_at|notified_at|decided_at)\b`)
@@ -83,10 +109,8 @@ func TestPersonalSQLLivesOnlyInOwnedStorage(t *testing.T) {
 			t.Errorf("%s:%d: %q bypasses internal/journal. Use journal.ForUser for Account data.", path, line, match)
 		}
 	})
-	for path := range allowedPersonalSQL {
-		if !used[path] {
-			t.Errorf("unused journal SQL exception in %s", path)
-		}
+	if stale := used.unused(); stale != "" {
+		t.Errorf("unused journal SQL exceptions: %s", stale)
 	}
 }
 
@@ -159,6 +183,8 @@ func TestJournalSQLDetection(t *testing.T) {
 	used := make(usedExceptions)
 	for _, query := range []string{
 		`SELECT password_hash FROM password_credentials`,
+		`SELECT u.email FROM import_rows r, users u WHERE u.user_id = r.owner`,
+		`SELECT * FROM current AS c, inbox, main.[account_actions] a`,
 		`SELECT email FROM main."users"`,
 		"DELETE FROM `plugin_refresh_tokens`",
 		`UPDATE [plugin_refresh_recoveries] SET expires_at_ms = 0`,
@@ -191,6 +217,22 @@ func TestJournalSQLDetection(t *testing.T) {
 		if match := used.violation(filepath.FromSlash(ok.path), ok.literal); match != "" {
 			t.Errorf("refused %s: %q", ok.path, match)
 		}
+	}
+}
+
+func TestJournalFixtureExceptionsExpireIndividually(t *testing.T) {
+	used := make(usedExceptions)
+	file := filepath.Join("internal", "journal", "journaltest", "slots.go")
+	for _, query := range []string{
+		"INSERT INTO character_slots VALUES (?)",
+		"UPDATE character_slots SET retired_at_ms = ?",
+	} {
+		if match := used.violation(file, query); match != "" {
+			t.Fatalf("refused fixture: %s", match)
+		}
+	}
+	if !strings.Contains(used.unused(), "UPDATE character_assignments") {
+		t.Fatal("other slot fixtures masked a stale assignment exception")
 	}
 }
 
