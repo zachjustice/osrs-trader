@@ -16,6 +16,11 @@ import javax.annotation.Nullable;
  * earlier value cannot open the gate ({@link #characterSettled}). Leaving the
  * game context also advances {@link #contextGeneration()}, which drops
  * replies asked before it.
+ *
+ * <p>The validated states hold only while their account and membership stay
+ * read: a membership that becomes unreadable or unsettled drops the login to
+ * {@link State#LOGGED_IN} under a new check, and the settled value validates
+ * it again for a fresh check ({@link #membershipRead}).
  */
 public final class GameSession
 {
@@ -229,7 +234,12 @@ public final class GameSession
 			detectionPending, detectionTicks, detectedMembership, liveContextKnown);
 	}
 
-	/** One tick's membership varp: days remaining, or negative when it is not readable. */
+	/**
+	 * One tick's membership varp: days remaining, or negative when it is not
+	 * readable. A validated login that loses its settled membership is no
+	 * longer validated, and its check is retired so a Character result asked
+	 * before cannot check it again.
+	 */
 	public GameSession membershipRead(int days)
 	{
 		String settled;
@@ -248,6 +258,11 @@ public final class GameSession
 		{
 			zeroTicks = membershipZeroTicks + 1;
 			settled = zeroTicks >= MEMBERSHIP_ZERO_WAIT_TICKS ? CharacterDetectionRequest.F2P : null;
+		}
+		if (settled == null && isValidated())
+		{
+			return copy(State.LOGGED_IN, check + 1, contextGeneration, accountHash, null, zeroTicks, goldKnown,
+				detectionPending, detectionTicks, detectedMembership, liveContextKnown);
 		}
 		return copy(state, check, contextGeneration, accountHash, settled, zeroTicks, goldKnown, detectionPending,
 			detectionTicks, detectedMembership, liveContextKnown);

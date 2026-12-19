@@ -190,6 +190,54 @@ public class GameSessionTest
 	}
 
 	@Test
+	public void anUnreadableMembershipAfterACheckClosesTheGateUnderANewCheck()
+	{
+		GameSession s = checked();
+		GameSession lost = s.membershipRead(-1);
+		assertEquals(State.LOGGED_IN, lost.state());
+		assertNull(lost.membership());
+		assertFalse(lost.adviceAllowed());
+		assertTrue(lost.check() > s.check());
+		assertEquals("the login keeps its account and coins", HASH_A, lost.accountHash());
+		assertTrue(lost.goldKnown());
+		assertEquals("the world is unchanged", s.contextGeneration(), lost.contextGeneration());
+		assertEquals("a membership still waiting to settle is lost too", State.LOGGED_IN,
+			s.membershipRead(0).state());
+	}
+
+	@Test
+	public void aRecoveredMembershipValidatesAgainForAFreshCheck()
+	{
+		GameSession lost = checked().membershipRead(-1);
+		assertEquals("nothing validates without a membership", State.LOGGED_IN, lost.validate().state());
+		GameSession back = lost.membershipRead(14).validate();
+		assertEquals(State.VALIDATED, back.state());
+		assertEquals(CharacterDetectionRequest.MEMBER, back.membership());
+		assertEquals("revalidation keeps the check", lost.check(), back.check());
+		GameSession rechecked = back.characterSettled(back.check(), true);
+		assertEquals(State.CHARACTER_CHECKED, rechecked.state());
+		assertTrue(rechecked.adviceAllowed());
+		GameSession held = rechecked.membershipRead(14);
+		assertEquals("a settled membership leaves a checked login alone", State.CHARACTER_CHECKED, held.state());
+		assertEquals(rechecked.check(), held.check());
+	}
+
+	@Test
+	public void aLateResultFromTheRetiredCheckCannotCheckTheRecoveredLogin()
+	{
+		GameSession validated = validated(GameSession.initial().login(), HASH_A);
+		long retired = validated.check();
+		GameSession lost = validated.membershipRead(-1);
+		assertEquals("a late result cannot check an unvalidated login", State.LOGGED_IN,
+			lost.characterSettled(retired, true).state());
+		GameSession back = lost.membershipRead(14).validate();
+		assertEquals(State.VALIDATED, back.characterSettled(retired, true).state());
+		GameSession checked = back.characterSettled(back.check(), true);
+		assertEquals("a late failure from the retired check leaves the new check", State.CHARACTER_CHECKED,
+			checked.characterSettled(retired, false).state());
+	}
+
+	@Test
 	public void aMembershipChangeAfterDetectionReportsAgain()
 	{
 		GameSession s = validated(GameSession.initial().login(), HASH_A).detected(CharacterDetectionRequest.MEMBER);
