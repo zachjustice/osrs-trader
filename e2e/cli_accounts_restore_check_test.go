@@ -196,6 +196,7 @@ func TestCompiledRestoreCheckKeepsDeletedAccountsAndRetiredCredentialsGone(t *te
 		"Reapplied 1 receipt(s): 1 Account(s) erased, 0 already absent",
 		"Retired credentials: 1 Browser session(s), 1 Plugin session(s)",
 		"1 Account action(s).",
+		"0 Account(s) eligible for a fresh password reset, 1 closed.",
 		"Checks passed: integrity, foreign keys, schema version",
 		"Restored copy written to " + destination,
 	} {
@@ -260,8 +261,9 @@ func TestCompiledRestoreCheckKeepsDeletedAccountsAndRetiredCredentialsGone(t *te
 	}
 
 	// The checked copy, served: the deleted Account and every credential the
-	// backup held are refused, and the kept Account signs in afresh.
-	proc = restored.StartWebAt(t, addr, nil)
+	// backup held are refused. Receipts alone cannot authorize recovery.
+	smtp := harness.StartMailServer(t, restored.Dir)
+	proc = restored.StartWebAt(t, addr, smtp.MailEnv(mailOrigin))
 	if got := meStatus(t, browserA, proc.BaseURL); got != http.StatusUnauthorized {
 		t.Errorf("deleted Account's Browser session = %d", got)
 	}
@@ -287,10 +289,126 @@ func TestCompiledRestoreCheckKeepsDeletedAccountsAndRetiredCredentialsGone(t *te
 	} else {
 		readAndClose(t, resp)
 	}
-	if fresh := signedInBrowser(t, proc, restoreEmailB); meStatus(t, fresh, proc.BaseURL) != http.StatusOK {
-		t.Error("the kept Account cannot sign in to the restored copy")
+	assertRecoveryClosed(t, proc, restoreEmailB)
+	proc.Stop()
+	smtp.AssertNoMoreMessages(0)
+}
+
+func assertRecoveryClosed(t *testing.T, proc *harness.WebProcess, email string) {
+	t.Helper()
+	client := independentWebClient(t)
+	resp := e2eLoginClient(t, client, proc.BaseURL, email, loginFixturePassword)
+	if body := readAndClose(t, resp); resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("backup password was usable: %d %s", resp.StatusCode, body)
+	}
+	resp = e2ePostJSON(t, client, proc.BaseURL, "/api/auth/password/reset-request", resetRequestBody(email))
+	if body := readAndClose(t, resp); resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("closed Account reset response = %d %s", resp.StatusCode, body)
+	}
+}
+
+func TestCompiledRestoreRequiresCurrentIdentity(t *testing.T) {
+	w := seedEmailChangeWorkdir(t)
+	seedLoginFixture(t, w, restoreUserB, restoreEmailB, "active", true)
+	keys := t.TempDir()
+	identity, recipient := ageKeygen(t, keys, "identity.txt")
+	recipients := filepath.Join(keys, "recipients.txt")
+	if err := os.WriteFile(recipients, []byte(recipient+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	run := func(args ...string) harness.Result {
+		return w.RunRaw(t, "", float64(time.Now().UnixMilli())/1000, args...)
+	}
+	ledger := backupLedger(t)
+	backup := run("journal", "backup", "--ledger", ledger, "--recipients", recipients, "--out", t.TempDir())
+	meta := backupLine.FindStringSubmatch(backup.Stdout)
+	if backup.ExitCode != 0 || meta == nil {
+		t.Fatalf("backup: %s%s", backup.Stdout, backup.Stderr)
+	}
+	snapshot := filepath.Join(t.TempDir(), "before.db")
+	db := harness.OpenJournalDBAsIs(t, w.JournalPath())
+	if _, err := db.Exec("VACUUM INTO ?", snapshot); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+
+	t.Run("reject source alias before writable open", func(t *testing.T) {
+		alias := filepath.Join(t.TempDir(), "current.db")
+		if err := os.Symlink(snapshot, alias); err != nil {
+			t.Fatal(err)
+		}
+		before := artifactBytes(t, snapshot)
+		result := run("accounts", "deletion-ledger", "apply", "--ledger", ledger, "--journal", snapshot, "--current-journal", alias)
+		if result.ExitCode == 0 || !strings.Contains(result.Stderr, "--current-journal") || !bytes.Equal(before, artifactBytes(t, snapshot)) {
+			t.Fatal("ledger replay accepted or changed the evidence journal")
+		}
+	})
+
+	// The default test clock is the Unix epoch. Use the backup's clock
+	// for changes that must postdate the Account and both snapshots.
+	smtp := harness.StartMailServer(t, w.Dir)
+	env := smtp.MailEnv(mailOrigin)
+	env["FLIP_NOW"] = ""
+	proc := w.StartWeb(t, env)
+	changed := signedInBrowser(t, proc, emailChangeMailA)
+	const current = "now-current@example.com"
+	resp := e2ePostJSON(t, changed, proc.BaseURL, "/api/me/email", emailChangeRequestBody(current, loginFixturePassword))
+	if body := readAndClose(t, resp); resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("email change: %d %s", resp.StatusCode, body)
+	}
+	token := tokenFromLink(t, smtp.WaitForMessages(1)[0].Links()[0])
+	resp = e2ePostJSON(t, changed, proc.BaseURL, "/api/auth/email/change-confirm", emailChangeConfirmBody(token))
+	if body := readAndClose(t, resp); resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("email confirmation: %d %s", resp.StatusCode, body)
+	}
+	replaced := signedInBrowser(t, proc, restoreEmailB)
+	resp = e2ePutJSON(t, replaced, proc.BaseURL, "/api/me/password", passwordChangeBody(loginFixturePassword, "replacement after the backup"))
+	if body := readAndClose(t, resp); resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("password change: %d %s", resp.StatusCode, body)
 	}
 	proc.Stop()
+	journalExec(t, w.JournalPath(), `UPDATE users SET status='disabled' WHERE user_id='`+emailChangeUserB+`'`)
+	before := journalDump(t, w.JournalPath(), "")
+	for _, mode := range []string{"restore-check", "ledger"} {
+		t.Run(mode, func(t *testing.T) {
+			restored := harness.NewWorkdir(t)
+			dest := restored.JournalPath()
+			if err := os.MkdirAll(filepath.Dir(dest), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			var result harness.Result
+			if mode == "restore-check" {
+				result = run("accounts", "restore-check", "--backup", meta[1], "--identity", identity, "--destination", dest, "--current-journal", w.JournalPath())
+			} else {
+				if err := os.WriteFile(dest, artifactBytes(t, snapshot), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				result = run("accounts", "deletion-ledger", "apply", "--ledger", ledger, "--journal", dest, "--current-journal", w.JournalPath())
+			}
+			if result.ExitCode != 0 || !strings.Contains(result.Stdout, "2 Account(s) eligible for a fresh password reset, 1 closed.") {
+				t.Fatalf("restore: %s%s", result.Stdout, result.Stderr)
+			}
+			if journalDump(t, w.JournalPath(), "") != before {
+				t.Fatal("restore altered the current journal")
+			}
+			smtp := harness.StartMailServer(t, restored.Dir)
+			env := smtp.MailEnv(mailOrigin)
+			env["FLIP_NOW"] = ""
+			proc := restored.StartWeb(t, env)
+			assertRecoveryClosed(t, proc, emailChangeMailA)
+			assertRecoveryClosed(t, proc, emailChangeMailB)
+			resp := e2eLoginClient(t, independentWebClient(t), proc.BaseURL, restoreEmailB, loginFixturePassword)
+			if body := readAndClose(t, resp); resp.StatusCode != http.StatusUnauthorized {
+				t.Fatalf("superseded password = %d %s", resp.StatusCode, body)
+			}
+			client := recoverRestoredAccount(t, proc, smtp, current, loginFixturePassword)
+			if status, body := getStatus(t, client, proc.BaseURL, "/api/me"); status != http.StatusOK || !strings.Contains(body, emailChangeUserA) {
+				t.Fatal("recovery did not restore the original Account")
+			}
+			proc.Stop()
+			smtp.AssertNoMoreMessages(1)
+		})
+	}
 }
 
 func TestCompiledRecoveryWithoutOlderDeletionBackup(t *testing.T) {
@@ -351,6 +469,41 @@ func TestCompiledRecoveryWithoutOlderDeletionBackup(t *testing.T) {
 	if n := journalInt(t, destination, `SELECT count(*) FROM users WHERE user_id=?`, restoreUserB); n != 1 {
 		t.Fatalf("post-recovery backup has %d Account(s), want the retained Account", n)
 	}
+}
+
+// Even a corroborated identity must prove control of its current address
+// again. The pre-restore password and the reset itself cannot sign it in.
+func recoverRestoredAccount(t *testing.T, proc *harness.WebProcess, smtp *harness.MailServer, email, oldPassword string) *http.Client {
+	t.Helper()
+	client := followingWebClient(t)
+	resp := e2eLoginClient(t, client, proc.BaseURL, email, oldPassword)
+	if body := readAndClose(t, resp); resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("pre-restore password = %d: %s", resp.StatusCode, body)
+	}
+	resp = e2ePostJSON(t, client, proc.BaseURL, "/api/auth/password/reset-request", resetRequestBody(email))
+	if body := readAndClose(t, resp); resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("recovery request = %d: %s", resp.StatusCode, body)
+	}
+	msg := smtp.WaitForMessages(1)[0]
+	if len(msg.To) != 1 || msg.To[0] != email || len(msg.Links()) != 1 {
+		t.Fatal("recovery link did not reach the current address")
+	}
+	const password = "fresh password after journal restore"
+	reset := resetBody(tokenFromLink(t, msg.Links()[0]), password)
+	for _, want := range []int{http.StatusNoContent, http.StatusUnprocessableEntity} {
+		resp = e2ePostJSON(t, client, proc.BaseURL, "/api/auth/password/reset", reset)
+		if body := readAndClose(t, resp); resp.StatusCode != want {
+			t.Fatalf("reset = %d, want %d: %s", resp.StatusCode, want, body)
+		}
+	}
+	if got := meStatus(t, client, proc.BaseURL); got != http.StatusUnauthorized {
+		t.Fatalf("before fresh sign-in, me = %d", got)
+	}
+	resp = e2eLoginClient(t, client, proc.BaseURL, email, password)
+	if body := readAndClose(t, resp); resp.StatusCode != http.StatusOK {
+		t.Fatalf("recovered sign-in = %d: %s", resp.StatusCode, body)
+	}
+	return client
 }
 
 func artifactBytes(t *testing.T, path string) []byte {
