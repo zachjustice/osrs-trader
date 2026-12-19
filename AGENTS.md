@@ -76,9 +76,7 @@ cd e2e && FLIP_BIN=$PWD/../bin/flip go test ./...
 
 ## Workflow
 
-- Local development worktrees use [Clove](https://clove.fast/). Install with
-  `brew install pierre-borckmans/tap/clove`, then run `clove init` in the
-  main checkout. `clove new <branch> --json` creates a warmed worktree.
+- `clove new <branch> --json` creates a warmed worktree.
   Run `clove guide` for the command reference. `.clove.toml` warms Go,
   e2e, Gradle and web dependencies. The ticket driver uses Clove for its
   custom-path worktrees on managed macOS checkouts.
