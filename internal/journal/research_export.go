@@ -3,16 +3,21 @@ package journal
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -246,64 +251,551 @@ type ResearchManifest struct {
 	// Accounts are the pseudonymous Account ids, each usable as --user
 	// against the export.
 	Accounts []string `json:"accounts"`
+	// DatabaseSHA256 is the hex digest of the exported database, so the
+	// manifest verifies the file it was published with.
+	DatabaseSHA256 string `json:"database_sha256"`
 }
 
 // ResearchManifestPath is where the manifest of an export at outPath goes.
 func ResearchManifestPath(outPath string) string { return outPath + ".manifest.json" }
 
+// researchExportStage names a boundary of ExportResearch, for
+// researchExportStageHook.
+type researchExportStage string
+
+const (
+	// researchStageBeforeCheck follows the copy-out, before the staged
+	// database is checked.
+	researchStageBeforeCheck researchExportStage = "before-check"
+	// researchStageManifestWrite falls inside the staged manifest's write,
+	// after part of it is on disk.
+	researchStageManifestWrite researchExportStage = "manifest-write"
+	// researchStageManifestPublished falls between linking the manifest and
+	// linking the database.
+	researchStageManifestPublished researchExportStage = "manifest-published"
+	// researchStagePublicationWrite interrupts the private marker write.
+	researchStagePublicationWrite researchExportStage = "publication-write"
+)
+
+// researchExportStageHook is a test seam at each boundary of an export. It
+// is nil in production; returning an error interrupts the export there.
+// A test that sets it must not call t.Parallel and must restore it with
+// t.Cleanup.
+var researchExportStageHook func(researchExportStage) error
+
+func reachResearchExportStage(s researchExportStage) error {
+	if researchExportStageHook == nil {
+		return nil
+	}
+	return researchExportStageHook(s)
+}
+
 // ExportResearch writes the research export of the journal at journalPath to
 // outPath and its manifest beside it. Neither may exist yet. The journal must
 // already be at SchemaVersion: it is snapshotted, never opened, so it is
-// never upgraded or written. On failure nothing is left at either path.
+// never upgraded or written.
+//
+// Both files are built, checked and synced in a private staging directory
+// beside outPath, then linked into place, which refuses to replace anything.
+// The manifest goes first and the database last, so the database's presence
+// marks a complete pair; VerifyResearchExport checks one. On failure nothing
+// is left at either path. A process killed between the two links leaves only
+// a manifest whose database is missing, which a retry removes only when the
+// lock sidecar identifies it as this export's interrupted publication.
 func ExportResearch(ctx context.Context, journalPath, outPath string, nowMs int64) (ResearchManifest, error) {
+	// The tagged lock stays in place so every attempt contends on one inode.
+	// Closing it releases the advisory lock even if the process exits.
+	lock, err := openResearchExportLock(outPath + ".lock")
+	if err != nil {
+		return ResearchManifest{}, fmt.Errorf("journal: research export: lock: %w", err)
+	}
+	defer lock.Close()
+	if err := lockResearchExport(ctx, lock); err != nil {
+		return ResearchManifest{}, fmt.Errorf("journal: research export: lock: %w", err)
+	}
+	defer syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
+	if err := recoverResearchExportLockLinks(lock); err != nil {
+		return ResearchManifest{}, fmt.Errorf("journal: research export: lock: %w", err)
+	}
+	if err := recoverResearchPublicationLinks(lock); err != nil {
+		return ResearchManifest{}, fmt.Errorf("journal: research export: publication: %w", err)
+	}
 	manifestPath := ResearchManifestPath(outPath)
-	if _, err := os.Lstat(manifestPath); !errors.Is(err, fs.ErrNotExist) {
-		return ResearchManifest{}, fmt.Errorf("journal: research export: manifest %s already exists", manifestPath)
+	if _, err := os.Lstat(outPath); !errors.Is(err, fs.ErrNotExist) {
+		if err == nil {
+			if err := clearCompletedResearchPublication(lock, outPath); err != nil {
+				return ResearchManifest{}, fmt.Errorf("journal: research export: completed publication: %w", err)
+			}
+		}
+		return ResearchManifest{}, fmt.Errorf("journal: research export: %s already exists", outPath)
 	}
-	out, err := os.OpenFile(outPath, os.O_RDWR|os.O_CREATE|os.O_EXCL, journalFileMode)
-	if err != nil {
-		return ResearchManifest{}, fmt.Errorf("journal: research export: %w", err)
+	if err := removeOrphanedResearchManifest(lock, manifestPath); err != nil {
+		return ResearchManifest{}, err
 	}
-	if err := out.Close(); err != nil {
-		return ResearchManifest{}, errors.Join(fmt.Errorf("journal: research export: %w", err), os.Remove(outPath))
-	}
-	m, err := exportResearch(ctx, journalPath, outPath, manifestPath, nowMs)
-	if err != nil {
-		return ResearchManifest{}, errors.Join(err, os.Remove(outPath))
-	}
-	return m, nil
-}
-
-func exportResearch(ctx context.Context, journalPath, outPath, manifestPath string, nowMs int64) (ResearchManifest, error) {
 	snapshot, err := TakeSnapshot(ctx, journalPath)
 	if err != nil {
 		return ResearchManifest{}, err
 	}
 	defer snapshot.Remove()
-	// The export is assembled in a fresh journal beside outPath and copied
-	// out with VACUUM INTO, so the file handed over is one compact database
-	// with no WAL beside it.
+	// The export is assembled in a fresh journal and copied out with VACUUM
+	// INTO, so the file handed over is one compact database with no WAL
+	// beside it.
 	staging, err := os.MkdirTemp(filepath.Dir(outPath), ".research-export-")
 	if err != nil {
 		return ResearchManifest{}, fmt.Errorf("journal: research export: %w", err)
 	}
 	defer os.RemoveAll(staging)
-	stagePath := filepath.Join(staging, "journal.db")
-	m, err := buildResearchJournal(ctx, snapshot.Path, stagePath)
+	stagedOut := filepath.Join(staging, "export.db")
+	m, err := stageResearchExport(ctx, snapshot.Path, staging, stagedOut, nowMs)
+	if err != nil {
+		return ResearchManifest{}, err
+	}
+	if err := publishResearchExport(lock, stagedOut, outPath); err != nil {
+		return ResearchManifest{}, err
+	}
+	return m, nil
+}
+
+// stageResearchExport builds the checked database at stagedOut and its
+// manifest beside it, both synced, and verifies the pair.
+func stageResearchExport(ctx context.Context, snapshotPath, staging, stagedOut string, nowMs int64) (ResearchManifest, error) {
+	buildPath := filepath.Join(staging, "build.db")
+	m, err := buildResearchJournal(ctx, snapshotPath, buildPath)
 	if err != nil {
 		return ResearchManifest{}, err
 	}
 	m.ExportedAtMs, m.SchemaVersion = nowMs, SchemaVersion
-	if err := vacuumInto(ctx, stagePath, outPath); err != nil {
+	if err := vacuumInto(ctx, buildPath, stagedOut); err != nil {
 		return ResearchManifest{}, fmt.Errorf("journal: research export: copy out: %w", err)
 	}
-	if err := checkBackupContext(ctx, outPath, SchemaVersion); err != nil {
+	if err := reachResearchExportStage(researchStageBeforeCheck); err != nil {
+		return ResearchManifest{}, fmt.Errorf("journal: research export: %w", err)
+	}
+	if err := checkBackupContext(ctx, stagedOut, SchemaVersion); err != nil {
 		return ResearchManifest{}, fmt.Errorf("journal: research export failed its check: %w", err)
 	}
-	if err := writeResearchManifest(manifestPath, m); err != nil {
+	if m.DatabaseSHA256, err = syncAndDigest(stagedOut); err != nil {
+		return ResearchManifest{}, fmt.Errorf("journal: research export: %w", err)
+	}
+	if err := writeResearchManifest(ResearchManifestPath(stagedOut), m); err != nil {
+		return ResearchManifest{}, err
+	}
+	if _, err := VerifyResearchExport(stagedOut); err != nil {
 		return ResearchManifest{}, err
 	}
 	return m, nil
+}
+
+// lockResearchExport polls so a waiting export can respond to cancellation.
+func lockResearchExport(ctx context.Context, lock *os.File) error {
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			if err := ctx.Err(); err != nil {
+				syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
+				return err
+			}
+			return nil
+		}
+		if !errors.Is(err, syscall.EWOULDBLOCK) && !errors.Is(err, syscall.EAGAIN) {
+			return err
+		}
+		timer := time.NewTimer(25 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
+	}
+}
+
+// researchPublication records the exact manifest inode and contents that this
+// process is about to link. It is synced in a separate marker first.
+type researchPublication struct {
+	Device uint64 `json:"device"`
+	Inode  uint64 `json:"inode"`
+	SHA256 string `json:"sha256"`
+}
+
+func researchManifestIdentity(path string) (researchPublication, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return researchPublication{}, err
+	}
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || !info.Mode().IsRegular() {
+		return researchPublication{}, fmt.Errorf("manifest is not a regular file")
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return researchPublication{}, err
+	}
+	sum := sha256.Sum256(raw)
+	return researchPublication{Device: uint64(stat.Dev), Inode: uint64(stat.Ino), SHA256: hex.EncodeToString(sum[:])}, nil
+}
+
+const researchExportLockTag = "flip-research-export-lock-v1"
+
+type researchExportLockState struct {
+	Tag string `json:"tag"`
+}
+
+// Link a fully written temporary inode into place. A crash cannot leave an
+// empty sidecar, and an existing pathname is never opened through a symlink.
+func openResearchExportLock(path string) (*os.File, error) {
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".research-lock-")
+	if err != nil {
+		return nil, err
+	}
+	defer os.Remove(tmp.Name())
+	defer tmp.Close()
+	if err := writeResearchExportLock(tmp, researchExportLockState{Tag: researchExportLockTag}); err != nil {
+		return nil, err
+	}
+	if err := os.Link(tmp.Name(), path); err != nil && !errors.Is(err, fs.ErrExist) {
+		return nil, err
+	}
+	if err := syncDir(filepath.Dir(path)); err != nil {
+		return nil, err
+	}
+	fd, err := syscall.Open(path, syscall.O_RDWR|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, err
+	}
+	return os.NewFile(uintptr(fd), path), nil
+}
+
+// The caller holds flock. The tag is immutable; a second link is allowed
+// only while recovering temporary names created before a process died.
+func validateResearchExportLock(lock *os.File, singleLink bool) error {
+	opened, err := lock.Stat()
+	if err != nil {
+		return err
+	}
+	path, err := os.Lstat(lock.Name())
+	if err != nil {
+		return err
+	}
+	stat, ok := opened.Sys().(*syscall.Stat_t)
+	if !ok || !opened.Mode().IsRegular() || !path.Mode().IsRegular() || !os.SameFile(opened, path) || (singleLink && stat.Nlink != 1) {
+		return fmt.Errorf("invalid lock sidecar")
+	}
+	if opened.Size() > 4096 {
+		return fmt.Errorf("invalid lock sidecar")
+	}
+	raw := make([]byte, opened.Size())
+	if _, err := lock.ReadAt(raw, 0); err != nil {
+		return err
+	}
+	var state researchExportLockState
+	if err := json.Unmarshal(raw, &state); err != nil || state.Tag != researchExportLockTag || string(raw) != `{"tag":"`+researchExportLockTag+`"}` {
+		return fmt.Errorf("invalid lock sidecar")
+	}
+	return nil
+}
+
+func recoverResearchExportLockLinks(lock *os.File) error {
+	if err := validateResearchExportLock(lock, false); err != nil {
+		return err
+	}
+	dir := filepath.Dir(lock.Name())
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	opened, err := lock.Stat()
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if !strings.HasPrefix(entry.Name(), ".research-lock-") {
+			continue
+		}
+		path := filepath.Join(dir, entry.Name())
+		info, err := os.Lstat(path)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if info.Mode().IsRegular() && os.SameFile(opened, info) {
+			if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return err
+			}
+		}
+	}
+	return validateResearchExportLock(lock, true)
+}
+
+func writeResearchExportLock(lock *os.File, state researchExportLockState) error {
+	raw, err := json.Marshal(state)
+	if err != nil {
+		return err
+	}
+	if _, err := lock.Write(raw); err != nil {
+		return err
+	}
+	return lock.Sync()
+}
+
+func researchPublicationPath(lock *os.File) string { return lock.Name() + ".publication" }
+
+// A private, synced inode is linked into place without replacing a marker.
+// An interrupted private write can leave a temporary file but cannot corrupt
+// the published marker or the stable lock.
+func recordResearchPublication(lock *os.File, path string) error {
+	if err := validateResearchExportLock(lock, true); err != nil {
+		return err
+	}
+	identity, err := researchManifestIdentity(path)
+	if err != nil {
+		return err
+	}
+	marker := researchPublicationPath(lock)
+	tmp, err := os.CreateTemp(filepath.Dir(marker), ".research-publication-")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	defer tmp.Close()
+	raw, err := json.Marshal(identity)
+	if err != nil {
+		return err
+	}
+	if _, err := tmp.Write(raw[:len(raw)/2]); err != nil {
+		return err
+	}
+	if err := reachResearchExportStage(researchStagePublicationWrite); err != nil {
+		return err
+	}
+	if _, err := tmp.Write(raw[len(raw)/2:]); err != nil {
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		return err
+	}
+	if err := os.Link(tmp.Name(), marker); err != nil {
+		return err
+	}
+	return syncDir(filepath.Dir(marker))
+}
+
+// The caller holds the export lock. A crash after linking the marker but
+// before removing its private name can leave the marker with two links.
+// Remove only temporary names for that same inode; other links still fail
+// the single-link check in readResearchPublication.
+func recoverResearchPublicationLinks(lock *os.File) error {
+	marker := researchPublicationPath(lock)
+	published, err := os.Lstat(marker)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !published.Mode().IsRegular() {
+		return nil
+	}
+	dir := filepath.Dir(marker)
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	removed := false
+	for _, entry := range entries {
+		if !strings.HasPrefix(entry.Name(), ".research-publication-") {
+			continue
+		}
+		path := filepath.Join(dir, entry.Name())
+		info, err := os.Lstat(path)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if info.Mode().IsRegular() && os.SameFile(published, info) {
+			if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return err
+			}
+			removed = true
+		}
+	}
+	if removed {
+		return syncDir(dir)
+	}
+	return nil
+}
+
+func readResearchPublication(lock *os.File) (*researchPublication, error) {
+	marker := researchPublicationPath(lock)
+	fd, err := syscall.Open(marker, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	f := os.NewFile(uintptr(fd), marker)
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || !info.Mode().IsRegular() || stat.Nlink != 1 || info.Size() > 4096 {
+		return nil, fmt.Errorf("invalid publication marker")
+	}
+	raw := make([]byte, info.Size())
+	if _, err := f.ReadAt(raw, 0); err != nil {
+		return nil, err
+	}
+	var identity researchPublication
+	if err := json.Unmarshal(raw, &identity); err != nil || identity.SHA256 == "" || identity.Inode == 0 {
+		return nil, fmt.Errorf("invalid publication marker")
+	}
+	return &identity, nil
+}
+
+func clearResearchPublication(lock *os.File) error {
+	if err := validateResearchExportLock(lock, true); err != nil {
+		return err
+	}
+	if err := os.Remove(researchPublicationPath(lock)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return syncDir(filepath.Dir(lock.Name()))
+}
+
+// researchExportSyncDir is a test seam for publication ordering.
+var researchExportSyncDir = syncDir
+
+// publishResearchExport links the staged pair into place, manifest first.
+// The destination lock serializes attempts; links still refuse to replace paths.
+// The manifest directory entry is synced before the database becomes visible.
+func publishResearchExport(lock *os.File, stagedOut, outPath string) error {
+	manifestPath := ResearchManifestPath(outPath)
+	if err := recordResearchPublication(lock, ResearchManifestPath(stagedOut)); err != nil {
+		return fmt.Errorf("journal: research export: record publication: %w", err)
+	}
+	if err := os.Link(ResearchManifestPath(stagedOut), manifestPath); err != nil {
+		return fmt.Errorf("journal: research export: publish manifest: %w", err)
+	}
+	err := researchExportSyncDir(filepath.Dir(outPath))
+	if err == nil {
+		err = reachResearchExportStage(researchStageManifestPublished)
+	}
+	if err == nil {
+		err = os.Link(stagedOut, outPath)
+		if err == nil {
+			if err = researchExportSyncDir(filepath.Dir(outPath)); err != nil {
+				err = errors.Join(err, os.Remove(outPath))
+			}
+		}
+	}
+	if err != nil {
+		return errors.Join(fmt.Errorf("journal: research export: publish: %w", err), os.Remove(manifestPath))
+	}
+	if err := clearResearchPublication(lock); err != nil {
+		return fmt.Errorf("journal: research export: clear publication: %w", err)
+	}
+	return nil
+}
+
+// removeOrphanedResearchManifest removes only the manifest inode and bytes
+// recorded before an interrupted link. Other manifests retain no-overwrite.
+func removeOrphanedResearchManifest(lock *os.File, path string) error {
+	identity, err := readResearchPublication(lock)
+	if err != nil {
+		return fmt.Errorf("journal: research export: read publication: %w", err)
+	}
+	if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
+		if identity != nil {
+			return clearResearchPublication(lock)
+		}
+		return nil
+	} else if err != nil {
+		return fmt.Errorf("journal: research export: manifest: %w", err)
+	}
+	if identity == nil {
+		return fmt.Errorf("journal: research export: manifest %s already exists", path)
+	}
+	current, err := researchManifestIdentity(path)
+	if err != nil || current != *identity {
+		return fmt.Errorf("journal: research export: manifest %s already exists", path)
+	}
+	if err := os.Remove(path); err != nil {
+		return fmt.Errorf("journal: research export: remove interrupted manifest: %w", err)
+	}
+	if err := syncDir(filepath.Dir(path)); err != nil {
+		return err
+	}
+	return clearResearchPublication(lock)
+}
+
+// A process may die after linking the database but before removing the marker.
+// A verified pair is still no-overwrite; this only retires its stale marker.
+func clearCompletedResearchPublication(lock *os.File, outPath string) error {
+	identity, err := readResearchPublication(lock)
+	if err != nil || identity == nil {
+		return err
+	}
+	current, err := researchManifestIdentity(ResearchManifestPath(outPath))
+	if err != nil || current != *identity {
+		return nil
+	}
+	if _, err := VerifyResearchExport(outPath); err != nil {
+		return nil
+	}
+	return clearResearchPublication(lock)
+}
+
+// VerifyResearchExport reads the manifest of the export at outPath and checks
+// that the database there is the one it was published with.
+func VerifyResearchExport(outPath string) (ResearchManifest, error) {
+	raw, err := os.ReadFile(ResearchManifestPath(outPath))
+	if err != nil {
+		return ResearchManifest{}, fmt.Errorf("journal: research export: manifest: %w", err)
+	}
+	var m ResearchManifest
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return ResearchManifest{}, fmt.Errorf("journal: research export: manifest: %w", err)
+	}
+	f, err := os.Open(outPath)
+	if err != nil {
+		return ResearchManifest{}, fmt.Errorf("journal: research export: %w", err)
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return ResearchManifest{}, fmt.Errorf("journal: research export: %w", err)
+	}
+	if got := hex.EncodeToString(h.Sum(nil)); m.DatabaseSHA256 == "" || got != m.DatabaseSHA256 {
+		return ResearchManifest{}, fmt.Errorf("journal: research export: %s does not match its manifest", outPath)
+	}
+	return m, nil
+}
+
+// syncAndDigest flushes path to disk and returns its hex SHA-256.
+func syncAndDigest(path string) (string, error) {
+	f, err := os.OpenFile(path, os.O_RDWR, 0)
+	if err != nil {
+		return "", err
+	}
+	h := sha256.New()
+	_, err = io.Copy(h, f)
+	if err == nil {
+		err = f.Sync()
+	}
+	if err = errors.Join(err, f.Close()); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 // buildResearchJournal creates a journal at stagePath and fills it from the
@@ -515,13 +1007,32 @@ func writeResearchManifest(path string, m ResearchManifest) error {
 	if err != nil {
 		return fmt.Errorf("journal: research export: manifest: %w", err)
 	}
+	body = append(body, '\n')
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, journalFileMode)
 	if err != nil {
 		return fmt.Errorf("journal: research export: manifest: %w", err)
 	}
-	_, err = f.Write(append(body, '\n'))
+	half := len(body) / 2
+	_, err = f.Write(body[:half])
+	if err == nil {
+		err = reachResearchExportStage(researchStageManifestWrite)
+	}
+	if err == nil {
+		_, err = f.Write(body[half:])
+	}
+	if err == nil {
+		err = f.Sync()
+	}
 	if err = errors.Join(err, f.Close()); err != nil {
-		return errors.Join(fmt.Errorf("journal: research export: manifest: %w", err), os.Remove(path))
+		return fmt.Errorf("journal: research export: manifest: %w", err)
 	}
 	return nil
+}
+
+func syncDir(dir string) error {
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	return errors.Join(d.Sync(), d.Close())
 }
