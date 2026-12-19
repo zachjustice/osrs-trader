@@ -492,7 +492,17 @@ var upgradeFixtures = map[int]func(t *testing.T, db *sql.DB){
 	50: seedV38Rows,
 	51: seedV38Rows,
 	52: seedV38Rows,
-	53: seedV38Rows,
+	53: seedV53Rows,
+	54: seedV53Rows,
+}
+
+func seedV53Rows(t *testing.T, db *sql.DB) {
+	t.Helper()
+	seedV38Rows(t, db)
+	if _, err := db.Exec(`INSERT INTO billing_contexts(handle_digest,characters,interval,expires_at_ms)
+		VALUES(zeroblob(32),3,'annual',1800000)`); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // seedV13Rows is the base rows plus an adopted Offer, which v13 could store

@@ -1254,7 +1254,7 @@ const docTemplate = `{
         },
         "/api/billing/contexts": {
             "post": {
-                "description": "Public with CSRF. The opaque handle expires after 30 minutes. A target Character is checked against the verified Account before it can be assigned.",
+                "description": "Public with CSRF. The opaque handle expires after 30 minutes. A target Character is checked against the verified Account before it can be assigned. Each client address gets 10 requests per minute with a burst of 10.",
                 "consumes": [
                     "application/json"
                 ],
@@ -1281,6 +1281,24 @@ const docTemplate = `{
                         "description": "OK",
                         "schema": {
                             "$ref": "#/definitions/web.purchaseContextResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Invalid forwarding information",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "429": {
+                        "description": "Client or storage limit reached",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        },
+                        "headers": {
+                            "Retry-After": {
+                                "type": "integer",
+                                "description": "Seconds before retrying"
+                            }
                         }
                     }
                 }
@@ -2247,9 +2265,15 @@ const docTemplate = `{
                         }
                     },
                     "429": {
-                        "description": "Too Many Requests",
+                        "description": "Account or storage limit reached",
                         "schema": {
                             "$ref": "#/definitions/web.errorBody"
+                        },
+                        "headers": {
+                            "Retry-After": {
+                                "type": "integer",
+                                "description": "Seconds before retrying"
+                            }
                         }
                     },
                     "503": {
