@@ -14,7 +14,6 @@ import (
 	"filippo.io/age"
 
 	"github.com/zachjustice/osrs-trader/internal/auth"
-	"github.com/zachjustice/osrs-trader/internal/config"
 	"github.com/zachjustice/osrs-trader/internal/deletionledger"
 	"github.com/zachjustice/osrs-trader/internal/journal"
 	"github.com/zachjustice/osrs-trader/internal/journalbackup"
@@ -141,8 +140,7 @@ func newRestoreFixture(t *testing.T) restoreFixture {
 }
 
 func (f restoreFixture) options() restoreCheckOptions {
-	cfg := config.Default()
-	return restoreCheckOptions{backupPath: f.oldArtifact, receiptsPath: f.newArtifact, identityPath: f.identityPath, destination: f.destination, cfg: &cfg,
+	return restoreCheckOptions{backupPath: f.oldArtifact, receiptsPath: f.newArtifact, identityPath: f.identityPath, destination: f.destination,
 		lookupCustomers: func(context.Context, []auth.UserID) (map[auth.UserID]string, error) { return nil, nil }}
 }
 
@@ -279,8 +277,7 @@ func TestRestoreCheckReplaysAFormerLastAdministrator(t *testing.T) {
 		t.Fatal(err)
 	}
 	destination := filepath.Join(t.TempDir(), "journal.db")
-	cfg := config.Default()
-	opts := restoreCheckOptions{backupPath: before, receiptsPath: after, identityPath: identityPath, destination: destination, cfg: &cfg,
+	opts := restoreCheckOptions{backupPath: before, receiptsPath: after, identityPath: identityPath, destination: destination,
 		lookupCustomers: func(context.Context, []auth.UserID) (map[auth.UserID]string, error) { return nil, nil }}
 	var out bytes.Buffer
 	if err := runRestoreCheck(t.Context(), &out, opts, restoreNowMs); err != nil {
@@ -385,6 +382,8 @@ func TestRestoreCheckRefusalsLeaveNothingAtTheDestination(t *testing.T) {
 		{"corrupt backup", func(o *restoreCheckOptions) { o.backupPath = truncated }, "--backup: not a complete, readable backup artifact"},
 		{"unreadable receipts source", func(o *restoreCheckOptions) { o.receiptsPath = corruptReceipts }, "--receipts-from: not a complete, readable backup artifact"},
 		{"missing receipts source", func(o *restoreCheckOptions) { o.receiptsPath = filepath.Join(dir, "missing.age") }, "--receipts-from: no such file"},
+		{"missing current identities", func(o *restoreCheckOptions) { o.currentPath = filepath.Join(dir, "missing.db") }, "--current-journal"},
+		{"receipt artifact as identity evidence", func(o *restoreCheckOptions) { o.currentPath = f.newArtifact }, "--current-journal"},
 		{"older receipts source", func(o *restoreCheckOptions) { o.backupPath, o.receiptsPath = f.newArtifact, f.oldArtifact }, "--receipts-from was taken at"},
 		{"no destination", func(o *restoreCheckOptions) { o.destination = "" }, "--destination is required"},
 		{"destination directory missing", func(o *restoreCheckOptions) { o.destination = filepath.Join(dir, "missing", "journal.db") }, "--destination: its directory"},

@@ -321,19 +321,20 @@ func newDeletionLedgerPruneCmd() *cobra.Command {
 }
 
 func newDeletionLedgerApplyCmd() *cobra.Command {
-	var configPath, ledgerPath, restoredPath string
+	var configPath, ledgerPath, restoredPath, currentPath string
 	cmd := &cobra.Command{
 		Use:   "apply",
 		Short: "Prepare a restored journal copy: reapply every deletion and end every restored credential",
 		Long: "Run against the restored copy, at its isolated path, while every server and journal writer " +
-			"is stopped. In one transaction it erases every ledger Account again and ends every Browser " +
-			"session, Plugin credential and pending Account action, then verifies both. A copy for which " +
-			"this fails must not be served.",
+			"is stopped. In one transaction it erases every ledger Account again and retires passwords, " +
+			"Browser sessions, Plugin credentials and pending Account actions. Only --current-journal " +
+			"can establish an address for a fresh reset. Do not serve the copy if this check fails.",
 		Args: cobra.NoArgs,
 	}
 	cmd.Flags().StringVarP(&configPath, "config", "c", "", "YAML config file (default: config.yaml if present)")
 	cmd.Flags().StringVar(&ledgerPath, "ledger", "", "Deletion receipt ledger file")
 	cmd.Flags().StringVar(&restoredPath, "journal", "", "the restored journal copy")
+	cmd.Flags().StringVar(&currentPath, "current-journal", "", currentJournalHelp)
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
 		cmd.SilenceUsage = true
 		if restoredPath == "" {
@@ -388,13 +389,17 @@ func newDeletionLedgerApplyCmd() *cobra.Command {
 			return err
 		}
 		defer j.Close()
-		got, err := j.ReapplyDeletions(cmd.Context(), ids, customers, nowMillis())
+		got, err := j.ReapplyDeletions(cmd.Context(), ids, customers, currentPath, nowMillis())
 		if err != nil {
 			return fmt.Errorf("%w\nDo not serve this copy", err)
+		}
+		if err := j.CheckRestoredCopy(cmd.Context()); err != nil {
+			return fmt.Errorf("check restored journal: %w\nDo not serve this copy", err)
 		}
 		out := cmd.OutOrStdout()
 		fmt.Fprintf(out, "Reapplied %d receipt(s): %d Account(s) erased again, %d already absent.\n", len(ids), got.Erased, got.AlreadyAbsent)
 		fmt.Fprintf(out, "Ended every Browser session, Plugin credential and pending Account action of %d remaining Account(s).\n", got.Accounts)
+		reportRestoreAccess(out, got)
 		pending, err := j.BillingCancellationsPending(cmd.Context())
 		if err != nil {
 			return err

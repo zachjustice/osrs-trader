@@ -230,13 +230,16 @@ func TestCompiledMultiAccountLifecycleThroughDeletionAndRestore(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got := run("accounts", "restore-check", "--backup", before, "--receipts-from", after, "--identity", identity,
-		"--destination", restored.JournalPath()); got.ExitCode != 0 || !strings.Contains(got.Stdout, "1 Account(s) erased") {
+		"--current-journal", w.JournalPath(), "--destination", restored.JournalPath()); got.ExitCode != 0 || !strings.Contains(got.Stdout, "1 Account(s) erased") {
 		t.Fatalf("restore-check: exit=%d %s%s", got.ExitCode, got.Stdout, got.Stderr)
 	}
 
 	// The restored copy, served on the same origin at the same clock, so
 	// every credential it refuses would otherwise still be live.
-	proc = restored.StartWebAt(t, addr, map[string]string{"FLIP_NOW": webEnv["FLIP_NOW"]})
+	recoveryMail := harness.StartMailServer(t, restored.Dir)
+	recoveryEnv := recoveryMail.MailEnv(mailOrigin)
+	recoveryEnv["FLIP_NOW"] = webEnv["FLIP_NOW"]
+	proc = restored.StartWebAt(t, addr, recoveryEnv)
 	for _, acct := range []*lifecycleAccount{a, b} {
 		if got := meStatus(t, acct.browser, proc.BaseURL); got != http.StatusUnauthorized {
 			t.Errorf("%s pre-restore Browser session = %d", acct.email, got)
@@ -253,12 +256,7 @@ func TestCompiledMultiAccountLifecycleThroughDeletionAndRestore(t *testing.T) {
 	} else {
 		readAndClose(t, resp)
 	}
-	b.browser = followingWebClient(t)
-	if resp := e2eLoginClient(t, b.browser, proc.BaseURL, b.email, verifiedPassword); resp.StatusCode != http.StatusOK {
-		t.Fatalf("B login to the restored copy = %d: %s", resp.StatusCode, readAndClose(t, resp))
-	} else {
-		readAndClose(t, resp)
-	}
+	b.browser = recoverRestoredAccount(t, proc, recoveryMail, b.email, verifiedPassword)
 	assertLifecycleRecord(t, proc.BaseURL, b)
 	status, raw, _ = recommendationsCall{client: b.browser, baseURL: proc.BaseURL, path: b.path("/decisions"), body: b.decision}.send(t)
 	wantRecordedE2E(t, status, raw, false)
