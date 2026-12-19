@@ -128,8 +128,10 @@ email or password), and personal data needs `VerifiedBrowser`.
 - **Uniform failure.** Anything that could probe Account state collapses to one
   answer at the same rate-limit cost: one 422 for every unusable action token,
   one `invalid_grant`, one 401, the same 202 whether an email exists or not.
-- **Commit, then mail.** Mail sends after commit; a failed advisory after a
-  committed change is reported, never rolled back.
+- **Commit, then mail.** Delivery runs outside HTTP. One extra batch can wait
+  in memory. Workers recheck eligibility before sending. A definite refusal
+  restores earlier recovery links, never an old email proposal. Advisory
+  failure cannot roll back a committed change.
 - **Referrers.** Page shells are `no-referrer`; only `/authorize` is
   `same-origin`, so its native decision posts keep Origin for CSRF
   ([`web/README.md`](../web/README.md#referrer-policy)).

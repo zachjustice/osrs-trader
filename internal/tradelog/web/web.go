@@ -169,7 +169,8 @@ type Server struct {
 	// is "not configured", which email_change_api.go answers with a uniform
 	// 503 rather than a half-performed operation whose proof cannot be
 	// delivered.
-	mail mail.Service
+	mail      mail.Service
+	mailQueue *mailQueue
 	// sessions/limiters back the Browser login (sessions.go,
 	// limits.go): the SCS session manager over browser_sessions, and the
 	// bounded login/Account-mutation rate-limiter registries. Both are
@@ -272,6 +273,7 @@ func NewServer(cfg Config) *Server {
 		gitSHA:                  gitSHA,
 		security:                cfg.Security,
 		mail:                    cfg.Mail,
+		mailQueue:               newMailQueue(cfg.Mail.MaxConcurrentSends),
 		csrf:                    newCSRFMiddleware(cfg.Security.CSRFKey),
 		limits:                  newLimiters(cfg.Security.CookieHashKey),
 		errorReports:            cfg.ErrorReports,
@@ -378,11 +380,10 @@ func openRetryCooldown(failures int) time.Duration {
 	return min(d, 5*time.Minute)
 }
 
-// Close shuts down on-demand Quote evaluation -- canceling every in-flight
-// evaluation and waiting until each has released its waiters -- and closes
-// the journal connection pool owned by the server. Call it only after the
-// HTTP server and the generation loader have stopped.
+// Close cancels and joins mail delivery and Quote evaluation before closing
+// the journal. Stop HTTP and the generation loader first.
 func (s *Server) Close() error {
+	s.mailQueue.close()
 	s.quoteEvals.close()
 	s.journalMu.Lock()
 	defer s.journalMu.Unlock()

@@ -46,7 +46,7 @@ func requestVerification(t *testing.T, s *Server, email string) *httptest.Respon
 // another, gets a fresh link, and finds their Account exactly as they left
 // it.
 func TestRequestVerificationResendsToAPendingAccountWithoutChangingIt(t *testing.T) {
-	s, sink := registrationServer(t)
+	s, sink := mailServer(t)
 	if rr := register(t, s, registerNewAddress, registerPassword, "New Person"); rr.Code != http.StatusAccepted {
 		t.Fatalf("seeding a pending Account = %d: %s", rr.Code, rr.Body.String())
 	}
@@ -118,7 +118,7 @@ func TestRequestVerificationResendsToAPendingAccountWithoutChangingIt(t *testing
 // and an active, deactivated or disabled Account's address all answer
 // identically, and only the pending one is mailed anything.
 func TestRequestVerificationRevealsNothingAboutAnyAddress(t *testing.T) {
-	s, sink := registrationServer(t)
+	s, sink := mailServer(t)
 
 	existing := []struct {
 		status string
@@ -218,7 +218,7 @@ func TestRequestVerificationConsumesTheSameBudgetOnEveryBranch(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s, _ := registrationServer(t)
+			s, _ := mailServer(t)
 			email := tc.setup(t, s)
 			// One client, so the per-address budget of three is what runs out.
 			c := newAuthClient(t, s)
@@ -276,7 +276,7 @@ func TestRequestVerificationIsUnavailableWithoutMail(t *testing.T) {
 // request-shape rules. Every case below is refused BEFORE the send budget and
 // before any write, which is why one client can run all of them.
 func TestRequestVerificationRefusesEverythingOutsideItsGrammar(t *testing.T) {
-	s, sink := registrationServer(t)
+	s, sink := mailServer(t)
 	if rr := register(t, s, registerNewAddress, registerPassword, "New Person"); rr.Code != http.StatusAccepted {
 		t.Fatalf("seeding a pending Account = %d: %s", rr.Code, rr.Body.String())
 	}
@@ -364,7 +364,7 @@ func verifyEmail(t *testing.T, s *Server, token string) *httptest.ResponseRecord
 
 // registerAndToken performs one registration and returns the token from the
 // message it caused, exactly as a person would read it out of their inbox.
-func registerAndToken(t *testing.T, s *Server, sink *mail.Sink, email, displayName string) string {
+func registerAndToken(t *testing.T, s *Server, sink *testMailbox, email, displayName string) string {
 	t.Helper()
 	before := len(sink.Messages())
 	if rr := register(t, s, email, registerPassword, displayName); rr.Code != http.StatusAccepted {
@@ -423,7 +423,7 @@ func readVerifiedState(t *testing.T, s *Server, emailKey string) verifiedState {
 // purpose: the token from the registration message turns the pending Account
 // active, records when, burns the link, and signs nobody in.
 func TestVerifyEmailActivatesTheAccountItsLinkWasSentTo(t *testing.T) {
-	s, sink := registrationServer(t)
+	s, sink := mailServer(t)
 	token := registerAndToken(t, s, sink, registerNewAddress, "New Person")
 	sentByRegistration := len(sink.Messages())
 
@@ -492,7 +492,7 @@ func TestVerifyEmailActivatesTheAccountItsLinkWasSentTo(t *testing.T) {
 }
 
 func TestVerifyEmailRetiresEveryPendingSession(t *testing.T) {
-	s, sink := registrationServer(t)
+	s, sink := mailServer(t)
 	token := registerAndToken(t, s, sink, registerNewAddress, "New Person")
 
 	// The person signs in while still pending -- which a pending Account may
@@ -543,7 +543,7 @@ func TestVerifyEmailRetiresEveryPendingSession(t *testing.T) {
 // 8's redemption half: a pending administrator proves its address through
 // the same route, with the same token, and gains nothing from its role.
 func TestVerifyEmailTreatsThePendingAdministratorLikeAnybodyElse(t *testing.T) {
-	s, sink := registrationServer(t)
+	s, sink := mailServer(t)
 	const adminEmail = "operator@example.com"
 	const adminID = auth.UserID("77000006-0000-4000-8000-000000000001")
 	seedCredential(t, s.journalPath, adminID, adminEmail, authTestPassword, "pending", false)
@@ -587,7 +587,7 @@ func TestVerifyEmailTreatsThePendingAdministratorLikeAnybodyElse(t *testing.T) {
 // a holder of a dead link which kind of dead it is, and by extension what the
 // Account behind it is doing.
 func TestVerifyEmailRefusesEveryUnusableTokenIdentically(t *testing.T) {
-	s, sink := registrationServer(t)
+	s, sink := mailServer(t)
 
 	// A baseline every case is compared against: a token this system never
 	// issued, for an Account that does not exist.
@@ -729,7 +729,7 @@ func TestVerifyEmailRefusesEveryUnusableTokenIdentically(t *testing.T) {
 // send must still be redeemable after the transport goes away, because
 // redemption sends nothing.
 func TestVerifyEmailNeedsNoMailTransport(t *testing.T) {
-	s, sink := registrationServer(t)
+	s, sink := mailServer(t)
 	token := registerAndToken(t, s, sink, registerNewAddress, "New Person")
 
 	s.mail = mail.Service{} // the transport is gone; the link is still good
@@ -750,7 +750,7 @@ func TestVerifyEmailNeedsNoMailTransport(t *testing.T) {
 // address -- and, just as importantly, that it is NOT a mail send budget: a
 // redemption attempt must not exhaust anybody's ability to ask for a link.
 func TestVerifyEmailIsRateLimitedByClientAddress(t *testing.T) {
-	s, sink := registrationServer(t)
+	s, sink := mailServer(t)
 	unknown, err := auth.NewActionToken()
 	if err != nil {
 		t.Fatal(err)
@@ -790,7 +790,7 @@ func TestVerifyEmailIsRateLimitedByClientAddress(t *testing.T) {
 // TestVerifyEmailRefusesEverythingOutsideItsGrammar walks the shared
 // request-shape rules, and proves that none of them redeems anything.
 func TestVerifyEmailRefusesEverythingOutsideItsGrammar(t *testing.T) {
-	s, sink := registrationServer(t)
+	s, sink := mailServer(t)
 	token := registerAndToken(t, s, sink, registerNewAddress, "New Person")
 	before := readVerifiedState(t, s, strings.ToLower(registerNewAddress))
 

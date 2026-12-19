@@ -20,8 +20,10 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/zachjustice/osrs-trader/e2e/harness"
+	"github.com/zachjustice/osrs-trader/e2e/harness/hermetic"
 )
 
 const (
@@ -219,6 +221,23 @@ func TestWebEmailChangeProvenByMailMovesTheIdentity(t *testing.T) {
 	}
 }
 
+// A definite refusal restores any earlier recovery link after the HTTP reply.
+func waitForRefusedMail(t *testing.T, w *harness.Workdir) {
+	t.Helper()
+	db := harness.OpenJournalDBAsIs(t, w.JournalPath())
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); {
+		var refused bool
+		if err := db.QueryRow(`SELECT EXISTS(SELECT 1 FROM account_actions WHERE delivery_state = 'refused')`).Scan(&refused); err != nil {
+			t.Fatal(err)
+		}
+		if refused {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("server did not record the SMTP refusal")
+}
+
 // TestWebEmailChangeRevealsNothingAboutAnotherAccountsAddress pins the
 // enumeration contract at the process boundary: proposing an address
 // somebody else holds answers exactly like proposing a free one, and
@@ -251,7 +270,16 @@ func TestWebEmailChangeRevealsNothingAboutAnotherAccountsAddress(t *testing.T) {
 		t.Errorf("responses differ by whether the address is registered:\nclaimed: %s\nfree:    %s", claimedBody, freeBody)
 	}
 	smtp.WaitForMessages(1)
-	smtp.AssertNoMoreMessages(1)
+	smtp.InjectFailure(hermetic.RefuseRecipients)
+	refused := e2ePostJSON(t, clientA, proc.BaseURL, "/api/me/email",
+		emailChangeRequestBody("change-refused@example.com", loginFixturePassword))
+	if body := readAndClose(t, refused); refused.StatusCode != claimed.StatusCode || body != claimedBody {
+		t.Fatalf("SMTP refusal exposed address eligibility: %d %s", refused.StatusCode, body)
+	}
+	waitForRefusedMail(t, w)
+	if got := len(smtp.Messages()); got != 1 {
+		t.Fatalf("delivered %d confirmations, want only the free address", got)
+	}
 
 	// B's Account is untouched by any of it.
 	clientB := independentWebClient(t)
