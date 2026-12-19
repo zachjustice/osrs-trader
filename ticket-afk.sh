@@ -578,9 +578,25 @@ ticket_effort() {
 # implement run or is already three phases in. Only a genuine collision -- a
 # path that exists but is not this ticket's branch -- is fatal.
 # ---------------------------------------------------------------------------
+# Custom-path clones keep the driver's existing per-ticket directory contract.
+# Linux and unmanaged checkouts continue to use ordinary Git worktrees.
+use_clove_worktrees() {
+  [[ "$(uname -s)" == Darwin ]] && command -v clove >/dev/null 2>&1 &&
+    clove -C "$ROOT_DIR" status --json 2>/dev/null | jq -e '.golden != null' >/dev/null
+}
+
 ensure_worktree() {
   local num="$1" wt="$2" on
   local branch="ticket/$num"
+
+  if [[ -d "$wt" ]] && ! git -C "$wt" rev-parse --is-inside-work-tree >/dev/null 2>&1 &&
+     use_clove_worktrees; then
+    # Remount a registered clone after an interrupted run or a reboot.
+    if clove -C "$ROOT_DIR" ls --json | jq -e --arg path "$(cd "$wt" && pwd -P)" \
+      --arg branch "$branch" 'any(.[]; .path == $path and .branch == $branch)' >/dev/null; then
+      clove -C "$ROOT_DIR" mount "$wt" >/dev/null
+    fi
+  fi
 
   if [[ -e "$wt" ]]; then
     if ! on="$(git -C "$wt" rev-parse --abbrev-ref HEAD 2>/dev/null)"; then
@@ -592,6 +608,12 @@ ensure_worktree() {
       exit 1
     fi
     log_say "  reusing worktree $wt (on $branch)"
+    return 0
+  fi
+
+  if use_clove_worktrees; then
+    clove -C "$ROOT_DIR" new "$branch" --base "origin/$BASE_BRANCH" --path "$wt" --no-fetch --json >/dev/null || exit 1
+    log_say "  clove worktree $wt on $branch"
     return 0
   fi
 
@@ -613,7 +635,17 @@ ensure_worktree() {
 # web/dist, node_modules) that `git worktree remove` refuses to discard.
 drop_worktree() {
   local num="$1" wt="$2"
-  [[ -e "$wt" ]] && git -C "$ROOT_DIR" worktree remove --force "$wt" >/dev/null 2>&1 || true
+  if [[ -e "$wt" ]]; then
+    if use_clove_worktrees; then
+      # Clove owns the mounted image and also supports removing plain worktrees.
+      if ! clove -C "$ROOT_DIR" remove --force --keep-branch "$wt" >/dev/null; then
+        log_say "  could not remove $wt; branch kept"
+        return 0
+      fi
+    else
+      git -C "$ROOT_DIR" worktree remove --force "$wt" >/dev/null 2>&1 || true
+    fi
+  fi
   git -C "$ROOT_DIR" branch -D "ticket/$num" >/dev/null 2>&1 || true
 }
 
