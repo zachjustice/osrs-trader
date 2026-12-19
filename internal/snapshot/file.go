@@ -528,11 +528,9 @@ func compile(t reflect.Type) *typeCodec {
 		return &typeCodec{
 			enc: func(e *encoder, v reflect.Value) {
 				e.b = binary.AppendUvarint(e.b, uint64(v.Len()))
-				if v.Len() > maxGenerationBytes-checksumSize-len(e.b) || !e.budget.reserve(v.Len(), 1) {
-					e.overflow = true
-					return
+				if e.reserve(v.Len(), 1) {
+					e.b = append(e.b, v.String()...)
 				}
-				e.b = append(e.b, v.String()...)
 			},
 			dec: func(d *decoder, v reflect.Value) error {
 				n, err := d.length()
@@ -558,12 +556,10 @@ func compile(t reflect.Type) *typeCodec {
 					e.b = append(e.b, 0)
 					return
 				}
-				if !e.budget.reserve(1, t.Elem().Size()) {
-					e.overflow = true
-					return
+				if e.reserve(1, t.Elem().Size()) {
+					e.b = append(e.b, 1)
+					elem.enc(e, v.Elem())
 				}
-				e.b = append(e.b, 1)
-				elem.enc(e, v.Elem())
 			},
 			dec: func(d *decoder, v reflect.Value) error {
 				b, err := d.byte()
@@ -593,8 +589,7 @@ func compile(t reflect.Type) *typeCodec {
 					e.b = append(e.b, 0)
 					return
 				}
-				if !e.budget.reserve(v.Len(), t.Elem().Size()) {
-					e.overflow = true
+				if !e.reserve(v.Len(), t.Elem().Size()) {
 					return
 				}
 				e.b = binary.AppendUvarint(e.b, uint64(v.Len())+1)
@@ -692,6 +687,11 @@ type encoder struct {
 	budget   decodeBudget
 	b        []byte
 	overflow bool
+}
+
+func (e *encoder) reserve(count int, width uintptr) bool {
+	e.overflow = e.overflow || count > maxGenerationBytes-checksumSize-len(e.b) || !e.budget.reserve(count, width)
+	return !e.overflow
 }
 
 func (e *encoder) tooLarge() bool { return e.overflow || len(e.b) > maxGenerationBytes-checksumSize }

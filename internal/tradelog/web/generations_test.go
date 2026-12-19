@@ -170,12 +170,20 @@ func TestGenerationLoaderPollsWithinASecond(t *testing.T) {
 // installed keeps serving and ages out under the two-interval rule, and the
 // next readable generation is installed.
 func TestGenerationLoaderRefusesAnUnreadableGeneration(t *testing.T) {
-	for name, edit := range map[string]func([]byte) []byte{
-		"unknown format version": unknownVersion,
-		"truncated":              truncated,
-		"oversized":              nil,
+	for _, tc := range []struct {
+		name string
+		edit func(*testing.T, string)
+		want error
+	}{
+		{"unknown format version", func(t *testing.T, dir string) { replaceGenerationFile(t, dir, unknownVersion) }, snapshot.ErrUnknownFormat},
+		{"truncated", func(t *testing.T, dir string) { replaceGenerationFile(t, dir, truncated) }, snapshot.ErrTruncated},
+		{"oversized", func(t *testing.T, dir string) {
+			if err := os.Truncate(snapshot.GenerationPath(dir), (64<<20)+1); err != nil {
+				t.Fatal(err)
+			}
+		}, snapshot.ErrGenerationTooLarge},
 	} {
-		t.Run(name, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			setHealthClock(t, 0)
 			dir := t.TempDir()
 			s, logs := loaderServer(t, dir)
@@ -185,15 +193,9 @@ func TestGenerationLoaderRefusesAnUnreadableGeneration(t *testing.T) {
 			}
 
 			publishCycle(t, dir, s.cfg.TradeHorizonMinutes, market)
-			if edit != nil {
-				replaceGenerationFile(t, dir, edit)
-			} else if err := os.Truncate(snapshot.GenerationPath(dir), (64<<20)+1); err != nil {
-				t.Fatal(err)
-			}
-			if err := s.LoadGeneration(); err == nil {
-				t.Fatal("an unreadable generation loaded without error")
-			} else if edit == nil && !errors.Is(err, snapshot.ErrGenerationTooLarge) {
-				t.Fatalf("oversized generation: %v", err)
+			tc.edit(t, dir)
+			if err := s.LoadGeneration(); !errors.Is(err, tc.want) {
+				t.Fatalf("LoadGeneration: %v, want %v", err, tc.want)
 			}
 			if got := s.snapshots.View().Generation(); got != 1 {
 				t.Errorf("installed generation = %d, want generation 1 still installed", got)

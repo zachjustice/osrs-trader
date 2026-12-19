@@ -6,6 +6,7 @@ package e2e
 // log and the highest generation number it records beside that file.
 
 import (
+	"bytes"
 	"fmt"
 	"io/fs"
 	"os"
@@ -76,6 +77,43 @@ func TestScorerPublishesGenerationsAndNumbersThemAcrossRestarts(t *testing.T) {
 	}
 	if strings.Contains(second.Stderr(), "published generation 1: ") {
 		t.Errorf("the restarted scorer reused a generation number:\n%s", second.Stderr())
+	}
+}
+
+func TestScorerRefusesAnOversizedWikiUpdate(t *testing.T) {
+	t.Parallel()
+	w := harness.NewWorkdir(t)
+	w.WriteConfig(t, marketFixtureConfig())
+	first := harness.NewFakeWiki(t, "testdata/wiki")
+	initial := w.StartScorer(t, first.BaseURL(), marketFixtureNow, nil)
+	n := w.WaitForPublishedGeneration(t, initial, 1, scorerWait)
+	initial.Stop()
+	path := filepath.Join(w.GenerationDir(), "current")
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// A different Wiki origin avoids the first cycle's warm mapping cache.
+	fw := harness.NewFakeWiki(t, "testdata/wiki")
+	fw.SetMapping([]byte("[]" + strings.Repeat(" ", (4<<20)-1)))
+	p := w.StartScorer(t, fw.BaseURL(), marketFixtureNow, map[string]string{"FLIP_MARKET_TICK_SECONDS": "1"})
+	waitForLog(t, p, fmt.Sprintf("flip scorer: refused generation %d: mapping: wiki: response exceeds size limit", n+1))
+	if got := w.PublishedGeneration(t); got != n {
+		t.Fatalf("published advanced from %d to %d on refusal", n, got)
+	}
+	if after, err := os.ReadFile(path); err != nil || !bytes.Equal(before, after) {
+		t.Fatalf("refusal changed current: %v", err)
+	}
+
+	mapping, err := os.ReadFile("testdata/wiki/mapping.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fw.SetMapping(mapping)
+	next := w.WaitForPublishedGeneration(t, p, n+2, scorerWait)
+	if !strings.Contains(p.Stderr(), fmt.Sprintf("published generation %d: scored", next)) {
+		t.Fatalf("valid update failed after refusal:\n%s", p.Output())
 	}
 }
 
