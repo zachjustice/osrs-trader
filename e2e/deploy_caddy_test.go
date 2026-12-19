@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -312,8 +313,12 @@ func TestCaddyProtectsRequestHandles(t *testing.T) {
 
 	browser := px.newClient(false)
 	check(e2eLoginClient(t, browser, base, previewMailA, loginFixturePassword), http.StatusOK)
-	query := strings.Replace(authorizeQuery("http://127.0.0.1:49152/callback"), "e2e-state-value", "PRIVATEstate", 1)
-	status, body := authorizeAt(t, px.newClient(false), base, query)
+	query, err := url.ParseQuery(authorizeQuery("http://127.0.0.1:49152/callback"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	query.Set("state", "PRIVATEstate")
+	status, body := authorizeAt(t, px.newClient(false), base, query.Encode())
 	var created authorizeSuccessBody
 	if err := json.Unmarshal([]byte(body), &created); err != nil || status != http.StatusOK || created.RequestID == "" {
 		t.Fatalf("authorize = %d: %s", status, body)
