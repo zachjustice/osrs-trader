@@ -80,15 +80,12 @@ public class GeOfferConfirmer
 		Widget target = WidgetSearch.findByAction(confirmWidget, CONFIRM_OPTION, WidgetSearch.DEFAULT_MAX_SEARCH_DEPTH);
 		if (target == null)
 		{
-			log.warn("confirm click: no widget under {},{} exposes action \"{}\" -- dumping its tree so the real widget can be identified",
-				GE_GROUP, GE_OFFER_CONFIRM_CHILD, CONFIRM_OPTION);
-			WidgetSearch.dumpTree(confirmWidget);
+			log.warn("confirm click: action missing");
 			return;
 		}
 
 		int id = WidgetSearch.indexOf(target.getActions(), CONFIRM_OPTION) + 1;
 		int index = target.getIndex();
-		log.warn("confirm click: widget={} index={} id={} option=\"{}\"", target.getId(), index, id, CONFIRM_OPTION);
 		client.menuAction(index, target.getId(), MenuAction.CC_OP, id, -1, CONFIRM_OPTION, "");
 	}
 }
