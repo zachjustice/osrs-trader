@@ -90,16 +90,6 @@ func (s *Sessions) Find(ctx context.Context, tokenHash string, nowMs int64) (dat
 	return b, true, nil
 }
 
-// HasCapacity is a point-in-time read. Only Commit's count under the write
-// lock can authorize another session.
-func (s *Sessions) HasCapacity(ctx context.Context, userID auth.UserID, nowMs int64) (bool, error) {
-	count, err := countSessionCapacity(ctx, s.db, userID, nowMs)
-	if err != nil {
-		return false, err
-	}
-	return count < MaxActiveSessionsPerAccount, nil
-}
-
 // ListActive returns only userID's unexpired, unrevoked Browser-session
 // metadata. currentTokenHash is compared inside the query so the token hash
 // never leaves this repository; exactly the row authenticated by the caller
