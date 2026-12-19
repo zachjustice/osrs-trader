@@ -839,6 +839,24 @@ describe('public Account actions', () => {
     expect(session.getSnapshot().status).toBe('verified')
   })
 
+  it('keeps the new identity when activation completes in a retired generation', async () => {
+    const reply = response(getFixture(authorizationFixtures, 'verify'))
+    const session = createSession({
+      fetcher: (path) =>
+        Promise.resolve(path === '/api/auth/csrf' ? fixture('csrf') : reply),
+    })
+    // Switch generations between decoding a successful response and
+    // committing its effects, with no timing dependency.
+    vi.spyOn(reply, 'ok', 'get').mockImplementation(() => {
+      queueMicrotask(() => session.retire())
+      return true
+    })
+    await expect(
+      session.verifyEmail('emailed-token', 'a new long password'),
+    ).rejects.toMatchObject({ kind: 'cancelled' })
+    expect(session.getSnapshot().status).toBe('unknown')
+  })
+
   it('retire pending data and require a fresh sign-in after activation', async () => {
     const { session, bodies } = actions(
       { '/api/auth/email/verify': getFixture(authorizationFixtures, 'verify') },

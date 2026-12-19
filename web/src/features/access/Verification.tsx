@@ -2,39 +2,28 @@ import { useState, useSyncExternalStore } from 'react'
 import { z } from 'zod'
 import type { AccountSession } from '../../infrastructure/session'
 import {
-  emailedToken,
   pendingPluginContext,
   returnSearch,
-  spendEmailedToken,
 } from '../../infrastructure/navigation'
 import { ActionLink, Button } from '../../ui/Button'
 import { Field } from '../../ui/Field'
 import { Notice } from '../../ui/Notice'
 import { Page } from '../../ui/Page'
-import {
-  emailSchema,
-  isUnusableLink,
-  newPasswordSchema,
-  passwordRule,
-  useSubmission,
-} from './submission'
+import { EmailedPasswordForm, useEmailedPassword } from './EmailedPasswordForm'
+import { emailSchema, useSubmission } from './submission'
 
 // Verification is redeemed by an explicit action: opening the page alone
 // spends nothing, and the credential never leaves memory.
 export function VerifyEmail({ session }: { session: AccountSession }) {
   const identity = useSyncExternalStore(session.subscribe, session.getSnapshot)
-  const [token] = useState(() => emailedToken('/verify-email'))
+  const action = useEmailedPassword('/verify-email')
+  const { token, state } = action
   const [authorization] = useState(pendingPluginContext)
-  const [password, setPassword] = useState('')
-  const [error, setError] = useState('')
-  const { formRef, pending, failure, attempt, submit, invalid, outcome } =
-    useSubmission<'unusable' | 'verified'>()
-  const state = outcome ?? (token ? 'ready' : 'unusable')
   const connecting =
     authorization?.startsWith('/authorize?') ||
     authorization?.startsWith('/characters/confirm?') ||
     false
-  if (state === 'verified') {
+  if (state === 'accepted') {
     return (
       <Page title="Email verified" eyebrow="ACCOUNT VERIFICATION">
         <Notice tone="success" focusOnMount>
@@ -63,60 +52,7 @@ export function VerifyEmail({ session }: { session: AccountSession }) {
             Choose a password to activate your Account. This replaces the
             registration password and signs out all pending sessions.
           </p>
-          <form
-            ref={formRef}
-            aria-label="Verify your email"
-            noValidate
-            className="form-panel"
-            aria-busy={pending}
-            onSubmit={(event) => {
-              event.preventDefault()
-              if (!token) return
-              const result = newPasswordSchema.safeParse(password)
-              if (!result.success) {
-                setError(z.flattenError(result.error).formErrors[0] ?? '')
-                invalid()
-                return
-              }
-              setError('')
-              submit(async (signal) => {
-                try {
-                  await session.verifyEmail(token, result.data, signal)
-                  spendEmailedToken()
-                  return 'verified'
-                } catch (refusal) {
-                  if (isUnusableLink(refusal)) {
-                    spendEmailedToken()
-                    return 'unusable'
-                  }
-                  throw refusal
-                } finally {
-                  if (!signal.aborted) setPassword('')
-                }
-              })
-            }}
-          >
-            {(failure || error) && (
-              <Notice key={attempt} tone="error" focusOnMount>
-                {failure || error}
-              </Notice>
-            )}
-            <Field
-              label="New password"
-              type="password"
-              name="new_password"
-              autoComplete="new-password"
-              required
-              help={passwordRule}
-              value={password}
-              onChange={(event) => setPassword(event.target.value)}
-              error={error || undefined}
-              readOnly={pending}
-            />
-            <Button type="submit" pending={pending}>
-              {pending ? 'Verifying…' : 'Verify email'}
-            </Button>
-          </form>
+          <EmailedPasswordForm action={action} session={session} />
         </>
       ) : (
         <Notice tone={token ? 'error' : 'info'} focusOnMount={!!token}>

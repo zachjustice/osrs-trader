@@ -341,36 +341,44 @@ export class Session {
     ).message
   }
   // Successful redemptions retire the Browser identity and require sign-in.
-  async verifyEmail(token: string, newPassword: string, signal?: AbortSignal) {
-    await this.act(
+  private async redeem<T>(
+    path: string,
+    schema: z.ZodType<T>,
+    body: unknown,
+    signal?: AbortSignal,
+  ) {
+    const lease = this.capture()
+    await this.http.request(path, schema, lease, {
+      method: 'POST',
+      body,
+      signal,
+    })
+    this.http.assertCurrent(lease, signal)
+    this.retire('anonymous')
+  }
+  verifyEmail(token: string, newPassword: string, signal?: AbortSignal) {
+    return this.redeem(
       '/api/auth/email/verify',
       messageSchema,
       { token, new_password: newPassword },
       signal,
     )
-    this.retire('anonymous')
   }
-  async resetPassword(
-    token: string,
-    newPassword: string,
-    signal?: AbortSignal,
-  ) {
-    await this.act(
+  resetPassword(token: string, newPassword: string, signal?: AbortSignal) {
+    return this.redeem(
       '/api/auth/password/reset',
       noContentSchema,
       { token, new_password: newPassword },
       signal,
     )
-    this.retire('anonymous')
   }
-  async confirmEmailChange(token: string, signal?: AbortSignal) {
-    await this.act(
+  confirmEmailChange(token: string, signal?: AbortSignal) {
+    return this.redeem(
       '/api/auth/email/change-confirm',
       noContentSchema,
       { token },
       signal,
     )
-    this.retire('anonymous')
   }
   async updateDisplayName(displayName: string, signal?: AbortSignal) {
     const lease = this.capture()
