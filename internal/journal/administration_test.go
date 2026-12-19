@@ -216,3 +216,20 @@ func TestAdministrationCleanupPreservesLiveAccess(t *testing.T) {
 		t.Fatalf("live reset: %v", err)
 	}
 }
+
+func TestAdministrationRequiresPermanentRetirement(t *testing.T) {
+	s := newSignOutScene(t)
+	// Retiring a link at the operator's clock would leave it usable by
+	// a request that sampled its clock before waiting on the write lock.
+	if _, err := s.j.db.Exec(`CREATE TRIGGER keep_prior_expiry AFTER UPDATE OF expires_at_ms ON account_actions
+		WHEN NEW.expires_at_ms = NEW.created_at_ms BEGIN
+			UPDATE account_actions SET expires_at_ms=2000 WHERE action_id=NEW.action_id;
+		END`); err != nil {
+		t.Fatal(err)
+	}
+	before := journalRows(t, s.j)
+	req := AdministrationRequest{Action: AdminRevoke, UserID: "alice", Reason: "incident"}
+	if _, err := req.Apply(t.Context(), s.j.JournalPath, "operator", uuid.New(), 2_000); err == nil || journalRows(t, s.j) != before {
+		t.Fatal("reported revocation while a prior link retained a nonempty validity interval")
+	}
+}

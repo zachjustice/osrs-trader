@@ -172,3 +172,51 @@ func TestAccountsAdministerRollsBackMissingAudit(t *testing.T) {
 		t.Fatalf("unaudited change: %+v", result)
 	}
 }
+
+func TestAccountsAdministerUsesPreviewedJournalThroughSymlink(t *testing.T) {
+	t.Parallel()
+	original, target := harness.NewWorkdir(t), harness.NewWorkdir(t)
+	seedLoginFixture(t, original, delUserA, delEmailA, "active", true)
+	seedLoginFixture(t, target, delUserA, delEmailB, "active", true)
+	nested := target.Path("data", "nested")
+	if err := os.Mkdir(nested, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	link := original.Path("data", "link")
+	if err := os.Symlink(nested, link); err != nil {
+		t.Fatal(err)
+	}
+	// Resolve the symlink before '..'. Cleaning this string would point
+	// at another valid copy of the same Account in the original journal.
+	path := link + "/../journal.db"
+	before := journalDump(t, original.JournalPath(), "")
+	args := []string{"accounts", "administer", "disable", "--journal", path, "--user", delUserA, "--reason", "access review"}
+	preview := original.RunRaw(t, "", 1_750_000_000, args...)
+	if preview.ExitCode != 0 || !strings.Contains(preview.Stdout, delEmailB) {
+		t.Fatalf("preview: %+v", preview)
+	}
+	applied := original.RunRaw(t, "", 1_750_000_000, append(args, "--confirm", delUserA, "--event-id", "e0000000-0000-4000-8000-000000000000")...)
+	if applied.ExitCode != 0 || journalQuery(t, target.JournalPath(), `SELECT status FROM users`) != "disabled" || journalDump(t, original.JournalPath(), "") != before {
+		t.Fatalf("write missed the previewed Account: %+v", applied)
+	}
+}
+
+func TestAccountsAdministerRefusesHardLinks(t *testing.T) {
+	t.Parallel()
+	w := harness.NewWorkdir(t)
+	seedLoginFixture(t, w, delUserA, delEmailA, "active", true)
+	path, alias := w.JournalPath(), w.Path("linked.db")
+	if err := os.Link(path, alias); err != nil {
+		t.Fatal(err)
+	}
+	before := artifactBytes(t, path)
+	for _, journalPath := range []string{path, alias} {
+		args := []string{"accounts", "administer", "disable", "--journal", journalPath, "--user", delUserA, "--reason", "access review"}
+		for _, cmd := range [][]string{args, append(args, "--confirm", delUserA, "--event-id", "e0000000-0000-4000-8000-000000000000")} {
+			result := w.RunRaw(t, "", 1_750_000_000, cmd...)
+			if result.ExitCode == 0 || !bytes.Equal(before, artifactBytes(t, path)) {
+				t.Fatalf("accepted a journal whose WAL might be under another name: %+v", result)
+			}
+		}
+	}
+}

@@ -42,6 +42,14 @@ type AdministrationResult struct {
 
 // Preview rejects unsupported schemas without creating or checkpointing a journal.
 func (r AdministrationRequest) Preview(ctx context.Context, path string, nowMs int64) (AdministrationResult, error) {
+	resolved, err := identityJournalPath(path)
+	if err != nil {
+		return AdministrationResult{}, err
+	}
+	return r.previewResolved(ctx, resolved, nowMs)
+}
+
+func (r AdministrationRequest) previewResolved(ctx context.Context, resolved string, nowMs int64) (AdministrationResult, error) {
 	var empty AdministrationResult
 	switch r.Action {
 	case AdminDisable, AdminEnable, AdminRevoke:
@@ -61,11 +69,6 @@ func (r AdministrationRequest) Preview(ctx context.Context, path string, nowMs i
 	}
 	if nowMs < 0 {
 		return empty, ErrActionTimeOutOfRange
-	}
-	// SQLite keeps the WAL beside the resolved path, even through a symlink.
-	resolved, err := filepath.EvalSymlinks(path)
-	if err != nil {
-		return empty, err
 	}
 	j, err := OpenExistingReadOnly(resolved)
 	if err != nil {
@@ -87,12 +90,18 @@ func (r AdministrationRequest) Apply(ctx context.Context, path, operator string,
 	if strings.TrimSpace(operator) == "" || eventID == uuid.Nil {
 		return result, errors.New("operator and audit event ID are required")
 	}
-	if _, err := r.Preview(ctx, path, nowMs); err != nil {
+	// Resolve once. Cleaning a path containing a symlink followed by
+	// ".." before following the link could select a different journal.
+	resolved, err := identityJournalPath(path)
+	if err != nil {
+		return result, err
+	}
+	if _, err := r.previewResolved(ctx, resolved, nowMs); err != nil {
 		return result, err
 	}
 	// Open would create or upgrade a journal. mode=rw also refuses a file
 	// removed after the read-only preflight.
-	abs, err := filepath.Abs(path)
+	abs, err := filepath.Abs(resolved)
 	if err != nil {
 		return result, err
 	}
@@ -222,12 +231,12 @@ func (r AdministrationRequest) run(ctx context.Context, conn *sql.Conn, nowMs in
 	if _, err := revokeAccountAccess(ctx, conn, r.UserID, nowMs); err != nil {
 		return result, err
 	}
-	return result, verifyOperatorRevocation(ctx, conn, r.UserID, nowMs)
+	return result, verifyOperatorRevocation(ctx, conn, r.UserID)
 }
 
 // SQLite can skip a write without returning an error. Refuse to commit
 // while the Account still holds access that this operation should retire.
-func verifyOperatorRevocation(ctx context.Context, conn *sql.Conn, id auth.UserID, nowMs int64) error {
+func verifyOperatorRevocation(ctx context.Context, conn *sql.Conn, id auth.UserID) error {
 	var remaining bool
 	err := conn.QueryRowContext(ctx, `SELECT
 		EXISTS(SELECT 1 FROM browser_sessions WHERE user_id=?1 AND revoked_at_ms IS NULL) OR
@@ -235,7 +244,7 @@ func verifyOperatorRevocation(ctx context.Context, conn *sql.Conn, id auth.UserI
 		EXISTS(SELECT 1 FROM plugin_refresh_recoveries WHERE user_id=?1) OR
 		EXISTS(SELECT 1 FROM plugin_authorizations WHERE user_id=?1 AND status='approved') OR
 		EXISTS(SELECT 1 FROM account_actions WHERE user_id=?1 AND consumed_at_ms IS NULL
-			AND expires_at_ms > max(created_at_ms, ?2))`, string(id), nowMs).Scan(&remaining)
+			AND expires_at_ms <> created_at_ms)`, string(id)).Scan(&remaining)
 	if err != nil {
 		return fmt.Errorf("journal: verify revocation: %w", err)
 	}
