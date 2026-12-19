@@ -260,6 +260,11 @@ func writeIssuedAction(ctx context.Context, conn *sql.Conn, issued IssuedAction)
 	); err != nil {
 		return fmt.Errorf("journal: supersede account actions: %w", err)
 	}
+	return insertIssuedAction(ctx, conn, issued)
+}
+
+// The caller has already retired or superseded the earlier links.
+func insertIssuedAction(ctx context.Context, conn *sql.Conn, issued IssuedAction) error {
 	if err := reachActionStage(actionStageAfterSupersede); err != nil {
 		return err
 	}

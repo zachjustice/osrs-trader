@@ -298,6 +298,33 @@ func TestTwoAccountsRacingForOneAddressProduceExactlyOneWinner(t *testing.T) {
 	}
 }
 
+func TestEmailProposalRetiresLinksForAWaitingConfirmation(t *testing.T) {
+	for _, target := range []string{"owner@example.com", "free@example.com"} {
+		t.Run(target, func(t *testing.T) {
+			j := newTestJournal(t)
+			seedUser(t, j, "u1", "owner@example.com", "Owner", "active", "user", 1)
+			actions := j.AccountActions()
+			earlier := mustIssue(t, actions, NewAction{
+				UserID: "u1", Purpose: auth.ActionChangeEmail,
+				Target: verifyTarget(t, "typo@example.com"), NowMs: 1_000,
+			})
+			seedSession(t, j, "u1", "session", 1_000, earlier.ExpiresAtMs+1_000)
+			_, err := actions.RequestEmailChange(t.Context(), EmailProposal{
+				UserID: "u1", BrowserSessionHash: "session",
+				Target: *verifyTarget(t, target), NowMs: earlier.ExpiresAtMs,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Confirmation read its clock before expiry but acquired the lock second.
+			_, err = actions.ConfirmEmailChange(t.Context(), string(earlier.Token), earlier.ExpiresAtMs-1)
+			if !errors.Is(err, ErrInvalidAction) {
+				t.Fatalf("earlier confirmation = %v, want ErrInvalidAction", err)
+			}
+		})
+	}
+}
+
 func TestEmailProposalIssuesOnlyToAnUnclaimedAddress(t *testing.T) {
 	j := newTestJournal(t)
 	seedUser(t, j, "u1", "Owner@example.com", "Owner", "active", "user", 1)

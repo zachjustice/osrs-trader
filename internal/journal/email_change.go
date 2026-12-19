@@ -32,15 +32,18 @@ func (a *AccountActions) RequestEmailChange(ctx context.Context, req EmailPropos
 		if err := requireLiveBrowserSession(ctx, conn, req.UserID, req.BrowserSessionHash, req.NowMs); err != nil {
 			return err
 		}
+		if err := retireActions(ctx, conn, req.UserID, &issued.Purpose); err != nil {
+			return err
+		}
 		var claimed bool
 		if err := conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM users WHERE email_key = ?)`, target.Key).Scan(&claimed); err != nil {
 			return fmt.Errorf("journal: check proposed address: %w", err)
 		}
 		if claimed {
-			return retireActions(ctx, conn, req.UserID, &issued.Purpose)
+			return nil
 		}
 		delivery = &issued
-		return writeIssuedAction(ctx, conn, issued)
+		return insertIssuedAction(ctx, conn, issued)
 	})
 	if err != nil {
 		return nil, err
