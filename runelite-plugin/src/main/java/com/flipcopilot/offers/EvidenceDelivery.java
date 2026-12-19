@@ -644,7 +644,6 @@ public final class EvidenceDelivery
 			keepIds.add(eventId);
 		}
 		List<OfferObservationOutbox.DeadLetter> letters = new ArrayList<>();
-		List<String> letterIds = new ArrayList<>();
 		for (OfferObservation.RejectedEvent rejected : response.rejectedEvents)
 		{
 			OfferObservationOutbox.PendingEvent event = sent.get(rejected.eventId);
@@ -653,7 +652,6 @@ public final class EvidenceDelivery
 				continue;
 			}
 			letters.add(new OfferObservationOutbox.DeadLetter(event, rejected.reason, now));
-			letterIds.add(rejected.eventId);
 		}
 		// A failed outcome write keeps its events queued; a retry adds only outcomes
 		// absent from the durable file before removing acknowledged IDs.
@@ -676,7 +674,10 @@ public final class EvidenceDelivery
 			try
 			{
 				outbox.appendDeadLetters(pass.partition.deadLetter, letters);
-				remove.addAll(letterIds);
+				for (OfferObservationOutbox.DeadLetter letter : letters)
+				{
+					remove.add(letter.event.observation.eventId);
+				}
 				log.warn("Offer evidence permanently rejected and dead-lettered");
 			}
 			catch (IOException e)
