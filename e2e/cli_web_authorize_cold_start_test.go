@@ -107,6 +107,11 @@ func reviewAt(t *testing.T, client *http.Client, baseURL, handle string) string 
 // reviewedFormDecision posts the consent page's form with a given review.
 func reviewedFormDecision(t *testing.T, client *http.Client, baseURL, decision, handle, review string) *http.Response {
 	t.Helper()
+	return reviewedFormDecisionFrom(t, client, baseURL, decision, handle, review, baseURL+"/authorize?request_id="+url.QueryEscape(handle))
+}
+
+func reviewedFormDecisionFrom(t *testing.T, client *http.Client, baseURL, decision, handle, review, referer string) *http.Response {
+	t.Helper()
 	form := url.Values{
 		"request_id":         {handle},
 		"review":             {review},
@@ -117,7 +122,7 @@ func reviewedFormDecision(t *testing.T, client *http.Client, baseURL, decision, 
 		t.Fatal(err)
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req.Header.Set("Referer", baseURL+"/authorize?request_id="+url.QueryEscape(handle))
+	req.Header.Set("Referer", referer)
 	resp, err := client.Do(req)
 	if err != nil {
 		t.Fatalf("POST /api/auth/authorize/%s: %v", decision, err)
