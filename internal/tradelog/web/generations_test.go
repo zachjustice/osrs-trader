@@ -173,6 +173,7 @@ func TestGenerationLoaderRefusesAnUnreadableGeneration(t *testing.T) {
 	for name, edit := range map[string]func([]byte) []byte{
 		"unknown format version": unknownVersion,
 		"truncated":              truncated,
+		"oversized":              nil,
 	} {
 		t.Run(name, func(t *testing.T) {
 			setHealthClock(t, 0)
@@ -184,9 +185,15 @@ func TestGenerationLoaderRefusesAnUnreadableGeneration(t *testing.T) {
 			}
 
 			publishCycle(t, dir, s.cfg.TradeHorizonMinutes, market)
-			replaceGenerationFile(t, dir, edit)
+			if edit != nil {
+				replaceGenerationFile(t, dir, edit)
+			} else if err := os.Truncate(snapshot.GenerationPath(dir), (64<<20)+1); err != nil {
+				t.Fatal(err)
+			}
 			if err := s.LoadGeneration(); err == nil {
 				t.Fatal("an unreadable generation loaded without error")
+			} else if edit == nil && !errors.Is(err, snapshot.ErrGenerationTooLarge) {
+				t.Fatalf("oversized generation: %v", err)
 			}
 			if got := s.snapshots.View().Generation(); got != 1 {
 				t.Errorf("installed generation = %d, want generation 1 still installed", got)

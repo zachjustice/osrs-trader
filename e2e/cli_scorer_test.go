@@ -195,4 +195,9 @@ func TestScorerReadyJudgesTheCurrentGenerationAsFlipWebWould(t *testing.T) {
 		t.Fatal(err)
 	}
 	notReady("another format version", ready(nil, marketFixtureNow), "unknown format version")
+
+	if err := os.Truncate(current, (64<<20)+1); err != nil {
+		t.Fatal(err)
+	}
+	notReady("oversized generation", ready(nil, marketFixtureNow), "size limit")
 }
