@@ -188,7 +188,6 @@ public final class PluginSession
 	private int unauthorizedStreak;
 	/** Identity already verified for this connection, kept while renewal is unavailable. */
 	private PluginIdentity renewalIdentity;
-	private boolean shutDown;
 	/** The generation Log out left behind; a failed server call speaks only while it is still current. */
 	private long loggedOutGeneration = -1;
 	/** The generation current when shutdown began, so a Connect bound just before it is still saved. */
@@ -279,7 +278,7 @@ public final class PluginSession
 		parts.work.execute(() -> {
 			synchronized (lock)
 			{
-				if (!shutDown && phase == SessionView.Phase.DEVICE_CHANGED)
+				if (!stopped() && phase == SessionView.Phase.DEVICE_CHANGED)
 				{
 					complete(identity);
 				}
@@ -293,7 +292,7 @@ public final class PluginSession
 		parts.work.execute(() -> {
 			synchronized (lock)
 			{
-				if (!shutDown && phase == SessionView.Phase.DEVICE_CHANGED)
+				if (!stopped() && phase == SessionView.Phase.DEVICE_CHANGED)
 				{
 					endWith(SessionView.Outcome.DEVICE_KEPT);
 				}
@@ -310,7 +309,7 @@ public final class PluginSession
 		parts.work.execute(() -> {
 			synchronized (lock)
 			{
-				if (!shutDown && phase == SessionView.Phase.UNREACHABLE && origin != null)
+				if (!stopped() && phase == SessionView.Phase.UNREACHABLE && origin != null)
 				{
 					if (parts.clock.millis() < retryNotBeforeMs)
 					{
@@ -322,7 +321,7 @@ public final class PluginSession
 					startResume();
 					return;
 				}
-				if (shutDown || phase != SessionView.Phase.PAUSED || expireIfDue())
+				if (stopped() || phase != SessionView.Phase.PAUSED || expireIfDue())
 				{
 					return;
 				}
@@ -358,7 +357,7 @@ public final class PluginSession
 		parts.work.execute(() -> {
 			synchronized (lock)
 			{
-				if (origin != null)
+				if (!stopped() && origin != null)
 				{
 					parts.hints.forget(hintKey());
 				}
@@ -368,21 +367,29 @@ public final class PluginSession
 	}
 
 	/**
-	 * Plugin shutdown: ends any attempt, drops the credential from memory, and
-	 * ignores everything after. The saved connection stays, so the next start
-	 * resumes it; a save or refresh already running finishes on its own thread.
+	 * Plugin shutdown: ends any attempt, drops the credential and identity from
+	 * memory, and rests in {@link SessionView.Phase#STOPPED}, ignoring everything
+	 * after. The saved connection stays, so the next start resumes it; a save or
+	 * refresh already running finishes on its own thread.
 	 */
 	public void shutdown()
 	{
 		synchronized (lock)
 		{
-			shutDown = true;
+			if (!stopped())
+			{
+				shutdownGeneration = generation;
+			}
 			attempt = 0;
-			shutdownGeneration = generation;
 			clearCredential();
 			resetRenewal();
 			resetUnauthorized();
 			generation++;
+			// Terminal: every transition checks stopped() first, and the snapshot names no one.
+			phase = SessionView.Phase.STOPPED;
+			outcome = SessionView.Outcome.NONE;
+			offeredHint = null;
+			publish();
 		}
 		authorization.shutdown();
 		if (ownedStorage != null)
@@ -398,7 +405,7 @@ public final class PluginSession
 	{
 		synchronized (lock)
 		{
-			if (shutDown || expireIfDue() || phase != SessionView.Phase.CONNECTED || loggedOutElsewhere())
+			if (stopped() || expireIfDue() || phase != SessionView.Phase.CONNECTED || loggedOutElsewhere())
 			{
 				return null;
 			}
@@ -411,7 +418,7 @@ public final class PluginSession
 	{
 		synchronized (lock)
 		{
-			return issued != null && issued.issuedBy(this) && !shutDown && !loggedOutElsewhere() && !expireIfDue()
+			return issued != null && issued.issuedBy(this) && !stopped() && !loggedOutElsewhere() && !expireIfDue()
 				&& issued.generation() == generation
 				&& phase == SessionView.Phase.CONNECTED && identity != null;
 		}
@@ -426,7 +433,7 @@ public final class PluginSession
 	{
 		synchronized (lock)
 		{
-			if (!shutDown && issued != null && issued.issuedBy(this) && issued.generation() == generation
+			if (!stopped() && issued != null && issued.issuedBy(this) && issued.generation() == generation
 				&& !loggedOutElsewhere() && token != null)
 			{
 				long now = parts.clock.millis();
@@ -447,7 +454,7 @@ public final class PluginSession
 	{
 		synchronized (lock)
 		{
-			if (!shutDown && issued != null && issued.issuedBy(this) && issued.generation() == generation
+			if (!stopped() && issued != null && issued.issuedBy(this) && issued.generation() == generation
 				&& !loggedOutElsewhere() && phase == SessionView.Phase.CONNECTED)
 			{
 				phase = SessionView.Phase.PAUSED;
@@ -484,7 +491,7 @@ public final class PluginSession
 		}
 		synchronized (lock)
 		{
-			if (shutDown || (Objects.equals(next, origin) && Objects.equals(error, originError)))
+			if (stopped() || (Objects.equals(next, origin) && Objects.equals(error, originError)))
 			{
 				return;
 			}
@@ -569,7 +576,7 @@ public final class PluginSession
 		retry = parts.scheduler.schedule(() -> parts.work.execute(() -> {
 			synchronized (lock)
 			{
-				if (shutDown || asked != generation || phase != SessionView.Phase.UNREACHABLE)
+				if (stopped() || asked != generation || phase != SessionView.Phase.UNREACHABLE)
 				{
 					return;
 				}
@@ -678,7 +685,7 @@ public final class PluginSession
 	{
 		synchronized (lock)
 		{
-			if (shutDown || asked != generation || !target.equals(origin) || phase != SessionView.Phase.RESUMING)
+			if (stopped() || asked != generation || !target.equals(origin) || phase != SessionView.Phase.RESUMING)
 			{
 				return;
 			}
@@ -732,7 +739,7 @@ public final class PluginSession
 	{
 		synchronized (lock)
 		{
-			if (shutDown || origin == null)
+			if (stopped() || origin == null)
 			{
 				return;
 			}
@@ -912,7 +919,7 @@ public final class PluginSession
 	{
 		synchronized (lock)
 		{
-			if (shutDown || asked != generation || asked != loggedOutGeneration
+			if (stopped() || asked != generation || asked != loggedOutGeneration
 				|| outcome != SessionView.Outcome.LOGGED_OUT)
 			{
 				return;
@@ -926,7 +933,7 @@ public final class PluginSession
 	{
 		synchronized (lock)
 		{
-			if (shutDown || origin == null)
+			if (stopped() || origin == null)
 			{
 				return;
 			}
@@ -962,7 +969,7 @@ public final class PluginSession
 	{
 		synchronized (lock)
 		{
-			if (shutDown || asked != generation || !target.equals(origin)
+			if (stopped() || asked != generation || !target.equals(origin)
 				|| phase != SessionView.Phase.AWAITING_BROWSER)
 			{
 				return;
@@ -989,7 +996,7 @@ public final class PluginSession
 	{
 		synchronized (lock)
 		{
-			if (shutDown || (phase != SessionView.Phase.AWAITING_BROWSER && phase != SessionView.Phase.FINISHING))
+			if (stopped() || (phase != SessionView.Phase.AWAITING_BROWSER && phase != SessionView.Phase.FINISHING))
 			{
 				return;
 			}
@@ -1013,7 +1020,7 @@ public final class PluginSession
 	{
 		synchronized (lock)
 		{
-			if (shutDown || attempt == 0 || status.attempt() != attempt)
+			if (stopped() || attempt == 0 || status.attempt() != attempt)
 			{
 				return;
 			}
@@ -1085,7 +1092,7 @@ public final class PluginSession
 	{
 		synchronized (lock)
 		{
-			if (shutDown || asked != generation
+			if (stopped() || asked != generation
 				|| (phase != SessionView.Phase.FINISHING && phase != SessionView.Phase.RESUMING))
 			{
 				return;
@@ -1191,7 +1198,7 @@ public final class PluginSession
 	{
 		synchronized (lock)
 		{
-			if (!shutDown && asked == generation && target.equals(origin))
+			if (!stopped() && asked == generation && target.equals(origin))
 			{
 				startResume();
 			}
@@ -1285,7 +1292,7 @@ public final class PluginSession
 	{
 		synchronized (lock)
 		{
-			return target.equals(origin) && (shutDown ? asked == shutdownGeneration : asked == generation);
+			return target.equals(origin) && (stopped() ? asked == shutdownGeneration : asked == generation);
 		}
 	}
 
@@ -1294,9 +1301,9 @@ public final class PluginSession
 	{
 		synchronized (lock)
 		{
-			if (shutDown || asked != generation || !target.equals(origin) || phase != SessionView.Phase.FINISHING)
+			if (stopped() || asked != generation || !target.equals(origin) || phase != SessionView.Phase.FINISHING)
 			{
-				if (!shutDown && saved.revision != null)
+				if (!stopped() && saved.revision != null)
 				{
 					parts.storage.execute(() -> parts.connections.forgetIfRevision(target, saved.revision));
 				}
@@ -1332,7 +1339,7 @@ public final class PluginSession
 	{
 		synchronized (lock)
 		{
-			if (!shutDown)
+			if (!stopped())
 			{
 				if ((phase == SessionView.Phase.CONNECTED || phase == SessionView.Phase.PAUSED)
 					&& parts.clock.millis() >= renewAtMs)
@@ -1394,6 +1401,12 @@ public final class PluginSession
 		expiry = cancel(expiry);
 	}
 
+	/** After {@link #shutdown()}; nothing changes the session again. */
+	private boolean stopped()
+	{
+		return phase == SessionView.Phase.STOPPED;
+	}
+
 	private SessionView.Phase restingPhase()
 	{
 		if (origin == null)
@@ -1421,7 +1434,18 @@ public final class PluginSession
 	private void publish()
 	{
 		SessionView view = snapshot();
-		parts.ui.execute(() -> listener.onChange(view));
+		parts.ui.execute(() -> {
+			synchronized (lock)
+			{
+				// A previously queued Sidebar snapshot must not outlive shutdown. The
+				// terminal snapshot itself still tells a live listener that its binding ended.
+				if (stopped() && view.phase() != SessionView.Phase.STOPPED)
+				{
+					return;
+				}
+			}
+			listener.onChange(view);
+		});
 	}
 
 	private SessionView snapshot()
