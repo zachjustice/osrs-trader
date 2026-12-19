@@ -276,6 +276,7 @@ public final class PersonalQuotes
 			FetchState fetch = fetches.get(key);
 			if (fetch != null && !fetch.ready(now))
 			{
+				// Checked before the bucket so a held key spends no allowance.
 				return fallback;
 			}
 			if (now < quota.suppressedUntilMs)
@@ -288,7 +289,7 @@ public final class PersonalQuotes
 				wakeAt(saturatingAdd(now, (long) Math.ceil((1 - quota.tokens) * REFILL_MS)), now);
 				return fallback;
 			}
-			send(auth, key);
+			send(auth, key, now);
 			return fallback;
 		}
 	}
@@ -327,10 +328,14 @@ public final class PersonalQuotes
 
 	// -- calls ----------------------------------------------------------------
 
-	private void send(SessionAuthorization auth, Key key)
+	private void send(SessionAuthorization auth, Key key, long now)
 	{
+		FetchState.Ticket flight = fetches.computeIfAbsent(key, ignored -> new FetchState()).begin(now);
+		if (flight == null)
+		{
+			return;
+		}
 		long revision = accessRevision.getAsLong();
-		FetchState.Ticket flight = fetches.computeIfAbsent(key, ignored -> new FetchState()).begin();
 		askedAt.put(key, revision);
 		LiveContext live = key.context;
 		api.fetchQuote(auth.credential(), key.itemId, key.horizonMinutes, live.gold(), live.freeSlots(), live.activeOffers(),
