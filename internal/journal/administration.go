@@ -264,7 +264,12 @@ func cleanupAuthentication(ctx context.Context, conn *sql.Conn, nowMs int64, app
 		cutoff           int64
 	}{
 		{"security_events", "occurred_at_ms < ?1", nowMs - 90*86_400_000},
-		{"account_actions", "expires_at_ms <= ?1", nowMs},
+		// A refused replacement can still connect an earlier delivered link
+		// to one awaiting delivery. Collect expired chains oldest first.
+		{"account_actions", `expires_at_ms <= ?1 AND NOT EXISTS (
+			SELECT 1 FROM account_actions earlier
+			WHERE earlier.user_id = account_actions.user_id AND earlier.purpose = account_actions.purpose
+				AND earlier.superseded_by_action_id = account_actions.action_id)`, nowMs},
 		{"browser_sessions", "user_id IS NULL AND expires_at_ms <= ?1", nowMs},
 		{"plugin_authorizations", "request_expires_at_ms <= ?1 AND (code_expires_at_ms IS NULL OR code_expires_at_ms <= ?1)", nowMs},
 		{"plugin_refresh_recoveries", "expires_at_ms <= ?1", nowMs},

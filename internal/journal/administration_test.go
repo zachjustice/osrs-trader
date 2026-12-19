@@ -176,6 +176,72 @@ func TestAdministrationCleanupRetentionAndLimits(t *testing.T) {
 	}
 }
 
+func TestAdministrationCleanupKeepsReplacementChain(t *testing.T) {
+	ctx := t.Context()
+	j := newTestJournal(t)
+	seedUser(t, j, "alice", "alice@example.com", "Alice", "active", "user", 1)
+	actions := j.AccountActions()
+	issue := func(at int64) IssuedAction {
+		return mustIssue(t, actions, NewAction{UserID: "alice", Purpose: auth.ActionResetPassword, NowMs: at})
+	}
+	delivered := issue(1_000)
+	if err := actions.MarkDelivered(ctx, delivered.Action); err != nil {
+		t.Fatal(err)
+	}
+	middle := issue(2_000)
+	latest := issue(3_000)
+	if err := actions.WithdrawUndelivered(ctx, middle.Action, 3_100); err != nil {
+		t.Fatal(err)
+	}
+
+	req := AdministrationRequest{Action: AdminCleanup, Reason: "retention"}
+	preview, err := req.Preview(ctx, j.JournalPath, 3_200)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := req.Apply(ctx, j.JournalPath, "operator", uuid.New(), 3_200)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !maps.Equal(preview.Cleanup, got.Cleanup) || got.Cleanup["account_actions"] != 0 {
+		t.Errorf("cleanup while a replacement is pending: preview %+v, applied %+v", preview, got)
+	}
+
+	if err := actions.WithdrawUndelivered(ctx, latest.Action, 3_300); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := actions.Redeem(ctx, delivered.Purpose, string(delivered.Token), 3_400, ConsumeOnly{}); err != nil {
+		t.Fatalf("lost the delivered reset after both replacements were refused: %v", err)
+	}
+	got, err = req.Apply(ctx, j.JournalPath, "operator", uuid.New(), 3_500)
+	if err != nil || got.Cleanup["account_actions"] != 2 {
+		t.Fatalf("cleanup after both refusals: %+v, %v", got, err)
+	}
+}
+
+func TestAdministrationCleanupCollectsExpiredChainAcrossBatches(t *testing.T) {
+	ctx := t.Context()
+	j := newTestJournal(t)
+	seedUser(t, j, "alice", "alice@example.com", "Alice", "active", "user", 1)
+	actions := j.AccountActions()
+	for at := int64(1_000); at <= 3_000; at += 1_000 {
+		reset := mustIssue(t, actions, NewAction{UserID: "alice", Purpose: auth.ActionResetPassword, NowMs: at})
+		if err := actions.MarkDelivered(ctx, reset.Action); err != nil {
+			t.Fatal(err)
+		}
+	}
+	req := AdministrationRequest{Action: AdminCleanup, Reason: "retention"}
+	for _, remaining := range []int{2, 1, 0} {
+		got, err := req.Apply(ctx, j.JournalPath, "operator", uuid.New(), testDayMs)
+		if err != nil || got.Cleanup["account_actions"] != 1 {
+			t.Fatalf("cleanup with %d expired links: %+v, %v", remaining+1, got, err)
+		}
+		if count := refreshRows(t, j, "SELECT count(*) FROM account_actions"); count != remaining {
+			t.Fatalf("%d expired links remain, want %d", count, remaining)
+		}
+	}
+}
+
 func TestAdministrationCleanupPreservesLiveAccess(t *testing.T) {
 	s := newSignOutScene(t)
 	j := s.j

@@ -128,6 +128,7 @@ The event records the host user and reason. `actor_user_id` is NULL.
 Repeat section 3 for another cleanup batch before restarting. Cleanup removes
 events older than 90 days, expired Account links, expired anonymous Browser
 sessions and expired Plugin requests, tokens, recovery results and sessions.
+Each batch can remove only the oldest link in a replacement chain.
 A request with a live code stays. Expired Plugin sessions lose all their
 tokens. Live sessions keep refresh reuse evidence.
 
