@@ -214,6 +214,48 @@ func TestPasswordResetRequestSupersedesTheOlderAction(t *testing.T) {
 	}
 }
 
+func TestPasswordResetFollowsTheConfirmedAddress(t *testing.T) {
+	s, sink := passwordResetServer(t)
+	old := requestReset(t, sink, newAuthClient(t, s), resetOwner)
+	const address = "New.Mailbox@Example.com"
+	change := requestChange(t, s, sink, loggedIn(t, s, resetOwner), address)
+	if rr := newAuthClient(t, s).postJSONCSRF("/api/auth/email/change-confirm", confirmBody(change)); rr.Code != http.StatusNoContent {
+		t.Fatalf("confirm email change = %d: %s", rr.Code, rr.Body.String())
+	}
+
+	const password = "the new mailbox owner set this"
+	redeem := func(token string) int {
+		t.Helper()
+		return newAuthClient(t, s).postResetCSRF("/api/auth/password/reset", resetBody(token, password)).Code
+	}
+	if code := redeem(old); code != http.StatusUnprocessableEntity {
+		t.Fatalf("former mailbox link = %d, want 422 before requesting any replacement", code)
+	}
+
+	before := len(sink.Messages())
+	request := func(email string) *httptest.ResponseRecorder {
+		t.Helper()
+		return newAuthClient(t, s).postResetCSRF("/api/auth/password/reset-request", resetRequestBody(email))
+	}
+	current := request("  new.mailbox@example.COM  ")
+	former := request(resetOwner)
+	assertSamePublicReply(t, current, former)
+	msgs := sink.Messages()[before:]
+	if len(msgs) != 1 || msgs[0].Kind != mail.KindResetPassword || msgs[0].To != address {
+		t.Fatal("expected exactly one reset to the stored spelling of the current address")
+	}
+	link := tokenFrom(t, msgs[0].Link)
+	if code := redeem(link); code != http.StatusNoContent {
+		t.Fatalf("current link = %d, want 204", code)
+	}
+	if code := redeem(link); code != http.StatusUnprocessableEntity {
+		t.Fatalf("replayed link = %d, want 422", code)
+	}
+	if rr := newAuthClient(t, s).postCSRF("/api/auth/login", loginBody(address, password)); rr.Code != http.StatusOK {
+		t.Fatalf("current mailbox login = %d, want 200", rr.Code)
+	}
+}
+
 func TestPasswordResetRequestIsUnavailableWithoutAConfiguredTransport(t *testing.T) {
 	s, _ := passwordResetServer(t)
 	s.mail = mail.Service{}

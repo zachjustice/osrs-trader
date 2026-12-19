@@ -176,6 +176,8 @@ func reachActionStage(s actionStage) error {
 
 // Issue mints one action for userID, supersedes every older live action of
 // the same purpose, and returns the plaintext token exactly once.
+// For a public reset request use Accounts.RequestPasswordReset, which
+// establishes the owner and destination under the write lock.
 //
 // Both halves are in one transaction on purpose. "Resending" a verification
 // link is not two operations a caller sequences -- it is one change of which
@@ -206,6 +208,26 @@ func (a *AccountActions) IssueForBrowser(ctx context.Context, req NewAction, bro
 }
 
 func (a *AccountActions) issue(ctx context.Context, req NewAction, browserSessionHash *string) (IssuedAction, error) {
+	issued, err := mintAction(req)
+	if err != nil {
+		return IssuedAction{}, err
+	}
+	if err := withImmediateTx(ctx, a.db, func(ctx context.Context, conn *sql.Conn) error {
+		if browserSessionHash != nil {
+			if err := requireLiveBrowserSession(ctx, conn, req.UserID, *browserSessionHash, req.NowMs); err != nil {
+				return err
+			}
+		}
+		return writeIssuedAction(ctx, conn, issued)
+	}); err != nil {
+		return IssuedAction{}, err
+	}
+	return issued, nil
+}
+
+// mintAction prepares a token for writeIssuedAction. A reset only learns
+// its owner after acquiring the journal write lock.
+func mintAction(req NewAction) (IssuedAction, error) {
 	if strings.TrimSpace(string(req.UserID)) == "" {
 		return IssuedAction{}, ErrNoOwner
 	}
@@ -230,7 +252,7 @@ func (a *AccountActions) issue(ctx context.Context, req NewAction, browserSessio
 	if err != nil {
 		return IssuedAction{}, err
 	}
-	issued := IssuedAction{
+	return IssuedAction{
 		Action: Action{
 			ID:          actionID.String(),
 			UserID:      req.UserID,
@@ -240,26 +262,12 @@ func (a *AccountActions) issue(ctx context.Context, req NewAction, browserSessio
 			ExpiresAtMs: req.NowMs + req.Purpose.Lifetime().Milliseconds(),
 		},
 		Token: token,
-	}
-
-	if err := withImmediateTx(ctx, a.db, func(ctx context.Context, conn *sql.Conn) error {
-		if browserSessionHash != nil {
-			if err := requireLiveBrowserSession(ctx, conn, req.UserID, *browserSessionHash, req.NowMs); err != nil {
-				return err
-			}
-		}
-		return writeIssuedAction(ctx, conn, issued)
-	}); err != nil {
-		return IssuedAction{}, err
-	}
-	return issued, nil
+	}, nil
 }
 
 // writeIssuedAction supersedes and inserts on a connection the CALLER has
-// already opened a transaction on. Issue is the standalone form; this seam
-// exists because registration must create an Account, its password
-// credential, and its first verification action in ONE transaction, so it
-// cannot call a method that begins a second.
+// already opened a transaction on. Registration and reset requests need
+// this write to share their transaction with the address lookup.
 func writeIssuedAction(ctx context.Context, conn *sql.Conn, issued IssuedAction) error {
 	// Preserve each supersession edge so a refused send can be settled
 	// even after a newer issue has superseded it.
@@ -804,12 +812,14 @@ func requireLiveAccountEmail(ctx context.Context, conn *sql.Conn, userID auth.Us
 	if err != nil {
 		return "", fmt.Errorf("journal: read account status: %w", err)
 	}
-	switch auth.Status(status) {
-	case auth.StatusPending, auth.StatusActive:
-		return email, nil
-	default:
+	if !liveAccountStatus(auth.Status(status)) {
 		return "", ErrInvalidAction
 	}
+	return email, nil
+}
+
+func liveAccountStatus(status auth.Status) bool {
+	return status == auth.StatusPending || status == auth.StatusActive
 }
 
 // requireOneRow turns "the WHERE clause matched nothing" into

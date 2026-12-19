@@ -119,23 +119,6 @@ const passwordResetBodyMalformedDetail = `Body must be exactly {"token":string,"
 const requestPasswordResetAcceptedMessage = "If that email is registered and eligible, a password reset link has been sent to it. " +
 	"The link expires in 30 minutes."
 
-// eligibleForPasswordReset reports whether status may receive a reset
-// action: pending (an unverified Account may still have forgotten its
-// password) and active. Deactivated and disabled Accounts are excluded in
-// both directions -- the "Password reset checks the current Account
-// status again during redemption" -- and are re-checked at redemption time
-// by journal.ReplacePasswordHash's own requireLiveAccount, so an Account
-// that changes status between the request and a still-live token is refused
-// there too.
-func eligibleForPasswordReset(status auth.Status) bool {
-	switch status {
-	case auth.StatusPending, auth.StatusActive:
-		return true
-	default:
-		return false
-	}
-}
-
 // @Summary      Request a password reset link
 // @Description  Public, requires X-CSRF-Token. No query parameters. Body exactly {"email": string}. Sends a single-use reset link, valid 30 minutes, to the address when it belongs to a pending or active Account; the response is the same generic 202 for an absent, pending, active, deactivated, or disabled Account, and consumes the same send budget on every branch.
 // @Tags         auth
@@ -203,39 +186,16 @@ func (s *Server) handleRequestPasswordReset(w http.ResponseWriter, r *http.Reque
 		writeError(w, http.StatusInternalServerError, "could not start the password reset")
 		return
 	}
-	cred, err := j.Accounts().LookupCredentialByEmail(normalized.Key)
-	if err != nil {
-		s.logger.Printf("flip web: look up account for password reset request: %v", err)
-		writeError(w, http.StatusInternalServerError, "could not start the password reset")
-		return
-	}
-	if cred == nil || !eligibleForPasswordReset(cred.User.Status) {
-		// No Account, or one a reset must not act on. Nothing is issued and
-		// nothing is sent, and the answer is byte-identical to the success
-		// path's.
-		writeJSON(w, http.StatusAccepted, messageResponse{Message: requestPasswordResetAcceptedMessage})
-		return
-	}
-
-	// Issuing supersedes every earlier reset_password action of this
-	// Account (journal.AccountActions.Issue), so a link requested a moment
-	// ago stops being redeemable the instant a fresh one is requested --
-	// unless the fresh one's delivery is refused (deliverActionLink).
-	issued, err := j.AccountActions().Issue(r.Context(), journal.NewAction{
-		UserID:  cred.User.UserID,
-		Purpose: auth.ActionResetPassword,
-		NowMs:   nowMS(),
-	})
+	reset, err := j.Accounts().RequestPasswordReset(r.Context(), normalized.Key, nowMS())
 	if err != nil {
 		s.logger.Printf("flip web: issue password-reset action: %v", err)
 		writeError(w, http.StatusInternalServerError, "could not start the password reset")
 		return
 	}
 
-	// Only now, with the action durably committed, may a message
-	// describing it leave the process. A failed delivery answers the same
-	// generic 202 (see deliverActionLink).
-	s.deliverActionLink(r, j, issued, cred.User.Email)
+	if reset != nil {
+		s.deliverActionLink(r, j, reset.Action, reset.Address)
+	}
 	writeJSON(w, http.StatusAccepted, messageResponse{Message: requestPasswordResetAcceptedMessage})
 }
 

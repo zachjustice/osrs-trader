@@ -9,6 +9,50 @@ import (
 	"github.com/zachjustice/osrs-trader/internal/auth"
 )
 
+// PasswordReset pairs a committed reset action with its delivery address.
+type PasswordReset struct {
+	Action  IssuedAction
+	Address string
+}
+
+// RequestPasswordReset resolves the normalized key under the same write
+// lock that supersedes earlier links. An email change either commits first
+// (this request can no longer affect that Account) or retires this action.
+// An absent or ineligible address returns no delivery and writes nothing.
+func (a *Accounts) RequestPasswordReset(ctx context.Context, emailKey string, nowMs int64) (*PasswordReset, error) {
+	var reset *PasswordReset
+	err := withImmediateTx(ctx, a.db, func(ctx context.Context, conn *sql.Conn) error {
+		var owner auth.UserID
+		var address string
+		var status auth.Status
+		err := conn.QueryRowContext(ctx, `SELECT user_id, email, status FROM users WHERE email_key = ?`, emailKey).
+			Scan(&owner, &address, &status)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("journal: look up reset address: %w", err)
+		}
+		email, err := auth.NormalizeEmail(address)
+		if err != nil || email.Key != emailKey || !liveAccountStatus(status) {
+			return nil
+		}
+		issued, err := mintAction(NewAction{UserID: owner, Purpose: auth.ActionResetPassword, NowMs: nowMs})
+		if err != nil {
+			return err
+		}
+		if err := writeIssuedAction(ctx, conn, issued); err != nil {
+			return err
+		}
+		reset = &PasswordReset{Action: issued, Address: email.Display}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return reset, nil
+}
+
 // ErrPasswordCredentialChanged means the credential the caller proved before
 // hashing its replacement is no longer the Account's current credential. The
 // Browser handler deliberately turns this into the same safe failure as an
