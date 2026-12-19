@@ -127,7 +127,7 @@ public final class PersonalQuotes
 	/** Why no Quote can be shown for an item and horizon. */
 	public enum Failure
 	{
-		/** Never sent: the item, gold or free Slots are outside what the server accepts. */
+		/** Never sent: the item, horizon, gold or free Slots are outside what the server accepts. */
 		NOT_ASKABLE,
 		/** The server refused it, such as an item it does not list. */
 		REFUSED,
@@ -263,13 +263,14 @@ public final class PersonalQuotes
 			}
 			Entry good = lastGood.get(slot);
 			ItemQuote fallback = good != null && good.servesUnder(advice) ? good.quote : null;
-			if (!FlipApiClient.quoteAskable(itemId, horizonMinutes, context.gold(), context.freeSlots()))
+			FlipApiClient.QuoteProblem problem = FlipApiClient.quoteProblem(itemId, horizonMinutes,
+				context.gold(), context.freeSlots());
+			if (problem != null)
 			{
 				// Checked before the bucket: a call that never goes out spends no allowance.
 				if (failures.put(slot, Failure.NOT_ASKABLE) != Failure.NOT_ASKABLE)
 				{
-					log.warn("personal quote not sent: item {}, horizon {}, gold {}, slots {} is outside what the server accepts",
-						itemId, horizonMinutes, context.gold(), context.freeSlots());
+					log.warn("personal quote not sent: {}", problem);
 				}
 				return fallback;
 			}
@@ -422,7 +423,7 @@ public final class PersonalQuotes
 							// The session has stopped personal traffic; nothing more to ask.
 							break;
 						default:
-							log.warn("personal quote refused: {} ({})", transport.kind(), transport.code());
+							log.warn("personal quote refused: {}", transport.kind());
 							holdBack(key, saturatingAdd(now, TTL_MS), Failure.REFUSED);
 							break;
 					}
