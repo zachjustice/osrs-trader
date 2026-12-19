@@ -24,20 +24,22 @@ func TestPasswordResetWaitingForWriteCannotSupersedeNewMailboxReset(t *testing.T
 
 		// Stop the older request at the write queue. A lookup done before
 		// joining this queue would still have seen the former address.
-		if err := requester.db.writes.join(ctx); err != nil {
-			t.Fatal(err)
-		}
-		var stale *PasswordReset
+		var stale, current *PasswordReset
 		var staleErr error
-		go func() {
-			stale, staleErr = requester.Accounts().RequestPasswordReset(ctx, "old@example.com", 200)
+		func() {
+			if err := requester.db.writes.join(ctx); err != nil {
+				t.Fatal(err)
+			}
+			defer requester.db.writes.leave()
+			go func() {
+				stale, staleErr = requester.Accounts().RequestPasswordReset(ctx, "old@example.com", 200)
+			}()
+			synctest.Wait()
+			if _, err := changer.AccountActions().ConfirmEmailChange(ctx, string(change.Token), 300); err != nil {
+				t.Fatal(err)
+			}
+			current, err = changer.Accounts().RequestPasswordReset(ctx, "new@example.com", 400)
 		}()
-		synctest.Wait()
-		if _, err := changer.AccountActions().ConfirmEmailChange(ctx, string(change.Token), 300); err != nil {
-			t.Fatal(err)
-		}
-		current, err := changer.Accounts().RequestPasswordReset(ctx, "new@example.com", 400)
-		requester.db.writes.leave()
 		synctest.Wait()
 		if err != nil || current == nil || current.Address != "New@example.com" {
 			t.Fatalf("current reset did not use the stored address: %v", err)
@@ -80,6 +82,11 @@ func TestEmailChangePermanentlyRetiresEarlierResets(t *testing.T) {
 	}
 	change("new@example.com", 2_000)
 	change("old@example.com", 3_000)
+	// A redemption that sampled its clock before either change can still
+	// be waiting on the write lock when the mailbox returns.
+	if _, err := actions.Redeem(ctx, second.Purpose, string(second.Token), 1_200, ReplacePasswordHash{Hash: "stale"}); !errors.Is(err, ErrInvalidAction) {
+		t.Fatalf("delayed redemption of the former reset: %v", err)
+	}
 	// Even a late refusal that undoes supersession cannot bring back
 	// the first link after returning to its original mailbox.
 	if err := actions.WithdrawUndelivered(ctx, second.Action, 3_100); err != nil {
