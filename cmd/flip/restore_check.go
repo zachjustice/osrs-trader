@@ -243,6 +243,10 @@ func extractBackup(ctx context.Context, artifact string, identities []age.Identi
 // the receipts and credential retirement in one transaction, and the final
 // checks. The journal is closed before it returns, leaving one file.
 func prepareRestoredCopy(ctx context.Context, out io.Writer, staged string, snapshotVersion int, deleted []auth.UserID, currentPath string, lookup func(context.Context, []auth.UserID) (map[auth.UserID]string, error), nowMs int64) (journal.RestoreCleanup, int, error) {
+	customers, err := lookup(ctx, deleted)
+	if err != nil {
+		return journal.RestoreCleanup{}, 0, fmt.Errorf("cannot verify Stripe Customers for restore: %w", err)
+	}
 	j, err := journal.Open(staged)
 	if err != nil {
 		return journal.RestoreCleanup{}, 0, fmt.Errorf("open the restored copy: %w", err)
@@ -252,10 +256,6 @@ func prepareRestoredCopy(ctx context.Context, out io.Writer, staged string, snap
 		fmt.Fprintf(out, "Opened: upgraded schema version %d to %d.\n", snapshotVersion, journal.SchemaVersion)
 	} else {
 		fmt.Fprintf(out, "Opened: schema version %d.\n", journal.SchemaVersion)
-	}
-	customers, err := lookup(ctx, deleted)
-	if err != nil {
-		return journal.RestoreCleanup{}, 0, fmt.Errorf("cannot verify Stripe Customers for restore: %w", err)
 	}
 	cleanup, err := j.ReapplyDeletions(ctx, deleted, customers, currentPath, nowMs)
 	if err != nil {

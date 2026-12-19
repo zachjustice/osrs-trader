@@ -168,10 +168,12 @@ taken after shutdown. Keep writers stopped through promotion. Never use a
 historical backup as evidence. If the current journal is lost or suspect,
 omit the flag and leave Accounts closed.
 
+Use a separate file at the tool's schema. Hard links are refused.
 The tool reads that journal without changing it. It permits resets at
 the current verified address for active live Accounts with matching IDs
 and creation times. Missing, older or conflicting records stay closed.
-To retry later, run `deletion-ledger apply` on an isolated copy.
+If a mailbox was freed during replay, repeat the command with the same
+evidence on the isolated copy before promotion.
 
 Do steps 1–3 on the trusted machine that holds the backup identity, never on
 the host, from a checkout of this repository built with

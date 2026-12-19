@@ -47,8 +47,8 @@ Prefer a fixed release. Restoring an older journal discards subsequent writes
 and must retire credentials even when no Account was deleted.
 
 Use restore tools matching the previous schema. If they cannot read the
-backup or current ledger or lack password retirement, backport the restore
-fix or deploy a forward fix. Preserve the current ledger.
+backup or current ledger or lack password retirement, substitute a backported
+binary in step 3 or deploy a forward fix. Preserve the current ledger.
 
 1. As root in Bash, stop every service and timer before preparing the copy:
 
@@ -67,9 +67,9 @@ fix or deploy a forward fix. Preserve the current ledger.
    using the previous release's tools and the newest backup's receipts, then
    transfer the checked journal to the host. Replace `PREVIOUS` and `OLD_SCHEMA`
    below with the recorded predecessor and pre-deploy schema from the log.
-3. Prepare an isolated copy and reapply the current ledger. This closes
-   all Accounts unless you supply [current identity evidence](account-deletion.md#restoring-a-journal-backup)
-   on this last replay.
+3. Prepare an isolated copy and reapply the current ledger. This closes all
+   Accounts. A newer journal cannot supply [identity evidence](account-deletion.md#restoring-a-journal-backup)
+   to the older binary. Prefer a forward fix when access must be recovered.
 
    ```bash
    (
@@ -93,9 +93,10 @@ fix or deploy a forward fix. Preserve the current ledger.
 
    Require successful cleanup and the expected schema before proceeding. If any
    command fails, keep services stopped and resolve it before promotion/restart.
-4. Run [manual release rollback](#manual-release-rollback). Once healthy,
-   remove the failed journal/sidecars, pre-upgrade copy and staged plaintext
-   copies on both machines. These may still contain deleted Accounts.
+4. Run [manual release rollback](#manual-release-rollback). Secure the failed
+   journal and sidecars until recovery or an explicit decision to discard them.
+   Remove the pre-upgrade and staged copies once healthy. These may still
+   contain deleted Accounts.
 
 ### Manual release rollback
 

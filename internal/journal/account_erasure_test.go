@@ -427,6 +427,26 @@ func TestRestoreKeepsIncompleteOrContradictoryIdentitiesClosed(t *testing.T) {
 	}
 }
 
+func TestRestoreRejectsHardLinkThatHidesCurrentWAL(t *testing.T) {
+	restored, source := newTestJournal(t), newTestJournal(t)
+	for _, j := range []*Journal{restored, source} {
+		seedUser(t, j, "kept", "former@example.com", "Kept", "active", "user", 10)
+	}
+	if _, err := source.db.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := source.db.Exec(`UPDATE users SET status='disabled' WHERE user_id='kept'`); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(t.TempDir(), "current.db")
+	if err := os.Link(source.JournalPath, alias); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := restored.ReapplyDeletions(t.Context(), nil, nil, alias, 100); err == nil {
+		t.Fatalf("accepted a hard link without the disabling WAL: %+v", got)
+	}
+}
+
 func TestRestoreRefusesItselfAsEvidenceAndRollsBackRecoveryFailure(t *testing.T) {
 	restored, source := newTestJournal(t), newTestJournal(t)
 	populatedAccount(t, restored, "deleted")

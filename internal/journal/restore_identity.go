@@ -18,6 +18,23 @@ type recoveryIdentity struct {
 	created, verified, updated int64
 }
 
+// SQLite locates the WAL by name. A hard link could hide newer decisions
+// in the WAL beside a different name for the same database.
+func identityJournalPath(path string) (string, error) {
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return "", err
+	}
+	info, err := os.Stat(resolved)
+	if err != nil {
+		return "", err
+	}
+	if !info.Mode().IsRegular() || !singleLink(info) {
+		return "", errors.New("journal: expected a regular journal with a single link")
+	}
+	return resolved, nil
+}
+
 // The operator establishes provenance and stops writers before restore. A
 // receipt source is never an identity source, even for the newest backup.
 func readRecoveryIdentities(ctx context.Context, restoredPath, currentPath string) (map[auth.UserID]recoveryIdentity, error) {
@@ -25,8 +42,7 @@ func readRecoveryIdentities(ctx context.Context, restoredPath, currentPath strin
 		return nil, nil
 	}
 	unavailable := errors.New("journal: cannot read --current-journal as a separate current-schema journal")
-	// Resolve symlinks so the read-only snapshot includes the actual WAL.
-	path, err := filepath.EvalSymlinks(currentPath)
+	path, err := identityJournalPath(currentPath)
 	if err != nil {
 		return nil, unavailable
 	}

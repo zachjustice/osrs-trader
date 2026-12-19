@@ -332,6 +332,18 @@ func TestCompiledRestoreRequiresCurrentIdentity(t *testing.T) {
 	}
 	db.Close()
 
+	t.Run("reject source alias before writable open", func(t *testing.T) {
+		alias := filepath.Join(t.TempDir(), "current.db")
+		if err := os.Symlink(snapshot, alias); err != nil {
+			t.Fatal(err)
+		}
+		before := artifactBytes(t, snapshot)
+		result := run("accounts", "deletion-ledger", "apply", "--ledger", ledger, "--journal", snapshot, "--current-journal", alias)
+		if result.ExitCode == 0 || !strings.Contains(result.Stderr, "--current-journal") || !bytes.Equal(before, artifactBytes(t, snapshot)) {
+			t.Fatal("ledger replay accepted or changed the evidence journal")
+		}
+	})
+
 	// The default test clock is the Unix epoch. Use the backup's clock
 	// for changes that must postdate the Account and both snapshots.
 	smtp := harness.StartMailServer(t, w.Dir)
