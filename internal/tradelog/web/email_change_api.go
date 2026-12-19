@@ -150,55 +150,18 @@ func (s *Server) handleRequestEmailChange(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	// Both send budgets are taken here, BEFORE the claimed-address check
-	// below, and are consumed identically whether or not a message follows
-	// -- see mail.Limiters.AllowSend for why that ordering is the
-	// enumeration defense and not a preference.
+	// Spending both budgets before lookup hides eligibility from rate limits.
 	if res := s.mail.Limits.AllowSend(clientAddr.String(), proposed.Key, time.Now()); !res.Allowed {
 		writeRetryAfter(w, res.RetryAfter)
 		return
 	}
 
-	claimed, err := j.Accounts().EmailClaimed(proposed.Key)
-	if err != nil {
-		s.logger.Printf("flip web: check proposed address: %v", err)
-		writeError(w, http.StatusInternalServerError, "could not start the email change")
-		return
-	}
-	if claimed {
-		// Somebody holds this address -- possibly this very caller, whose
-		// current address it already is. Nothing is issued and nothing is
-		// sent, and the answer is byte-identical to the success path's.
-		//
-		// The caller's outstanding change actions still die here, exactly as
-		// they would have if the address had been free. Otherwise the
-		// surviving action would answer the question the response refuses
-		// to: propose a second address, then re-test the link already held,
-		// and a link that still works has just reported that the second
-		// address is registered. Superseding on both paths also keeps the
-		// rule that a newer request supersedes the prior ones regardless of
-		// target, and it costs this caller nothing they did not ask for,
-		// since only the Account's own authenticated owner can reach this
-		// line.
-		if err := j.AccountActions().Supersede(r.Context(), principal.UserID, auth.ActionChangeEmail, nowMS()); err != nil {
-			s.logger.Printf("flip web: supersede email-change actions: %v", err)
-			writeError(w, http.StatusInternalServerError, "could not start the email change")
-			return
-		}
-		writeJSON(w, http.StatusAccepted, messageResponse{Message: emailChangeAcceptedMessage})
-		return
-	}
-
-	// Issuing supersedes every earlier change_email action of this Account
-	// regardless of target (journal.AccountActions.IssueForBrowser), so a mistyped
-	// address named a moment ago stops being confirmable the instant a
-	// corrected one is requested.
-	issued, err := j.AccountActions().IssueForBrowser(r.Context(), journal.NewAction{
-		UserID:  principal.UserID,
-		Purpose: auth.ActionChangeEmail,
-		Target:  &proposed,
-		NowMs:   nowMS(),
-	}, sessionTokenHash(s.sessions.Token(r.Context())))
+	issued, err := j.AccountActions().RequestEmailChange(r.Context(), journal.EmailProposal{
+		UserID:             principal.UserID,
+		BrowserSessionHash: sessionTokenHash(s.sessions.Token(r.Context())),
+		Target:             proposed,
+		NowMs:              nowMS(),
+	})
 	if err != nil {
 		if errors.Is(err, journal.ErrSessionRevoked) {
 			s.sessions.WriteSessionCookie(r.Context(), w, "", time.Time{})
@@ -210,7 +173,9 @@ func (s *Server) handleRequestEmailChange(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	s.queueMail(j, mailJob{issued: &issued, to: proposed.Display})
+	if issued != nil {
+		s.queueMail(j, mailJob{issued: issued, to: proposed.Display})
+	}
 	writeJSON(w, http.StatusAccepted, messageResponse{Message: emailChangeAcceptedMessage})
 }
 

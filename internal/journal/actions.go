@@ -188,36 +188,17 @@ func reachActionStage(s actionStage) error {
 // request naming a different address must still kill the first, or a person
 // who mistyped an address once could later be talked into confirming it.
 //
-// When the replacement's mail is definitely refused, WithdrawUndelivered
-// reverses this change in one transaction of its own.
-//
+// Refusing a replacement delivery restores older recovery links only.
 // The expiry an action is born with comes from its purpose, and the caller's
 // NowMs is the only clock involved: there is no time.Now() in this package,
 // so a test with a controllable clock exercises the same arithmetic
 // production does.
 func (a *AccountActions) Issue(ctx context.Context, req NewAction) (IssuedAction, error) {
-	return a.issue(ctx, req, nil)
-}
-
-// IssueForBrowser issues an action only while the caller's Browser session
-// is still live. The check shares Issue's write transaction with supersession
-// and insertion, so a sign-out committed after request authentication cannot
-// be followed by a newly issued action.
-func (a *AccountActions) IssueForBrowser(ctx context.Context, req NewAction, browserSessionHash string) (IssuedAction, error) {
-	return a.issue(ctx, req, &browserSessionHash)
-}
-
-func (a *AccountActions) issue(ctx context.Context, req NewAction, browserSessionHash *string) (IssuedAction, error) {
 	issued, err := mintAction(req)
 	if err != nil {
 		return IssuedAction{}, err
 	}
 	if err := withImmediateTx(ctx, a.db, func(ctx context.Context, conn *sql.Conn) error {
-		if browserSessionHash != nil {
-			if err := requireLiveBrowserSession(ctx, conn, req.UserID, *browserSessionHash, req.NowMs); err != nil {
-				return err
-			}
-		}
 		return writeIssuedAction(ctx, conn, issued)
 	}); err != nil {
 		return IssuedAction{}, err
@@ -548,40 +529,6 @@ func (a *AccountActions) RevokeAll(ctx context.Context, userID auth.UserID, nowM
 	}
 	return withImmediateTx(ctx, a.db, func(ctx context.Context, conn *sql.Conn) error {
 		return retireActions(ctx, conn, userID, nil)
-	})
-}
-
-// Supersede ends userID's live actions of ONE purpose without issuing a
-// replacement, as of nowMs.
-//
-// Issue already supersedes as half of minting, and that is the usual way an
-// older link dies. This is the other half of the same rule, for the request
-// that legitimately declines to mint: the email change answers an
-// already-claimed target with the same generic 202 it answers a free one
-// with, and sends nothing. Leaving the caller's outstanding change action
-// alive across that answer would make the action itself the oracle the
-// generic response exists to deny -- a caller holding a live link for one
-// address could learn whether a second address is registered by proposing
-// it and then re-testing the first link, since only a free target would
-// have superseded it. Both answers therefore end every earlier
-// change_email action: a newer request supersedes prior ones regardless of
-// target.
-//
-// Scoped to one purpose, unlike RevokeAll: declining to mint a new email
-// link is no reason to invalidate a verification or password-reset link the
-// same Account is holding.
-func (a *AccountActions) Supersede(ctx context.Context, userID auth.UserID, purpose auth.ActionPurpose, nowMs int64) error {
-	if strings.TrimSpace(string(userID)) == "" {
-		return ErrNoOwner
-	}
-	if !purpose.Issuable() {
-		return fmt.Errorf("%w: %q", ErrActionPurposeUnsupported, purpose)
-	}
-	if nowMs < 0 {
-		return ErrActionTimeOutOfRange
-	}
-	return withImmediateTx(ctx, a.db, func(ctx context.Context, conn *sql.Conn) error {
-		return retireActions(ctx, conn, userID, &purpose)
 	})
 }
 

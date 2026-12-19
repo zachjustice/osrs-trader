@@ -17,6 +17,7 @@ import (
 	"log"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -395,6 +396,48 @@ func TestEmailChangeRequestIsUnavailableWithoutAConfiguredTransport(t *testing.T
 	}
 }
 
+func TestEmailChangeAfterLogoutCannotProbeTargetsOrCancelANewerProposal(t *testing.T) {
+	stale := func(target string) *httptest.ResponseRecorder {
+		t.Helper()
+		s, sink := emailChangeServer(t)
+		old := loggedIn(t, s, emailChangeOwner)
+		req := httptest.NewRequest(http.MethodPost, "https://example.com/api/me/email",
+			bytes.NewReader(emailChangeBody(target, authTestPassword)))
+		req.AddCookie(mustSessionCookie(t, old))
+		req.Header.Set("Content-Type", "application/json")
+		var newer string
+		rr := httptest.NewRecorder()
+		s.sessionLoadMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			principal, err := s.authenticateBrowser(r.Context())
+			if err != nil || principal == nil {
+				t.Fatalf("authentication: %v", err)
+			}
+			// Another tab logs out and signs in again after policy admission.
+			if got := old.postCSRF("/api/auth/logout", nil).Code; got != http.StatusNoContent {
+				t.Fatalf("logout = %d", got)
+			}
+			newer = requestChange(t, s, sink, loggedIn(t, s, emailChangeOwner), emailChangeTarget)
+			s.handleRequestEmailChange(w, r.WithContext(withPrincipal(r.Context(), principal)))
+		})).ServeHTTP(rr, req)
+		if rr.Code != http.StatusUnauthorized {
+			t.Errorf("stale proposal for %s = %d, want 401", target, rr.Code)
+		}
+		assertSessionCookieExpired(t, rr)
+		if len(sink.Messages()) != 1 {
+			t.Error("revoked session triggered a delivery")
+		}
+		if got := newAuthClient(t, s).postJSONCSRF("/api/auth/email/change-confirm", confirmBody(newer)).Code; got != http.StatusNoContent {
+			t.Errorf("newer proposal invalidated by stale request: %d", got)
+		}
+		return rr
+	}
+	free, claimed := stale("free@example.com"), stale(emailChangeForeign)
+	if free.Code != claimed.Code || free.Body.String() != claimed.Body.String() ||
+		!reflect.DeepEqual(free.Result().Header, claimed.Result().Header) {
+		t.Error("stale request disclosed whether the proposed address was taken")
+	}
+}
+
 func TestEmailChangeNeverRestoresAnEarlierProposal(t *testing.T) {
 	for _, tc := range replacementFailures {
 		t.Run(tc.name, func(t *testing.T) {
@@ -501,15 +544,17 @@ func TestConfirmationExpiresAPresentedSessionCookie(t *testing.T) {
 	if rr.Code != http.StatusNoContent {
 		t.Fatalf("confirmation = %d, want 204: %s", rr.Code, rr.Body.String())
 	}
-	var expired bool
+	assertSessionCookieExpired(t, rr)
+}
+
+func assertSessionCookieExpired(t *testing.T, rr *httptest.ResponseRecorder) {
+	t.Helper()
 	for _, ck := range rr.Result().Cookies() {
-		if ck.Name == browserSessionCookieName && (ck.MaxAge < 0 || ck.Value == "") {
-			expired = true
+		if ck.Name == browserSessionCookieName && ck.MaxAge < 0 && ck.Value == "" {
+			return
 		}
 	}
-	if !expired {
-		t.Errorf("the response did not expire the presented session cookie: %v", rr.Result().Cookies())
-	}
+	t.Error("response did not expire the Browser session cookie")
 }
 
 // TestConfirmationNotifiesTheFormerAddressWithoutALink pins the advisory:

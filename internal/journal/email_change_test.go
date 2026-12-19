@@ -298,26 +298,25 @@ func TestTwoAccountsRacingForOneAddressProduceExactlyOneWinner(t *testing.T) {
 	}
 }
 
-func TestEmailClaimedSeesEveryAccountsAddressAndNothingElse(t *testing.T) {
+func TestEmailProposalIssuesOnlyToAnUnclaimedAddress(t *testing.T) {
 	j := newTestJournal(t)
-	seedUser(t, j, "u1", "Taken@example.com", "Owner", "active", "user", 1)
-	accounts := j.Accounts()
-
+	seedUser(t, j, "u1", "Owner@example.com", "Owner", "active", "user", 1)
+	seedUser(t, j, "u2", "Taken@example.com", "Other", "pending", "user", 1)
+	seedSession(t, j, "u1", "session", 1_000, 10_000)
 	for _, tc := range []struct {
-		key  string
-		want bool
+		address string
+		issue   bool
 	}{
-		{"taken@example.com", true},
-		{"Taken@example.com", false}, // the lookup key is the normalized form only
-		{"free@example.com", false},
-		{"", false},
+		{"OWNER@example.com", false},
+		{"taken@example.com", false},
+		{"Free@example.com", true},
 	} {
-		got, err := accounts.EmailClaimed(tc.key)
-		if err != nil {
-			t.Fatalf("EmailClaimed(%q): %v", tc.key, err)
-		}
-		if got != tc.want {
-			t.Errorf("EmailClaimed(%q) = %v, want %v", tc.key, got, tc.want)
+		action, err := j.AccountActions().RequestEmailChange(t.Context(), EmailProposal{
+			UserID: "u1", BrowserSessionHash: "session",
+			Target: *verifyTarget(t, tc.address), NowMs: 1_100,
+		})
+		if err != nil || (action != nil) != tc.issue {
+			t.Fatalf("proposal for %s issued = %v, error %v", tc.address, action != nil, err)
 		}
 	}
 }
