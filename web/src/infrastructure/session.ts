@@ -340,20 +340,16 @@ export class Session {
       )
     ).message
   }
-  // A signed-in pending Account becomes verified on its next identity read.
-  async verifyEmail(token: string, signal?: AbortSignal) {
-    const pendingUserId =
-      this.state.status === 'pending' ? this.state.user?.user_id : undefined
-    await this.act('/api/auth/email/verify', messageSchema, { token }, signal)
-    if (this.state.user) await this.resolveIdentity().catch(() => null)
-    return (
-      !!pendingUserId &&
-      this.state.status === 'verified' &&
-      this.state.user?.user_id === pendingUserId
+  // Successful redemptions retire the Browser identity and require sign-in.
+  async verifyEmail(token: string, newPassword: string, signal?: AbortSignal) {
+    await this.act(
+      '/api/auth/email/verify',
+      messageSchema,
+      { token, new_password: newPassword },
+      signal,
     )
+    this.retire('anonymous')
   }
-  // Both redemptions revoke every Browser session and expire the presented
-  // cookie, whichever Account this browser held.
   async resetPassword(
     token: string,
     newPassword: string,

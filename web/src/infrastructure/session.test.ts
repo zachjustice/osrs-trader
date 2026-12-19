@@ -753,9 +753,6 @@ describe('public Account actions', () => {
       fetcher,
       bodies,
       session: createSession({ fetcher }),
-      become: (next: string) => {
-        identity = next
-      },
     }
   }
 
@@ -842,15 +839,24 @@ describe('public Account actions', () => {
     expect(session.getSnapshot().status).toBe('verified')
   })
 
-  it('re-resolve a signed-in pending Account after its email is verified', async () => {
-    const { session, become } = actions(
+  it('retire pending data and require a fresh sign-in after activation', async () => {
+    const { session, bodies } = actions(
       { '/api/auth/email/verify': getFixture(authorizationFixtures, 'verify') },
       'me_pending',
     )
     await session.resolveIdentity()
     expect(session.getSnapshot().status).toBe('pending')
-    become('me')
-    await session.verifyEmail('emailed-token')
-    expect(session.getSnapshot().status).toBe('verified')
+    session.queryClient.setQueryData(['personal', 'record'], 'private')
+    await session.verifyEmail('emailed-token', 'a new long password')
+    expect(bodies).toEqual({
+      '/api/auth/email/verify': {
+        token: 'emailed-token',
+        new_password: 'a new long password',
+      },
+    })
+    expect(session.getSnapshot().status).toBe('anonymous')
+    expect(
+      session.queryClient.getQueryData(['personal', 'record']),
+    ).toBeUndefined()
   })
 })

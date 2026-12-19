@@ -75,7 +75,7 @@ func (s *Server) authenticateBrowser(ctx context.Context) (*journal.User, error)
 	if err != nil {
 		return nil, err
 	}
-	u, err := j.Accounts().LookupUser(auth.UserID(userID))
+	u, err := j.Sessions().LookupBrowserUser(ctx, auth.UserID(userID), sessionTokenHash(s.sessions.Token(ctx)), nowMS())
 	if err != nil {
 		return nil, err
 	}

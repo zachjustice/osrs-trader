@@ -480,12 +480,8 @@ func (s *Server) routes() {
 	// rather than a caller, and the only thing it can produce is a message to
 	// the address a pending Account already holds.
 	s.register("POST /api/auth/email/verification", PolicyPublic, wrapHandlerFunc(s.csrf, s.handleRequestVerification))
-	// The redemption (verification_api.go). PolicyPublic like the
-	// change-confirmation below and for the same reason: whoever opened the
-	// link out of a mailbox is not signed in as anyone, and the redeemed
-	// token -- not a session, a header, or a body field -- is what names the
-	// Account it activates. It creates no session either, so a caller that
-	// DOES hold one is neither required to nor affected by it.
+	// The verification link identifies the pending Account whose credentials
+	// must be replaced before sign-in.
 	s.register("POST /api/auth/email/verify", PolicyPublic, wrapHandlerFunc(s.csrf, s.handleVerifyEmail))
 	// The bearer authentication: POST /api/auth/logout additionally
 	// accepts a Plugin bearer token (PolicyBrowserOrPlugin, any scope --

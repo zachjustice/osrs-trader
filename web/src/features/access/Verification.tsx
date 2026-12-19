@@ -11,7 +11,13 @@ import { ActionLink, Button } from '../../ui/Button'
 import { Field } from '../../ui/Field'
 import { Notice } from '../../ui/Notice'
 import { Page } from '../../ui/Page'
-import { emailSchema, isUnusableLink, useSubmission } from './submission'
+import {
+  emailSchema,
+  isUnusableLink,
+  newPasswordSchema,
+  passwordRule,
+  useSubmission,
+} from './submission'
 
 // Verification is redeemed by an explicit action: opening the page alone
 // spends nothing, and the credential never leaves memory.
@@ -19,25 +25,28 @@ export function VerifyEmail({ session }: { session: AccountSession }) {
   const identity = useSyncExternalStore(session.subscribe, session.getSnapshot)
   const [token] = useState(() => emailedToken('/verify-email'))
   const [authorization] = useState(pendingPluginContext)
-  const { formRef, pending, failure, attempt, submit, outcome } = useSubmission<
-    'unusable' | 'verified-self' | 'verified-other'
-  >()
+  const [password, setPassword] = useState('')
+  const [error, setError] = useState('')
+  const { formRef, pending, failure, attempt, submit, invalid, outcome } =
+    useSubmission<'unusable' | 'verified'>()
   const state = outcome ?? (token ? 'ready' : 'unusable')
   const connecting =
     authorization?.startsWith('/authorize?') ||
     authorization?.startsWith('/characters/confirm?') ||
     false
-  if (state === 'verified-self' || state === 'verified-other') {
-    const next = continuation(state === 'verified-self', authorization)
+  if (state === 'verified') {
     return (
       <Page title="Email verified" eyebrow="ACCOUNT VERIFICATION">
         <Notice tone="success" focusOnMount>
-          Your email address is verified.
+          Your email is verified and your new password is set.
         </Notice>
-        <p className="page-intro">{next.detail}</p>
+        <p className="page-intro">{continuation(authorization)}</p>
         <div className="page-actions">
-          <ActionLink href={next.href} referrerPolicy="no-referrer">
-            {next.label}
+          <ActionLink
+            href={'/login' + returnSearch(authorization)}
+            referrerPolicy="no-referrer"
+          >
+            Continue to sign in
           </ActionLink>
         </div>
       </Page>
@@ -51,42 +60,59 @@ export function VerifyEmail({ session }: { session: AccountSession }) {
       {state === 'ready' ? (
         <>
           <p className="page-intro">
-            Confirm this address to activate your Account
-            {connecting ? ' and continue connecting RuneLite.' : '.'}
+            Choose a password to activate your Account. This replaces the
+            registration password and signs out all pending sessions.
           </p>
           <form
             ref={formRef}
             aria-label="Verify your email"
+            noValidate
             className="form-panel"
             aria-busy={pending}
             onSubmit={(event) => {
               event.preventDefault()
               if (!token) return
+              const result = newPasswordSchema.safeParse(password)
+              if (!result.success) {
+                setError(z.flattenError(result.error).formErrors[0] ?? '')
+                invalid()
+                return
+              }
+              setError('')
               submit(async (signal) => {
                 try {
-                  const verifiedCurrentAccount = await session.verifyEmail(
-                    token,
-                    signal,
-                  )
+                  await session.verifyEmail(token, result.data, signal)
                   spendEmailedToken()
-                  return verifiedCurrentAccount
-                    ? 'verified-self'
-                    : 'verified-other'
-                } catch (error) {
-                  if (isUnusableLink(error)) {
+                  return 'verified'
+                } catch (refusal) {
+                  if (isUnusableLink(refusal)) {
                     spendEmailedToken()
                     return 'unusable'
                   }
-                  throw error
+                  throw refusal
+                } finally {
+                  if (!signal.aborted) setPassword('')
                 }
               })
             }}
           >
-            {failure && (
+            {(failure || error) && (
               <Notice key={attempt} tone="error" focusOnMount>
-                {failure}
+                {failure || error}
               </Notice>
             )}
+            <Field
+              label="New password"
+              type="password"
+              name="new_password"
+              autoComplete="new-password"
+              required
+              help={passwordRule}
+              value={password}
+              onChange={(event) => setPassword(event.target.value)}
+              error={error || undefined}
+              readOnly={pending}
+            />
             <Button type="submit" pending={pending}>
               {pending ? 'Verifying…' : 'Verify email'}
             </Button>
@@ -110,42 +136,14 @@ export function VerifyEmail({ session }: { session: AccountSession }) {
   )
 }
 
-function continuation(signedIn: boolean, authorization: string | null) {
-  if (signedIn && authorization?.startsWith('/billing?purchase_context='))
-    return {
-      href: authorization,
-      label: 'Continue to purchase',
-      detail: 'Review your Character capacity and price before paying.',
-    }
-  if (signedIn && authorization?.startsWith('/characters/confirm?'))
-    return {
-      href: authorization,
-      label: 'Continue to Character confirmation',
-      detail: 'Confirm the Character the RuneLite Plugin found.',
-    }
-  if (signedIn && authorization)
-    return {
-      href: authorization,
-      label: 'Continue to RuneLite connection',
-      detail: 'Review the RuneLite connection request you started.',
-    }
-  if (signedIn)
-    return {
-      href: '/history',
-      label: 'Continue to Analytics',
-      detail: 'Your completed Flips appear in Analytics.',
-    }
-  return {
-    href: '/login' + returnSearch(authorization),
-    label: 'Continue to sign in',
-    detail: authorization?.startsWith('/billing?purchase_context=')
-      ? 'Sign in to continue your Character capacity purchase.'
-      : authorization?.startsWith('/characters/confirm?')
-        ? 'Sign in to confirm the Character the RuneLite Plugin found.'
-        : authorization
-          ? 'Sign in to review the RuneLite connection request you started.'
-          : 'Sign in with your email address and password.',
-  }
+function continuation(authorization: string | null) {
+  if (authorization?.startsWith('/billing?purchase_context='))
+    return 'Sign in to continue your Character capacity purchase.'
+  if (authorization?.startsWith('/characters/confirm?'))
+    return 'Sign in to confirm the Character the RuneLite Plugin found.'
+  if (authorization)
+    return 'Sign in to review the RuneLite connection request you started.'
+  return 'Sign in with your email address and new password.'
 }
 
 // The server answers every address alike, so the acknowledgement never says
@@ -239,8 +237,8 @@ export function VerificationRequired({
         RuneLite. Account stays available while you wait.
       </Notice>
       <p className="page-intro">
-        Open the verification link sent to <strong>{email}</strong>, then return
-        here.
+        Open the verification link sent to <strong>{email}</strong> to set your
+        password. Then sign in again.
       </p>
       <div className="page-actions">
         <Button onClick={onCheck}>I’ve verified my email</Button>

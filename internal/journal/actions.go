@@ -123,7 +123,7 @@ var ErrActionTimeOutOfRange = errors.New("journal: account action time must be a
 
 // ErrActionMutationUnauthorized is Redeem's refusal when the mutation it was
 // asked to commit is not one the presented action's purpose authorizes -- a
-// verification token asked to replace a password, say. It is a caller bug
+// verification token asked to change an address, say. It is a caller bug
 // rather than a bearer's attempt, so it is not folded into ErrInvalidAction:
 // silently answering "invalid action" would hide a wiring mistake behind the
 // same response a stale link produces.
@@ -488,7 +488,7 @@ func (a *AccountActions) WithdrawUndelivered(ctx context.Context, replacement Ac
 // This is the STANDALONE form, and it takes a transaction of its own. The
 // lifecycle mutations that must revoke as part of one atomic credential
 // change (the revoker registry, and the resets and confirmations
-// built on it) call expireLiveActions directly on the redemption's
+// built on it) call retireActions directly on the redemption's
 // connection instead, which is why that helper takes a *sql.Conn rather
 // than opening anything.
 func (a *AccountActions) RevokeAll(ctx context.Context, userID auth.UserID, nowMs int64) error {
@@ -499,7 +499,7 @@ func (a *AccountActions) RevokeAll(ctx context.Context, userID auth.UserID, nowM
 		return ErrActionTimeOutOfRange
 	}
 	return withImmediateTx(ctx, a.db, func(ctx context.Context, conn *sql.Conn) error {
-		return expireLiveActions(ctx, conn, userID, nil, nowMs)
+		return retireActions(ctx, conn, userID, nil)
 	})
 }
 
@@ -533,35 +533,20 @@ func (a *AccountActions) Supersede(ctx context.Context, userID auth.UserID, purp
 		return ErrActionTimeOutOfRange
 	}
 	return withImmediateTx(ctx, a.db, func(ctx context.Context, conn *sql.Conn) error {
-		return expireLiveActions(ctx, conn, userID, &purpose, nowMs)
+		return retireActions(ctx, conn, userID, &purpose)
 	})
 }
 
-// expireLiveActions collapses the expiry of userID's live (unconsumed,
-// unexpired) actions to nowMs -- of one purpose when purpose is non-nil,
-// of every purpose when it is nil. It is the single implementation behind
-// revocation and Supersede, which differ only in that scope; Issue marks
-// its replacement instead so WithdrawUndelivered can undo it.
-//
-// MIN rather than a plain assignment says the invariant out loud: an expiry
-// this statement writes is never LATER than the one it replaces, so ending
-// an action can never be the thing that keeps it alive. The predicate
-// already guarantees that today; the function does not depend on the
-// predicate to stay that way.
-//
-// MAX(created_at_ms, ...) is the other guard, and it is about a clock that
-// moved backwards. The schema refuses expires_at_ms < created_at_ms, so
-// collapsing an expiry to a nowMs that predates the action's own creation
-// would abort the whole surrounding transaction -- a resend failing outright
-// because two timestamps disagreed by a millisecond. Clamping to
-// created_at_ms instead ends the action at the earliest instant its own
-// history allows, which is the honest answer and never a later one than it
-// already had.
-func expireLiveActions(ctx context.Context, conn *sql.Conn, userID auth.UserID, purpose *auth.ActionPurpose, nowMs int64) error {
+// Give every unconsumed link an empty validity interval. A competing
+// redemption can sample its clock before this transaction and acquire the
+// write lock afterward. Expiring links at the current time would let that
+// stale request through. Include superseded links so a refused delivery
+// cannot later restore one.
+func retireActions(ctx context.Context, conn *sql.Conn, userID auth.UserID, purpose *auth.ActionPurpose) error {
 	query := `UPDATE account_actions
-		SET expires_at_ms = MAX(created_at_ms, MIN(expires_at_ms, ?))
-		WHERE user_id = ? AND consumed_at_ms IS NULL AND expires_at_ms > ?`
-	args := []any{nowMs, string(userID), nowMs}
+		SET expires_at_ms = created_at_ms
+		WHERE user_id = ? AND consumed_at_ms IS NULL AND expires_at_ms > created_at_ms`
+	args := []any{string(userID)}
 	if purpose != nil {
 		query += ` AND purpose = ?`
 		args = append(args, string(*purpose))
@@ -620,34 +605,23 @@ func (ConsumeOnly) authorizedBy(auth.ActionPurpose) bool { return true }
 
 func (ConsumeOnly) apply(context.Context, *sql.Conn, Action, int64) error { return nil }
 
-// ActivateVerifiedAccount is what a verify_email token authorizes: a pending
-// Account whose authoritative address still matches the one the link was
-// sent to becomes active, with the verification time recorded.
-//
-// Both preconditions are in the UPDATE's WHERE clause rather than in a
-// preceding SELECT, so they are evaluated against the same row version the
-// write touches. The address check is what stops a link issued for an old
-// address from verifying a new one: the token proves control of the address
-// it was mailed to, and nothing else.
-//
-// The activation also appends its EventTypeAccountVerified success event on
-// the redemption's own connection, which is what makes the step-04
-// contract -- consume the action, set email_verified_at_ms, activate, touch
-// the Account timestamp, "and record the success event" -- one transaction
-// rather than five things a caller must remember to do together. The event
-// is hardcoded rather than a field, unlike RevokingEveryCredential's: that
-// type wraps mutations whose events differ, while this mutation is one
-// transition with exactly one classification, and a caller able to choose it
-// could only choose wrong.
-type ActivateVerifiedAccount struct{}
+// ActivateVerifiedAccount establishes the password the mailbox owner chose
+// with their proof. The initial registrant may be a different person, so no
+// pending credential or recovery link can survive this transition.
+type ActivateVerifiedAccount struct {
+	Hash auth.EncodedHash
+}
 
 func (ActivateVerifiedAccount) authorizedBy(purpose auth.ActionPurpose) bool {
 	return purpose == auth.ActionVerifyEmail
 }
 
-func (ActivateVerifiedAccount) apply(ctx context.Context, conn *sql.Conn, action Action, nowMs int64) error {
+func (m ActivateVerifiedAccount) apply(ctx context.Context, conn *sql.Conn, action Action, nowMs int64) error {
 	if action.Target == nil {
 		return fmt.Errorf("%w: no verified address", ErrActionMutationIncomplete)
+	}
+	if m.Hash == "" {
+		return fmt.Errorf("%w: no activation password hash", ErrActionMutationIncomplete)
 	}
 	result, err := conn.ExecContext(ctx, `UPDATE users
 		SET status = ?, email_verified_at_ms = ?, updated_at_ms = ?
@@ -661,10 +635,18 @@ func (ActivateVerifiedAccount) apply(ctx context.Context, conn *sql.Conn, action
 	if err := requireOneRow(result, "journal: activate verified account"); err != nil {
 		return err
 	}
+	if err := storeActionPassword(ctx, conn, action.UserID, m.Hash, nowMs); err != nil {
+		return err
+	}
+	revoked, err := revokeAccountAccess(ctx, conn, action.UserID, nowMs)
+	if err != nil {
+		return err
+	}
 	return recordRegistrationEvent(ctx, conn, EventTypeAccountVerified,
 		action.UserID, nowMs, registrationMetadata{
-			Source: SourceVerification,
-			Status: string(auth.StatusActive),
+			Source:          SourceVerification,
+			Status:          string(auth.StatusActive),
+			RevokedFamilies: revoked,
 		})
 }
 
@@ -695,12 +677,16 @@ func (m ReplacePasswordHash) apply(ctx context.Context, conn *sql.Conn, action A
 	if err := requireLiveAccount(ctx, conn, action.UserID); err != nil {
 		return err
 	}
+	return storeActionPassword(ctx, conn, action.UserID, m.Hash, nowMs)
+}
+
+func storeActionPassword(ctx context.Context, conn *sql.Conn, userID auth.UserID, hash auth.EncodedHash, nowMs int64) error {
 	if _, err := conn.ExecContext(ctx, `INSERT INTO password_credentials
 		(user_id, password_hash, changed_at_ms) VALUES (?, ?, ?)
 		ON CONFLICT(user_id) DO UPDATE SET
 			password_hash = excluded.password_hash,
 			changed_at_ms = excluded.changed_at_ms`,
-		string(action.UserID), string(m.Hash), nowMs,
+		string(userID), string(hash), nowMs,
 	); err != nil {
 		return fmt.Errorf("journal: replace password credential: %w", err)
 	}

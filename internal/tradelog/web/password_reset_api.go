@@ -259,68 +259,10 @@ func (s *Server) handleResetPassword(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnprocessableEntity, "POST /api/auth/password/reset accepts no query parameters")
 		return
 	}
-	if !hasJSONContentType(r) {
-		writeErrorCode(w, http.StatusUnsupportedMediaType, "unsupported_media_type", "Content-Type must be application/json.")
-		return
-	}
-
-	clientAddr, ok := s.security.resolveClientAddr(r.RemoteAddr, r.Header.Get("X-Forwarded-For"))
+	tokenStr, newHash, ok := s.preparePasswordAction(w, r)
 	if !ok {
-		writeErrorCode(w, http.StatusBadRequest, "invalid_forwarding", "Request forwarding information is malformed.")
 		return
 	}
-	// A public endpoint that consumes a bearer credential gets the same
-	// client-address budget the email-change confirmation does -- see
-	// handleConfirmEmailChange for the same call and the same reasoning.
-	if res := s.limits.actionRedeem.Take(clientAddr.String(), time.Now()); !res.Allowed {
-		writeRetryAfter(w, res.RetryAfter)
-		return
-	}
-
-	var wire resetPasswordWire
-	if !decodeExactJSONObject(w, r, maxPasswordResetBodyBytes, passwordResetBodyMalformedDetail, &wire) {
-		return
-	}
-
-	tokenStr, tokenOK := decodeStrictJSONString(wire.Token)
-	newPassword, newOK := decodeStrictJSONString(wire.NewPassword)
-	if wire.Token == nil || wire.NewPassword == nil || !tokenOK || !newOK {
-		writeError(w, http.StatusUnprocessableEntity, passwordResetBodyMalformedDetail)
-		return
-	}
-	// The 15-128 character rule is auth.ValidatePassword's, checked before
-	// any Argon2id work: a submitter who sends a password outside bounds
-	// never makes this server pay for hashing it, exactly as
-	// handleChangePassword orders its own check.
-	if err := auth.ValidatePassword(newPassword); err != nil {
-		writeError(w, http.StatusUnprocessableEntity, newPasswordErrorDetail(err))
-		return
-	}
-	// A syntactically invalid bearer can never redeem -- Redeem calls
-	// auth.ParseActionToken itself and would fail here regardless -- so a
-	// cheap length-and-alphabet check runs before Argon2id, not after it.
-	// Without this, an unauthenticated caller could force full hashing work
-	// with a token that was never going to parse, by paying only for
-	// ValidatePassword to get past the check above; that would spend the
-	// shared Argon2id slot pool login also depends on. The response is
-	// unchanged: Redeem would have produced this same 422 invalid_action
-	// once it reached the token, just after hashing instead of before it.
-	if _, err := auth.ParseActionToken(tokenStr); err != nil {
-		writeErrorCode(w, http.StatusUnprocessableEntity, "invalid_action", invalidActionDetail)
-		return
-	}
-
-	newHash, err := auth.HashPassword([]byte(newPassword))
-	if err != nil {
-		if errors.Is(err, auth.ErrPasswordHashBusy) {
-			writeRetryAfter(w, time.Second)
-			return
-		}
-		s.logger.Printf("flip web: hash reset password: %v", err)
-		writeError(w, http.StatusInternalServerError, "could not reset password")
-		return
-	}
-
 	j, err := s.rawJournal()
 	if err != nil {
 		s.logger.Printf("flip web: open journal for password reset: %v", err)
@@ -334,9 +276,6 @@ func (s *Server) handleResetPassword(w http.ResponseWriter, r *http.Request) {
 		})
 	if err != nil {
 		if errors.Is(err, journal.ErrInvalidAction) {
-			// Every unusable case, collapsed: malformed, unknown, expired,
-			// superseded, consumed, wrong purpose, and an Account no longer
-			// eligible.
 			writeErrorCode(w, http.StatusUnprocessableEntity, "invalid_action", invalidActionDetail)
 			return
 		}
@@ -344,15 +283,60 @@ func (s *Server) handleResetPassword(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "could not reset password")
 		return
 	}
-
-	// The redemption already revoked every Browser session of the Account
-	// whose password changed. Expiring the cookie this request presented
-	// (if any) stops the browser from replaying a token that now
-	// authenticates nothing, and creates no session in its place --
-	// redeeming a reset link is not a sign-in.
 	if _, err := r.Cookie(browserSessionCookieName); err == nil {
 		s.sessions.WriteSessionCookie(r.Context(), w, "", time.Time{})
 	}
-
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// Activation and password reset both require an emailed proof and a newly
+// chosen password. Bound the request and decode both strings strictly before
+// spending an Argon2id slot, outside the write transaction.
+func (s *Server) preparePasswordAction(w http.ResponseWriter, r *http.Request) (string, auth.EncodedHash, bool) {
+	if !hasJSONContentType(r) {
+		writeErrorCode(w, http.StatusUnsupportedMediaType, "unsupported_media_type", "Content-Type must be application/json.")
+		return "", "", false
+	}
+
+	clientAddr, ok := s.security.resolveClientAddr(r.RemoteAddr, r.Header.Get("X-Forwarded-For"))
+	if !ok {
+		writeErrorCode(w, http.StatusBadRequest, "invalid_forwarding", "Request forwarding information is malformed.")
+		return "", "", false
+	}
+	if res := s.limits.actionRedeem.Take(clientAddr.String(), time.Now()); !res.Allowed {
+		writeRetryAfter(w, res.RetryAfter)
+		return "", "", false
+	}
+
+	var wire resetPasswordWire
+	if !decodeExactJSONObject(w, r, maxPasswordResetBodyBytes, passwordResetBodyMalformedDetail, &wire) {
+		return "", "", false
+	}
+
+	tokenStr, tokenOK := decodeStrictJSONString(wire.Token)
+	newPassword, newOK := decodeStrictJSONString(wire.NewPassword)
+	if wire.Token == nil || wire.NewPassword == nil || !tokenOK || !newOK {
+		writeError(w, http.StatusUnprocessableEntity, passwordResetBodyMalformedDetail)
+		return "", "", false
+	}
+	if err := auth.ValidatePassword(newPassword); err != nil {
+		writeError(w, http.StatusUnprocessableEntity, newPasswordErrorDetail(err))
+		return "", "", false
+	}
+	if _, err := auth.ParseActionToken(tokenStr); err != nil {
+		writeErrorCode(w, http.StatusUnprocessableEntity, "invalid_action", invalidActionDetail)
+		return "", "", false
+	}
+
+	newHash, err := auth.HashPassword([]byte(newPassword))
+	if err != nil {
+		if errors.Is(err, auth.ErrPasswordHashBusy) {
+			writeRetryAfter(w, time.Second)
+			return "", "", false
+		}
+		s.logger.Printf("flip web: hash password for emailed action: %v", err)
+		writeError(w, http.StatusInternalServerError, "could not set password")
+		return "", "", false
+	}
+	return tokenStr, newHash, true
 }
