@@ -182,6 +182,19 @@ the Prefilter measurement of every `/mapping` item, not only the ~1,000
 admitted. Scoring with Account values cleared means no Account can remove
 another's candidates.
 
+| Market data | Maximum |
+| --- | ---: |
+| Wiki `/mapping` | 4 MiB |
+| Wiki `/latest`, `/1h`, `/5m` | 2 MiB each |
+| Wiki `/timeseries` | 128 KiB per item and timestep |
+| Wiki error preview | 200 bytes |
+| Generation file (`current`) | 64 MiB |
+| Decoded fields and index entries | 128 MiB |
+| Generation number (`published`) | 21 bytes |
+
+Wiki limits cover decompressed bodies and cached JSON. A reader may probe
+one extra byte. Oversized updates leave the previous data and its age intact.
+
 - **Staleness.** A tier scored more than twice `MarketSnapshotIntervalSeconds`
   ago answers 503, judged by `flip web`'s own interval and clock, so a stopped
   scorer needs no signal. `GET /health` answers 503 by the same rule, and when
