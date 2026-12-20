@@ -763,6 +763,18 @@ public class FlipCopilotPlugin extends Plugin
 		}
 	}
 
+	/** A shutdown view may reach the EDT after the next startup installs a new Sidebar. */
+	PluginSession.Listener sessionListener()
+	{
+		FlipCopilotPanel owner = panel;
+		return view -> {
+			if (owner != null && panel == owner)
+			{
+				onSessionView(view);
+			}
+		};
+	}
+
 	/**
 	 * Builds the Plugin session on its own background thread and applies the
 	 * server-address setting. Browser, HTTP and hint-file work run on that
@@ -777,12 +789,7 @@ public class FlipCopilotPlugin extends Plugin
 		});
 		pluginSession = new PluginSession(okHttpClient, sessionExecutor, SwingUtilities::invokeLater,
 			new LinkedDeviceHints(LinkedDeviceHints.configStorage(configManager, FlipCopilotConfig.GROUP)),
-			savedConnectionsDirectory(), "RuneLite", view -> {
-				if (panel != null)
-				{
-					onSessionView(view);
-				}
-			});
+			savedConnectionsDirectory(), "RuneLite", sessionListener());
 		shownBinding = null;
 		shownFirstSessionView = false;
 		sessionWasConnected = false;
