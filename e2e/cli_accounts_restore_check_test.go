@@ -158,6 +158,9 @@ func TestCompiledRestoreCheckKeepsDeletedAccountsAndRetiredCredentialsGone(t *te
 		if got.ExitCode == 0 || !strings.Contains(got.Stderr, tc.want) {
 			t.Errorf("%s: exit=%d, want %q\n%s%s", name, got.ExitCode, tc.want, got.Stdout, got.Stderr)
 		}
+		if strings.Contains(got.Stdout, "Restored copy written") || strings.Contains(got.Stderr, "publication uncertain") {
+			t.Errorf("%s: refusal misreported publication: %s%s", name, got.Stdout, got.Stderr)
+		}
 		for _, s := range secrets {
 			if strings.Contains(got.Stdout+got.Stderr, s) {
 				t.Errorf("%s: output names a personal or secret value", name)
