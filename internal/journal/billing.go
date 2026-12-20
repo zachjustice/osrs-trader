@@ -369,28 +369,19 @@ func (b *BillingRepository) ApplyReconciliation(ctx context.Context, t Reconcili
 			}
 		}
 		var kept []string
-		var futureQuantity int64
-		var futureSub, keptJSON string
-		var futureEnd int64
-		var reduction int
-		futureErr := conn.QueryRowContext(ctx, `SELECT subscription_id,quantity,effective_at_ms,kept_character_ids,reduction FROM billing_futures WHERE user_id=?`, b.userID).Scan(&futureSub, &futureQuantity, &futureEnd, &keptJSON, &reduction)
+		var future billing.Future
+		var renew, reduction int
+		var keptJSON string
+		futureErr := conn.QueryRowContext(ctx, `SELECT subscription_id,renew,interval,quantity,effective_at_ms,kept_character_ids,reduction FROM billing_futures WHERE user_id=?`, b.userID).Scan(&future.SubscriptionID, &renew, &future.Interval, &future.Quantity, &future.EffectiveAtMs, &keptJSON, &reduction)
 		if futureErr != nil && !errors.Is(futureErr, sql.ErrNoRows) {
 			return futureErr
 		}
-		transitionFuture := next.Renews && futureSub == d.Current.SubscriptionID && p.PeriodEndMs > 0 && d.Current.CurrentPeriodEndMs > futureEnd && a.Capacity == billing.CapacityForQuantity(futureQuantity)
-		applySelection := transitionFuture && reduction != 0
+		future.Renew = renew != 0
+		future.Reduction = reduction != 0
+		settlement := billing.SettleFuture(future, *p, next, d, nowMs)
+		applySelection := (settlement == billing.FutureApplied || settlement == billing.FutureSelectionApplied) && future.Reduction
 		if applySelection {
 			if err := json.Unmarshal([]byte(keptJSON), &kept); err != nil {
-				return err
-			}
-		}
-		if a.Capacity == 0 && next.HeldCapacity > 0 && d.Current == nil {
-			if _, err := conn.ExecContext(ctx, `DELETE FROM billing_futures WHERE user_id=?`, b.userID); err != nil {
-				return err
-			}
-		}
-		if d.Paid && d.Current != nil && a.PeriodEndMs > p.PeriodEndMs {
-			if _, err := conn.ExecContext(ctx, `DELETE FROM billing_futures WHERE user_id=? AND subscription_id=? AND effective_at_ms<=? AND interval=? AND quantity=? AND renew=1`, b.userID, d.Current.SubscriptionID, nowMs, d.Current.Interval, d.Current.Quantity); err != nil {
 				return err
 			}
 		}
@@ -455,8 +446,13 @@ func (b *BillingRepository) ApplyReconciliation(ctx context.Context, t Reconcili
 				return err
 			}
 		}
-		if transitionFuture {
+		switch settlement {
+		case billing.FutureApplied, billing.FutureCleared:
 			if _, err := conn.ExecContext(ctx, `DELETE FROM billing_futures WHERE user_id=?`, b.userID); err != nil {
+				return err
+			}
+		case billing.FutureRescheduled, billing.FutureSelectionApplied:
+			if _, err := conn.ExecContext(ctx, `UPDATE billing_futures SET effective_at_ms=? WHERE user_id=?`, a.PeriodEndMs, b.userID); err != nil {
 				return err
 			}
 		}
