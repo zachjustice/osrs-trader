@@ -262,6 +262,141 @@ func TestActiveAccountRequiresEmailVerification(t *testing.T) {
 	}
 }
 
+// A pending Account is an unverified one: the journal refuses any write that
+// would leave status pending with a verification time. Disabled and legacy
+// deactivated Accounts may hold either payload, since either state can be
+// reached from pending or active.
+func TestPendingAccountCarriesNoEmailVerification(t *testing.T) {
+	insert := `INSERT INTO users (user_id, email, email_key, display_name, status, role, email_verified_at_ms, created_at_ms, updated_at_ms)
+		VALUES ('u1', 'u1@example.com', 'u1@example.com', 'U', ?, 'user', ?, 1, 1)`
+	refused := map[string]func(*Journal) error{
+		"inserting a pending Account with verification": func(j *Journal) error {
+			_, err := j.db.Exec(insert, "pending", 5)
+			return err
+		},
+		"verifying a pending Account without activating it": func(j *Journal) error {
+			seedUser(t, j, "u1", "u1@example.com", "U", "pending", "user", 1)
+			_, err := j.db.Exec(`UPDATE users SET email_verified_at_ms = 2 WHERE user_id = 'u1'`)
+			return err
+		},
+		"returning an active Account to pending with its verification": func(j *Journal) error {
+			seedUser(t, j, "u1", "u1@example.com", "U", "active", "user", 1)
+			_, err := j.db.Exec(`UPDATE users SET status = 'pending' WHERE user_id = 'u1'`)
+			return err
+		},
+		"returning a verified disabled Account to pending": func(j *Journal) error {
+			_, err := j.db.Exec(insert, "disabled", 5)
+			if err == nil {
+				_, err = j.db.Exec(`UPDATE users SET status = 'pending' WHERE user_id = 'u1'`)
+			}
+			return err
+		},
+	}
+	for name, write := range refused {
+		t.Run(name, func(t *testing.T) {
+			j := newTestJournal(t)
+			if err := write(j); err == nil || !strings.Contains(err.Error(), "pending Account cannot have email_verified_at_ms") {
+				t.Fatalf("write error = %v, want the trigger's refusal", err)
+			}
+		})
+	}
+
+	allowed := map[string]func(*Journal) error{
+		"inserting a verified disabled Account": func(j *Journal) error {
+			_, err := j.db.Exec(insert, "disabled", 5)
+			return err
+		},
+		"inserting an unverified disabled Account": func(j *Journal) error {
+			_, err := j.db.Exec(insert, "disabled", nil)
+			return err
+		},
+		"inserting a verified legacy deactivated Account": func(j *Journal) error {
+			_, err := j.db.Exec(insert, "deactivated", 5)
+			return err
+		},
+		"inserting an unverified legacy deactivated Account": func(j *Journal) error {
+			_, err := j.db.Exec(insert, "deactivated", nil)
+			return err
+		},
+		"returning an active Account to pending without its verification": func(j *Journal) error {
+			seedUser(t, j, "u1", "u1@example.com", "U", "active", "user", 1)
+			_, err := j.db.Exec(`UPDATE users SET status = 'pending', email_verified_at_ms = NULL WHERE user_id = 'u1'`)
+			return err
+		},
+		"changing a pending Account's address": func(j *Journal) error {
+			seedUser(t, j, "u1", "u1@example.com", "U", "pending", "user", 1)
+			_, err := j.db.Exec(`UPDATE users SET email = 'v@example.com', email_key = 'v@example.com' WHERE user_id = 'u1'`)
+			return err
+		},
+	}
+	for name, write := range allowed {
+		t.Run(name, func(t *testing.T) {
+			if err := write(newTestJournal(t)); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+// TestAccountVerificationPayloadAcrossItsLifecycle drives one Account through
+// the journal's own transitions -- registration, activation, email change,
+// the deletion boundary's disable and erasure -- and reads the verification
+// payload each one leaves.
+func TestAccountVerificationPayloadAcrossItsLifecycle(t *testing.T) {
+	j := newTestJournal(t)
+	write := registrationWrite(t, "Life@example.com", "Life", 1_000)
+	userID := string(write.UserID)
+	payload := func() (string, sql.NullInt64) {
+		t.Helper()
+		state := readAccountState(t, j, userID)
+		return state.status, state.verifiedAtMs
+	}
+
+	if _, err := j.Accounts().Register(t.Context(), write); err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+	if status, verified := payload(); status != "pending" || verified.Valid {
+		t.Fatalf("after registration = (%s, %v), want pending without verification", status, verified)
+	}
+
+	actions := j.AccountActions()
+	verify := mustIssue(t, actions, NewAction{UserID: write.UserID, Purpose: auth.ActionVerifyEmail,
+		Target: verifyTarget(t, "Life@example.com"), NowMs: 2_000})
+	if _, err := actions.Redeem(t.Context(), auth.ActionVerifyEmail, string(verify.Token), 2_500, ActivateVerifiedAccount{Hash: "verified"}); err != nil {
+		t.Fatalf("activate: %v", err)
+	}
+	if status, verified := payload(); status != "active" || verified.Int64 != 2_500 {
+		t.Fatalf("after activation = (%s, %v), want active verified at 2500", status, verified)
+	}
+
+	change := mustIssue(t, actions, NewAction{UserID: write.UserID, Purpose: auth.ActionChangeEmail,
+		Target: verifyTarget(t, "Moved@example.com"), NowMs: 3_000})
+	if _, err := actions.ConfirmEmailChange(t.Context(), string(change.Token), 3_500); err != nil {
+		t.Fatalf("ConfirmEmailChange: %v", err)
+	}
+	if status, verified := payload(); status != "active" || !verified.Valid {
+		t.Fatalf("after email change = (%s, %v), want still active and verified", status, verified)
+	}
+
+	account, err := j.ForUser(write.UserID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := account.Billing().EndAccessForDeletion(t.Context(), 4_000); err != nil {
+		t.Fatalf("EndAccessForDeletion: %v", err)
+	}
+	if status, verified := payload(); status != "disabled" || !verified.Valid {
+		t.Fatalf("after disable = (%s, %v), want disabled keeping its verification", status, verified)
+	}
+
+	if erased, err := j.EraseAccount(t.Context(), write.UserID, 5_000); err != nil || !erased.Erased {
+		t.Fatalf("EraseAccount = %+v, %v", erased, err)
+	}
+	if n := countWhere(t, j, `SELECT count(*) FROM users WHERE user_id = ?`, userID); n != 0 {
+		t.Fatalf("erased Account left %d users rows", n)
+	}
+}
+
 func TestForeignKeysEnforcedAcrossPooledConnectionsForIdentityTables(t *testing.T) {
 	j := newTestJournal(t)
 

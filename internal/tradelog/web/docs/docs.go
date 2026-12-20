@@ -129,7 +129,7 @@ const docTemplate = `{
                         "BrowserSession": []
                     }
                 ],
-                "description": "Verified Browser and CSRF only. Commits the Account and device binding and a two-minute code before redirecting to the saved loopback callback with code and state.",
+                "description": "Verified Browser and CSRF only. Commits the Account and device binding and a two-minute code before redirecting to the saved loopback callback with code and state. A native form also sends request_id, the CSRF token and the preview's review; a review from another Browser session is 409 authorization_review_required.",
                 "consumes": [
                     "application/json"
                 ],
@@ -214,7 +214,7 @@ const docTemplate = `{
                         "BrowserSession": []
                     }
                 ],
-                "description": "Verified Browser and CSRF only. Commits a terminal denial before redirecting to the saved loopback callback with access_denied and state.",
+                "description": "Verified Browser and CSRF only. Commits a terminal denial before redirecting to the saved loopback callback with access_denied and state. A native form also sends request_id, the CSRF token and the preview's review; a review from another Browser session is 409 authorization_review_required.",
                 "consumes": [
                     "application/json"
                 ],
@@ -265,6 +265,12 @@ const docTemplate = `{
                             "$ref": "#/definitions/web.errorBody"
                         }
                     },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
                     "413": {
                         "description": "Request Entity Too Large",
                         "schema": {
@@ -293,7 +299,7 @@ const docTemplate = `{
                         "BrowserSession": []
                     }
                 ],
-                "description": "Verified Browser only. Accepts only the opaque request_id GET /api/auth/authorize returned. Non-mutating: repeated calls never approve, deny, bind an owner, create/restore a device, or issue a session/code. Unknown, expired, decided, and consumed requests all answer the identical safe 404. requested_device_id, if the original request carried one, is resolved only inside the caller's own Account.",
+                "description": "Verified Browser only. Accepts only the opaque request_id GET /api/auth/authorize returned. review binds this preview to the current Browser session for the native decision forms. Non-mutating: repeated calls never approve, deny, bind an owner, create/restore a device, or issue a session/code. Unknown, expired, decided, and consumed requests all answer the identical safe 404. requested_device_id, if the original request carried one, is resolved only inside the caller's own Account.",
                 "produces": [
                     "application/json"
                 ],
@@ -535,7 +541,7 @@ const docTemplate = `{
         },
         "/api/auth/email/verify": {
             "post": {
-                "description": "Public, requires X-CSRF-Token. No query parameters. Body exactly {\"token\": string}, the value from the verification link's fragment. On success the pending Account whose authoritative address the link was sent to becomes active with its verification time recorded, and the link is consumed. No session is created, rotated or revoked, and no cookie is set or cleared: an existing Browser session simply observes the active Account on its next request. Malformed, unknown, expired, consumed, superseded, wrong-purpose and no-longer-eligible tokens are indistinguishable 422 invalid_action responses.",
+                "description": "Public, requires X-CSRF-Token. No query parameters. Body exactly {\"token\": string, \"new_password\": string}. The verification link fragment proves control of the pending Account's current email address. Set the password for the active Account (15-128 Unicode characters, including spaces), consume the link and revoke existing sessions and actions together. Success expires any presented Browser cookie and requires a fresh sign-in. Unusable tokens return 422 invalid_action.",
                 "consumes": [
                     "application/json"
                 ],
@@ -555,7 +561,7 @@ const docTemplate = `{
                         "required": true
                     },
                     {
-                        "description": "token from the verification link",
+                        "description": "token from the verification link and new_password",
                         "name": "body",
                         "in": "body",
                         "required": true,
@@ -1248,7 +1254,7 @@ const docTemplate = `{
         },
         "/api/billing/contexts": {
             "post": {
-                "description": "Public with CSRF. The opaque handle expires after 30 minutes. A target Character is checked against the verified Account before it can be assigned.",
+                "description": "Public with CSRF. The opaque handle expires after 30 minutes. A target Character is checked against the verified Account before it can be assigned. Each client address gets 10 requests per minute with a burst of 10.",
                 "consumes": [
                     "application/json"
                 ],
@@ -1275,6 +1281,24 @@ const docTemplate = `{
                         "description": "OK",
                         "schema": {
                             "$ref": "#/definitions/web.purchaseContextResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Invalid forwarding information",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "429": {
+                        "description": "Client or storage limit reached",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        },
+                        "headers": {
+                            "Retry-After": {
+                                "type": "integer",
+                                "description": "Seconds before retrying"
+                            }
                         }
                     }
                 }
@@ -2241,9 +2265,15 @@ const docTemplate = `{
                         }
                     },
                     "429": {
-                        "description": "Too Many Requests",
+                        "description": "Account or storage limit reached",
                         "schema": {
                             "$ref": "#/definitions/web.errorBody"
+                        },
+                        "headers": {
+                            "Retry-After": {
+                                "type": "integer",
+                                "description": "Seconds before retrying"
+                            }
                         }
                     },
                     "503": {
@@ -2839,7 +2869,7 @@ const docTemplate = `{
                         "PluginBearer": []
                     }
                 ],
-                "description": "Plugin bearer, scope offers:write. The Character comes from the path and is resolved inside the caller's Account before the query, any other path record or the body is read: an unknown Character and another Account's get the same 404 not_found. The response names it as character_id. Body exactly {\"offers\": Parent[]} with at most 1,000 Parents and 1 MiB; abbreviated arrays, aliases, owner or device fields, unknown fields, query parameters and invalid numbers are 422 with nothing written. Each Parent merges monotonically into the Character's Offer: item, side, price and total quantity are fixed on first establishment, slot once from null, and origin is kept from first establishment without being compared; fill and spend take their furthest value; state moves open to terminal at most once; posted_at_ms and completed_at_ms keep their earliest non-null value. A Parent behind current state is accepted with no effect. A Parent that contradicts fixed identity or a terminal outcome changes nothing and is counted in ` + "`" + `unresolved` + "`" + `. A Parent that first establishes an Offer is paired with an Offer on the other side of the adopted/non-adopted line when exactly one has the same slot and fixed identity, is unpaired, has non-adopted progress at or behind the adopted side's first progress, and was not reported departed by its posting device: the new Offer is then a retained duplicate excluded from occupancy, matching and totals, and its later evidence also advances the counted Offer. Several candidates make it an ambiguous duplicate, whose Observations stay unresolved. ` + "`" + `accepted` + "`" + ` counts the Parents merged or acknowledged as no-ops. Shares the per-device (36/min, burst 12) and per-Account (60/min) upload budgets with POST /api/offer-observations. A counted buy Offer this upload first stores is attributed, in the same transaction, to the latest idea served to this Character for its item no later than its receipt and at most 24 hours earlier: that records one use in the idea's Usage window (even one that has ended) and allocates the Offer to it. Later fills, repeats, duplicates, Decisions in either order and other devices never count it again; an Offer the server held before the idea, or a paired duplicate, is never attributed.",
+                "description": "Plugin bearer, scope offers:write. The Character comes from the path and is resolved inside the caller's Account before the query, any other path record or the body is read: an unknown Character and another Account's get the same 404 not_found. The response names it as character_id. Body exactly {\"offers\": Parent[]} with at most 1,000 Parents and 1 MiB; abbreviated arrays, aliases, owner or device fields, unknown fields, query parameters and invalid numbers are 422 with nothing written. BOUGHT and SOLD Parents must have qty_filled equal to qty_total, while open BUYING and SELLING Parents must have a null completed_at_ms. Each Parent merges monotonically into the Character's Offer: item, side, price and total quantity are fixed on first establishment, slot once from null, and origin is kept from first establishment without being compared; fill and spend take their furthest value; state moves open to terminal at most once; posted_at_ms and completed_at_ms keep their earliest non-null value. A Parent behind current state is accepted with no effect. A Parent that contradicts fixed identity or a terminal outcome changes nothing and is counted in ` + "`" + `unresolved` + "`" + `. A Parent that first establishes an Offer is paired with an Offer on the other side of the adopted/non-adopted line when exactly one has the same slot and fixed identity, is unpaired, has non-adopted progress at or behind the adopted side's first progress, and was not reported departed by its posting device: the new Offer is then a retained duplicate excluded from occupancy, matching and totals, and its later evidence also advances the counted Offer. Several candidates make it an ambiguous duplicate, whose Observations stay unresolved. ` + "`" + `accepted` + "`" + ` counts the Parents merged or acknowledged as no-ops. Shares the per-device (36/min, burst 12) and per-Account (60/min) upload budgets with POST /api/offer-observations. A counted buy Offer this upload first stores is attributed, in the same transaction, to the latest idea served to this Character for its item no later than its receipt and at most 24 hours earlier: that records one use in the idea's Usage window (even one that has ended) and allocates the Offer to it. Later fills, repeats, duplicates, Decisions in either order and other devices never count it again; an Offer the server held before the idea, or a paired duplicate, is never attributed.",
                 "consumes": [
                     "application/json"
                 ],
@@ -4324,7 +4354,7 @@ const docTemplate = `{
         },
         "/health": {
             "get": {
-                "description": "Public and read-only. Anyone receives http and db; admin appears only for a verified, active Browser session whose Account currently holds the administrator role, reread on every probe. A pending or non-administrator Browser, an anonymous caller, and any request carrying an Authorization header (even beside an administrator cookie) receive the public body. db is ok only when the server's already-open journal answers a read at this build's schema version within one second; a journal the server has not opened, or one that is locked, slow or unusable, is unavailable. The status is 503 when the journal is unavailable, when the scheduler is unhealthy (no market generation from the scorer has been installed within two Market Snapshot intervals, the newest installed generation is a failed cycle, or none has loaded since startup; an unreadable generation installs nothing), or when any configured tier's Market Snapshot is unusable by the same rule Recommendations apply; the public body does not say which. Unconfigured mail never changes the status. The probe never fetches the market, scores, writes or opens a database or generation file. Times are Unix milliseconds, null when unknown; tick_started_at_ms and tick_completed_at_ms use the scorer's wall time to measure the cycle that produced the newest installed generation, including a cache-served one. Any query parameter or body is 422. Every response is Cache-Control: no-store.",
+                "description": "Public and read-only. Anyone receives http and db; admin appears only for a verified, active Browser session whose Account currently holds the administrator role, reread on every probe. A pending or non-administrator Browser, an anonymous caller, and any request carrying an Authorization header (even beside an administrator cookie) receive the public body. db is ok only when the server's already-open journal answers a read at this build's schema version within one second; a journal the server has not opened, or one that is locked, slow or unusable, is unavailable. The status is 503 when the journal is unavailable, when the scheduler is unhealthy (no market generation from the scorer has been installed within two Market Snapshot intervals, the newest installed generation is a failed or partial cycle, or none has loaded since startup; an unreadable generation installs nothing), or when any configured tier's Market Snapshot is unusable by the same rule Recommendations apply; the public body does not say which. Unconfigured mail never changes the status. The probe never fetches the market, scores, writes or opens a database or generation file. Times are Unix milliseconds, null when unknown; last_scored_at_ms and latest_market_at_ms come from the newest installed generation whose Market Snapshots were served (a complete cycle) and are not advanced by a partial or failed one; tick_started_at_ms and tick_completed_at_ms use the scorer's wall time to measure the cycle that produced the newest installed generation, including a cache-served one. Any query parameter or body is 422. Every response is Cache-Control: no-store.",
                 "produces": [
                     "application/json"
                 ],
@@ -4708,6 +4738,7 @@ const docTemplate = `{
                         "disabled",
                         "starting",
                         "failing",
+                        "partial",
                         "stalled"
                     ]
                 },
@@ -5905,6 +5936,10 @@ const docTemplate = `{
                 },
                 "expires_at_ms": {
                     "type": "integer"
+                },
+                "review": {
+                    "description": "Review is the opaque proof that this Browser session saw this preview;\nthe native decision forms submit it back (authorizationReview).",
+                    "type": "string"
                 },
                 "scopes": {
                     "type": "array",
@@ -7407,9 +7442,13 @@ const docTemplate = `{
         "web.verifyEmailRequest": {
             "type": "object",
             "required": [
+                "new_password",
                 "token"
             ],
             "properties": {
+                "new_password": {
+                    "type": "string"
+                },
                 "token": {
                     "type": "string"
                 }

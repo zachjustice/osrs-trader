@@ -116,6 +116,36 @@ type MailServer struct {
 	messages []Message
 	auths    int
 	closed   bool
+	failure  Failure
+}
+
+// Failure is a delivery failure the server injects into every later
+// conversation, so a test can drive the sender's definite and uncertain
+// failure paths through a real SMTP exchange.
+type Failure int
+
+const (
+	// DeliverNormally accepts every message.
+	DeliverNormally Failure = iota
+	// RefuseRecipients answers RCPT with a permanent 550: the relay
+	// definitely does not take the message.
+	RefuseRecipients
+	// DropAfterData records the whole message and hangs up before
+	// confirming it, so the sender cannot know it was accepted.
+	DropAfterData
+)
+
+// InjectFailure makes every later conversation fail as f describes.
+func (s *MailServer) InjectFailure(f Failure) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.failure = f
+}
+
+func (s *MailServer) injected() Failure {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.failure
 }
 
 // The credentials every capture server requires. They are fixed rather than
@@ -361,6 +391,12 @@ func (s *MailServer) serve(conn net.Conn) {
 				}
 				continue
 			}
+			if s.injected() == RefuseRecipients {
+				if !reply("550 5.1.1 Recipient refused") {
+					return
+				}
+				continue
+			}
 			to = append(to, addressIn(rest))
 			if !reply("250 2.1.5 Ok") {
 				return
@@ -380,6 +416,9 @@ func (s *MailServer) serve(conn net.Conn) {
 				return
 			}
 			s.record(Message{From: from, To: to, Data: data, Received: time.Now()})
+			if s.injected() == DropAfterData {
+				return
+			}
 			from, to = "", nil
 			if !reply("250 2.0.0 Ok: queued") {
 				return

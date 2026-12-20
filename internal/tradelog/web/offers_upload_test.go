@@ -136,6 +136,8 @@ func TestOfferUploadRejectsMalformedBodiesWithNoWrites(t *testing.T) {
 		"string quantity":          {strings.Replace(parentUploadBody(good), `"qty_total":100`, `"qty_total":"100"`, 1), 422},
 		"null item id":             {parentUploadBody(parentJSON("v1", "BUYING", 0, map[string]any{"item_id": nil})), 422},
 		"fill over total":          {parentUploadBody(parentJSON("v1", "BUYING", 101)), 422},
+		"short-filled BOUGHT":      {parentUploadBody(parentJSON("v1", "BOUGHT", 99)), 422},
+		"open with completion":     {parentUploadBody(parentJSON("v1", "BUYING", 5, map[string]any{"completed_at_ms": 2000})), 422},
 		"negative fill":            {parentUploadBody(parentJSON("v1", "BUYING", -1)), 422},
 		"slot out of range":        {parentUploadBody(parentJSON("v1", "BUYING", 0, map[string]any{"slot": 8})), 422},
 		"negative spent":           {parentUploadBody(parentJSON("v1", "BUYING", 0, map[string]any{"spent": -5})), 422},

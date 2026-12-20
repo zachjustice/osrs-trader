@@ -154,7 +154,8 @@ func TestObservationBatchReportsEveryEventInInputOrder(t *testing.T) {
 	body := observationBatchBody("batch-7", []map[string]any{parentJSON("p1", "BUYING", 0)},
 		observationJSON("ok-0", "p1", 0, 0, "BUYING", "posted"),
 		observationJSON("bad-kind", "p1", 1, 0, "BUYING", "collected"),
-		observationJSON("contradicts", "done", 0, 30, "BOUGHT", "terminal"),
+		observationJSON("contradicts", "done", 0, 100, "BOUGHT", "terminal"),
+		observationJSON("short-bought", "p1", 7, 40, "BOUGHT", "terminal"),
 		observationJSON("extra-field", "p1", 2, 5, "BUYING", "fill_change", map[string]any{"device_id": "x"}),
 		observationJSON("orphan", "nowhere", 0, 1, "BUYING", "fill_change"),
 		observationJSON("open-terminal", "p1", 3, 5, "BUYING", "terminal"),
@@ -174,7 +175,7 @@ func TestObservationBatchReportsEveryEventInInputOrder(t *testing.T) {
 	if len(got.UnresolvedEvents) != 1 || got.UnresolvedEvents[0] != (eventResult{"contradicts", journal.UnresolvedInconsistentProgress}) {
 		t.Errorf("unresolved = %+v", got.UnresolvedEvents)
 	}
-	if want := []string{"bad-kind", "extra-field", "orphan", "open-terminal", "fill-sold", "unsafe", ""}; !jsonEqual(eventIDs(got.RejectedEvents), want) {
+	if want := []string{"bad-kind", "short-bought", "extra-field", "orphan", "open-terminal", "fill-sold", "unsafe", ""}; !jsonEqual(eventIDs(got.RejectedEvents), want) {
 		t.Errorf("rejected = %+v, want %v", got.RejectedEvents, want)
 	}
 	for _, r := range got.RejectedEvents {

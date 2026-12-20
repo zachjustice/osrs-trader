@@ -9,10 +9,19 @@ import {
   isReviewing,
   nextAttempt,
   reduceIncrease,
+  reviewedQuote,
 } from './increase'
 
 type Capacity = 1 | 3 | 5 | 7
 type BillingInterval = 'monthly' | 'annual'
+import {
+  exceedsCapacity,
+  initialReduction,
+  isBusy,
+  openReview,
+  reduceReduction,
+  reductionChoice,
+} from './reduction'
 import { Button } from '../../ui/Button'
 import { Notice } from '../../ui/Notice'
 import { Dialog } from '../../ui/Dialog'
@@ -710,52 +719,47 @@ function ReductionControl({
   onChanged: () => void
 }) {
   const options = capacities.filter((value) => value < capacity)
-  const [characters, setCharacters] = useState<Capacity>(
-    options.find((value) => value === scheduledCapacity) ?? options.at(-1) ?? 1,
+  const [state, dispatch] = useReducer(
+    reduceReduction,
+    {
+      characters:
+        options.find((value) => value === scheduledCapacity) ??
+        options.at(-1) ??
+        1,
+      selected: scheduledIDs,
+    },
+    initialReduction,
   )
-  const [selected, setSelected] = useState<string[]>(scheduledIDs)
-  const [preview, setPreview] = useState<{
-    result: Awaited<ReturnType<AccountSession['previewReduction']>>
-    choice: {
-      characters: number
-      selected: string[]
-      clear: boolean
-      key: string
-    }
-  } | null>(null)
-  const [pending, setPending] = useState(false)
-  const [failure, setFailure] = useState('')
-  const [success, setSuccess] = useState('')
+  const { draft, phase } = state
+  const preview = openReview(phase)
+  const pending = isBusy(phase)
+  const failure =
+    phase.kind === 'invalid'
+      ? `Choose at most ${draft.characters} Characters to keep.`
+      : phase.kind === 'failed'
+        ? phase.message
+        : ''
+  // The synchronous duplicate-submit guard; `state` updates only on render.
   const submitting = useRef(false)
-  const choiceVersion = useRef(0)
   function previewChoice(clear: boolean) {
     if (submitting.current) return
-    if (!clear && selected.length > characters) {
-      setFailure(`Choose at most ${characters} Characters to keep.`)
-      return
-    }
+    const choice = reductionChoice(draft, clear, crypto.randomUUID())
+    dispatch({ type: 'preview', choice })
+    if (exceedsCapacity(choice)) return
     submitting.current = true
-    setPending(true)
-    setFailure('')
-    setSuccess('')
-    setPreview(null)
-    const version = ++choiceVersion.current
-    const choice = {
-      characters: clear ? 0 : characters,
-      selected: clear ? [] : [...selected],
-      clear,
-      key: crypto.randomUUID(),
-    }
+    const { version } = state
     session.previewReduction(choice.characters, choice.selected).then(
       (result) => {
         submitting.current = false
-        setPending(false)
-        if (version === choiceVersion.current) setPreview({ result, choice })
+        dispatch({ type: 'previewed', version, result })
       },
       (error: unknown) => {
         submitting.current = false
-        setPending(false)
-        if (version === choiceVersion.current) setFailure(safeMessage(error))
+        dispatch({
+          type: 'preview-failed',
+          version,
+          message: safeMessage(error),
+        })
       },
     )
   }
@@ -763,8 +767,7 @@ function ReductionControl({
     if (submitting.current || !preview) return
     const { result, choice } = preview
     submitting.current = true
-    setPending(true)
-    setFailure('')
+    dispatch({ type: 'submit' })
     session
       .setReduction(
         choice.characters,
@@ -775,23 +778,15 @@ function ReductionControl({
       .then(
         () => {
           submitting.current = false
-          setPending(false)
-          setPreview(null)
-          setSuccess(
-            choice.clear
-              ? 'Scheduled reduction cleared.'
-              : 'Capacity reduction scheduled.',
-          )
+          dispatch({ type: 'saved' })
           onChanged()
         },
         (error: unknown) => {
           submitting.current = false
-          setPending(false)
-          setFailure(safeMessage(error))
-          if (error instanceof ApiError && error.code === 'stale_preview') {
-            setPreview(null)
-            onChanged()
-          }
+          const stale =
+            error instanceof ApiError && error.code === 'stale_preview'
+          dispatch({ type: 'rejected', message: safeMessage(error), stale })
+          if (stale) onChanged()
         },
       )
   }
@@ -807,11 +802,9 @@ function ReductionControl({
               <input
                 type="radio"
                 name="reduction-capacity"
-                checked={characters === value}
+                checked={draft.characters === value}
                 onChange={() => {
-                  setCharacters(value)
-                  choiceVersion.current++
-                  setPreview(null)
+                  dispatch({ type: 'capacity', characters: value })
                 }}
               />
               {count(value)}
@@ -828,15 +821,13 @@ function ReductionControl({
             <label key={target.id} className="flex items-center gap-2">
               <input
                 type="checkbox"
-                checked={selected.includes(target.id)}
+                checked={draft.selected.includes(target.id)}
                 onChange={(event) => {
-                  setSelected(
-                    event.target.checked
-                      ? [...selected, target.id]
-                      : selected.filter((id) => id !== target.id),
-                  )
-                  choiceVersion.current++
-                  setPreview(null)
+                  dispatch({
+                    type: 'keep',
+                    id: target.id,
+                    kept: event.target.checked,
+                  })
                 }}
               />
               {target.label}
@@ -864,12 +855,14 @@ function ReductionControl({
           </Button>
         ) : null}
       </div>
-      {pending && !preview ? <p role="status">Preparing review…</p> : null}
+      {phase.kind === 'previewing' ? (
+        <p role="status">Preparing review…</p>
+      ) : null}
       {preview ? (
         <Dialog
           title="Review capacity change"
           pending={pending}
-          onClose={() => setPreview(null)}
+          onClose={() => dispatch({ type: 'close' })}
         >
           <p>
             Current: {preview.result.current_capacity} Character slots ·{' '}
@@ -906,7 +899,13 @@ function ReductionControl({
         </Dialog>
       ) : null}
       {failure ? <Notice tone="error">{failure}</Notice> : null}
-      {success ? <Notice>{success}</Notice> : null}
+      {phase.kind === 'saved' ? (
+        <Notice>
+          {phase.clear
+            ? 'Scheduled reduction cleared.'
+            : 'Capacity reduction scheduled.'}
+        </Notice>
+      ) : null}
     </div>
   )
 }
@@ -1218,6 +1217,9 @@ function IncreasePacks({
     ...session.increasePreviewOptions(characters),
     enabled: pendingIncrease === '',
   })
+  const reviewed = quote.data
+    ? reviewedQuote(state.attempt, quote.data, billingNotice)
+    : null
   function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (
@@ -1239,7 +1241,7 @@ function IncreasePacks({
       return
     const attempt = nextAttempt(
       state.attempt,
-      quote.data.proration_date,
+      quote.data,
       billingNotice,
       crypto.randomUUID(),
     )
@@ -1249,7 +1251,7 @@ function IncreasePacks({
       .increaseCapacity({
         characters,
         mutationKey: attempt.key,
-        prorationDate: attempt.prorationDate,
+        prorationDate: attempt.quote.proration_date,
         ...(targetCharacterId ? { targetCharacterId } : {}),
       })
       .then(
@@ -1391,7 +1393,7 @@ function IncreasePacks({
       >
         Review increase
       </Button>
-      {review && quote.data ? (
+      {review && quote.data && reviewed ? (
         <Dialog
           title="Review increase"
           pending={pending}
@@ -1412,13 +1414,16 @@ function IncreasePacks({
               </Button>
             </Notice>
           ) : null}
+          {reviewed !== quote.data ? (
+            <p>Retrying your earlier payment at the amount it was quoted.</p>
+          ) : null}
           <p>
-            {count(quote.data.resulting_capacity)} ·{' '}
-            {money(quote.data.amount_cents)} due now after credits.
+            {count(reviewed.resulting_capacity)} ·{' '}
+            {money(reviewed.amount_cents)} due now after credits.
           </p>
           <p>
             Effective after payment confirmation. Current period ends{' '}
-            {new Date(quote.data.period_end_ms).toLocaleDateString()}.
+            {new Date(reviewed.period_end_ms).toLocaleDateString()}.
           </p>
           {renewalCancelled ? (
             <p>
@@ -1457,13 +1462,13 @@ function IncreasePacks({
               ) : null}
             </>
           )}
-          {!renewalCancelled && quote.data.scheduled_future !== null ? (
+          {!renewalCancelled && reviewed.scheduled_future !== null ? (
             <p>
-              Scheduled capacity remains {count(quote.data.scheduled_future)} at
+              Scheduled capacity remains {count(reviewed.scheduled_future)} at
               renewal
-              {quote.data.scheduled_kept_characters.length
+              {reviewed.scheduled_kept_characters.length
                 ? ' · Keeping ' +
-                  quote.data.scheduled_kept_characters
+                  reviewed.scheduled_kept_characters
                     .map((character) => character.display_label)
                     .join(', ')
                 : ''}
@@ -1483,8 +1488,8 @@ function IncreasePacks({
                 (recurring.isError || recurring.isFetching || !recurring.data))
             }
           >
-            Pay {money(quote.data.amount_cents)} and enable{' '}
-            {count(quote.data.resulting_capacity)}
+            Pay {money(reviewed.amount_cents)} and enable{' '}
+            {count(reviewed.resulting_capacity)}
           </Button>
         </Dialog>
       ) : null}
