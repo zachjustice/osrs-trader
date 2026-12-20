@@ -31,6 +31,12 @@ var ErrSessionLimitReached = errors.New("journal: account already holds the maxi
 // never clear that tombstone.
 var ErrSessionRevoked = errors.New("journal: session has been revoked")
 
+// ErrSessionExpired is Commit's refusal when tokenHash names an unrevoked
+// row whose stored expiry has already passed. Find already treats that row
+// as absent, so only a save loaded before expiry and committed after it
+// reaches this; the caller starts a fresh token instead.
+var ErrSessionExpired = errors.New("journal: session has expired")
+
 // Sessions owns every query against browser_sessions, the durable store
 // behind the Browser login. Like Accounts, it is unscoped: a session's
 // owner is exactly what a caller is trying to establish by presenting a
@@ -44,7 +50,8 @@ var ErrSessionRevoked = errors.New("journal: session has been revoked")
 // here: this package owns SQL and transactional invariants, while web owns
 // token generation, idle/absolute expiry arithmetic, and cookie writing.
 type Sessions struct {
-	db *journalDB
+	db    *journalDB
+	clock func() int64
 }
 
 // BrowserSession is the safe metadata an Account may inspect for one of
@@ -60,7 +67,7 @@ type BrowserSession struct {
 
 // Sessions returns a fresh repository over browser_sessions.
 func (j *Journal) Sessions() *Sessions {
-	return &Sessions{db: j.db}
+	return &Sessions{db: j.db, clock: func() int64 { return time.Now().UnixMilli() }}
 }
 
 // Find returns the stored data blob for tokenHash, or found=false when no
@@ -81,30 +88,6 @@ func (s *Sessions) Find(ctx context.Context, tokenHash string, nowMs int64) (dat
 		return nil, false, fmt.Errorf("journal: find session: %w", err)
 	}
 	return b, true, nil
-}
-
-// HasCapacity reports whether userID has room for one more active session
-// without yet creating it: a plain, non-transactional read of the same
-// count Commit itself re-checks atomically before ever attaching an owner.
-//
-// It exists so a caller (login) can refuse a request that would obviously
-// fail BEFORE taking any destructive action of its own -- specifically,
-// before rotating away whatever session the request's cookie already named.
-// Session rotation (scs.SessionManager.RenewToken, called from
-// internal/tradelog/web's login handler) revokes that prior session
-// unconditionally, and that prior session may belong to a different Account
-// entirely (a shared browser still signed in as someone else). Calling
-// HasCapacity first means a login that will be refused for capacity never
-// destroys a session it had no reason to touch. Commit's own atomic check
-// remains the authoritative guard against the residual race two concurrent
-// logins for the SAME target Account create; this is a cheap, honest
-// pre-check, not a replacement for it -- see Commit's doc comment.
-func (s *Sessions) HasCapacity(ctx context.Context, userID auth.UserID, nowMs int64) (bool, error) {
-	count, err := countSessionCapacity(ctx, s.db, userID, nowMs)
-	if err != nil {
-		return false, err
-	}
-	return count < MaxActiveSessionsPerAccount, nil
 }
 
 // ListActive returns only userID's unexpired, unrevoked Browser-session
@@ -145,35 +128,53 @@ func (s *Sessions) ListActive(ctx context.Context, userID auth.UserID, currentTo
 type SessionOwner struct {
 	UserID            auth.UserID
 	AuthenticatedAtMs int64
+	// Login is required when first attaching an owner. Idle refreshes
+	// carry only the identity already stored in the session.
+	Login *BrowserLogin
 }
 
-// Commit atomically upserts one browser_sessions row: the opaque data blob,
-// its refreshed last_seen_at_ms/expires_at_ms, and -- exactly once, the
-// moment a token is first attached to an Account -- its owner and
-// authenticated_at_ms, all in the same statement, so an authenticated save
-// never has an owner without its authentication time.
+// BrowserLogin carries the proof checked before taking the write lock and
+// the token to retire if rotation succeeds. Neither goes in the session data.
+type BrowserLogin struct {
+	EmailKey          string
+	ExpectedHash      auth.EncodedHash
+	Status            auth.Status
+	EmailVerified     bool
+	PreviousTokenHash string
+}
+
+// requireCurrentLogin runs on the session write transaction. The exact
+// salted hash identifies the credential even across same-millisecond changes.
+func requireCurrentLogin(ctx context.Context, conn *sql.Conn, owner *SessionOwner) error {
+	login := owner.Login
+	if login == nil || login.EmailKey == "" || login.ExpectedHash == "" ||
+		(login.Status != auth.StatusPending && login.Status != auth.StatusActive) {
+		return auth.ErrInvalidCredentials
+	}
+	var current bool
+	err := conn.QueryRowContext(ctx, `SELECT EXISTS (
+		SELECT 1 FROM users u JOIN password_credentials p ON p.user_id = u.user_id
+		WHERE u.user_id = ? AND u.email_key = ? AND p.password_hash = ?
+		AND u.status = ? AND (u.email_verified_at_ms IS NOT NULL) = ?)`,
+		string(owner.UserID), login.EmailKey, string(login.ExpectedHash),
+		string(login.Status), login.EmailVerified).Scan(&current)
+	if err != nil {
+		return fmt.Errorf("journal: check login credential: %w", err)
+	}
+	if !current {
+		return auth.ErrInvalidCredentials
+	}
+	return nil
+}
+
+// Commit writes the opaque session data, timestamps and owner together.
+// First attaching an owner (normally a fresh token, defensively a live
+// pre-authentication row) requires the current login proof and available
+// capacity. Revoking the browser's previous token in the same transaction
+// keeps a failed sign-in from evicting another Account's session.
 //
-// Three cases, decided by what already exists for tokenHash:
-//
-//   - No row at all: a plain INSERT. If owner is non-nil this is a brand
-//     new authenticated session (normal login always rotates to a fresh
-//     token before attaching one -- see web/sessions.go's RenewToken call --
-//     so this is the ordinary path, not the defensive one below), and the
-//     capacity cap is enforced first, inside this same transaction, so two
-//     concurrent logins for the same Account cannot both slip past a stale
-//     count.
-//   - A row exists and is revoked: refused with ErrSessionRevoked,
-//     unconditionally. This is what makes a save that raced a logout unable
-//     to resurrect the session it lost the race to -- the row this
-//     transaction sees already carries the tombstone, so there is nothing
-//     for it to do but refuse.
-//   - A row exists, is not revoked, and has no owner yet: attaching one here
-//     is the defensive twin of the brand-new-row case (same capacity check),
-//     for a token that was somehow committed pre-auth and then authenticated
-//     in place rather than rotated. Normal login never takes this branch.
-//   - Otherwise (row exists, not revoked, already owned or intentionally
-//     staying unowned): an ordinary idle-timeout refresh -- data and the two
-//     timestamps are updated, ownership is left untouched.
+// Idle refreshes preserve ownership. A save loaded before revocation or
+// expiry cannot revive the row, even if it waited for the write lock.
 func (s *Sessions) Commit(ctx context.Context, tokenHash string, data []byte, nowMs, expiresAtMs int64, owner *SessionOwner, userAgentLabel string) error {
 	requested := time.Now()
 	if err := s.db.writes.join(ctx); err != nil {
@@ -201,19 +202,29 @@ func (s *Sessions) Commit(ctx context.Context, tokenHash string, data []byte, no
 		}
 	}()
 
-	var existingRevoked sql.NullInt64
-	var existingUserID sql.NullString
-	err = conn.QueryRowContext(ctx,
-		`SELECT revoked_at_ms, user_id FROM browser_sessions WHERE token_hash = ?`, tokenHash,
-	).Scan(&existingRevoked, &existingUserID)
-
-	switch {
-	case errors.Is(err, sql.ErrNoRows):
-		if owner != nil {
-			if err := requireSessionCapacity(ctx, conn, owner.UserID, nowMs); err != nil {
-				return err
+	liveNowMs := s.clock()
+	transition, err := classifySessionCommit(ctx, conn, tokenHash, liveNowMs, owner)
+	if err != nil {
+		return err
+	}
+	if owner != nil && transition != sessionCommitRefresh {
+		if err := requireCurrentLogin(ctx, conn, owner); err != nil {
+			return err
+		}
+		if err := requireSessionCapacity(ctx, conn, owner.UserID, liveNowMs); err != nil {
+			return err
+		}
+		if previous := owner.Login.PreviousTokenHash; previous != "" {
+			if previous == tokenHash {
+				return auth.ErrInvalidCredentials
+			}
+			if _, err := conn.ExecContext(ctx, revokeSessionSQL, liveNowMs, previous); err != nil {
+				return fmt.Errorf("journal: rotate session: %w", err)
 			}
 		}
+	}
+	switch transition {
+	case sessionCommitInsert:
 		sessionID, err := newSessionID()
 		if err != nil {
 			return err
@@ -231,14 +242,7 @@ func (s *Sessions) Commit(ctx context.Context, tokenHash string, data []byte, no
 		); err != nil {
 			return fmt.Errorf("journal: insert session: %w", err)
 		}
-	case err != nil:
-		return fmt.Errorf("journal: read session: %w", err)
-	case existingRevoked.Valid:
-		return ErrSessionRevoked
-	case owner != nil && !existingUserID.Valid:
-		if err := requireSessionCapacity(ctx, conn, owner.UserID, nowMs); err != nil {
-			return err
-		}
+	case sessionCommitAttachOwner:
 		if _, err := conn.ExecContext(ctx, `UPDATE browser_sessions
 			SET data = ?, last_seen_at_ms = ?, expires_at_ms = ?, user_id = ?, authenticated_at_ms = ?
 			WHERE token_hash = ?`,
@@ -246,7 +250,7 @@ func (s *Sessions) Commit(ctx context.Context, tokenHash string, data []byte, no
 		); err != nil {
 			return fmt.Errorf("journal: attach session owner: %w", err)
 		}
-	default:
+	case sessionCommitRefresh:
 		if _, err := conn.ExecContext(ctx, `UPDATE browser_sessions
 			SET data = ?, last_seen_at_ms = ?, expires_at_ms = ?
 			WHERE token_hash = ?`,
@@ -262,6 +266,45 @@ func (s *Sessions) Commit(ctx context.Context, tokenHash string, data []byte, no
 	}
 	committed = true
 	return nil
+}
+
+// sessionCommitTransition names the one write Commit may make for a token.
+type sessionCommitTransition int
+
+const (
+	sessionCommitInsert sessionCommitTransition = iota
+	sessionCommitAttachOwner
+	sessionCommitRefresh
+)
+
+// classifySessionCommit reads tokenHash's row on Commit's transaction and
+// picks its transition, refusing revoked rows before expired ones so a
+// tombstone stays the durable answer. Expiry is half-open, matching Find.
+func classifySessionCommit(ctx context.Context, conn *sql.Conn, tokenHash string, nowMs int64, owner *SessionOwner) (sessionCommitTransition, error) {
+	var revoked sql.NullInt64
+	var userID sql.NullString
+	var expiresAtMs int64
+	err := conn.QueryRowContext(ctx,
+		`SELECT revoked_at_ms, user_id, expires_at_ms FROM browser_sessions WHERE token_hash = ?`, tokenHash,
+	).Scan(&revoked, &userID, &expiresAtMs)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return sessionCommitInsert, nil
+	case err != nil:
+		return 0, fmt.Errorf("journal: read session: %w", err)
+	case revoked.Valid:
+		return 0, ErrSessionRevoked
+	case expiresAtMs <= nowMs:
+		return 0, ErrSessionExpired
+	case owner != nil && !userID.Valid:
+		return sessionCommitAttachOwner, nil
+	case userID.Valid && (owner == nil || userID.String != string(owner.UserID) || owner.Login != nil):
+		// A refresh must never overwrite the stored identity or stand in
+		// for a fresh login.
+		return 0, auth.ErrInvalidCredentials
+	default:
+		return sessionCommitRefresh, nil
+	}
 }
 
 // requireSessionCapacity counts userID's currently active (unexpired,
@@ -299,6 +342,8 @@ func countSessionCapacity(ctx context.Context, q capacityQuerier, userID auth.Us
 	return count, nil
 }
 
+const revokeSessionSQL = `UPDATE browser_sessions SET revoked_at_ms = COALESCE(revoked_at_ms, ?) WHERE token_hash = ?`
+
 // Revoke tombstones tokenHash: revoked_at_ms is set to nowMs if and only if
 // it was not already set, so revoking an already-revoked or nonexistent
 // token is a no-op success -- matching scs.Store.Delete's documented
@@ -307,10 +352,7 @@ func countSessionCapacity(ctx context.Context, q capacityQuerier, userID auth.Us
 // absolute expiry, so a revoked token stays refused until it would have
 // expired anyway. Nothing reclaims these rows yet.
 func (s *Sessions) Revoke(ctx context.Context, tokenHash string, nowMs int64) error {
-	if _, err := s.db.ExecContext(ctx,
-		`UPDATE browser_sessions SET revoked_at_ms = COALESCE(revoked_at_ms, ?) WHERE token_hash = ?`,
-		nowMs, tokenHash,
-	); err != nil {
+	if _, err := s.db.ExecContext(ctx, revokeSessionSQL, nowMs, tokenHash); err != nil {
 		return fmt.Errorf("journal: revoke session: %w", err)
 	}
 	return nil
@@ -393,9 +435,9 @@ func (browserSessionFamily) family() CredentialFamily { return FamilyBrowserSess
 //
 // Two predicates are deliberately absent. There is no expiry comparison: a
 // revocation must not decide a credential is already dead by comparing two
-// clocks, and an unrevoked row that merely looks expired is still one
-// Commit's idle-timeout refresh would push forward. And there is no
-// token-hash exclusion, because there is no session this spares.
+// clocks, so it tombstones every unrevoked row regardless of how its expiry
+// reads. And there is no token-hash exclusion, because there is no session
+// this spares.
 //
 // Sessions with no owner are left alone. A pre-auth row belongs to nobody
 // yet, so it is not one of this Account's credentials; login rotates it away

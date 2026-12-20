@@ -26,15 +26,9 @@ const (
 
 // passwordResetServer is a secure test server with a hermetic mail
 // boundary, mirroring emailChangeServer.
-func passwordResetServer(t *testing.T) (*Server, *mail.Sink) {
+func passwordResetServer(t *testing.T) (*Server, *testMailbox) {
 	t.Helper()
-	s := secureTestServer(t)
-	sink := &mail.Sink{}
-	links, err := mail.NewLinkBuilder("https://example.com")
-	if err != nil {
-		t.Fatalf("NewLinkBuilder: %v", err)
-	}
-	s.mail = mail.Service{Transport: sink, Links: links, Limits: mail.NewLimiters(bytes.Repeat([]byte{0x44}, 32))}
+	s, sink := mailServer(t)
 	seedCredential(t, s.journalPath, resetOwnerID, resetOwner, authTestPassword, "active", true)
 	return s, sink
 }
@@ -59,7 +53,7 @@ func (c *authClient) postResetCSRF(path string, body []byte) *httptest.ResponseR
 
 // requestReset performs a successful reset request and returns the token
 // from the message the Sink recorded.
-func requestReset(t *testing.T, sink *mail.Sink, c *authClient, email string) string {
+func requestReset(t *testing.T, sink *testMailbox, c *authClient, email string) string {
 	t.Helper()
 	before := len(sink.Messages())
 	rr := c.postResetCSRF("/api/auth/password/reset-request", resetRequestBody(email))
@@ -158,7 +152,7 @@ func TestPasswordResetRequestIsIndistinguishableAcrossAccountStates(t *testing.T
 				f = cand
 			}
 		}
-		seedCredential(t, s.journalPath, id, email, authTestPassword, f.status, true)
+		seedCredential(t, s.journalPath, id, email, authTestPassword, f.status, f.status != "pending")
 	}
 
 	var bodies []string
@@ -211,6 +205,48 @@ func TestPasswordResetRequestSupersedesTheOlderAction(t *testing.T) {
 	fresh := newAuthClient(t, s)
 	if rr := fresh.postResetCSRF("/api/auth/password/reset", resetBody(second, "brand new password long")); rr.Code != http.StatusNoContent {
 		t.Fatalf("the current token = %d, want 204: %s", rr.Code, rr.Body.String())
+	}
+}
+
+func TestPasswordResetFollowsTheConfirmedAddress(t *testing.T) {
+	s, sink := passwordResetServer(t)
+	old := requestReset(t, sink, newAuthClient(t, s), resetOwner)
+	const address = "New.Mailbox@Example.com"
+	change := requestChange(t, s, sink, loggedIn(t, s, resetOwner), address)
+	if rr := newAuthClient(t, s).postJSONCSRF("/api/auth/email/change-confirm", confirmBody(change)); rr.Code != http.StatusNoContent {
+		t.Fatalf("confirm email change = %d: %s", rr.Code, rr.Body.String())
+	}
+
+	const password = "the new mailbox owner set this"
+	redeem := func(token string) int {
+		t.Helper()
+		return newAuthClient(t, s).postResetCSRF("/api/auth/password/reset", resetBody(token, password)).Code
+	}
+	if code := redeem(old); code != http.StatusUnprocessableEntity {
+		t.Fatalf("former mailbox link = %d, want 422 before requesting any replacement", code)
+	}
+
+	before := len(sink.Messages())
+	request := func(email string) *httptest.ResponseRecorder {
+		t.Helper()
+		return newAuthClient(t, s).postResetCSRF("/api/auth/password/reset-request", resetRequestBody(email))
+	}
+	current := request("  new.mailbox@example.COM  ")
+	former := request(resetOwner)
+	assertSamePublicReply(t, current, former)
+	msgs := sink.Messages()[before:]
+	if len(msgs) != 1 || msgs[0].Kind != mail.KindResetPassword || msgs[0].To != address {
+		t.Fatal("expected exactly one reset to the stored spelling of the current address")
+	}
+	link := tokenFrom(t, msgs[0].Link)
+	if code := redeem(link); code != http.StatusNoContent {
+		t.Fatalf("current link = %d, want 204", code)
+	}
+	if code := redeem(link); code != http.StatusUnprocessableEntity {
+		t.Fatalf("replayed link = %d, want 422", code)
+	}
+	if rr := newAuthClient(t, s).postCSRF("/api/auth/login", loginBody(address, password)); rr.Code != http.StatusOK {
+		t.Fatalf("current mailbox login = %d, want 200", rr.Code)
 	}
 }
 
@@ -416,7 +452,7 @@ func TestPasswordResetRechecksAccountEligibilityAtRedemption(t *testing.T) {
 			s, sink := passwordResetServer(t)
 			id := auth.UserID("78787878-0000-4787-8787-0000000000f2")
 			email := "reset-eligibility-" + strings.ReplaceAll(tc.name, " ", "-") + "@example.com"
-			seedCredential(t, s.journalPath, id, email, authTestPassword, tc.seedStatus, true)
+			seedCredential(t, s.journalPath, id, email, authTestPassword, tc.seedStatus, tc.seedStatus != "pending")
 			token := requestReset(t, sink, newAuthClient(t, s), email)
 
 			db := openJournalFile(t, s.journalPath)

@@ -263,7 +263,7 @@ func runStrataFixture(t *testing.T, withOtherAccount bool) Result {
 	if err := j.Close(); err != nil {
 		t.Fatal(err)
 	}
-	got, err := Run(&cfg, testPortfolioOwner(testOwnerID), 1, 1, nil)
+	got, err := Run(&cfg, testPortfolioOwner(testOwnerID), 1, 1, Selection{})
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}

@@ -25,7 +25,8 @@ const ticket = id => state.find(t => t.number === Number(id));
 const byPr = id => ticket(Number(id) - 1000);
 const pr = t => ({ ...t.pr, id: `PR_${prNumber(t)}`, number: prNumber(t), headRefName: branch(t),
   headRefOid: head(t), baseRefName: "main", state: t.merged ? "MERGED" : "OPEN",
-  isCrossRepository: false, mergeable: "MERGEABLE" });
+  isCrossRepository: false, mergeable: t.conflict && !t.work.some(w => w.phase === "conflict") && t.advanced
+    ? "CONFLICTING" : "MERGEABLE" });
 const issue = t => ({ number: t.number, repository_url: `https://api.github.com/repos/${repo}`,
   state: t.merged ? "closed" : "open", title: `Task ${t.number}`, body: t.body ?? "Implement this task.",
   labels: labels(t), assignees: t.claimed ? [author] : [] });
@@ -58,6 +59,7 @@ function merge(t, expected) {
   assert.equal(head(t), expected);
   assert.equal(t.pr.isDraft, false);
   assert.equal(t.merged, undefined);
+  git("merge-base", "--is-ancestor", "main", expected);
   git("update-ref", "refs/heads/main", expected);
   t.merged = expected;
   return { merged: true, sha: expected };
@@ -72,21 +74,26 @@ function execute() {
     if (endpoint === "") return !existsSync(process.env.HOME + "/no-push");
     if (endpoint?.startsWith("/actions/runs")) return { workflow_runs: [] };
     if (endpoint === "/issues/99/sub_issues?per_page=100") return [state.map(issue)];
+    if (endpoint === "/rules/branches/main") return [{ type: "required_status_checks",
+      parameters: { strict_required_status_checks_policy: !state.some(t => t.looseMain) } }];
     if (endpoint?.startsWith("/actions/workflows/pr-ci.yml/runs?")) {
       const sha = new URLSearchParams(endpoint.split("?")[1]).get("head_sha");
       const t = state.find(t => t.pr && !t.pr.isDraft && head(t) === sha);
-      const runs = t ? [{ event: "pull_request", head_sha: sha, head_repository: { full_name: repo },
+      const runs = t && t.runHead === sha ? [{ event: "pull_request", head_sha: sha, head_repository: { full_name: repo },
         pull_requests: [{ number: prNumber(t), base: { ref: "main" }, head: { ref: branch(t), sha } }],
         id: t.run, created_at: "2026-01-01T00:00:00Z" }] : [];
       return { workflow_runs: runs };
     }
     const [, resource, id, action, label] = endpoint?.split("/") ?? [];
-    if (resource === "issues" && !action) return ticket(id).blockedBy?.filter(n => !ticket(n).merged).length ?? 0;
+    if (resource === "issues" && !action) return ticket(id).blockedBy?.filter(n => !ticket(n)?.merged).length ?? 0;
     const t = byPr(id);
     if (action === "merge") return merge(t, field("sha"));
     if (action === "comments") return comment(t);
     if (action === "labels") {
-      if (label) t.pr.labels = t.pr.labels.filter(l => l.name !== label);
+      if (ticket(id)) {
+        if (label === "ready-for-human") ticket(id).hold = false;
+        else assert.equal(field("labels[]"), "ready-for-agent");
+      } else if (label) t.pr.labels = t.pr.labels.filter(l => l.name !== label);
       else t.pr.labels.push({ name: field("labels[]") });
       return {};
     }
@@ -95,6 +102,7 @@ function execute() {
     const t = ticket(number);
     if (sub === "view") {
       if (flag("--jq")?.includes("join")) return labels(t)[0].name;
+      if (flag("--jq") === "[.labels[].name]") return labels(t).map(label => label.name);
       return issue(t)[flag("--json")];
     }
     if (sub === "edit") {
@@ -133,11 +141,26 @@ function execute() {
       return pr(t);
     }
     if (sub === "comment") return comment(t);
-    if (sub === "merge") return merge(t, flag("--match-head-commit"));
+    if (sub === "merge") {
+      if (t.advanceAtMergeCall && !t.advanced) {
+        const base = git("rev-parse", "main");
+        const tree = git("rev-parse", base + "^{tree}");
+        t.advanced = git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+          "commit-tree", tree, "-p", base, "-m", "Concurrent merge just before merge request");
+        git("update-ref", "refs/heads/main", t.advanced, base);
+        save();
+        // Strict required checks reject a head behind main, even if the
+        // client's previous base observation and matching head were valid.
+        console.error("The head branch is not up to date with the base branch");
+        process.exit(1);
+      }
+      return merge(t, flag("--match-head-commit"));
+    }
     if (sub === "ready") {
       t.pr.isDraft = args.includes("--undo");
       if (!t.pr.isDraft) {
         t.run = (t.run ?? t.number * 100) + 1;
+        t.runHead = head(t);
         if (t.moveHead) git("update-ref", "refs/heads/" + branch(t), git("rev-parse", "main"));
       }
       return;
@@ -147,10 +170,17 @@ function execute() {
     assert.ok(!args.includes("--log-failed"));
     const t = state.find(t => t.run === Number(number));
     const conclusion = t.ciFailure && !t.work.some(w => w.phase === "ci-fix") ? "failure" : "success";
-    const headSha = head(t);
+    const headSha = t.runHead;
+    if (t.advanceAtMergeCheck && !t.advanced && t.checks.length === 1) {
+      const base = git("rev-parse", "main");
+      const tree = git("rev-parse", base + "^{tree}");
+      t.advanced = git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+        "commit-tree", tree, "-p", base, "-m", "Concurrent merge at final check");
+      git("update-ref", "refs/heads/main", t.advanced, base);
+    }
     t.checks.push({ headSha, conclusion, run: t.run });
     return { databaseId: t.run, headSha, event: "pull_request", status: "completed", conclusion,
-      jobs: ["changes", "go", "web", "runelite-plugin", "scripts",
+      jobs: ["changes", "go", "web", "runelite-plugin", "scripts", "PR checks",
         ...raceJobs, ...e2eJobs, ...webJobs, ...scriptJobs]
         .map(name => ({ name, status: "completed", conclusion: name === "go" ? conclusion : "success" })) };
   }

@@ -53,7 +53,9 @@ import org.slf4j.LoggerFactory;
  * queued batch. Failures retry at most three times after 2, 5 and 15 seconds
  * (429 honors Retry-After). Every completed retry or immediate pass restarts
  * the ordinary wait; the ordinary timer yields to a pending retry and never
- * shortens Retry-After. After retry exhaustion, evidence waits for the next
+ * shortens Retry-After. Only the latest scheduled retry may run: a superseded
+ * or canceled retry whose timer still fires changes nothing, so the newest
+ * Retry-After governs. After retry exhaustion, evidence waits for the next
  * ordinary check or an immediate trigger.
  *
  * <b>Fairness.</b> The batch budget is per device, shared by its Characters:
@@ -305,7 +307,8 @@ public final class EvidenceDelivery
 	private String rateLimitedIdentity;
 	private long notBeforeMs;
 	private int retryAttempts;
-	private Scheduler.Cancellable retry;
+	/** The one waiting retry; a callback of any other, superseded or cancelled, does nothing. */
+	private WaitingRetry retry;
 	/** The Character ID of the partition this deliverer last sent a batch for; the next pass starts after it. */
 	private String lastServed;
 
@@ -440,7 +443,7 @@ public final class EvidenceDelivery
 		}
 		catch (IOException | IllegalArgumentException e)
 		{
-			log.warn("Offer evidence partitions are unreadable; they stay queued: {}", e.toString());
+			log.warn("Offer evidence partitions are unreadable; they stay queued: {}", e.getClass().getSimpleName());
 			pass = new Pass(clock.millis() + PASS_BUDGET_MS, authorization, List.of(), null);
 			end(Outcome.STORAGE_FAILED);
 			return;
@@ -471,7 +474,7 @@ public final class EvidenceDelivery
 			}
 			catch (IOException e)
 			{
-				log.warn("Offer evidence delivery lease is unavailable; the queue stays: {}", e.toString());
+				log.warn("Offer evidence delivery lease is unavailable; the queue stays: {}", e.getClass().getSimpleName());
 				pass.hold(Outcome.STORAGE_FAILED);
 				continue;
 			}
@@ -499,7 +502,7 @@ public final class EvidenceDelivery
 			}
 			catch (IOException e)
 			{
-				log.warn("Offer evidence queue is unreadable; it stays queued: {}", e.toString());
+				log.warn("Offer evidence queue is unreadable; it stays queued: {}", e.getClass().getSimpleName());
 				releaseLease();
 				pass.hold(Outcome.STORAGE_FAILED);
 				continue;
@@ -549,12 +552,11 @@ public final class EvidenceDelivery
 		}
 		catch (IOException e)
 		{
-			log.warn("Failed to dead-letter oversized Offer observation {}; it stays queued: {}",
-				head.observation.eventId, e.toString());
+			log.warn("Failed to dead-letter oversized Offer observation; it stays queued: {}", e.getClass().getSimpleName());
 			return false;
 		}
 		pass.resolvedAny = true;
-		log.warn("Offer observation {} was dead-lettered: {}", head.observation.eventId, reason);
+		log.warn("Oversized Offer observation was dead-lettered");
 		return true;
 	}
 
@@ -645,7 +647,6 @@ public final class EvidenceDelivery
 			keepIds.add(eventId);
 		}
 		List<OfferObservationOutbox.DeadLetter> letters = new ArrayList<>();
-		List<OfferObservation.RejectedEvent> letterEvents = new ArrayList<>();
 		for (OfferObservation.RejectedEvent rejected : response.rejectedEvents)
 		{
 			OfferObservationOutbox.PendingEvent event = sent.get(rejected.eventId);
@@ -654,7 +655,6 @@ public final class EvidenceDelivery
 				continue;
 			}
 			letters.add(new OfferObservationOutbox.DeadLetter(event, rejected.reason, now));
-			letterEvents.add(rejected);
 		}
 		// A failed outcome write keeps its events queued; a retry adds only outcomes
 		// absent from the durable file before removing acknowledged IDs.
@@ -668,8 +668,7 @@ public final class EvidenceDelivery
 			}
 			catch (IOException e)
 			{
-				log.warn("Failed to keep {} unresolved Offer observations; they stay queued: {}", keep.size(),
-					e.toString());
+				log.warn("Failed to keep unresolved Offer observations; they stay queued: {}", e.getClass().getSimpleName());
 				storageFailed = true;
 			}
 		}
@@ -678,16 +677,16 @@ public final class EvidenceDelivery
 			try
 			{
 				outbox.appendDeadLetters(pass.partition.deadLetter, letters);
-				for (OfferObservation.RejectedEvent rejected : letterEvents)
+				for (OfferObservationOutbox.DeadLetter letter : letters)
 				{
-					remove.add(rejected.eventId);
-					log.warn("Offer observation {} was permanently rejected: {}", rejected.eventId, rejected.reason);
+					remove.add(letter.event.observation.eventId);
 				}
+				log.warn("Offer evidence permanently rejected and dead-lettered");
 			}
 			catch (IOException e)
 			{
-				log.warn("Failed to dead-letter {} rejected Offer observations; they stay queued: {}",
-					letters.size(), e.toString());
+				log.warn("Failed to dead-letter rejected Offer observations; they stay queued: {}",
+					e.getClass().getSimpleName());
 				storageFailed = true;
 			}
 		}
@@ -697,13 +696,10 @@ public final class EvidenceDelivery
 		}
 		catch (IOException e)
 		{
-			log.warn("Failed to remove acknowledged Offer observations; they stay queued: {}", e.toString());
+			log.warn("Failed to remove acknowledged Offer observations; they stay queued: {}", e.getClass().getSimpleName());
 			return Outcome.STORAGE_FAILED;
 		}
 		pass.resolvedAny |= !remove.isEmpty();
-		log.info("Offer observation batch: sent={}, offers={}, bytes={}, removed={}, unresolved={}, rejected={}",
-			built.events().size(), built.batch().offers.size(), built.bytes(), remove.size(), unresolved.size(),
-			response.rejectedEvents.size());
 		if (storageFailed)
 		{
 			return Outcome.STORAGE_FAILED;
@@ -744,7 +740,7 @@ public final class EvidenceDelivery
 				case REQUEST_REFUSED:
 				case MALFORMED_RESPONSE:
 					// About this partition's Character or batch alone: the others go on.
-					log.info("Offer observation batch kept queued for its Character: error={}", failure.toString());
+					log.info("Offer observation batch kept queued for its Character: error={}", transport.kind());
 					releaseLease();
 					pass.hold(Outcome.RETRY);
 					sendNext();
@@ -753,7 +749,7 @@ public final class EvidenceDelivery
 					break;
 			}
 		}
-		log.info("Offer observation batch kept queued: outcome={}, error={}", outcome, failure.toString());
+		log.info("Offer observation batch kept queued: outcome={}, error={}", outcome, TransportException.category(failure));
 		end(outcome);
 	}
 
@@ -794,7 +790,7 @@ public final class EvidenceDelivery
 				}
 				catch (IOException e)
 				{
-					log.warn("Failed to count queued Offer evidence: {}", e.toString());
+					log.warn("Failed to count queued Offer evidence: {}", e.getClass().getSimpleName());
 				}
 			}
 		}
@@ -827,7 +823,7 @@ public final class EvidenceDelivery
 		}
 		catch (IOException e)
 		{
-			log.warn("Failed to release Offer delivery lease: {}", e.toString());
+			log.warn("Failed to release Offer delivery lease: {}", e.getClass().getSimpleName());
 		}
 		pass.lease = null;
 		pass.partition = null;
@@ -848,7 +844,10 @@ public final class EvidenceDelivery
 			: RETRY_DELAYS_MS[retryAttempts];
 		retryAttempts++;
 		cancelRetry();
-		retry = scheduler.schedule(() -> hop(() -> {
+		WaitingRetry waiting = new WaitingRetry();
+		waiting.timer = scheduler.schedule(() -> hop(() -> {
+			// A cancel can lose the race with its timer; only the retry still waiting may run or clear.
+			if (shutDown || retry != waiting) return;
 			retry = null;
 			if (session.isCurrent(owner))
 			{
@@ -859,15 +858,22 @@ public final class EvidenceDelivery
 				scheduleCadence();
 			}
 		}), Duration.ofMillis(delay));
+		retry = waiting;
 	}
 
 	private void cancelRetry()
 	{
 		if (retry != null)
 		{
-			retry.cancel();
+			retry.timer.cancel();
 			retry = null;
 		}
+	}
+
+	/** One scheduled retry; its identity, not its timer, decides whether a callback still owns the wait. */
+	private static final class WaitingRetry
+	{
+		Scheduler.Cancellable timer;
 	}
 
 	private void cancelTimeout()
@@ -909,7 +915,7 @@ public final class EvidenceDelivery
 				}
 				catch (RuntimeException e)
 				{
-					log.warn("Offer evidence delivery failed; events stay queued: {}", e.toString());
+					log.warn("Offer evidence delivery failed; events stay queued: {}", e.getClass().getSimpleName());
 					if (pass != null)
 					{
 						flight++;

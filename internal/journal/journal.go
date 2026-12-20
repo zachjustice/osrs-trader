@@ -118,7 +118,7 @@ const DefaultJournalPath = "data/journal.db"
 // SchemaVersion is the current journal schema. New databases are created at
 // this version and older ones are upgraded to it on open. Every merged schema
 // change bumps it and adds an upgrade step; see upgrade.go.
-const SchemaVersion = 47
+const SchemaVersion = 55
 
 // MaxSafeInteger is the largest integer a JSON number can carry without
 // losing precision in a JavaScript client (2^53 - 1). Database-generated
@@ -176,7 +176,7 @@ CREATE TRIGGER IF NOT EXISTS users_active_update_verified
 BEGIN
     SELECT RAISE(ABORT, 'an active Account needs email_verified_at_ms');
 END;
-
+` + pendingUnverifiedInvariant + `
 CREATE TABLE IF NOT EXISTS password_credentials (
     user_id       TEXT NOT NULL PRIMARY KEY REFERENCES users(user_id) ON DELETE CASCADE,
     password_hash TEXT NOT NULL,
@@ -202,6 +202,26 @@ CREATE TABLE IF NOT EXISTS bootstrap_state (
     completed_at_ms  INTEGER NOT NULL,
     initial_owner_id TEXT REFERENCES users(user_id) ON DELETE SET NULL
 );
+`
+
+// pendingUnverifiedInvariant is the other half of the verification payload:
+// a pending Account has no verification time, because only activation
+// records one. Disabled and legacy deactivated Accounts are left free, since
+// either can be reached from pending or from active.
+const pendingUnverifiedInvariant = `
+CREATE TRIGGER IF NOT EXISTS users_pending_insert_unverified
+    BEFORE INSERT ON users
+    WHEN NEW.status = 'pending' AND NEW.email_verified_at_ms IS NOT NULL
+BEGIN
+    SELECT RAISE(ABORT, 'a pending Account cannot have email_verified_at_ms');
+END;
+
+CREATE TRIGGER IF NOT EXISTS users_pending_update_unverified
+    BEFORE UPDATE OF status, email_verified_at_ms ON users
+    WHEN NEW.status = 'pending' AND NEW.email_verified_at_ms IS NOT NULL
+BEGIN
+    SELECT RAISE(ABORT, 'a pending Account cannot have email_verified_at_ms');
+END;
 `
 
 // ownedSchema is every personal table in its Account-owned shape, plus
@@ -399,7 +419,7 @@ CREATE TRIGGER IF NOT EXISTS ge_offers_pairing_set_once
 BEGIN
     SELECT RAISE(ABORT, 'ge_offers.pairing is set once');
 END;
-
+` + offerPairingTargetInvariant + offerUpdateReplacePairingGuard + `
 -- An adopted Offer's establishing progress (first_state, first_qty_filled) is
 -- recorded with the Parent that first establishes it and never rewritten.
 CREATE TRIGGER IF NOT EXISTS ge_offers_first_progress_set_once
@@ -463,7 +483,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS decisions_character_decision
 
 CREATE INDEX IF NOT EXISTS decisions_character_recommendation
     ON decisions (user_id, character_id, recommendation_id);
-
+` + decisionOfferNeedsAccept + `
 CREATE TABLE IF NOT EXISTS flip_overrides (
     user_id       TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
     character_id  TEXT NOT NULL,
@@ -483,6 +503,26 @@ CREATE TABLE IF NOT EXISTS notified_fills (
     FOREIGN KEY (user_id, character_id, uuid) REFERENCES ge_offers (user_id, character_id, uuid) ON DELETE CASCADE
 ) WITHOUT ROWID;
 ` + recommendationRequestInvariant
+
+// decisionOfferNeedsAccept keeps a linked Offer the payload of an accepted
+// Decision: it is evidence that the operator acted on the Recommendation, so
+// a skip never carries one. Triggers, like actionConsumedInsideInterval, so
+// an upgrade adds the rule without rebuilding the table.
+const decisionOfferNeedsAccept = `
+CREATE TRIGGER IF NOT EXISTS decisions_insert_offer_needs_accept
+    BEFORE INSERT ON decisions
+    WHEN NEW.offer_uuid IS NOT NULL AND NEW.action <> 'accept'
+BEGIN
+    SELECT RAISE(ABORT, 'only an accepted decision can link an offer');
+END;
+
+CREATE TRIGGER IF NOT EXISTS decisions_update_offer_needs_accept
+    BEFORE UPDATE OF action, offer_uuid ON decisions
+    WHEN NEW.offer_uuid IS NOT NULL AND NEW.action <> 'accept'
+BEGIN
+    SELECT RAISE(ABORT, 'only an accepted decision can link an offer');
+END;
+`
 
 // sessionSchema is browser_sessions, the durable store behind the Browser
 // login.
@@ -565,16 +605,20 @@ CREATE INDEX IF NOT EXISTS browser_sessions_expiry
 //     the replacement rather than collapsing the expiry because a
 //     replacement whose mail was definitely refused must be withdrawn and
 //     the link it superseded -- possibly one already sitting in the inbox --
-//     must come back exactly as it was (AccountActions.WithdrawUndelivered).
+//     can come back exactly as it was (AccountActions.WithdrawUndelivered).
+//     A new email proposal permanently supersedes the earlier target.
 //   - delivery_state records whether transport acceptance is pending, accepted
 //     (including uncertain delivery), or definitively refused. Refused rows
 //     stay dead even when a later refusal exposes their predecessor.
-//     Revocation, by contrast, still collapses expires_at_ms to the moment it
-//     happened (never later than it already was), superseded rows included,
-//     so nothing can revive a revoked link. consumed_at_ms means exactly one
+//     Revocation collapses the validity interval to zero, superseded rows
+//     included, so a stale clock cannot revive a link. consumed_at_ms means one
 //     thing -- a bearer redeemed this -- and redemption treats expired,
 //     superseded and revoked identically, so a submitter cannot tell them
 //     apart.
+//   - A consumption lies inside [created_at_ms, expires_at_ms), the same
+//     interval Redeem checks, so a stored redemption cannot predate its
+//     action or land at or after its end; and no later end may collapse
+//     over a redemption already recorded (actionConsumedInsideInterval).
 //   - expires_at_ms >= created_at_ms is what keeps that collapse honest. An
 //     action may be ended the instant it was created, but never earlier: a
 //     clock that ran backwards between creating an action and ending it is
@@ -604,6 +648,27 @@ CREATE TABLE IF NOT EXISTS account_actions (
 
 CREATE INDEX IF NOT EXISTS account_actions_user_purpose_expiry
     ON account_actions (user_id, purpose, expires_at_ms);
+` + actionConsumedInsideInterval
+
+// actionConsumedInsideInterval keeps consumed_at_ms inside the interval an
+// action was redeemable in. Triggers, like pendingUnverifiedInvariant, so an
+// upgrade adds the rule without rebuilding the table.
+const actionConsumedInsideInterval = `
+CREATE TRIGGER IF NOT EXISTS account_actions_insert_consumed_inside_interval
+    BEFORE INSERT ON account_actions
+    WHEN NEW.consumed_at_ms IS NOT NULL
+        AND (NEW.consumed_at_ms < NEW.created_at_ms OR NEW.consumed_at_ms >= NEW.expires_at_ms)
+BEGIN
+    SELECT RAISE(ABORT, 'consumed_at_ms must lie in [created_at_ms, expires_at_ms)');
+END;
+
+CREATE TRIGGER IF NOT EXISTS account_actions_update_consumed_inside_interval
+    BEFORE UPDATE OF created_at_ms, expires_at_ms, consumed_at_ms ON account_actions
+    WHEN NEW.consumed_at_ms IS NOT NULL
+        AND (NEW.consumed_at_ms < NEW.created_at_ms OR NEW.consumed_at_ms >= NEW.expires_at_ms)
+BEGIN
+    SELECT RAISE(ABORT, 'consumed_at_ms must lie in [created_at_ms, expires_at_ms)');
+END;
 `
 
 // pluginSessionSchema is the Plugin session an approved PKCE code is
@@ -685,6 +750,8 @@ CREATE INDEX IF NOT EXISTS plugin_access_tokens_expiry
 //   - The row has no expiry of its own. Its session's expires_at_ms (the idle
 //     deadline) and created_at_ms (the absolute limit) bound it, so a refresh
 //     credential cannot outlive the session it belongs to.
+//   - UNIQUE (user_id, session_id, token_hash) exists only so recovery rows
+//     can name a credential of their own session by composite key.
 const pluginRefreshSchema = `
 CREATE TABLE IF NOT EXISTS plugin_refresh_tokens (
     token_hash            TEXT NOT NULL PRIMARY KEY,
@@ -700,8 +767,8 @@ CREATE TABLE IF NOT EXISTS plugin_refresh_tokens (
 CREATE UNIQUE INDEX IF NOT EXISTS plugin_refresh_tokens_one_live
     ON plugin_refresh_tokens (session_id) WHERE consumed_at_ms IS NULL;
 
-CREATE UNIQUE INDEX IF NOT EXISTS plugin_refresh_tokens_owner_hash
-    ON plugin_refresh_tokens (user_id, token_hash);
+CREATE UNIQUE INDEX IF NOT EXISTS plugin_refresh_tokens_family_hash
+    ON plugin_refresh_tokens (user_id, session_id, token_hash);
 ` + pluginRecoverySchema
 
 // pluginRecoverySchema holds the encrypted result of each committed refresh
@@ -723,6 +790,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS plugin_refresh_tokens_owner_hash
 //     bounded and runs inside refresh transactions.
 //   - access_expires_at_ms is the issued access credential's own expiry;
 //     recovery recalculates the remaining lifetime from it and never moves it.
+//   - Both credential keys include session_id, so a row can only name
+//     credentials of its own session, never another session of the Account.
 const pluginRecoverySchema = `
 CREATE TABLE IF NOT EXISTS plugin_refresh_recoveries (
     consumed_hash        TEXT NOT NULL PRIMARY KEY,
@@ -736,8 +805,8 @@ CREATE TABLE IF NOT EXISTS plugin_refresh_recoveries (
     key_check            TEXT NOT NULL,
     ciphertext           BLOB NOT NULL,
     FOREIGN KEY (user_id, session_id) REFERENCES plugin_sessions (user_id, session_id) ON DELETE CASCADE,
-    FOREIGN KEY (user_id, consumed_hash) REFERENCES plugin_refresh_tokens (user_id, token_hash) ON DELETE CASCADE,
-    FOREIGN KEY (user_id, successor_hash) REFERENCES plugin_refresh_tokens (user_id, token_hash) ON DELETE CASCADE
+    FOREIGN KEY (user_id, session_id, consumed_hash) REFERENCES plugin_refresh_tokens (user_id, session_id, token_hash) ON DELETE CASCADE,
+    FOREIGN KEY (user_id, session_id, successor_hash) REFERENCES plugin_refresh_tokens (user_id, session_id, token_hash) ON DELETE CASCADE
 );
 
 CREATE INDEX IF NOT EXISTS plugin_refresh_recoveries_expiry
@@ -750,6 +819,12 @@ CREATE INDEX IF NOT EXISTS plugin_refresh_recoveries_session
 // pluginAuthorizationSchema holds loopback PKCE requests. A request has no
 // owner until an authenticated Browser Principal decides it. Only digests of
 // the authorization code and subsequent access token reach this database.
+//
+// A decision lies in [created_at_ms, request_expires_at_ms) and a consumption
+// in [decided_at_ms, code_expires_at_ms), the windows Approve, Deny and
+// ExchangeCode check. A code decided just before its request expires may be
+// consumed after that, inside its own lifetime
+// (pluginAuthorizationTimingInvariant).
 const pluginAuthorizationSchema = `
 CREATE TABLE IF NOT EXISTS plugin_authorizations (
     request_id           TEXT NOT NULL PRIMARY KEY,
@@ -779,6 +854,108 @@ CREATE TABLE IF NOT EXISTS plugin_authorizations (
 );
 CREATE INDEX IF NOT EXISTS plugin_authorizations_expiry ON plugin_authorizations (request_expires_at_ms);
 CREATE INDEX IF NOT EXISTS plugin_authorizations_user_status ON plugin_authorizations (user_id, status);
+` + pluginAuthorizationTimingInvariant
+
+// pluginAuthorizationTimingInvariant bounds each decision by its request's
+// expiry and each consumption by its code's. Triggers, like
+// actionConsumedInsideInterval, so an upgrade adds the rule without
+// rebuilding the table.
+const pluginAuthorizationTimingInvariant = `
+CREATE TRIGGER IF NOT EXISTS plugin_authorizations_insert_timing
+    BEFORE INSERT ON plugin_authorizations
+    WHEN NEW.decided_at_ms >= NEW.request_expires_at_ms OR NEW.consumed_at_ms >= NEW.code_expires_at_ms
+BEGIN
+    SELECT RAISE(ABORT, 'plugin authorization decided after its request or consumed after its code expired');
+END;
+
+CREATE TRIGGER IF NOT EXISTS plugin_authorizations_update_timing
+    BEFORE UPDATE OF request_expires_at_ms, decided_at_ms, code_expires_at_ms, consumed_at_ms ON plugin_authorizations
+    WHEN NEW.decided_at_ms >= NEW.request_expires_at_ms OR NEW.consumed_at_ms >= NEW.code_expires_at_ms
+BEGIN
+    SELECT RAISE(ABORT, 'plugin authorization decided after its request or consumed after its code expired');
+END;
+`
+
+// offerPairingTargetInvariant keeps pairing one level deep: a paired Offer
+// names another Offer that is counted (pairing='none'), and an Offer some
+// duplicate names stays counted. A missing target is left to the foreign
+// key. Research exports defer foreign keys and may insert a duplicate
+// before its target. Allow the first counted insert, never a replacement.
+// Check references to the new key even if an earlier row in the same
+// UPDATE already vacated it. Ownership moves also recheck the destination
+// of an already paired Offer; ge_offers_pairing_set_once refuses later pairing changes. INSERT
+// triggers cover INSERT OR REPLACE, which does not run UPDATE triggers.
+// UPDATE OR REPLACE can also delete a colliding row when a key changes, so
+// that path guards established targets and pairs before SQLite replaces them.
+// Triggers, so an upgrade adds the rule without rebuilding ge_offers.
+const offerPairingTargetInvariant = `
+CREATE TRIGGER IF NOT EXISTS ge_offers_insert_pairing_target
+    BEFORE INSERT ON ge_offers
+    WHEN NEW.duplicate_of IS NOT NULL
+     AND (NEW.duplicate_of = NEW.uuid OR EXISTS (SELECT 1 FROM ge_offers t
+         WHERE t.user_id = NEW.user_id AND t.character_id = NEW.character_id
+           AND t.uuid = NEW.duplicate_of AND t.pairing <> 'none'))
+BEGIN
+    SELECT RAISE(ABORT, 'ge_offers.duplicate_of needs a distinct counted Offer');
+END;
+
+CREATE TRIGGER IF NOT EXISTS ge_offers_insert_target_stays_counted
+    BEFORE INSERT ON ge_offers
+    WHEN (NEW.pairing <> 'none' OR EXISTS (SELECT 1 FROM ge_offers target
+         WHERE target.user_id = NEW.user_id AND target.character_id = NEW.character_id AND target.uuid = NEW.uuid))
+     AND EXISTS (SELECT 1 FROM ge_offers d
+         WHERE d.user_id = NEW.user_id AND d.character_id = NEW.character_id AND d.duplicate_of = NEW.uuid)
+BEGIN
+    SELECT RAISE(ABORT, 'ge_offers.pairing target stays counted and cannot be replaced');
+END;
+
+CREATE TRIGGER IF NOT EXISTS ge_offers_insert_pairing_set_once
+    BEFORE INSERT ON ge_offers
+    WHEN EXISTS (SELECT 1 FROM ge_offers old
+        WHERE old.user_id = NEW.user_id AND old.character_id = NEW.character_id AND old.uuid = NEW.uuid
+          AND old.pairing <> 'none'
+          AND (NEW.pairing IS NOT old.pairing OR NEW.duplicate_of IS NOT old.duplicate_of))
+BEGIN
+    SELECT RAISE(ABORT, 'ge_offers.pairing is set once');
+END;
+
+CREATE TRIGGER IF NOT EXISTS ge_offers_update_pairing_target
+    BEFORE UPDATE OF pairing, duplicate_of, user_id, character_id ON ge_offers
+    WHEN NEW.duplicate_of IS NOT NULL
+     AND (OLD.pairing = 'none' OR NEW.user_id <> OLD.user_id OR NEW.character_id <> OLD.character_id)
+     AND (NEW.duplicate_of = NEW.uuid OR EXISTS (SELECT 1 FROM ge_offers t
+         WHERE t.user_id = NEW.user_id AND t.character_id = NEW.character_id
+           AND t.uuid = NEW.duplicate_of AND t.pairing <> 'none'))
+BEGIN
+    SELECT RAISE(ABORT, 'ge_offers.duplicate_of needs a distinct counted Offer');
+END;
+
+CREATE TRIGGER IF NOT EXISTS ge_offers_pairing_target_stays_counted
+    BEFORE UPDATE OF pairing, user_id, character_id, uuid ON ge_offers
+    WHEN NEW.pairing <> 'none'
+     AND (OLD.pairing = 'none' OR NEW.user_id <> OLD.user_id
+          OR NEW.character_id <> OLD.character_id OR NEW.uuid <> OLD.uuid)
+     AND EXISTS (SELECT 1 FROM ge_offers d
+         WHERE d.user_id = NEW.user_id AND d.character_id = NEW.character_id AND d.duplicate_of = NEW.uuid)
+BEGIN
+    SELECT RAISE(ABORT, 'ge_offers.pairing target stays counted');
+END;
+`
+
+// offerUpdateReplacePairingGuard blocks a changed key from evicting a row
+// whose pairing facts must survive UPDATE OR REPLACE.
+const offerUpdateReplacePairingGuard = `
+CREATE TRIGGER IF NOT EXISTS ge_offers_update_replace_pairing_guard
+    BEFORE UPDATE OF user_id, character_id, uuid ON ge_offers
+    WHEN (NEW.user_id IS NOT OLD.user_id OR NEW.character_id IS NOT OLD.character_id OR NEW.uuid IS NOT OLD.uuid)
+     AND EXISTS (SELECT 1 FROM ge_offers target
+         WHERE target.user_id = NEW.user_id AND target.character_id = NEW.character_id AND target.uuid = NEW.uuid
+           AND (target.pairing <> 'none' OR EXISTS (SELECT 1 FROM ge_offers d
+               WHERE d.user_id = target.user_id AND d.character_id = target.character_id
+                 AND d.duplicate_of = target.uuid)))
+BEGIN
+    SELECT RAISE(ABORT, 'ge_offers.pairing target or established pair cannot be replaced');
+END;
 `
 
 // SchemaVersionError reports a journal this binary cannot open: one newer than

@@ -68,7 +68,7 @@ type SecurityConfig struct {
 	// retains one.
 	CookieHashKey []byte
 
-	// CSRFKey is gorilla/csrf's 32-byte authentication key (see csrf.go).
+	// CSRFKey is the CSRF cookie's 32-byte authentication key (see csrf.go).
 	CSRFKey []byte
 
 	// TrustedProxies are the immediate peers (by exact address or CIDR)
@@ -129,9 +129,6 @@ const trustNoProxies = "none"
 
 // securityKeyLen is the required decoded length, in bytes, of
 // FLIP_WEB_COOKIE_HASH_KEY and FLIP_WEB_CSRF_KEY (64 hex characters each).
-// gorilla/csrf documents 32 bytes for its authentication key; the
-// not-yet-used cookie-hash key is held to the same bar so both keys are
-// validated identically and a future consumer inherits no surprise.
 const securityKeyLen = 32
 
 // LoadSecurityConfig reads and validates every FLIP_WEB_* environment

@@ -11,6 +11,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"os/exec"
@@ -20,6 +21,7 @@ import (
 	"time"
 
 	"github.com/zachjustice/osrs-trader/e2e/harness"
+	"github.com/zachjustice/osrs-trader/e2e/harness/hermetic"
 )
 
 const (
@@ -47,22 +49,12 @@ func startFakeStripe(t *testing.T, webhook, certFile string) *fakeStripe {
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build fakestripe: %v\n%s", err, out)
 	}
-	addr := harness.FreeLoopbackAddr(t)
-	cmd := exec.Command(bin, "-addr", addr, "-webhook", webhook, "-cert", certFile)
-	if err := cmd.Start(); err != nil {
+	proc, origin, err := hermetic.StartFakeStripe(bin, io.Discard, "-webhook", webhook, "-cert", certFile)
+	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
-	f := &fakeStripe{t: t, url: "http://" + addr}
-	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(50 * time.Millisecond) {
-		if resp, err := http.Get(f.url + "/_fake/state"); err == nil {
-			resp.Body.Close()
-			return f
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("fake Stripe never answered")
-		}
-	}
+	t.Cleanup(proc.Stop)
+	return &fakeStripe{t: t, url: origin}
 }
 
 func (f *fakeStripe) post(path, body string) {
@@ -635,7 +627,7 @@ func TestCompiledAccountDeletionErasesOneAccountAndSurvivesRestore(t *testing.T)
 
 	// Restoring the pre-deletion backup: applying the ledger erases the
 	// Account again and ends every restored credential, including the other
-	// Account's; that Account signs in afresh.
+	// Account's. The ledger alone cannot establish anyone's identity.
 	if got := run("accounts", "deletion-ledger", "apply", "--ledger", filepath.Join(t.TempDir(), "missing.json"), "--journal", restored.JournalPath()); got.ExitCode == 0 {
 		t.Fatal("apply without a ledger succeeded")
 	}
@@ -679,8 +671,9 @@ func TestCompiledAccountDeletionErasesOneAccountAndSurvivesRestore(t *testing.T)
 	if body := readAndClose(t, resp); resp.StatusCode != http.StatusUnprocessableEntity {
 		t.Errorf("restored reset action of the other Account = %d %s", resp.StatusCode, body)
 	}
-	if fresh := signedInBrowser(t, restoredProc, delEmailB); meStatus(t, fresh, restoredProc.BaseURL) != http.StatusOK {
-		t.Error("the other Account cannot sign in to the restored copy")
+	resp = e2eLoginClient(t, independentWebClient(t), restoredProc.BaseURL, delEmailB, loginFixturePassword)
+	if body := readAndClose(t, resp); resp.StatusCode != http.StatusUnauthorized {
+		t.Errorf("restored sign-in without current identity = %d %s", resp.StatusCode, body)
 	}
 	restoredProc.Stop()
 	if again := run("accounts", "deletion-ledger", "apply", "--ledger", ledger, "--journal", restored.JournalPath()); again.ExitCode != 0 || !strings.Contains(again.Stdout, "1 already absent") {

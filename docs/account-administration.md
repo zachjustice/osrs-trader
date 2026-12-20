@@ -1,20 +1,15 @@
 # Manual Account administration
 
-Use this runbook for occasional administration on the production host
-([`deployment.md`](deployment.md)). It uses direct SQL through Python's
-standard SQLite library; no administrator HTTP API is needed. Commands target
-journal schema **36** and refuse other versions. Account deletion and
-restoring a journal backup have their own runbook,
-[`account-deletion.md`](account-deletion.md). Test Accounts for load and QA
-runs are in section 6.
+Run `flip accounts administer` as root on the [production host](deployment.md).
+It requires an existing journal at the installed binary’s schema version.
+For deletion or restore, see [Account deletion](account-deletion.md).
+For Test Accounts, see section 6.
 
 ## 1. Find the Account and choose the action
 
-Sign in to the host as root and run `bash`, then run the following blocks in
-that same shell. `set -e` stops that shell, not the SSH session, if a command
-fails. Replace the three example values below with the Account UUID, action
-and reason you intend.
-Keep passwords, email addresses and credential values out of the reason.
+Start `bash` and keep the same shell through section 4.
+Choose the UUID, action and a reason of 1–500 characters.
+Omit credentials and personal data from the reason.
 
 ```sh
 set -e
@@ -30,47 +25,31 @@ export FLIP_ADMIN_ACTION=disable
 export FLIP_ADMIN_REASON='suspected credential compromise'
 ```
 
-| Situation | `FLIP_ADMIN_ACTION` | Result |
-| --- | --- | --- |
-| Block an abusive or compromised Account | `disable` | Set `disabled` and retire all existing credentials. Paid subscriptions continue; disabling does not cancel billing. |
-| Reverse an operator disable | `enable` | Restore `active` for verified email, otherwise `pending`. Old credentials stay retired; the person must sign in again. |
-| End existing access without blocking future sign-in | `revoke` | Retire all credentials without changing Account status or password. A known password can still sign in. |
-| Remove old audit and expired authentication rows | `cleanup` | Delete up to 256 eligible parent rows per table; expired Plugin sessions cascade to their credentials. No Account selection is used. |
+| `FLIP_ADMIN_ACTION` | Result |
+| --- | --- |
+| `disable` | Blocks sign-in. Refuses a self-deactivated Account or the last active administrator. Billing continues. |
+| `enable` | Returns a disabled Account to `active` with a verified email, or `pending` with an unverified email and a password. Unverified Accounts without passwords stay closed. |
+| `revoke` | Ends access. The same password can sign in again if the Account allows it. |
+| `cleanup` | Deletes up to 256 eligible parent rows per table. Ignores `FLIP_ADMIN_ACCOUNT`. |
 
-Run this read-only preview before stopping the service. It prints the exact
-target and refuses an unknown UUID, unsupported action, or empty/overlong reason.
-For `cleanup`, it prints the database path and maintenance scope instead.
+All three Account actions retire Browser and Plugin sessions, approved codes
+and unused Account links. Passwords stay unchanged.
 
-```sh
-python3 - <<'PY'
-import json, os, sqlite3, uuid
-from pathlib import Path
+Preview the target and check the result before stopping the service.
 
-action = os.environ['FLIP_ADMIN_ACTION']
-if action not in ('disable', 'enable', 'revoke', 'cleanup'):
-    raise SystemExit('Action must be disable, enable, revoke or cleanup.')
-reason = os.environ['FLIP_ADMIN_REASON'].strip()
-if not 1 <= len(reason) <= 500:
-    raise SystemExit('Reason must contain 1–500 characters.')
-path = Path(os.environ['FLIP_ADMIN_DB']).resolve(strict=True)
-with sqlite3.connect(path.as_uri() + '?mode=ro', uri=True) as db:
-    if db.execute('PRAGMA user_version').fetchone()[0] != 36:
-        raise SystemExit('Expected schema 36; revise this runbook for the installed schema.')
-    if action == 'cleanup':
-        print(path, 'cleanup: events older than 90 days and expired auth rows')
-    else:
-        account = str(uuid.UUID(os.environ['FLIP_ADMIN_ACCOUNT']))
-        row = db.execute('SELECT user_id, email, status, role FROM users WHERE user_id=?',
-                         (account,)).fetchone()
-        if row is None:
-            raise SystemExit('Account not found; nothing changed.')
-        print(json.dumps(dict(zip(('user_id', 'email', 'status', 'role'), row))))
-    print('Requested action:', action, '| Reason:', reason)
-PY
+```bash
+admin=(/opt/flip/bin/flip accounts administer "$FLIP_ADMIN_ACTION"
+       --journal "$FLIP_ADMIN_DB" --reason "$FLIP_ADMIN_REASON")
+target=cleanup
+if [[ "$FLIP_ADMIN_ACTION" != cleanup ]]; then
+  target=$FLIP_ADMIN_ACCOUNT
+  admin+=(--user "$target")
+fi
+"${admin[@]}"
 ```
 
-If any command fails, stop here. Correct the exported value and rerun the
-preview. For audit inspection only, skip to section 5; no downtime is needed.
+If the preview fails, correct the inputs and repeat section 1.
+For audit history only, skip to section 5.
 
 ## 2. Stop writers and take a backup
 
@@ -87,18 +66,16 @@ lsof -nP "$FLIP_ADMIN_DB" "$FLIP_ADMIN_DB-wal" "$FLIP_ADMIN_DB-shm" 2>/dev/null 
 `lsof`. For any other row, `kill -TERM PID` and rerun. If a killed PID
 returns, run section 4 and stop: another supervisor is reopening the journal.
 
-Run this block to create a private, consistent backup including committed WAL
-data. It refuses any remaining database opener, checks integrity and foreign
-keys, and prints the backup path. Keep this shell open so the backup path is
-available in section 4.
+Create a private backup including committed WAL data.
 
-```sh
+```bash
 umask 077
 mkdir -p "$HOME/.local/state/flip-admin"
 export FLIP_ADMIN_BACKUP_DIR
 FLIP_ADMIN_BACKUP_DIR=$(mktemp -d "$HOME/.local/state/flip-admin/$(date -u +%Y%m%dT%H%M%SZ).XXXXXX")
-python3 - <<'PY'
-import os, sqlite3, subprocess
+check_flip_journal_idle() {
+  python3 - <<'PY'
+import os, subprocess
 from pathlib import Path
 
 path = Path(os.environ['FLIP_ADMIN_DB']).resolve(strict=True)
@@ -110,6 +87,14 @@ holders = subprocess.run(['lsof', '-t', str(path), str(path)+'-wal', str(path)+'
                          capture_output=True, text=True)
 if holders.returncode not in (0, 1) or holders.stdout.strip():
     raise SystemExit('Journal still open or lsof failed; do not mutate it.')
+PY
+}
+check_flip_journal_idle
+python3 - <<'PY'
+import os, sqlite3
+from pathlib import Path
+
+path = Path(os.environ['FLIP_ADMIN_DB']).resolve(strict=True)
 backup = Path(os.environ['FLIP_ADMIN_BACKUP_DIR']) / 'journal.db'
 with sqlite3.connect(path.as_uri() + '?mode=ro', uri=True) as source:
     with sqlite3.connect(backup) as target:
@@ -127,110 +112,25 @@ resolve the reported error before attempting another mutation.
 
 ## 3. Apply one action
 
-Run this block after the successful backup. All mutation values use bound SQL
-parameters. A failure rolls back the transaction, including the audit event.
-`disable` refuses self-deactivated Accounts and the last active administrator;
-`enable` only accepts operator-disabled Accounts. Both `disable` and `enable`
-revoke credentials, so even an older manual disable cannot leave reusable ones.
-Plugin access and refresh tokens are ended by their session tombstone; consumed
-refresh digests remain as reuse evidence.
+After a successful backup, save a fresh audit UUID before each write.
 
-```sh
-python3 - <<'PY'
-import getpass, json, os, sqlite3, subprocess, time, uuid
-from pathlib import Path
-
-path = Path(os.environ['FLIP_ADMIN_DB']).resolve(strict=True)
-action, reason = os.environ['FLIP_ADMIN_ACTION'], os.environ['FLIP_ADMIN_REASON'].strip()
-if action not in ('disable', 'enable', 'revoke', 'cleanup') or not 1 <= len(reason) <= 500:
-    raise SystemExit('Invalid action/reason; rerun section 1.')
-state = subprocess.run(['systemctl', 'is-active', 'flip-web.service'],
-                       capture_output=True, text=True).stdout.strip()
-if state not in ('inactive', 'failed'):
-    raise SystemExit(f'flip web is {state}; rerun section 2.')
-holders = subprocess.run(['lsof', '-t', str(path), str(path)+'-wal', str(path)+'-shm'],
-                         capture_output=True, text=True)
-if holders.returncode not in (0, 1) or holders.stdout.strip():
-    raise SystemExit('Journal still open or lsof failed; nothing changed.')
-backup = Path(os.environ['FLIP_ADMIN_BACKUP_DIR']) / 'journal.db'
-if not backup.is_file():
-    raise SystemExit('Missing backup; rerun section 2.')
-now = time.time_ns() // 1_000_000
-account = None if action == 'cleanup' else str(uuid.UUID(os.environ['FLIP_ADMIN_ACCOUNT']))
-event = str(uuid.uuid4())
-(backup.parent / 'event-id').write_text(event + '\n')
-with sqlite3.connect(path.as_uri() + '?mode=rw', uri=True, isolation_level=None) as db:
-    db.execute('PRAGMA foreign_keys=ON')
-    db.execute('BEGIN IMMEDIATE')
-    if db.execute('PRAGMA user_version').fetchone()[0] != 36:
-        raise SystemExit('Expected schema 36; nothing changed.')
-    if action == 'cleanup':
-        predicates = {
-            'security_events': ('occurred_at_ms < ?', now - 90*86400000),
-            'account_actions': ('expires_at_ms <= ?', now),
-            'browser_sessions': ('user_id IS NULL AND expires_at_ms <= ?', now),
-            'plugin_authorizations': ('request_expires_at_ms <= ? AND '
-                                     '(code_expires_at_ms IS NULL OR code_expires_at_ms <= ?)', now),
-            'plugin_refresh_recoveries': ('expires_at_ms <= ?', now),
-            'plugin_access_tokens': ('expires_at_ms <= ?', now),
-            'plugin_sessions': ('expires_at_ms <= ?', now),
-        }
-        removed = {}
-        for table, (predicate, cutoff) in predicates.items():
-            parameters = (cutoff,) * predicate.count('?')
-            removed[table] = db.execute(
-                f'DELETE FROM {table} WHERE rowid IN '
-                f'(SELECT rowid FROM {table} WHERE {predicate} LIMIT 256)', parameters).rowcount
-        print('Deleted parent rows:', json.dumps(removed))
-    else:
-        row = db.execute('SELECT status, role, email_verified_at_ms FROM users WHERE user_id=?',
-                         (account,)).fetchone()
-        if row is None:
-            raise SystemExit('Account not found; nothing changed.')
-        status, role, verified = row
-        if action == 'disable':
-            if status not in ('active', 'pending', 'disabled'):
-                raise SystemExit('Refusing to replace self-deactivation with operator disable.')
-            admins = db.execute("SELECT count(*) FROM users WHERE role='admin' AND status='active'").fetchone()[0]
-            if status == 'active' and role == 'admin' and admins <= 1:
-                raise SystemExit('Refusing to disable the last active administrator.')
-            status = 'disabled'
-        elif action == 'enable':
-            if status != 'disabled':
-                raise SystemExit('Only an operator-disabled Account can be enabled.')
-            status = 'active' if verified is not None else 'pending'
-        db.execute('UPDATE users SET status=?, updated_at_ms=? WHERE user_id=?', (status, now, account))
-        db.execute('UPDATE browser_sessions SET revoked_at_ms=? WHERE user_id=? AND revoked_at_ms IS NULL', (now, account))
-        db.execute('UPDATE plugin_sessions SET revoked_at_ms=coalesce(revoked_at_ms, ?) WHERE user_id=?', (now, account))
-        db.execute('DELETE FROM plugin_refresh_recoveries WHERE user_id=?', (account,))
-        db.execute("UPDATE plugin_authorizations SET status='revoked' WHERE user_id=? AND status='approved'", (account,))
-        db.execute('UPDATE account_actions SET expires_at_ms=max(created_at_ms, min(expires_at_ms, ?)) '
-                   'WHERE user_id=? AND consumed_at_ms IS NULL AND expires_at_ms>?', (now, account, now))
-        for table in ('browser_sessions', 'plugin_sessions'):
-            if db.execute(f'SELECT count(*) FROM {table} WHERE user_id=? AND revoked_at_ms IS NULL', (account,)).fetchone()[0]:
-                raise SystemExit('Credential verification failed; transaction rolled back.')
-        print('Account:', account, '| Resulting status:', status)
-    if db.execute('PRAGMA foreign_key_check').fetchone() is not None:
-        raise SystemExit('Foreign-key verification failed; transaction rolled back.')
-    db.execute('INSERT INTO security_events '
-               '(event_id, occurred_at_ms, actor_user_id, subject_user_id, event_type, outcome, request_id, metadata_json) '
-               'VALUES (?, ?, NULL, ?, ?, ?, NULL, ?)',
-               (event, now, account, 'operator.'+action, 'success',
-                json.dumps({'operator': getpass.getuser(), 'reason': reason})))
-print('Committed audit event:', event)
-PY
+```bash
+check_flip_journal_idle
+test -f "$FLIP_ADMIN_BACKUP_DIR/journal.db"
+event=$(cat /proc/sys/kernel/random/uuid)
+printf '%s\n' "$event" > "$FLIP_ADMIN_BACKUP_DIR/event-id"
+"${admin[@]}" --confirm "$target" --event-id "$event"
 ```
 
-`actor_user_id` is NULL because this action has no authenticated Browser
-Account; the allowlisted metadata's `operator` is the host user, `root`.
-Record the printed event ID in the support or incident notes. To inspect it,
-run section 5.
+The change and its audit event commit together. Record the printed UUID.
+The event records the host user and reason. `actor_user_id` is NULL.
 
-For `cleanup`, rerun section 3 before restarting if another batch is wanted;
-reuse the same backup. This only removes
-events older than 90 days when invoked; it does not provide automatic retention.
-Unexpired Plugin session families keep their refresh-reuse evidence, and no raw
-Offer Observations or Portfolio rows are deleted.
+Repeat section 3 for another cleanup batch before restarting. Cleanup removes
+events older than 90 days, expired Account links, expired anonymous Browser
+sessions and expired Plugin requests, tokens, recovery results and sessions.
+Each batch can remove only the oldest link in a replacement chain.
+A request with a live code stays. Expired Plugin sessions lose all their
+tokens. Live sessions keep refresh reuse evidence.
 
 ## 4. Restart and handle failures
 
@@ -240,11 +140,9 @@ To recover the backup path, run `ls -dt "$HOME/.local/state/flip-admin/"*/`, the
 run `export FLIP_ADMIN_BACKUP_DIR='DIRECTORY'`, replacing `DIRECTORY` with this
 attempt's full directory path from that output.
 
-If the terminal died before printing `Committed`, run this exact lookup before
-restarting, retrying or running any other maintenance. The file records the last operation attempted from this
-backup directory. `COMMITTED` means the change succeeded; `NOT COMMITTED` means
-the transaction did not commit. An absent `event-id` means this backup's mutation
-never reached the SQL transaction. If the command itself fails, stop here.
+If the terminal closed before printing `Committed`, check the last event
+before retrying or restarting. Without an `event-id` file, no write started.
+Stop if the lookup fails.
 
 ```sh
 python3 - <<'PY'
@@ -283,22 +181,16 @@ systemctl status flip-web --no-pager || true
 journalctl -u flip-web -n 50 --no-pager
 ```
 
-A reported SQL failure leaves the Account unchanged; correct the exported
-values and repeat from section 1. Reverse a successful disable by choosing
-`enable` and repeating the
-procedure. To recover access after `revoke`, sign in again through `/login` or
-reconnect the Plugin. Do not restore the pre-action backup to reverse a change:
-it would revive old credentials and discard later writes.
+To reverse a disable, repeat from section 1 with `enable`. After `revoke`,
+sign in again or reconnect the Plugin. Restoring the backup would revive
+retired credentials and discard later writes.
 
-After the result is accepted, run the following to remove this temporary
-maintenance backup and operation marker. This is separate from the deployment's
-backup policy. Recover a lost directory value using the commands at the start
-of this section. The removal commands refuse an unset or empty directory value.
+Once you accept the result, remove the temporary backup and event marker.
 
 ```sh
-rm "${FLIP_ADMIN_BACKUP_DIR:?Select this attempt's backup directory first}/journal.db"
-rm -f "${FLIP_ADMIN_BACKUP_DIR:?Select this attempt's backup directory first}/event-id"
-rmdir "${FLIP_ADMIN_BACKUP_DIR:?Select this attempt's backup directory first}"
+rm "${FLIP_ADMIN_BACKUP_DIR:?Select the backup directory for this attempt}/journal.db"
+rm -f "${FLIP_ADMIN_BACKUP_DIR:?Select the backup directory for this attempt}/event-id"
+rmdir "${FLIP_ADMIN_BACKUP_DIR:?Select the backup directory for this attempt}"
 ```
 
 ## 5. Read the audit history without downtime
