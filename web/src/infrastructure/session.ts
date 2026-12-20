@@ -217,15 +217,16 @@ export class Session {
     this.queryClient.clear()
     this.publish({ generation: this.state.generation + 1, ...identity })
   }
-  // An unsettled or failed sign-out owns the identity: other retirements
-  // still clear the Account but leave its status for sign-out to settle.
+  // An unsettled sign-out owns its lease. Page cache retirement can clear
+  // Query data without aborting the logout or changing its generation.
   retire(status: 'unknown' | 'anonymous' = 'unknown') {
     const current = this.state.status
+    if (current === 'signing-out') {
+      this.queryClient.clear()
+      return
+    }
     this.retireTo({
-      status:
-        current === 'signing-out' || current === 'sign-out-failed'
-          ? current
-          : status,
+      status: current === 'sign-out-failed' ? current : status,
       user: null,
     })
   }

@@ -581,6 +581,46 @@ describe('Account transport and lifetime', () => {
       )
   })
 
+  it('lets a pending logout finish after page cache retirement', async () => {
+    const { session, fetcher } = server()
+    await session.resolveIdentity()
+    let releaseLogout: (value: Response) => void = () => {
+      throw new Error('Logout did not start')
+    }
+    fetcher.mockImplementation((input) => {
+      if (input === '/api/auth/csrf') return Promise.resolve(fixture('csrf'))
+      if (input === '/api/auth/logout')
+        return new Promise<Response>((resolve) => {
+          releaseLogout = resolve
+        })
+      throw new Error('Unexpected request')
+    })
+    const logout = session.signOut()
+    await vi.waitFor(() =>
+      expect(fetcher).toHaveBeenCalledWith(
+        '/api/auth/logout',
+        expect.anything(),
+      ),
+    )
+    const lease = session.capture()
+    session.queryClient.setQueryData(['personal', 'record'], 'private')
+    session.retire()
+    expect(session.queryClient.getQueryCache().getAll()).toHaveLength(0)
+    expect(session.getSnapshot()).toMatchObject({
+      generation: lease.generation,
+      status: 'signing-out',
+      user: null,
+    })
+    expect(lease.signal.aborted).toBe(false)
+    releaseLogout(fixture('logout'))
+    await logout
+    expect(session.getSnapshot()).toMatchObject({
+      generation: lease.generation,
+      status: 'signed-out',
+      user: null,
+    })
+  })
+
   it('keeps a retiring Account signed out through deferred identity replies and a failed logout', async () => {
     const { session, fetcher } = server()
     await session.resolveIdentity()
