@@ -151,7 +151,7 @@ func (s *Server) handleBillingCheckout(w http.ResponseWriter, r *http.Request) {
 	}
 	plan, err := billing.ParsePlan(req.Characters, req.Interval)
 	if req.Context != "" {
-		if saved.ID != "" && saved.ContextDigest != "" {
+		if saved.ID != "" && saved.ContextDigest != "" && !saved.LegacyContext() {
 			plan = billing.Plan{Characters: saved.Characters, Interval: saved.Interval}
 			req.TargetCharacterID = saved.TargetCharacterID
 			err = nil
@@ -239,7 +239,7 @@ func (s *Server) handleBillingCheckout(w http.ResponseWriter, r *http.Request) {
 	checkout, err := s.ensureBillingCheckout(r.Context(), j, p)
 	if errors.Is(err, journal.ErrBillingPurchaseUnavailable) {
 		updated, lookupErr := repo.PurchaseByMutationKey(r.Context(), req.MutationKey)
-		if lookupErr == nil && updated.Status == "abandoned" {
+		if lookupErr == nil && updated.Status != "pending" {
 			status()
 			return
 		}

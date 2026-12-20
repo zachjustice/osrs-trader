@@ -2,6 +2,7 @@ package web
 
 import (
 	"bytes"
+	"database/sql"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -743,5 +744,78 @@ func TestCheckoutReplayResumesOnlyLivePurchases(t *testing.T) {
 	rr := client.do(http.MethodPost, "/api/billing/checkout", mismatch, map[string]string{"Content-Type": "application/json", "X-CSRF-Token": client.csrfToken()})
 	if rr.Code != http.StatusConflict {
 		t.Fatalf("mismatched terminal replay with unavailable Price = %d: %s", rr.Code, rr.Body.String())
+	}
+}
+
+func TestCheckoutRecoveryReturnsStatusWhenReconciliationFinishesPurchase(t *testing.T) {
+	for _, terminal := range []string{"completed", "failed"} {
+		t.Run(terminal, func(t *testing.T) {
+			fake := stripefake.New(stripefake.Options{SecretKey: "sk_test_flip"})
+			var transition atomic.Bool
+			var dbTransitionErr error
+			var dbTransitionMu sync.Mutex
+			var purchaseID string
+			var db *sql.DB
+			provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodGet && r.URL.Path == "/v1/checkout/sessions" && transition.CompareAndSwap(true, false) {
+					_, err := db.Exec(`UPDATE billing_purchases SET status=? WHERE purchase_id=?`, terminal, purchaseID)
+					dbTransitionMu.Lock()
+					dbTransitionErr = err
+					dbTransitionMu.Unlock()
+				}
+				fake.Handler().ServeHTTP(w, r)
+			}))
+			defer provider.Close()
+			fake.SetPublicURL(provider.URL)
+			s := mustNewServer(t, Config{JournalPath: journaltest.Fresh(t, createFreshJournal), Billing: billing.NewClient(billing.Config{SecretKey: "sk_test_flip", ProductID: "prod_test_flip", Prices: billing.Prices{Monthly: "price_test_monthly", Annual: "price_test_annual"}}, provider.URL)})
+			s.security = SecurityConfig{Origin: "https://example.com", scheme: "https", host: "example.com"}
+			db = openJournalFile(t, s.journalPath)
+			hash, err := auth.HashPassword([]byte(authTestPassword))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.Exec(`UPDATE users SET email_verified_at_ms=1 WHERE user_id=?`, testOwnerID); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.Exec(`INSERT INTO password_credentials(user_id,password_hash,changed_at_ms) VALUES(?,?,1)`, testOwnerID, string(hash)); err != nil {
+				t.Fatal(err)
+			}
+			client := loginAs(t, s, string(testOwnerID)+"@example.com")
+			repo := ownerOf(t, s.journalPath).Billing()
+			plan, _ := billing.ParsePlan(1, "monthly")
+			p, err := repo.StartPurchase(t.Context(), "recovery-key", plan, "", s.security.Origin, nowMS())
+			if err != nil {
+				t.Fatal(err)
+			}
+			purchaseID = p.ID
+			customer, err := s.billing.CreateCustomer(t.Context(), string(testOwnerID))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := repo.SetCustomer(t.Context(), customer); err != nil {
+				t.Fatal(err)
+			}
+			path := "/billing?purchase=" + p.ID
+			if _, err := s.billing.CreateCheckout(t.Context(), billing.CheckoutRequest{AccountRef: string(testOwnerID), PurchaseID: p.ID, CustomerID: customer, Plan: plan, SuccessURL: s.security.Origin + path, CancelURL: s.security.Origin + path, ExpiresAt: time.UnixMilli(p.CheckoutExpiresAtMs)}); err != nil {
+				t.Fatal(err)
+			}
+			transition.Store(true)
+			request := []byte(`{"characters":1,"interval":"monthly","mutation_key":"recovery-key"}`)
+			rr := client.do(http.MethodPost, "/api/billing/checkout", request, map[string]string{"Content-Type": "application/json", "X-CSRF-Token": client.csrfToken()})
+			dbTransitionMu.Lock()
+			transitionErr := dbTransitionErr
+			dbTransitionMu.Unlock()
+			if transitionErr != nil || transition.Load() {
+				t.Fatalf("transition = %v, called %v", transitionErr, !transition.Load())
+			}
+			var out checkoutResponse
+			if rr.Code != http.StatusOK || json.Unmarshal(rr.Body.Bytes(), &out) != nil || out.Next != "status" || out.PurchaseID != p.ID || out.URL != s.security.Origin+path {
+				t.Fatalf("checkout after %s = %d %s, %+v", terminal, rr.Code, rr.Body.String(), out)
+			}
+			stored, err := repo.PurchaseByMutationKey(t.Context(), "recovery-key")
+			if err != nil || stored.Status != terminal || stored.SessionID != "" || len(fake.Snapshot().Sessions) != 1 {
+				t.Fatalf("purchase after transition = %+v, %v", stored, err)
+			}
+		})
 	}
 }
