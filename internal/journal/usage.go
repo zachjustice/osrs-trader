@@ -112,17 +112,42 @@ type AdviceMeter struct {
 	Ideas      []int64
 }
 
-// AdviceGate holds the server time and, for the Character on the free slot,
-// the Account's usage in the current window (nil for any other Character).
+// AdviceAssignmentState is the assignment a Character is served advice
+// under: none, the free slot, or a purchased slot.
+type AdviceAssignmentState string
+
+const (
+	AdviceInactive AdviceAssignmentState = "inactive"
+	AdviceFree     AdviceAssignmentState = "free"
+	AdvicePaid     AdviceAssignmentState = "paid"
+)
+
+// AdviceAssignment is the Character's current assignment as the Character
+// projection reads it: a retired slot, or the free slot of an Account with
+// purchased capacity, assigns nothing. ID is "" while inactive.
+type AdviceAssignment struct {
+	State AdviceAssignmentState
+	ID    string
+}
+
+// AdviceGate holds the server time, the Character's assignment and, on the
+// free slot only, the Account's usage in the current window.
 // ServeRecommendation reads it without the write lock before building and
-// rechecks access inside the commit transaction. If usage changed, it retries
-// the build outside the lock; the commit's own time is used for metering so
-// earlier evidence is not attributed to the response. ServeAdvice reads its
-// gate and shapes its response inside one transaction.
+// rechecks it inside the commit transaction. If the assignment changed,
+// nothing is written and the request settles with
+// ErrAdviceAssignmentChanged; if only usage changed, it retries the build
+// outside the lock. The commit's own time is used for metering so earlier
+// evidence is not attributed to the response. ServeAdvice reads its gate and
+// shapes its response inside one transaction.
 type AdviceGate struct {
 	ServedAtMs int64
+	Assignment AdviceAssignment
 	FreeUsage  *FreeUsage
 }
+
+// ErrAdviceAssignmentChanged reports advice built under an assignment that
+// no longer holds; nothing was saved or metered.
+var ErrAdviceAssignmentChanged = errors.New("journal: character assignment changed while advice was served")
 
 // ServeAdvice runs serve inside one immediate transaction: it reads the gate,
 // lets serve shape the response from it, and records the new-buy ideas serve
@@ -155,9 +180,9 @@ func (u *Portfolio) MeterAdvice(ctx context.Context, m AdviceMeter) (*FreeUsage,
 }
 
 func readAdviceGate(ctx context.Context, conn *sql.Conn, userID auth.UserID, characterID string, nowMs int64) (AdviceGate, error) {
-	gate := AdviceGate{ServedAtMs: nowMs}
-	onFree, err := onFreeSlot(ctx, conn, userID, characterID)
-	if err != nil || !onFree {
+	assignment, err := readAdviceAssignment(ctx, conn, userID, characterID)
+	gate := AdviceGate{ServedAtMs: nowMs, Assignment: assignment}
+	if err != nil || assignment.State != AdviceFree {
 		return gate, err
 	}
 	usage, err := readFreeUsage(ctx, conn, userID, nowMs)
@@ -165,27 +190,34 @@ func readAdviceGate(ctx context.Context, conn *sql.Conn, userID auth.UserID, cha
 	return gate, err
 }
 
-func onFreeSlot(ctx context.Context, conn *sql.Conn, userID auth.UserID, characterID string) (bool, error) {
-	var onFree int
-	err := conn.QueryRowContext(ctx, `SELECT 1 FROM character_assignments a
+func readAdviceAssignment(ctx context.Context, conn *sql.Conn, userID auth.UserID, characterID string) (AdviceAssignment, error) {
+	var id, kind string
+	err := conn.QueryRowContext(ctx, `SELECT a.assignment_id, s.kind FROM character_assignments a
 		JOIN character_slots s ON s.user_id = a.user_id AND s.slot_id = a.slot_id
-		WHERE a.user_id = ? AND a.character_id = ? AND a.ended_at_ms IS NULL AND s.kind = 'free'`,
-		string(userID), characterID).Scan(&onFree)
+		WHERE a.user_id = ?1 AND a.character_id = ?2 AND a.ended_at_ms IS NULL AND s.retired_at_ms IS NULL
+		AND (s.kind != 'free' OR coalesce((SELECT capacity FROM billing_accounts WHERE user_id = ?1), 0) = 0)`,
+		string(userID), characterID).Scan(&id, &kind)
 	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
+		return AdviceAssignment{State: AdviceInactive}, nil
 	}
 	if err != nil {
-		return false, fmt.Errorf("journal: check free assignment: %w", err)
+		return AdviceAssignment{}, fmt.Errorf("journal: read assignment: %w", err)
 	}
-	return true, nil
+	switch SlotKind(kind) {
+	case SlotFree:
+		return AdviceAssignment{State: AdviceFree, ID: id}, nil
+	case SlotPurchased:
+		return AdviceAssignment{State: AdvicePaid, ID: id}, nil
+	}
+	return AdviceAssignment{}, fmt.Errorf("journal: assignment %s on a %q slot", id, kind)
 }
 
 // meterFreeAdvice opens the Account's window when none is current and records
 // m's ideas in it, inside the caller's immediate transaction. A request never
 // moves an open window's end.
 func meterFreeAdvice(ctx context.Context, conn *sql.Conn, userID auth.UserID, characterID string, m AdviceMeter) (*FreeUsage, error) {
-	onFree, err := onFreeSlot(ctx, conn, userID, characterID)
-	if err != nil || !onFree {
+	assignment, err := readAdviceAssignment(ctx, conn, userID, characterID)
+	if err != nil || assignment.State != AdviceFree {
 		return nil, err
 	}
 	opened, found, err := currentWindow(ctx, conn, userID, m.ServedAtMs)

@@ -437,10 +437,12 @@ type ServedRecommendationDraft struct {
 // journal's other writers. The write lock then covers only the commit: it
 // reads the key again, so concurrent first attempts with one key -- in this
 // process or another -- commit one row and every later one replays it, and
-// it reads the gate again at nowMs. When the gate's access differs from the
-// one build saw, nothing is written and build runs again under the new gate,
-// so a Recommendation always commits under the access it was built under.
-// This retry continues outside the lock until access holds or ctx ends.
+// it reads the gate again at nowMs. When the Character's assignment differs
+// from the one build saw, nothing is written or metered and the request
+// settles with ErrAdviceAssignmentChanged. When only usage differs, nothing
+// is written and build runs again under the new gate, so a Recommendation
+// always commits under the access it was built under. This retry continues
+// outside the lock until usage holds or ctx ends.
 // build may be called more than once; a caller that charges something in it
 // charges once. If build fails, nothing is written.
 func (u *Portfolio) ServeRecommendation(ctx context.Context, requestKey, requestHash string, nowMs func() int64,
@@ -496,9 +498,9 @@ func replayed(prior *ServedRecommendation, requestHash string) (ServedRecommenda
 	return *prior, nil
 }
 
-// sameAccess reports whether two gate readings grant the same access: the
-// same free-slot standing and, on the free slot, the same usage.
-func sameAccess(a, b AdviceGate) bool {
+// sameUsage reports whether two readings under one assignment hold the same
+// usage.
+func sameUsage(a, b AdviceGate) bool {
 	if a.FreeUsage == nil || b.FreeUsage == nil {
 		return a.FreeUsage == nil && b.FreeUsage == nil
 	}
@@ -508,8 +510,8 @@ func sameAccess(a, b AdviceGate) bool {
 }
 
 // commitServed is ServeRecommendation's write: under BEGIN IMMEDIATE it
-// replays a key committed since readServeState, refuses a draft whose gate
-// has moved, and otherwise writes the draft.
+// replays a key committed since readServeState, refuses a draft whose
+// assignment or usage has moved, and otherwise writes the draft.
 func (u *Portfolio) commitServed(ctx context.Context, requestKey, requestHash string, nowMs func() int64,
 	builtUnder AdviceGate, draft *ServedRecommendationDraft) (ServedRecommendation, error) {
 	var served ServedRecommendation
@@ -526,7 +528,10 @@ func (u *Portfolio) commitServed(ctx context.Context, requestKey, requestHash st
 		if err != nil {
 			return err
 		}
-		if !sameAccess(builtUnder, gate) {
+		if gate.Assignment != builtUnder.Assignment {
+			return ErrAdviceAssignmentChanged
+		}
+		if !sameUsage(builtUnder, gate) {
 			return errAdviceGateMoved
 		}
 		draft.Record.RequestKey = &requestKey

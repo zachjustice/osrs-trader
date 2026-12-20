@@ -236,6 +236,10 @@ func (s *Server) handleQuote(w http.ResponseWriter, r *http.Request) {
 		}
 		return nil, nil
 	})
+	if errors.Is(err, journal.ErrAdviceAssignmentChanged) {
+		s.settleAssignmentChanged(w, r, j, pf)
+		return
+	}
 	if err != nil {
 		s.logRecommendationFailure("serve quote", err)
 		writeError(w, http.StatusInternalServerError, "could not quote the item")

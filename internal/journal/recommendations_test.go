@@ -1120,3 +1120,86 @@ func TestRecommendationRequestKeyNeedsItsHash(t *testing.T) {
 		})
 	}
 }
+
+// An assignment that ends or changes while a Recommendation is built settles
+// the request: nothing built under the old assignment is committed or
+// metered, and no rebuild runs under the new one.
+func TestServeRecommendationSettlesAnAssignmentChangedDuringTheBuild(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		holder func(f *usageFixture) *Portfolio
+		before AdviceAssignment
+		change string
+	}{
+		{"paid to inactive", func(f *usageFixture) *Portfolio { return portfolioOf(t, f.bob) },
+			AdviceAssignment{State: AdvicePaid, ID: "bob-main-slot"},
+			`UPDATE character_assignments SET ended_at_ms = 4000 WHERE character_id = 'bob-main'`},
+		{"free to paid", func(f *usageFixture) *Portfolio { return f.main },
+			AdviceAssignment{State: AdviceFree, ID: "alice-main-slot"},
+			`UPDATE character_assignments SET ended_at_ms = 4000 WHERE character_id = 'alice-main';
+			 INSERT INTO character_slots (slot_id, user_id, kind, created_at_ms) VALUES ('alice-paid', 'alice', 'purchased', 4000);
+			 INSERT INTO character_assignments (assignment_id, user_id, slot_id, character_id, assigned_at_ms)
+			 VALUES ('alice-paid', 'alice', 'alice-paid', 'alice-main', 4000)`},
+		{"paid to another paid slot", func(f *usageFixture) *Portfolio { return portfolioOf(t, f.bob) },
+			AdviceAssignment{State: AdvicePaid, ID: "bob-main-slot"},
+			`UPDATE character_assignments SET ended_at_ms = 4000 WHERE character_id = 'bob-main';
+			 INSERT INTO character_slots (slot_id, user_id, kind, created_at_ms) VALUES ('bob-second', 'bob', 'purchased', 4000);
+			 INSERT INTO character_assignments (assignment_id, user_id, slot_id, character_id, assigned_at_ms)
+			 VALUES ('bob-second', 'bob', 'bob-second', 'bob-main', 4000)`},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newUsageFixture(t)
+			pf := c.holder(f)
+			var gates []AdviceGate
+			_, err := pf.ServeRecommendation(context.Background(), "k", "h", func() int64 { return 5_000 },
+				func(gate AdviceGate) (ServedRecommendationDraft, error) {
+					gates = append(gates, gate)
+					if _, err := f.j.db.Exec(c.change); err != nil {
+						t.Fatal(err)
+					}
+					return servedDraft(5_000, gate, 561), nil
+				})
+			if !errors.Is(err, ErrAdviceAssignmentChanged) {
+				t.Fatalf("ServeRecommendation = %v, want ErrAdviceAssignmentChanged", err)
+			}
+			if len(gates) != 1 || gates[0].Assignment != c.before {
+				t.Errorf("builds saw gates %+v, want one build under %+v", gates, c.before)
+			}
+			for _, table := range []string{"recommendations", "suggestions", "usage_windows", "usage_ideas"} {
+				if n := countRowsIn(t, f.j, table); n != 0 {
+					t.Errorf("%s = %d rows, want none from the invalidated build", table, n)
+				}
+			}
+			if prior, err := pf.ServedRecommendationForKey(context.Background(), "k"); err != nil || prior != nil {
+				t.Errorf("key after settling = %+v, %v; want it unused", prior, err)
+			}
+		})
+	}
+}
+
+// A key committed under an assignment replays its bytes while that
+// assignment holds, without building or metering again.
+func TestServeRecommendationReplaysUnderTheSameAssignment(t *testing.T) {
+	f := newUsageFixture(t)
+	ctx := context.Background()
+	now := func() int64 { return 5_000 }
+	var built []AdviceGate
+	build := func(gate AdviceGate) (ServedRecommendationDraft, error) {
+		built = append(built, gate)
+		return servedDraft(5_000, gate, 561), nil
+	}
+	first, err := f.main.ServeRecommendation(ctx, "k", "h", now, build)
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, err := f.main.ServeRecommendation(ctx, "k", "h", now, build)
+	if err != nil || !again.Replayed || string(again.Response) != string(first.Response) {
+		t.Fatalf("replay = %+v, %v; want %s", again, err, first.Response)
+	}
+	if want := (AdviceAssignment{State: AdviceFree, ID: "alice-main-slot"}); len(built) != 1 || built[0].Assignment != want {
+		t.Errorf("builds = %+v, want one under %+v", built, want)
+	}
+	if n := countRowsIn(t, f.j, "usage_ideas"); n != 1 {
+		t.Errorf("usage ideas = %d, want the first commit's only", n)
+	}
+}

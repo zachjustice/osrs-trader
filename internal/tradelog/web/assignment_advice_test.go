@@ -2,6 +2,7 @@ package web
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +14,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/zachjustice/osrs-trader/internal/access"
 	"github.com/zachjustice/osrs-trader/internal/auth"
+	"github.com/zachjustice/osrs-trader/internal/journal"
 	"github.com/zachjustice/osrs-trader/internal/ratelimit"
 	"golang.org/x/time/rate"
 )
@@ -370,5 +372,116 @@ func TestAdviceRechecksAccessAfterServing(t *testing.T) {
 				c.want(t, send(f))
 			})
 		}
+	}
+}
+
+// An assignment that changes while a Recommendation is built settles the
+// request before anything is saved or metered: the Character's current
+// access answers it, and the unused key later serves fresh advice under the
+// new assignment.
+func TestRecommendationSettlesAnAssignmentChangedDuringTheBuild(t *testing.T) {
+	changes := []struct {
+		name  string
+		apply func(t *testing.T, f *recFixture)
+		want  int
+		code  string
+		retry int
+	}{
+		{"free to inactive", func(t *testing.T, f *recFixture) { endAssignments(t, f, recOwnerA) },
+			http.StatusForbidden, "character_inactive", http.StatusForbidden},
+		{"free to paid", func(t *testing.T, f *recFixture) {
+			endAssignments(t, f, recOwnerA)
+			db := openJournalFile(t, f.s.journalPath)
+			if _, err := db.Exec(`INSERT INTO character_slots (slot_id, user_id, kind, created_at_ms) VALUES ('paid', ?, 'purchased', 3)`, string(recOwnerA)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.Exec(`INSERT INTO character_assignments (assignment_id, user_id, slot_id, character_id, assigned_at_ms) VALUES ('paid', ?, 'paid', ?, 3)`,
+				string(recOwnerA), characterOf(recOwnerA)); err != nil {
+				t.Fatal(err)
+			}
+		}, http.StatusConflict, "access_changed", http.StatusOK},
+	}
+	for _, c := range changes {
+		t.Run(c.name, func(t *testing.T) {
+			f := newRecFixture(t)
+			f.tick(t)
+			setNowMs(t, time.Now().UnixMilli())
+			builds := 0
+			f.s.recommendationAbsent = func() {
+				builds++
+				if builds == 1 {
+					c.apply(t, f)
+				}
+			}
+			key := uuid.NewString()
+			rr := postRecsKeyed(f.a, key, adviceBody)
+			if rr.Code != c.want || decode[errorBody](t, rr.Body.Bytes()).Code != c.code {
+				t.Fatalf("= %d %s, want %d %s", rr.Code, rr.Body.String(), c.want, c.code)
+			}
+			if builds != 1 {
+				t.Errorf("builds = %d, want the one under the old assignment", builds)
+			}
+			for _, table := range []string{"recommendations", "usage_windows", "usage_ideas"} {
+				if n := countRows(t, f.s.journalPath, table); n != 0 {
+					t.Errorf("%s = %d rows, want none from the invalidated build", table, n)
+				}
+			}
+			retry := postRecsKeyed(f.a, key, adviceBody)
+			if retry.Code != c.retry {
+				t.Fatalf("retry = %d %s, want %d", retry.Code, retry.Body.String(), c.retry)
+			}
+			if c.retry != http.StatusOK {
+				return
+			}
+			if got := decodeRecs(t, retry); got.AccessDecision.State != access.StatePaid || got.Allowance != nil {
+				t.Errorf("retry = %+v, want paid advice without an allowance", got)
+			}
+			if n := countRows(t, f.s.journalPath, "usage_ideas"); n != 0 {
+				t.Errorf("paid retry metered %d ideas", n)
+			}
+			if replay := postRecsKeyed(f.a, key, adviceBody); replay.Code != http.StatusOK || replay.Body.String() != retry.Body.String() {
+				t.Errorf("replay under the paid assignment = %d %s, want the stored bytes", replay.Code, replay.Body.String())
+			}
+		})
+	}
+}
+
+// The serving transaction's assignment must be the one the request checked:
+// advice is never shaped for a decision the gate no longer supports.
+func TestGatedDecisionRefusesAnotherAssignment(t *testing.T) {
+	free, err := access.Decide(access.Input{Assignment: access.AssignmentFree, Allowance: &access.Allowance{Limit: access.FreeAllowanceLimit}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	paid, err := access.Decide(access.Input{Assignment: access.AssignmentPurchased})
+	if err != nil {
+		t.Fatal(err)
+	}
+	freeGate := journal.AdviceGate{Assignment: journal.AdviceAssignment{State: journal.AdviceFree, ID: "f"}, FreeUsage: &journal.FreeUsage{}}
+	paidGate := journal.AdviceGate{Assignment: journal.AdviceAssignment{State: journal.AdvicePaid, ID: "p"}}
+	inactiveGate := journal.AdviceGate{Assignment: journal.AdviceAssignment{State: journal.AdviceInactive}}
+	for name, c := range map[string]struct {
+		checked access.Contract
+		gate    journal.AdviceGate
+		want    access.State
+	}{
+		"free under free":     {free, freeGate, access.StateFree},
+		"paid under paid":     {paid, paidGate, access.StatePaid},
+		"paid under inactive": {paid, inactiveGate, ""},
+		"free under paid":     {free, paidGate, ""},
+		"paid under free":     {paid, freeGate, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, err := gatedDecision(c.checked, c.gate)
+			if c.want == "" {
+				if !errors.Is(err, journal.ErrAdviceAssignmentChanged) {
+					t.Fatalf("gatedDecision = %+v, %v; want ErrAdviceAssignmentChanged", got, err)
+				}
+				return
+			}
+			if err != nil || got.AccessDecision.State != c.want {
+				t.Errorf("gatedDecision = %+v, %v; want %s", got, err, c.want)
+			}
+		})
 	}
 }

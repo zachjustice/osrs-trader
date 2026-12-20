@@ -4950,8 +4950,9 @@ paths:
           description: the Idempotency-Key already answered a different request for
             this Account and Character (code idempotency_key_reused; nothing is saved),
             or the Character's access decision changed since the stored response was
-            committed (code access_changed); start a new logical request under a fresh
-            Idempotency-Key
+            committed, or its assignment changed while the Recommendation was built
+            and nothing was saved (code access_changed); start a new logical request
+            under a fresh Idempotency-Key
           schema:
             $ref: '#/definitions/web.errorBody'
         "413":
