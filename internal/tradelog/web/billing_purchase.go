@@ -173,10 +173,14 @@ func (s *Server) handleBillingCheckout(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnprocessableEntity, "choose a valid plan and mutation key")
 		return
 	}
-	if err := s.billing.VerifyPrice(r.Context(), plan.Interval); err != nil {
-		s.logger.Printf("flip web: verify billing price: %v", err)
-		writeError(w, http.StatusServiceUnavailable, "billing price is unavailable")
-		return
+	// A saved key has fixed input and a durable outcome even if its Price
+	// can no longer be read. Only a new purchase needs Price verification here.
+	if saved.ID == "" {
+		if err := s.billing.VerifyPrice(r.Context(), plan.Interval); err != nil {
+			s.logger.Printf("flip web: verify billing price: %v", err)
+			writeError(w, http.StatusServiceUnavailable, "billing price is unavailable")
+			return
+		}
 	}
 	origin := s.security.Origin
 	if origin == "" {
@@ -204,14 +208,17 @@ func (s *Server) handleBillingCheckout(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "could not start purchase")
 		return
 	}
-	// A finished purchase, or one whose Session has passed its fixed expiry,
-	// has a dead Checkout. Send the replay to the purchase's outcome instead.
-	if p.Status != "pending" || (p.SessionID != "" && nowMS() >= p.CheckoutExpiresAtMs) {
+	status := func() {
 		origin := p.CheckoutOrigin
 		if origin == "" {
 			origin = s.security.Origin
 		}
 		writeJSON(w, http.StatusOK, checkoutResponse{PurchaseID: p.ID, Next: "status", URL: origin + "/billing?purchase=" + p.ID})
+	}
+	// A finished purchase, or one whose Session has passed its fixed expiry,
+	// has a dead Checkout. Send the replay to the purchase's outcome instead.
+	if p.Status != "pending" || (p.SessionID != "" && nowMS() >= p.CheckoutExpiresAtMs) {
+		status()
 		return
 	}
 	if p.CheckoutURL != "" {
@@ -222,11 +229,7 @@ func (s *Server) handleBillingCheckout(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			if !open {
-				origin := p.CheckoutOrigin
-				if origin == "" {
-					origin = s.security.Origin
-				}
-				writeJSON(w, http.StatusOK, checkoutResponse{PurchaseID: p.ID, Next: "status", URL: origin + "/billing?purchase=" + p.ID})
+				status()
 				return
 			}
 		}
@@ -234,8 +237,26 @@ func (s *Server) handleBillingCheckout(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	checkout, err := s.ensureBillingCheckout(r.Context(), j, p)
+	if errors.Is(err, journal.ErrBillingPurchaseUnavailable) {
+		updated, lookupErr := repo.PurchaseByMutationKey(r.Context(), req.MutationKey)
+		if lookupErr == nil && updated.Status == "abandoned" {
+			status()
+			return
+		}
+	}
 	if err != nil {
 		s.writeBillingFailure(w, err)
+		return
+	}
+	// Recovery can find a Session that completed or expired before its ID
+	// was persisted. Check Stripe before presenting its URL as live.
+	open, err := s.billing.CheckoutOpen(r.Context(), checkout.ID)
+	if err != nil {
+		s.writeBillingFailure(w, err)
+		return
+	}
+	if !open || nowMS() >= p.CheckoutExpiresAtMs {
+		status()
 		return
 	}
 	writeJSON(w, http.StatusOK, checkoutResponse{PurchaseID: p.ID, Next: "checkout", URL: checkout.URL})
@@ -293,6 +314,9 @@ func (s *Server) ensureBillingCheckout(ctx context.Context, j *journal.UserJourn
 			// existing creation can still finish and be recovered.
 			return billing.Checkout{}, journal.ErrBillingPurchaseUnavailable
 		} else {
+			if err := s.billing.VerifyPrice(ctx, p.Interval); err != nil {
+				return billing.Checkout{}, err
+			}
 			plan := billing.Plan{Characters: p.Characters, Interval: p.Interval}
 			origin := p.CheckoutOrigin
 			if origin == "" {

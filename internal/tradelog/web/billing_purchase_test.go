@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -598,7 +599,14 @@ func TestAbandonedAndFailedInitialPaymentsLeaveFreeAccess(t *testing.T) {
 
 func TestCheckoutReplayResumesOnlyLivePurchases(t *testing.T) {
 	fake := stripefake.New(stripefake.Options{SecretKey: "sk_test_flip", WebhookSecret: "whsec_test_flip"})
-	provider := httptest.NewServer(fake.Handler())
+	var priceUnavailable atomic.Bool
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/prices/") && priceUnavailable.Load() {
+			http.Error(w, "price unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		fake.Handler().ServeHTTP(w, r)
+	}))
 	defer provider.Close()
 	fake.SetPublicURL(provider.URL)
 	s := mustNewServer(t, Config{JournalPath: journaltest.Fresh(t, createFreshJournal), Billing: billing.NewClient(billing.Config{
@@ -677,6 +685,39 @@ func TestCheckoutReplayResumesOnlyLivePurchases(t *testing.T) {
 	reconcile(failed.PurchaseID, "failed")
 	replayEnded("failed-purchase", failed)
 
+	// Stripe has a Session, but the journal lost its identity. The recovered
+	// URL must not be presented after Stripe closes that Session.
+	recovered := checkout("recovered-purchase")
+	recoveredSession := fake.Snapshot().Sessions[len(fake.Snapshot().Sessions)-1].ID
+	if _, err := db.Exec("UPDATE billing_purchases SET session_id=NULL,checkout_url=NULL WHERE purchase_id=?", recovered.PurchaseID); err != nil {
+		t.Fatal(err)
+	}
+	if err := fake.Expire(recoveredSession); err != nil {
+		t.Fatal(err)
+	}
+	replayEnded("recovered-purchase", recovered)
+	stored, err := ownerOf(t, s.journalPath).Billing().PurchaseByMutationKey(t.Context(), "recovered-purchase")
+	if err != nil || stored.SessionID != recoveredSession {
+		t.Fatalf("recovered closed Session was not saved: %+v, %v", stored, err)
+	}
+	reconcile(recovered.PurchaseID, "abandoned")
+
+	// No Session was created before the fixed deadline. Recovery checks
+	// Stripe, abandons the intent, and directs the replay to status.
+	plan, _ := billing.ParsePlan(3, "monthly")
+	createdAt := time.Now().Unix()
+	unstarted, err := ownerOf(t, s.journalPath).Billing().StartPurchase(t.Context(), "unstarted-purchase", plan, "", s.security.Origin, createdAt*1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FLIP_NOW", strconv.FormatInt(createdAt+41*60, 10))
+	replayEnded("unstarted-purchase", checkoutResponse{PurchaseID: unstarted.ID})
+	stored, err = ownerOf(t, s.journalPath).Billing().PurchaseByMutationKey(t.Context(), "unstarted-purchase")
+	if err != nil || stored.Status != "abandoned" || stored.SessionID != "" {
+		t.Fatalf("expired unstarted purchase: %+v, %v", stored, err)
+	}
+	t.Setenv("FLIP_NOW", "")
+
 	// A pending purchase whose Checkout has passed its fixed expiry is not
 	// live, even before reconciliation records the outcome.
 	stale := checkout("stale-purchase")
@@ -686,9 +727,21 @@ func TestCheckoutReplayResumesOnlyLivePurchases(t *testing.T) {
 	t.Setenv("FLIP_NOW", strconv.FormatInt(time.Now().Add(41*time.Minute).Unix(), 10))
 	replayEnded("stale-purchase", stale)
 	t.Setenv("FLIP_NOW", "")
-	if err := fake.Pay(fake.Snapshot().Sessions[2].ID, stripefake.Paid); err != nil {
+	if err := fake.Pay(fake.Snapshot().Sessions[len(fake.Snapshot().Sessions)-1].ID, stripefake.Paid); err != nil {
 		t.Fatal(err)
 	}
 	reconcile(stale.PurchaseID, "completed")
 	replayEnded("stale-purchase", stale)
+
+	// Terminal keys keep their durable destination when Price reads fail.
+	priceUnavailable.Store(true)
+	replayEnded("live-purchase", live)
+	replayEnded("failed-purchase", failed)
+	replayEnded("stale-purchase", stale)
+	replayEnded("unstarted-purchase", checkoutResponse{PurchaseID: unstarted.ID})
+	mismatch := []byte(`{"characters":1,"interval":"annual","mutation_key":"stale-purchase"}`)
+	rr := client.do(http.MethodPost, "/api/billing/checkout", mismatch, map[string]string{"Content-Type": "application/json", "X-CSRF-Token": client.csrfToken()})
+	if rr.Code != http.StatusConflict {
+		t.Fatalf("mismatched terminal replay with unavailable Price = %d: %s", rr.Code, rr.Body.String())
+	}
 }
