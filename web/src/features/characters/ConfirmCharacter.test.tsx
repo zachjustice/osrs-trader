@@ -259,3 +259,32 @@ it('previews the named purchased slot and sends that exact choice at confirmatio
     '{"choice":"reassign","slot_id":"paid-slot","replaces":"character-alt"}',
   )
 })
+
+it('revisits a confirmation after its slot was released and shows it Inactive', async () => {
+  const fetcher = server('me', { [read]: ['confirmed-assigned-now-inactive'] })
+  await open(page, fetcher)
+  await screen.findByRole('heading', { name: 'Character confirmed' })
+  expect(screen.getByRole('status').textContent).toBe(
+    'Bravo is linked to your Account and Inactive.',
+  )
+  const main = screen.getByRole('main')
+  expect(main.textContent).toContain('Confirmation resultTook a Character slot')
+  expect(main.textContent).toContain('Access nowInactive')
+  expect(main.textContent).toContain('cannot receive recommendations')
+  expect(main.textContent).not.toContain('It can receive recommendations')
+  expect(calls(fetcher, confirm)).toHaveLength(0)
+})
+
+it('revisits an Inactive confirmation after a later assignment and shows it active', async () => {
+  const fetcher = server('me', { [read]: ['confirmed-inactive-now-active'] })
+  await open(page, fetcher)
+  await screen.findByRole('heading', { name: 'Character confirmed' })
+  expect(screen.getByRole('status').textContent).toBe(
+    'Alt is linked to your Account and active.',
+  )
+  const main = screen.getByRole('main')
+  expect(main.textContent).toContain('Confirmation resultLinked as Inactive')
+  expect(main.textContent).toContain('Access nowActive')
+  expect(main.textContent).toContain('It can receive recommendations')
+  expect(main.textContent).not.toContain('no Character slot')
+})
