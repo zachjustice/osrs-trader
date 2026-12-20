@@ -17,6 +17,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
+	"reflect"
 	"testing"
 
 	"github.com/zachjustice/osrs-trader/e2e/harness"
@@ -31,6 +32,7 @@ type authorizePreviewBody struct {
 	Scopes      []string `json:"scopes"`
 	ExpiresAtMs int64    `json:"expires_at_ms"`
 	DeviceHint  string   `json:"device_hint"`
+	Review      string   `json:"review"`
 }
 
 func previewAt(t *testing.T, client *http.Client, baseURL, requestID string) (int, string) {
@@ -215,15 +217,11 @@ func TestWebAuthorizePreviewAfterRegistrationAndVerificationReturn(t *testing.T)
 
 	msgs := smtp.WaitForMessages(1)
 	token := tokenFromLink(t, msgs[0].Links()[0])
-	verifyResp := e2ePostJSON(t, registerClient, proc.BaseURL, "/api/auth/email/verify",
-		func() []byte { b, _ := json.Marshal(map[string]string{"token": token}); return b }())
-	if verifyResp.StatusCode != http.StatusOK {
-		t.Fatalf("POST /api/auth/email/verify = %d, want 200: %s", verifyResp.StatusCode, readAndClose(t, verifyResp))
-	} else {
-		readAndClose(t, verifyResp)
+	if status, body := verifyAt(t, registerClient, proc.BaseURL, token); status != http.StatusOK {
+		t.Fatalf("POST /api/auth/email/verify = %d, want 200: %s", status, body)
 	}
 
-	loginResp := e2eLoginClient(t, registerClient, proc.BaseURL, newAddress, registerPassword)
+	loginResp := e2eLoginClient(t, registerClient, proc.BaseURL, newAddress, verifiedPassword)
 	if loginResp.StatusCode != http.StatusOK {
 		t.Fatalf("login after verification = %d, want 200: %s", loginResp.StatusCode, readAndClose(t, loginResp))
 	}
@@ -244,7 +242,7 @@ func TestWebAuthorizePreviewAfterRegistrationAndVerificationReturn(t *testing.T)
 // TestWebAuthorizePreviewIsNonMutatingAcrossRepeatedReadsAndARestart covers
 // "repeated reads" and "restart" together: previewing the same request many
 // times, including after a process restart against the same journal, never
-// changes its status or answer.
+// changes its status or answer (beyond the review a new session gets).
 func TestWebAuthorizePreviewIsNonMutatingAcrossRepeatedReadsAndARestart(t *testing.T) {
 	t.Parallel()
 	w := seedPreviewWorkdir(t)
@@ -292,8 +290,20 @@ func TestWebAuthorizePreviewIsNonMutatingAcrossRepeatedReadsAndARestart(t *testi
 	if status != http.StatusOK {
 		t.Fatalf("preview after restart = %d, want 200: %s", status, body)
 	}
-	if body != first {
-		t.Errorf("post-restart preview = %s, want identical to the pre-restart answer %s", body, first)
+	// The new sign-in is a new Browser session, so only its review differs.
+	var before, after authorizePreviewBody
+	if err := json.Unmarshal([]byte(first), &before); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(body), &after); err != nil {
+		t.Fatal(err)
+	}
+	if before.Review == after.Review {
+		t.Errorf("post-restart review = %q, want a review bound to the new session", after.Review)
+	}
+	before.Review, after.Review = "", ""
+	if !reflect.DeepEqual(before, after) {
+		t.Errorf("post-restart preview = %s, want identical to the pre-restart answer %s apart from review", body, first)
 	}
 }
 

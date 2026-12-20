@@ -269,7 +269,13 @@ func (s *Server) writeAssignment(w http.ResponseWriter, result journal.Assignmen
 		writeError(w, http.StatusInternalServerError, "could not change the assignment")
 		return
 	}
-	resp := characterAssignmentResponse{Character: *toCharacterJSON(result.Character)}
+	character, err := toCharacterJSON(result.Character)
+	if err != nil {
+		s.logger.Printf("flip web: change character assignment: %v", err)
+		writeError(w, http.StatusInternalServerError, "could not change the assignment")
+		return
+	}
+	resp := characterAssignmentResponse{Character: *character}
 	if result.ReplacedCharacterID != "" {
 		resp.ReplacedCharacterID = &result.ReplacedCharacterID
 	}

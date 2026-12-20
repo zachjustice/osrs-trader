@@ -1,0 +1,138 @@
+## docker-disk.txt
+Images space usage:
+
+REPOSITORY   TAG                IMAGE ID       CREATED          SIZE      SHARED SIZE   UNIQUE SIZE   CONTAINERS
+<none>       <none>             10bb45613aef   19 minutes ago   2.6GB     1.222GB       1.375GB       0
+golang       1.26.12-bookworm   3b99e9aac875   9 days ago       1.23GB    1.222GB       10.55MB       0
+
+Containers space usage:
+
+CONTAINER ID   IMAGE     COMMAND   LOCAL VOLUMES   SIZE      CREATED   STATUS    NAMES
+
+Local Volumes space usage:
+
+VOLUME NAME   LINKS     SIZE
+
+Build cache usage: 0B
+
+CACHE ID   CACHE TYPE   SIZE      CREATED   LAST USED   USAGE     SHARED
+
+## pool-before.txt
+Overall:
+    Device size:		   6.00GiB
+    Device allocated:		   2.35GiB
+    Device unallocated:		   3.65GiB
+    Device missing:		     0.00B
+    Device slack:		     0.00B
+    Used:			 264.54MiB
+    Free (estimated):		   5.25GiB	(min: 3.43GiB)
+    Free (statfs, df):		   5.25GiB
+    Data ratio:			      1.00
+    Metadata ratio:		      2.00
+    Global reserve:		   5.50MiB	(used: 0.00B)
+    Multiple profiles:		        no
+
+Data,single: Size:1.84GiB, Used:236.41MiB (12.58%)
+   /dev/loop11	   1.84GiB
+
+Metadata,DUP: Size:256.00MiB, Used:14.05MiB (5.49%)
+   /dev/loop11	 512.00MiB
+
+System,DUP: Size:8.00MiB, Used:16.00KiB (0.20%)
+   /dev/loop11	  16.00MiB
+
+Unallocated:
+   /dev/loop11	   3.65GiB
+
+## pool-after.txt
+Overall:
+    Device size:		   6.00GiB
+    Device allocated:		   2.35GiB
+    Device unallocated:		   3.65GiB
+    Device missing:		     0.00B
+    Device slack:		     0.00B
+    Used:			 278.73MiB
+    Free (estimated):		   5.25GiB	(min: 3.43GiB)
+    Free (statfs, df):		   5.25GiB
+    Data ratio:			      1.00
+    Metadata ratio:		      2.00
+    Global reserve:		   5.50MiB	(used: 16.00KiB)
+    Multiple profiles:		        no
+
+Data,single: Size:1.84GiB, Used:236.41MiB (12.58%)
+   /dev/loop11	   1.84GiB
+
+Metadata,DUP: Size:256.00MiB, Used:21.14MiB (8.26%)
+   /dev/loop11	 512.00MiB
+
+System,DUP: Size:8.00MiB, Used:16.00KiB (0.20%)
+   /dev/loop11	  16.00MiB
+
+Unallocated:
+   /dev/loop11	   3.65GiB
+
+## live-pool.txt
+Overall:
+    Device size:		   6.00GiB
+    Device allocated:		   2.35GiB
+    Device unallocated:		   3.65GiB
+    Device missing:		     0.00B
+    Device slack:		     0.00B
+    Used:			 330.03MiB
+    Free (estimated):		   5.25GiB	(min: 3.43GiB)
+    Free (statfs, df):		   5.25GiB
+    Data ratio:			      1.00
+    Metadata ratio:		      2.00
+    Global reserve:		   5.50MiB	(used: 0.00B)
+    Multiple profiles:		        no
+
+Data,single: Size:1.84GiB, Used:236.78MiB (12.59%)
+   /dev/loop11	   1.84GiB
+
+Metadata,DUP: Size:256.00MiB, Used:46.61MiB (18.21%)
+   /dev/loop11	 512.00MiB
+
+System,DUP: Size:8.00MiB, Used:16.00KiB (0.20%)
+   /dev/loop11	  16.00MiB
+
+Unallocated:
+   /dev/loop11	   3.65GiB
+
+## quotas-before.txt
+Qgroupid    Referenced    Exclusive  Max referenced  Max exclusive   Path
+--------    ----------    ---------  --------------  -------------   ----
+0/5           16.00KiB     16.00KiB            none           none   <toplevel>
+
+## quotas-after.txt
+Qgroupid    Referenced    Exclusive  Max referenced  Max exclusive   Path
+--------    ----------    ---------  --------------  -------------   ----
+0/5           16.00KiB     16.00KiB            none           none   <toplevel>
+0/256        256.05MiB    256.05MiB            none           none   .clove-golden
+0/257         16.00KiB     16.00KiB            none           none   .clove-gens/gen-1
+
+## live-quotas.txt
+Qgroupid    Referenced    Exclusive  Max referenced  Max exclusive   Path
+--------    ----------    ---------  --------------  -------------   ----
+0/5           16.00KiB     16.00KiB            none           none   <toplevel>
+0/256        256.05MiB    256.05MiB            none           none   .clove-golden
+0/257         16.00KiB     16.00KiB            none           none   .clove-gens/gen-1
+0/298         12.78MiB     12.78MiB         2.00GiB           none   flip809-a-996f36b5ef8e4ee8b9c1f526ea313083
+0/299         12.76MiB     12.76MiB         2.00GiB           none   flip809-b-c3136741cd184890a9aa306ce5394858
+
+## lab-disk-before.txt
+880012	/var/tmp/flip-clove.lupMsS2S
+
+## lab-disk-after.txt
+1375500	/var/tmp/flip-clove.lupMsS2S
+
+## pool-file-allocation.txt
+6442450944 1951536 512
+
+## prepare.time
+node ../driver/.github/scripts/clove/prepare-worker.mjs coord810 "$image" >   0.31s user 0.20s system 17% cpu 2.870 total
+
+## probe.time
+node driver/.github/scripts/worker-runtime.mjs "$(cat image.id)"  0.05s user 0.01s system 50% cpu 0.117 total
+
+## cleanup.txt
+Both fixture labs absent and no containers remain.

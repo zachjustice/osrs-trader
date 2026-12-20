@@ -22,6 +22,19 @@ bin/
 
 # Local agent scratch space (issue drafts, throwaway scripts).
 .scratch/
+.claude/settings.local.json
+.claude/scheduled_tasks.lock
+.claude/worktrees/
+
+# Local credentials and environment overrides.
+.aws/
+.env
+.env.*
+*.env
+!.env.example
+!.env.*.example
+*.pem
+*.key
 
 web/test-results/
 web/playwright-report/

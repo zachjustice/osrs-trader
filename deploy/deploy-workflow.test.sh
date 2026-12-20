@@ -10,33 +10,36 @@ if ! awk '
   /^      - name: Set up Go$/ { setup = NR }
   /^      - name: Compare with the commit the host is running$/ { plan = NR }
   END { exit !(setup && plan && setup < plan) }
-' "$repo/.github/workflows/deploy.yml"; then
+' "$repo/.github/workflows/release.yml"; then
   printf 'FAIL Go setup must precede the comparison step\n'
   exit 1
 fi
 printf 'ok   Go setup precedes the comparison step\n'
 
-awk '
-  /^      - name: Compare with the commit the host is running$/ { plan=1; next }
-  plan && /^        run: \|$/ { script=1; next }
-  script {
-    if ($0 !~ /^          / && $0 != "") exit
-    sub(/^          /, "")
-    print
-  }
-' "$repo/.github/workflows/deploy.yml" > "$work/plan-step.sh"
-[[ -s "$work/plan-step.sh" ]]
-
-awk '
-  /^      - name: Deploy$/ { deploy=1; next }
-  deploy && /^        run: \|$/ { script=1; next }
-  script {
-    if ($0 !~ /^          / && $0 != "") exit
-    sub(/^          /, "")
-    print
-  }
-' "$repo/.github/workflows/deploy.yml" > "$work/deploy-step.sh"
-[[ -s "$work/deploy-step.sh" ]]
+extract_step() {
+  awk -v name="$1" '
+    $0 == "      - name: " name { found=1; next }
+    found && /^        run: \|$/ { script=1; next }
+    script {
+      if ($0 !~ /^          / && $0 != "") exit
+      sub(/^          /, "")
+      print
+    }
+  ' "$repo/.github/workflows/${3:-release}.yml" > "$work/$2-step.sh"
+  [[ -s "$work/$2-step.sh" ]]
+}
+extract_step 'Check deployment secret scope' scope deploy
+ENVIRONMENT_ONLY=true bash "$work/scope-step.sh"
+for flag in false ""; do
+  if ENVIRONMENT_ONLY="$flag" bash "$work/scope-step.sh" >/dev/null; then
+    printf 'FAIL broad or unknown credential scope allowed a release\n'
+    exit 1
+  fi
+done
+printf 'ok   only confirmed environment scope permits release\n'
+extract_step 'Read the deployed commit' current
+extract_step 'Compare with the commit the host is running' plan
+extract_step 'Deploy' deploy
 
 mkdir -p "$work/bin"
 cat > "$work/bin/ssh" <<'STUB'
@@ -97,17 +100,66 @@ chmod +x "$work/bin/ssh" "$work/bin/scp" "$work/bin/sleep"
 
 export PATH="$work/bin:$PATH"
 export DEPLOY_SSH_KEY=test DEPLOY_HOST=example.test DEPLOY_HOST_KEY=test
-export COMMIT=dddddddddddddddddddddddddddddddddddddddd
 export GITHUB_RUN_ID=1 GITHUB_RUN_ATTEMPT=1
 export RUNNER_TEMP="$work/runner"
 mkdir -p "$RUNNER_TEMP"
 : > "$RUNNER_TEMP/release.tar.gz"
 
-# git diff reports 128 for an unknown comparison commit. The plan must fail,
-# rather than writing skip=true as it does for the intentional exit 1.
-export PLAN_RELEASE="$(git -C "$repo" rev-parse HEAD)"
-export COMMIT="$(printf 'f%.0s' {1..40})"
+expect_output() {
+  if [[ "$(cat "$GITHUB_OUTPUT")" != "$1" ]]; then
+    printf 'FAIL expected %s, saw %s\n' "$1" "$(cat "$GITHUB_OUTPUT")"
+    exit 1
+  fi
+}
+export COMMIT="$(git -C "$repo" rev-parse HEAD)"
 export GITHUB_OUTPUT="$work/plan-output"
+export PLAN_RELEASE="/opt/flip-releases/$COMMIT"
+if (cd "$repo" && DEPLOY_SSH_KEY="" bash "$work/current-step.sh") 2>/dev/null; then
+  printf 'FAIL missing environment key allowed host access\n'
+  exit 1
+fi
+(cd "$repo" && bash "$work/current-step.sh")
+expect_output "revision=$COMMIT"
+: > "$GITHUB_OUTPUT"
+export PLAN_RELEASE="/opt/flip-releases/hand-installed"
+(cd "$repo" && bash "$work/current-step.sh")
+expect_output revision=unknown
+printf 'ok   separate SSH read reports the deployed revision or an unknown release\n'
+
+# Check how the build maps the comparison exit status to an upload decision.
+mkdir -p "$work/build/deploy"
+git -C "$work/build" init -q
+git -C "$work/build" -c user.name=t -c user.email=t@example.test commit -q --allow-empty -m fixture
+export COMMIT="$(git -C "$work/build" rev-parse HEAD)"
+cat > "$work/build/deploy/shipped-changes.sh" <<'STUB'
+#!/usr/bin/env bash
+[[ "$1" == "$DEPLOYED" && "$2" == "$COMMIT" ]] || exit 42
+exit "$COMPARE_STATUS"
+STUB
+chmod +x "$work/build/deploy/shipped-changes.sh"
+export DEPLOYED="$COMMIT" GITHUB_EVENT_NAME=push
+for COMPARE_STATUS in 0 1; do
+  export COMPARE_STATUS
+  : > "$GITHUB_OUTPUT"
+  (cd "$work/build" && bash "$work/plan-step.sh")
+  if [[ $COMPARE_STATUS == 0 ]]; then
+    expect_output skip=false
+  else
+    expect_output skip=true
+  fi
+done
+export COMPARE_STATUS=2
+: > "$GITHUB_OUTPUT"
+if (cd "$work/build" && bash "$work/plan-step.sh"); then
+  printf 'FAIL comparison error was ignored\n'
+  exit 1
+fi
+expect_output ""
+(cd "$work/build" && DEPLOYED= GITHUB_EVENT_NAME=workflow_dispatch bash "$work/plan-step.sh")
+expect_output skip=false
+printf 'ok   build passes through deployment and comparison failures, manual runs always ship\n'
+
+export COMMIT="$(printf 'f%.0s' {1..40})"
 : > "$GITHUB_OUTPUT"
 if (cd "$repo" && bash "$work/plan-step.sh") > "$work/plan-log" 2>&1; then
   printf 'FAIL invalid comparison commit: plan unexpectedly succeeded\n'

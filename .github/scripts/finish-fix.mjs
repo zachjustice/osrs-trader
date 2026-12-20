@@ -1,15 +1,5 @@
-// Finishes one batched fix round for ticket-afk.sh's local phase loop: the
-// ROUND is the unit, so one call
-// replies to every finding a single agent run answered, resolves fixed ones,
-// bumps the attempt counter once, and updates labels/draft from decideReview.
-// It never merges and never removes ready-for-human -- the driver runs the next
-// phase itself.
-//
-// The reply is posted as a reply *in the finding's own review thread*, not as
-// a top-level PR comment: "Fixed using <model>" is only meaningful next to
-// the finding it answers. The fixer-attempts marker rides along in that same
-// reply rather than being posted on its own, because a comment whose whole
-// body is an HTML comment renders as an empty box on the PR.
+// Publish results for the selection the driver charged before pushing.
+// This step updates labels and the draft flag and never merges.
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -42,12 +32,7 @@ export function resolveThread(threadId) {
   );
 }
 
-// A general-comment finding (gh-pr-state.mjs's parseGeneralFindings; issue
-// #66) has no thread and so nothing resolveReviewThread can resolve. It's
-// marked handled by editing its own marker to a spent form instead - which
-// keeps parseGeneralFindings/selectAllFixes's parseMarker-based scan from
-// picking it a second time, without needing a distinct "resolved" concept
-// for general comments.
+// Keep the public marker consistent with the operator's resolution.
 export function spendMarker(body) {
   return body.replace(MARKER_RE, "<!-- pr-automation: fixed -->");
 }
@@ -63,15 +48,12 @@ export function markGeneralCommentSpent(commentGraphqlId, body) {
   ]);
 }
 
-function postComment(prNumber, body) {
-  gh(["pr", "comment", String(prNumber), "--body", body]);
+function postComment(prNumber, body, repository) {
+  gh(["pr", "comment", String(prNumber), "--repo", repository, "--body", body]);
 }
 
-// Replies inside the review thread the finding lives in. Falls back to a
-// top-level comment so that a reply failure never silently drops the
-// attempts marker with it - losing the marker would reset the attempt cap
-// and let the review-fix cycle spin past it.
-function replyInThread(prNumber, threadId, body) {
+// Prefer an in-thread reply, with a top-level note if the reply fails.
+function replyInThread(prNumber, threadId, body, repository) {
   try {
     execFileSync(
       "gh",
@@ -92,7 +74,7 @@ function replyInThread(prNumber, threadId, body) {
     // this locally now, where the operator reads it in a `tail -f`, and Actions
     // renders an un-prefixed stderr line perfectly well either way.
     console.warn(`warning: could not reply in thread ${threadId}; posting a top-level comment instead.`);
-    postComment(prNumber, body);
+    postComment(prNumber, body, repository);
   }
 }
 
@@ -181,7 +163,7 @@ function isFixed(outcome) {
  * @returns {{attempts: number, decision: object}|null} null for an empty round.
  */
 export function runBatch(
-  { prNumber, ownerRepo, model, effort, results = [], files = [] },
+  { prNumber, ownerRepo, model, effort, results = [], files = [], selected },
   deps = {},
 ) {
   const {
@@ -199,10 +181,9 @@ export function runBatch(
 
   const [owner, repo] = ownerRepo.split("/");
 
-  // Read attempts before replying: each reply carries the bumped marker, and
-  // all of them carry the SAME one, so fetchAttempts' max() reads the round
-  // back as a single attempt rather than one per finding.
-  const priorState = gather(prNumber, { owner, repo });
+  // Use the selection snapshot. The driver already charged this round
+  // locally before the push, so even a publication failure spends one attempt.
+  const priorState = selected ?? gather(prNumber, { owner, repo });
   const attempts = priorState.attempts + 1;
 
   for (const result of results) {
@@ -210,19 +191,19 @@ export function runBatch(
       model,
       effort,
       outcome: isFixed(result.outcome) ? "fixed" : "failed",
-      note: result.note ?? "",
-      files: result.files ?? files,
+      note: process.env.TICKET_REVISION ? "" : result.note ?? "",
+      files: process.env.TICKET_REVISION ? [] : result.files ?? files,
       attempts,
     });
 
     if (result.threadId.startsWith(GENERAL_COMMENT_ID_PREFIX)) {
-      comment(prNumber, body);
+      comment(prNumber, body, ownerRepo);
       const finding = priorState.threads.find((candidate) => candidate.id === result.threadId);
       if (finding && isFixed(result.outcome)) {
         markSpent(result.threadId.slice(GENERAL_COMMENT_ID_PREFIX.length), finding.body);
       }
     } else {
-      reply(prNumber, result.threadId, body);
+      reply(prNumber, result.threadId, body, ownerRepo);
       if (isFixed(result.outcome)) resolve_(result.threadId);
     }
   }
@@ -234,7 +215,7 @@ export function runBatch(
   if (!results.every((result) => isFixed(result.outcome))) {
     applyFailureOverride(decision, state);
   }
-  applyLabels(prNumber, decision);
+  applyLabels(prNumber, decision, ownerRepo);
 
   // The driver derives the next phase from the PR itself and runs it in process.
   return { attempts, decision };
@@ -249,7 +230,7 @@ function changedFiles() {
 
 // node finish-fix.mjs <pr> <owner>/<repo> --batch <model> <effort> <results.json>
 function main() {
-  const [, , prNumber, ownerRepo, flag, model, effort, resultsPath] = process.argv;
+  const [, , prNumber, ownerRepo, flag, model, effort, resultsPath, statePath] = process.argv;
   if (!prNumber || !ownerRepo || flag !== "--batch" || !model || !effort || !resultsPath) {
     throw new Error(
       "usage: node finish-fix.mjs <pr-number> <owner>/<repo> --batch <model> <effort> <results.json>",
@@ -260,6 +241,7 @@ function main() {
     throw new Error(`${resultsPath} must contain a JSON array of {threadId, outcome, note}`);
   }
   const finished = runBatch({
+    selected: JSON.parse(readFileSync(statePath, "utf8")),
     prNumber,
     ownerRepo,
     model,

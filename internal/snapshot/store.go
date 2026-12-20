@@ -33,6 +33,22 @@ const (
 	ReasonStale Reason = "stale"
 )
 
+// Outcome is how an installed generation's cycle ended: the one state
+// Lookup, and every report of the generation, reason from.
+type Outcome string
+
+const (
+	// OutcomeNone: no generation is installed.
+	OutcomeNone Outcome = ""
+	// OutcomeScored: one Snapshot for every configured tier.
+	OutcomeScored Outcome = "scored"
+	// OutcomePartial: the cycle scored, but not exactly one Snapshot per
+	// configured tier.
+	OutcomePartial Outcome = "partial"
+	// OutcomeFailed: the cycle failed before scoring.
+	OutcomeFailed Outcome = "failed"
+)
+
 // UnavailableError is Lookup's answer when a tier has no usable Snapshot.
 type UnavailableError struct {
 	Tier   int
@@ -79,14 +95,16 @@ type Generation struct {
 	Listed []evaluate.PrefilterMeasurement
 }
 
-// generation is an installed Generation. Exactly one of three shapes: a
-// complete set of snapshots (one per configured tier), a failed tick (err),
-// or a partial one (partial). It is never modified once stored.
+// generation is an installed Generation, never modified once stored. Only
+// an OutcomeScored generation has snapshots (one per configured tier); only
+// an OutcomeFailed one has err.
 type generation struct {
-	number    uint64
-	snapshots map[int]*Snapshot
-	err       error
-	partial   bool
+	number        uint64
+	startedAtMs   int64
+	completedAtMs int64
+	outcome       Outcome
+	snapshots     map[int]*Snapshot
+	err           error
 	// listed and listedByID are Generation.Listed and its index by item id.
 	listed     []evaluate.PrefilterMeasurement
 	listedByID map[int64]int
@@ -135,13 +153,16 @@ func NewStore(tiers []int, interval time.Duration, nowMs func() int64) *Store {
 // none of its tiers, and every lookup reports ReasonPartialTick until a later
 // tick succeeds. A Snapshot for an unconfigured tier is ignored.
 func (s *Store) Install(g Generation) bool {
-	installed := &generation{number: g.Number, err: g.Err, listed: g.Listed,
-		listedByID: make(map[int64]int, len(g.Listed))}
+	installed := &generation{number: g.Number, startedAtMs: g.StartedAtMs, completedAtMs: g.CompletedAtMs,
+		outcome: OutcomeFailed, err: g.Err, listed: g.Listed, listedByID: make(map[int64]int, len(g.Listed))}
 	for i, m := range g.Listed {
 		installed.listedByID[m.ID] = i
 	}
 	if g.Err == nil {
-		installed.snapshots, installed.partial = s.tierSet(g.Number, g.Snapshots)
+		installed.outcome = OutcomePartial
+		if snaps, partial := s.tierSet(g.Number, g.Snapshots); !partial {
+			installed.outcome, installed.snapshots = OutcomeScored, snaps
+		}
 	}
 	return s.install(installed)
 }
@@ -207,6 +228,52 @@ func (v View) Generation() uint64 {
 	return v.g.number
 }
 
+// Outcome is the viewed generation's outcome, OutcomeNone before the first
+// tick.
+func (v View) Outcome() Outcome {
+	if v.g == nil {
+		return OutcomeNone
+	}
+	return v.g.outcome
+}
+
+// CycleTimes are when the viewed generation's cycle began and ended
+// (Generation.StartedAtMs and CompletedAtMs), zero before the first tick.
+func (v View) CycleTimes() (startedAtMs, completedAtMs int64) {
+	if v.g == nil {
+		return 0, 0
+	}
+	return v.g.startedAtMs, v.g.completedAtMs
+}
+
+// ScoredAtMs is the newest score time among the viewed generation's
+// Snapshots, and LatestObservedAtMs the newest market trade time behind
+// them. Both are zero unless the generation is OutcomeScored: a partial or
+// failed cycle's Snapshots are never served, so they were never usably
+// scored.
+func (v View) ScoredAtMs() int64 {
+	var at int64
+	for _, snap := range v.scored() {
+		at = max(at, snap.generatedAtMs)
+	}
+	return at
+}
+
+func (v View) LatestObservedAtMs() int64 {
+	var at int64
+	for _, snap := range v.scored() {
+		at = max(at, snap.latestObservedAtMs)
+	}
+	return at
+}
+
+func (v View) scored() map[int]*Snapshot {
+	if v.Outcome() != OutcomeScored {
+		return nil
+	}
+	return v.g.snapshots
+}
+
 // Lookup returns tier's Snapshot if it is usable now, or an
 // *UnavailableError naming why not: the tier is not configured, no tick has
 // completed, the latest tick failed or was partial, or its score time is
@@ -219,12 +286,12 @@ func (v View) Lookup(tier int) (*Snapshot, error) {
 	if _, ok := v.store.tiers[tier]; !ok {
 		return unavailable(ReasonMissingTier, nil)
 	}
-	switch {
-	case v.g == nil:
+	switch v.Outcome() {
+	case OutcomeNone:
 		return unavailable(ReasonNotReady, nil)
-	case v.g.err != nil:
+	case OutcomeFailed:
 		return unavailable(ReasonSchedulerError, v.g.err)
-	case v.g.partial:
+	case OutcomePartial:
 		return unavailable(ReasonPartialTick, nil)
 	}
 	snap := v.g.snapshots[tier]

@@ -21,11 +21,11 @@ concurrency:
 
 jobs:
   changes:
-    # Drafts skip CI while review and fixes are in progress, leaving the
-    # laptop runner free. Marking the PR ready runs CI on its head.
+    # Drafts skip CI while review and fixes are in progress, saving
+    # runner minutes. Marking the PR ready runs CI on its head.
     # Runs with no PR (workflow_dispatch, a push to main) always run.
     if: github.event.pull_request.draft != true
-    runs-on: [self-hosted, macOS, ARM64]
+    runs-on: ubuntu-latest
     # Path filters apply to pull requests only. They compare with the previous
     # push, and GitHub keeps only the newest pending run, so a filtered run on
     # main could skip a change nobody tested. Every other event runs every job.
@@ -36,8 +36,10 @@ jobs:
       runelite: ${{ github.event_name != 'pull_request' || steps.filter.outputs.runelite == 'true' }}
       scripts: ${{ github.event_name != 'pull_request' || steps.filter.outputs.scripts == 'true' }}
     steps:
-      - uses: actions/checkout@v6
-      - uses: dorny/paths-filter@v3
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: dorny/paths-filter@0e4a8c6effa4802afeda77dc8d303f8176d7dfad # v3
         id: filter
         if: github.event_name == 'pull_request'
         with:
@@ -50,6 +52,7 @@ jobs:
               # integration, which only this job runs.
               - 'runelite-plugin/**'
               - 'web/**'
+              - '.github/actions/install-browser/**'
               # e2e runs the shipped Caddyfile in front of the compiled server.
               - 'deploy/**'
               - 'go.mod'
@@ -65,6 +68,7 @@ jobs:
               - '.github/workflows/pr-ci.yml'
             web:
               - 'web/**'
+              - '.github/actions/install-browser/**'
               - '.github/workflows/pr-ci.yml'
             runelite:
               - 'runelite-plugin/**'
@@ -74,6 +78,8 @@ jobs:
               - '.github/prompts/**'
               - 'ticket-afk.sh'
               - 'ticket-afk.test.sh'
+              - 'deploy/systemd/flip-backup.service'
+              - 'deploy/backup-heartbeat.test.py'
               - 'deploy/deploy-release.sh'
               - 'deploy/deploy-release.test.sh'
               - 'deploy/pin-upgrade.test.sh'
@@ -85,61 +91,36 @@ jobs:
               - 'deploy/ssh-kex-preflight.sh'
               - 'e2e/tools/load/production/**'
               - '.github/workflows/deploy.yml'
+              - '.github/workflows/release.yml'
+              - 'deploy/assemble-release*.py'
               - '.github/workflows/ssh-preflight.yml'
               - '.github/workflows/pr-ci.yml'
 
-  go:
+  # Start the three longest packages together on independent runners. Keep
+  # plain tests together when the root Go sources haven't changed.
+  go-tests:
+    outputs:
+      shards: ${{ strategy.job-total }}
     needs: changes
     if: needs.changes.outputs.go == 'true'
-    runs-on: [self-hosted, macOS, ARM64]
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: ${{ fromJSON(needs.changes.outputs.go_src == 'true' && '["backtest","journal","tradelog/web","long","rest"]' || '["plain"]') }}
+    runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
 
-      # Step-scoped caffeinate ends before Actions finishes post-job cleanup.
-      # Launchd keeps this assertion alive through the runner's final response;
-      # it expires after the job's 25-minute timeout even if the runner dies.
-      - name: Keep runner awake through job completion
-        run: |
-          label="dev.flip.pr-ci.go.${GITHUB_RUN_ID}.${GITHUB_RUN_ATTEMPT}"
-          launchctl submit -l "$label" -- /bin/sh -c 'trap "launchctl remove \"$1\"" 0; /usr/bin/caffeinate -is -t 1800' sh "$label"
-
-      # These persistent runners share Go's local caches. Restoring a remote
-      # archive repeats a multi-gigabyte download and overwrites warm entries.
       - name: Set up Go
-        uses: actions/setup-go@v6
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version-file: go.mod
-          cache: false
-
-      - name: Set up JDK for compiled-server Plugin integration
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '11'
-
-      - name: Set up Gradle for compiled-server Plugin integration
-        uses: gradle/actions/setup-gradle@v4
-
-      # No remote npm cache, as with Go: the runners share a warm ~/.npm, and
-      # restoring the archive costs more than npm ci saves.
-      - name: Set up Node for compiled-server page tests
-        uses: actions/setup-node@v5
-        with:
-          node-version: '22'
-
-      - name: Build frontend assets used by flip web
-        working-directory: web
-        run: |
-          # These MacBook runners can idle-sleep on battery during long commands.
-          caffeinate -i npm ci
-          caffeinate -i npm run build
-
-      - name: Install Chromium for compiled-server page checks
-        working-directory: web
-        run: caffeinate -i npx playwright install --with-deps --only-shell chromium
 
       - name: gofmt
+        if: matrix.suite == 'rest' || matrix.suite == 'plain'
         run: |
           unformatted="$(gofmt -l .)"
           if [[ -n "${unformatted}" ]]; then
@@ -149,11 +130,8 @@ jobs:
           fi
 
       - name: go vet
-        if: needs.changes.outputs.go_src == 'true'
-        run: caffeinate -i go vet ./...
-
-      - name: Build flip
-        run: caffeinate -i go build -o bin/flip ./cmd/flip
+        if: matrix.suite == 'rest'
+        run: go vet ./...
 
       # Unit tests run once: under the race detector when Go sources change,
       # plain otherwise. checkptr is off: it doubles the CPU of the transpiled
@@ -161,18 +139,47 @@ jobs:
       # `shell: bash` adds -o pipefail, so a failing test fails the step
       # through tee. warm-ci-caches.yml compiles with these same flags so this
       # step starts from a warm build cache. Allow ten minutes per package:
-      # the journal and web race suites can exceed five on the shared runners.
+      # the journal and web race suites can exceed five on the hosted runners.
       - name: Unit tests (race)
         id: race
         if: needs.changes.outputs.go_src == 'true'
         shell: bash
-        run: caffeinate -i go test -race -gcflags=all=-d=checkptr=0 -json -timeout 10m ./internal/... ./cmd/... | tee race.json
+        env:
+          SUITE: ${{ matrix.suite }}
+        run: |
+          : > race.json
+          race() {
+            go test -race -gcflags=all=-d=checkptr=0 -json -timeout 10m "$@" | tee -a race.json
+          }
+
+          # The long comparisons can overlap the real shutdown drain.
+          # Follow the shorter packages with snapshots. Reuse each
+          # filter on both sides so new tests run exactly once.
+          long='^Test(Compare|Shutdown|Quote|Recommend)'
+          snapshots='^TestSnapshot'
+          case "$SUITE" in
+            rest)
+              # Include new packages and children of the dedicated packages.
+              packages=$(go list -race -f '{{.Dir}}' ./internal/... ./cmd/... |
+                grep -Fxv -e "$PWD/internal/backtest" -e "$PWD/internal/journal" -e "$PWD/internal/tradelog/web")
+              mapfile -t targets <<< "$packages"
+              status=0
+              race "${targets[@]}" || status=$?
+              race -run "$snapshots" ./internal/journal
+              exit "$status"
+              ;;
+            backtest|tradelog/web) race -skip "$long" "./internal/$SUITE" ;;
+            long) race -run "$long" ./internal/backtest ./internal/tradelog/web ;;
+            journal) race -skip "$snapshots" ./internal/journal ;;
+            *) exit 1 ;;
+          esac
 
       - name: Upload race results
         if: always() && steps.race.outcome != 'skipped'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: race-results
+          name: race-part-${{ strategy.job-index }}
+          retention-days: 31 # Allow reruns on day 30 to finish.
           path: race.json
 
       # Internal tests read web/index.html, the Plugin contract fixtures under
@@ -180,129 +187,290 @@ jobs:
       # need them.
       - name: Unit tests
         if: needs.changes.outputs.go_src != 'true'
-        run: caffeinate -i go test ./internal/... ./cmd/...
+        run: go test ./internal/... ./cmd/...
+
+  # Branch protection requires "go". A failed matrix must fail this check
+  # even when it still has partial results to publish.
+  go:
+    needs: [changes, go-tests]
+    if: "!cancelled() && needs.changes.outputs.go == 'true'"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        if: needs.changes.outputs.go_src == 'true'
+        with:
+          pattern: race-part-*
+      - name: Collect race results
+        if: needs.changes.outputs.go_src == 'true'
+        run: |
+          if [[ "${{ needs.go-tests.result }}" == success ]]; then
+            for ((i=0; i<${{ needs.go-tests.outputs.shards }}; i++)); do
+              test -s "race-part-$i/race.json" || { echo "::error::Missing race shard $i"; exit 1; }
+            done
+          fi
+          cat race-part-*/race.json > race.json
+      - name: Upload race results
+        if: needs.changes.outputs.go_src == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: race-results
+          path: race.json
+      - name: Require every Go suite
+        run: test "${{ needs.go-tests.result }}" = success
+
+  # e2e runs beside the unit tests rather than after them, on runners of its
+  # own, since the race suite alone takes most of the job's budget. The
+  # browser journeys get runners to themselves: anything sharing their CPU
+  # slows Argon2id sign-ins past the pages' 5s assertions.
+  e2e:
+    needs: changes
+    if: needs.changes.outputs.go == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The serial Gradle probes and Caddy restarts run away from
+          # the CLI tests' concurrent server processes.
+          - suite: cli
+            args: -skip "$JOURNEYS|$INTEGRATIONS" ./...
+          - suite: integrations
+            args: -run "$INTEGRATIONS" ./...
+          # Separate account and billing specs from the rest. Complementary
+          # filters include new journeys without raising the per-runner cap.
+          - suite: journeys-phone
+            args: -run "$JOURNEYS/.*/^phone-390$" -skip "$JOURNEYS/$ACCOUNT_BILLING" .
+          - suite: journeys-phone-ab
+            args: -run "$JOURNEYS/$ACCOUNT_BILLING/^phone-390$" .
+          - suite: journeys-tablet
+            args: -run "$JOURNEYS/.*/^tablet-768$" -skip "$JOURNEYS/$ACCOUNT_BILLING" .
+          - suite: journeys-tablet-ab
+            args: -run "$JOURNEYS/$ACCOUNT_BILLING/^tablet-768$" .
+          - suite: journeys-desktop
+            args: -run "$JOURNEYS/.*/^desktop-1440$" -skip "$JOURNEYS/$ACCOUNT_BILLING" .
+          - suite: journeys-desktop-ab
+            args: -run "$JOURNEYS/$ACCOUNT_BILLING/^desktop-1440$" .
+    name: e2e (${{ matrix.suite }})
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+
+      - name: Set up JDK for compiled-server Plugin integration
+        if: matrix.suite == 'integrations'
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: '11'
+
+      - name: Set up Gradle for compiled-server Plugin integration
+        if: matrix.suite == 'integrations'
+        uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
+
+      - name: Set up Node for compiled-server page tests
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Build frontend assets used by flip web
+        working-directory: web
+        run: |
+          npm ci
+          npm run build
+
+      - name: Install Chromium for compiled-server page checks
+        if: startsWith(matrix.suite, 'journeys-')
+        uses: ./.github/actions/install-browser
+        with:
+          browsers: chromium
+          seed: ${{ matrix.suite == 'journeys-phone' }}
+
+      - name: Build flip
+        run: go build -o bin/flip ./cmd/flip
 
       # The pinned Caddy release validates deploy/Caddyfile; e2e then runs the
       # same file in front of the compiled server.
       - name: Validate Caddy configuration
+        if: matrix.suite == 'cli' || matrix.suite == 'integrations'
         run: |
-          caffeinate -i deploy/validate-caddy.sh
+          deploy/validate-caddy.sh
           echo "FLIP_CADDY_BIN=$(deploy/validate-caddy.sh --bin)" >> "$GITHUB_ENV"
+
+      # Each journey's deployment writes its scorer's market data and journal
+      # to TMPDIR. On a hosted runner's disk, journal commits queued behind the
+      # scorer's writes outlast a page's 5s assertion; tmpfs keeps disk latency
+      # out of journeys that test the pages.
+      - name: Keep journey deployments in memory
+        if: startsWith(matrix.suite, 'journeys-')
+        run: echo "TMPDIR=$(mktemp -d /dev/shm/e2e.XXXXXX)" >> "$GITHUB_ENV"
 
       - name: e2e tests
         working-directory: e2e
         env:
           FLIP_BIN: ${{ github.workspace }}/bin/flip
-        # One package, so -parallel alone sets how many tests share the runner.
-        run: caffeinate -i go test -parallel 8 ./...
+          JOURNEYS: ^TestProductionBrowserJourneysUseQAHTTPSDeployment$
+          ACCOUNT_BILLING: ^(account|billing)
+          INTEGRATIONS: ^Test(Caddy.*|CompiledWebPluginSessionTransport|RuneLiteOkHttpKeyExchange)$
+        # One package, so -parallel alone sets how many tests share the
+        # runner. Journeys queued for a slot count against -timeout, which
+        # stays under the job's limit rather than the 10m default.
+        run: go test -parallel 8 -timeout 20m ${{ matrix.args }}
 
-  web:
+  web-tests:
     needs: changes
     if: needs.changes.outputs.web == 'true'
-    runs-on: [self-hosted, macOS, ARM64]
+    strategy:
+      fail-fast: false
+      matrix:
+        # Let Playwright partition all projects, including new tests. Each
+        # runner keeps the two-worker limit in playwright.config.ts.
+        suite: [frontend, 1/3, 2/3, 3/3]
+    runs-on: ubuntu-latest
     defaults:
       run:
         working-directory: web
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
 
       - name: Set up Node
-        uses: actions/setup-node@v5
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: '22'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
 
       - name: Install dependencies
-        run: caffeinate -i npm ci
+        run: npm ci
 
       - name: Frontend checks
-        run: caffeinate -i npm run check
+        if: matrix.suite == 'frontend'
+        run: npm run check
 
       - name: Install browser engines
-        run: caffeinate -i npx playwright install --with-deps --only-shell chromium firefox webkit
+        if: matrix.suite != 'frontend'
+        uses: ./.github/actions/install-browser
+        with:
+          browsers: chromium firefox webkit
+          seed: ${{ matrix.suite == '1/3' }}
 
       - name: Browser tests
-        run: caffeinate -i npm run test:browser
+        if: matrix.suite != 'frontend'
+        run: npm run test:browser -- --shard=${{ matrix.suite }}
+
+  web:
+    needs: [changes, web-tests]
+    if: "!cancelled() && needs.changes.outputs.web == 'true'"
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require frontend checks and every browser shard
+        run: test "${{ needs.web-tests.result }}" = success
 
   runelite-plugin:
     needs: changes
     if: needs.changes.outputs.runelite == 'true'
-    runs-on: [self-hosted, macOS, ARM64]
+    runs-on: ubuntu-latest
     defaults:
       run:
         working-directory: runelite-plugin
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
 
       - name: Set up JDK
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         with:
           distribution: temurin
           java-version: '11'
 
       - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
 
       - name: Build and test
-        run: caffeinate -i ./gradlew build
+        run: ./gradlew build
+
+      - name: Reject changed Gradle and client artifacts
+        run: bash verify-inputs.test.sh
 
       - name: Upload test report
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: runelite-plugin-test-report
           path: runelite-plugin/build/reports/tests
           retention-days: 7
 
-  scripts:
+  script-tests:
     needs: changes
     if: needs.changes.outputs.scripts == 'true'
-    runs-on: [self-hosted, macOS, ARM64]
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [release, automation]
+    runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
 
       - name: Set up Node
-        uses: actions/setup-node@v5
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: '22'
 
-      # Every *.test.mjs, not one named file: post-review-findings,
-      # validate-review-findings and finish-fix all ship tests that no
-      # workflow was running.
-      - name: PR automation script tests
-        run: caffeinate -i node --test '.github/scripts/*.test.mjs'
-
-      # run-agent.sh's provider swap is process wiring -- which engine ran, with
-      # which model, and what exit status a usage limit produces -- so it is
-      # covered by a bash harness with both CLIs stubbed, not by node --test.
-      - name: Agent runner tests
-        run: caffeinate -i bash .github/scripts/run-agent.test.sh
-
-      # The limit-wait spinner is terminal behaviour -- one redrawn line, a
-      # cursor that always comes back -- so it is driven through a real pty.
-      - name: Wait spinner tests
-        run: caffeinate -i bash .github/scripts/wait-spinner.test.sh
-
-      # Drives ticket-afk.sh end to end against a throwaway git repo with `gh`
-      # and both agent CLIs stubbed, for the one invariant no unit test reaches:
-      # a usage limit must never reach hand_back.
-      - name: Ticket driver forced-limit rehearsal
-        run: caffeinate -i bash ticket-afk.test.sh
-
-      # The production deploy's failure paths act on a live host, so they are
-      # rehearsed against a throwaway release layout with systemctl, curl and
-      # the backup stubbed.
-      - name: Production deploy script tests
+      # These harnesses own separate throwaway repos and host layouts.
+      # Bash -e propagates each foreground failure and the explicit wait
+      # propagates the background suite's status.
+      - name: PR automation and ticket driver tests
+        if: matrix.suite == 'automation'
+        shell: bash
         run: |
-          caffeinate -i bash deploy/deploy-release.test.sh
-          caffeinate -i bash deploy/pin-upgrade.test.sh
-          caffeinate -i bash deploy/shipped-changes.test.sh
-          caffeinate -i bash deploy/deploy-workflow.test.sh
-          caffeinate -i python3 deploy/deploy-workflow-ssh.test.py
+          node --test '.github/scripts/*.test.mjs' &
+          automation=$!
+          bash .github/scripts/run-agent.test.sh
+          bash .github/scripts/wait-spinner.test.sh
+          bash ticket-afk.test.sh
+          wait "$automation"
+
+      - name: Release rehearsals and deployment script tests
+        if: matrix.suite == 'release'
+        shell: bash
+        run: |
+          bash deploy/deploy-release.test.sh &
+          release=$!
+          python3 deploy/backup-heartbeat.test.py
+          bash deploy/pin-upgrade.test.sh
+          bash deploy/shipped-changes.test.sh
+          python3 deploy/assemble-release.test.py
+          bash deploy/deploy-workflow.test.sh
+          python3 deploy/deploy-workflow-ssh.test.py
+          wait "$release"
 
       # Staging writes the administrator's credentials onto the production
       # host, and the run stops its backup timer, so both are rehearsed against
-      # a throwaway directory with ssh and systemctl stubbed.
+      # a throwaway directory with ssh and systemctl stubbed. The evidence
+      # script parses host logs, so it runs against fixtures.
       - name: Production load staging tests
+        if: matrix.suite == 'release'
         run: |
-          caffeinate -i bash e2e/tools/load/production/stage.test.sh
-          caffeinate -i bash e2e/tools/load/production/run.test.sh
+          bash e2e/tools/load/production/stage.test.sh
+          bash e2e/tools/load/production/run.test.sh
+          bash e2e/tools/load/production/evidence.test.sh
+
+  scripts:
+    needs: [changes, script-tests]
+    if: "!cancelled() && needs.changes.outputs.scripts == 'true'"
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require both script suites
+        run: test "${{ needs.script-tests.result }}" = success

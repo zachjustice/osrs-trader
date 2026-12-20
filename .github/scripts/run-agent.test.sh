@@ -12,11 +12,15 @@
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-RUN_AGENT="$SCRIPT_DIR/run-agent.sh"
+
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
+cp -R "$SCRIPT_DIR" "$WORK/scripts"
+cp "$SCRIPT_DIR/fixtures/provider-stub.mjs" "$WORK/scripts/agent-worker.mjs"
+RUN_AGENT="$WORK/scripts/run-agent.sh"
 STUB_DIR="$WORK/bin"
+export FIXTURE_PROVIDERS="$STUB_DIR"
 mkdir -p "$STUB_DIR"
 
 # Each stub echoes whatever CODEX_SAYS/CLAUDE_SAYS holds, exits with
@@ -30,7 +34,7 @@ printf '%s\n' "$engine" >> "\$CALLS"
 if [[ "$engine" == "claude" && "\${CLAUDE_NEEDS_EDIT:-0}" == "1" ]]; then
   can_edit=0
   for arg in "\$@"; do
-    [[ "\$arg" == "--dangerously-skip-permissions" ]] && can_edit=1
+    [[ "\$arg" == "acceptEdits" ]] && can_edit=1
   done
   if [[ \$can_edit -eq 0 ]]; then
     printf '%s\n' 'I need permission to edit e2e/setup.sh and e2e/README.md.'
@@ -201,38 +205,19 @@ CLAUDE_SAYS="all good" CLAUDE_STATUS=0 \
 check "pinned, not the alias" "$PROVIDER" "claude claude-opus-5-5"
 
 # ---------------------------------------------------------------------------
-# A usage limit must never surface as an ordinary failure, even when the second
-# engine cannot be reached at all: exiting 127 here would reach ticket-afk.sh's
-# hand_back and burn the ticket over a transient quota.
-# ---------------------------------------------------------------------------
-# A PATH with the tools run-agent.sh needs but genuinely no `claude` on it. The
-# real CLIs live in /opt/homebrew/bin alongside node and jq, so hiding the stub
-# is not enough -- the real claude would be found and actually invoked.
-TOOLS_DIR="$WORK/tools"
-CODEX_ONLY_DIR="$WORK/bin-codex-only"
-mkdir -p "$TOOLS_DIR" "$CODEX_ONLY_DIR"
-for tool in node jq; do
-  ln -sf "$(command -v "$tool")" "$TOOLS_DIR/$tool"
-done
-cp "$STUB_DIR/codex" "$CODEX_ONLY_DIR/codex"
+# A fallback provider cannot run on the host when isolation fails.
+CODEX_SAYS="$LIMIT_LINE" CODEX_STATUS=1 CLAUDE_STATUS=77 \
+  run_case "fallback worker unavailable"
+check "the split run pauses" "$STATUS" 77
+check "both workers requested" "$CALLS_SEEN" "codex claude"
 
-REAL_PATH="$PATH"
-PATH="$CODEX_ONLY_DIR:$TOOLS_DIR:/usr/bin:/bin"
-export PATH
-# Guard: if this fails the case below would pass for the wrong reason.
-if command -v claude >/dev/null 2>&1; then
-  echo "FAIL harness: claude is still on PATH; the missing-engine case is vacuous" >&2
-  FAILURES=$((FAILURES + 1))
-fi
-
-CODEX_SAYS="$LIMIT_LINE" CODEX_STATUS=1 \
-  run_case "codex limited and claude is not installed"
-check "exit status is EX_TEMPFAIL, not 127" "$STATUS" 75
-check "only codex ran" "$CALLS_SEEN" "codex"
-check_match "the missing engine is explained" "$STDERR" "is not installed"
-
-PATH="$REAL_PATH"
-export PATH
+# A signed-out engine stops the run rather than swapping, even when its log
+# also reads as a limit: the other engine could hide that every later ticket
+# will fail the same way.
+CLAUDE_SAYS="$LIMIT_LINE" CLAUDE_STATUS=79 CODEX_SAYS="did the work" CODEX_STATUS=0 \
+  run_case "signed-out engine" claude "opus"
+check "the run stops for sign-in" "$STATUS" 79
+check "no swap happened" "$CALLS_SEEN" "claude"
 
 # ---------------------------------------------------------------------------
 # The other direction of the same invariant: work the agent actually delivered

@@ -9,10 +9,28 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/zachjustice/osrs-trader/internal/auth"
 )
+
+// commitAtRequestTime keeps synthetic fixture timestamps independent of wall time.
+func (s *Sessions) commitAtRequestTime(ctx context.Context, tokenHash string, data []byte, nowMs, expiresAtMs int64, owner *SessionOwner, userAgentLabel string) error {
+	fixture := *s
+	fixture.clock = func() int64 { return nowMs }
+	return fixture.Commit(ctx, tokenHash, data, nowMs, expiresAtMs, owner, userAgentLabel)
+}
+
+func seedBrowserLogin(t *testing.T, j *Journal, id, email string) *BrowserLogin {
+	t.Helper()
+	seedUser(t, j, id, email, "Owner", "active", "user", 1)
+	if _, err := j.db.Exec(`INSERT INTO password_credentials (user_id, password_hash, changed_at_ms)
+		VALUES (?, 'fixture', 1)`, id); err != nil {
+		t.Fatal(err)
+	}
+	return &BrowserLogin{EmailKey: email, ExpectedHash: "fixture", Status: auth.StatusActive, EmailVerified: true}
+}
 
 var expectedSessionColumns = map[string][]columnSpec{
 	"browser_sessions": {
@@ -38,11 +56,11 @@ var expectedSessionForeignKeys = map[string][]foreignKeySpec{
 func TestFreshSchemaSessionConstraints(t *testing.T) {
 	j := newTestJournal(t)
 	for table, wantColumns := range expectedSessionColumns {
-		gotColumns := tableColumns(t, j.db, table)
+		gotColumns := tableColumns(t, j.db.DB, table)
 		if !slices.Equal(gotColumns, wantColumns) {
 			t.Errorf("%s columns = %+v, want %+v", table, gotColumns, wantColumns)
 		}
-		gotForeignKeys := tableForeignKeys(t, j.db, table)
+		gotForeignKeys := tableForeignKeys(t, j.db.DB, table)
 		wantForeignKeys := append([]foreignKeySpec(nil), expectedSessionForeignKeys[table]...)
 		sortForeignKeys(gotForeignKeys)
 		sortForeignKeys(wantForeignKeys)
@@ -50,10 +68,10 @@ func TestFreshSchemaSessionConstraints(t *testing.T) {
 			t.Errorf("%s foreign keys = %+v, want %+v", table, gotForeignKeys, wantForeignKeys)
 		}
 	}
-	if got := indexColumns(t, j.db, "browser_sessions_user_expiry"); !slices.Equal(got, []string{"user_id", "expires_at_ms"}) {
+	if got := indexColumns(t, j.db.DB, "browser_sessions_user_expiry"); !slices.Equal(got, []string{"user_id", "expires_at_ms"}) {
 		t.Errorf("browser_sessions_user_expiry columns = %v, want [user_id expires_at_ms]", got)
 	}
-	if got := indexColumns(t, j.db, "browser_sessions_expiry"); !slices.Equal(got, []string{"expires_at_ms"}) {
+	if got := indexColumns(t, j.db.DB, "browser_sessions_expiry"); !slices.Equal(got, []string{"expires_at_ms"}) {
 		t.Errorf("browser_sessions_expiry columns = %v, want [expires_at_ms]", got)
 	}
 
@@ -123,7 +141,7 @@ func TestSessionFindMissingRevokedAndExpired(t *testing.T) {
 		t.Fatalf("Find(unknown) = found=%v err=%v, want found=false err=nil", found, err)
 	}
 
-	if err := sessions.Commit(ctx, "th-live", []byte("data"), 100, 200, nil, "ua"); err != nil {
+	if err := sessions.commitAtRequestTime(ctx, "th-live", []byte("data"), 100, 200, nil, "ua"); err != nil {
 		t.Fatalf("Commit: %v", err)
 	}
 	if data, found, err := sessions.Find(ctx, "th-live", 150); err != nil || !found || string(data) != "data" {
@@ -136,7 +154,7 @@ func TestSessionFindMissingRevokedAndExpired(t *testing.T) {
 		t.Fatalf("Find(expired) = found=%v err=%v, want found=false", found, err)
 	}
 
-	if err := sessions.Commit(ctx, "th-revoked", []byte("data"), 100, 200, nil, "ua"); err != nil {
+	if err := sessions.commitAtRequestTime(ctx, "th-revoked", []byte("data"), 100, 200, nil, "ua"); err != nil {
 		t.Fatalf("Commit: %v", err)
 	}
 	if err := sessions.Revoke(ctx, "th-revoked", 110); err != nil {
@@ -156,12 +174,12 @@ func TestSessionRevokeUnknownTokenIsANoOp(t *testing.T) {
 
 func TestSessionCommitAttachesOwnerAtomicallyWithAuthenticatedAtMs(t *testing.T) {
 	j := newTestJournal(t)
-	seedUser(t, j, "u1", "attach@example.com", "Owner", "active", "user", 1)
+	login := seedBrowserLogin(t, j, "u1", "attach@example.com")
 	sessions := j.Sessions()
 	ctx := context.Background()
 
-	owner := &SessionOwner{UserID: "u1", AuthenticatedAtMs: 500}
-	if err := sessions.Commit(ctx, "th-auth", []byte("data"), 500, 24*3600*1000+500, owner, "ua"); err != nil {
+	owner := &SessionOwner{UserID: "u1", Login: login, AuthenticatedAtMs: 500}
+	if err := sessions.commitAtRequestTime(ctx, "th-auth", []byte("data"), 500, 24*3600*1000+500, owner, "ua"); err != nil {
 		t.Fatalf("Commit: %v", err)
 	}
 
@@ -177,12 +195,72 @@ func TestSessionCommitAttachesOwnerAtomicallyWithAuthenticatedAtMs(t *testing.T)
 	}
 }
 
+func TestSessionCommitRequiresCurrentLoginWhenAttachingAnOwner(t *testing.T) {
+	j := newTestJournal(t)
+	login := seedBrowserLogin(t, j, "alice", "alice@example.com")
+	other := seedBrowserLogin(t, j, "bob", "bob@example.com")
+	seedSession(t, j, "", "pre-auth", 1, 500)
+	ctx := t.Context()
+	commit := func(token string, proof *BrowserLogin) error {
+		owner := &SessionOwner{UserID: "alice", AuthenticatedAtMs: 100, Login: proof}
+		return j.Sessions().commitAtRequestTime(ctx, token, []byte("login"), 100, 500, owner, "Browser")
+	}
+	for _, token := range []string{"fresh", "pre-auth"} {
+		// The fixtures even share a hash. The proof must match this
+		// Account and its own normalized sign-in address.
+		for _, proof := range []*BrowserLogin{nil, other} {
+			if err := commit(token, proof); !errors.Is(err, auth.ErrInvalidCredentials) {
+				t.Fatalf("invalid proof for %s: %v", token, err)
+			}
+		}
+	}
+	if _, found, err := j.Sessions().Find(ctx, "fresh", 100); err != nil || found {
+		t.Fatalf("refused session found = %v, err = %v", found, err)
+	}
+	if data, found, err := j.Sessions().Find(ctx, "pre-auth", 100); err != nil || !found || string(data) != "data" {
+		t.Fatalf("pre-auth session changed: found = %v, data = %q, err = %v", found, data, err)
+	}
+	if err := commit("pre-auth", login); err != nil {
+		t.Fatalf("current credentials: %v", err)
+	}
+
+	seedBrowserSessions(t, j, "alice", MaxActiveSessionsPerAccount-1)
+	stale := *login
+	stale.ExpectedHash = "old"
+	if err := commit("fresh", &stale); !errors.Is(err, auth.ErrInvalidCredentials) {
+		t.Fatalf("stale login exposed Account capacity: %v", err)
+	}
+}
+
+func TestSessionCommitRollsBackRotationOnInsertFailure(t *testing.T) {
+	j := newTestJournal(t)
+	login := seedBrowserLogin(t, j, "alice", "alice@example.com")
+	seedUser(t, j, "bob", "bob@example.com", "Bob", "active", "user", 1)
+	login.PreviousTokenHash = seedSession(t, j, "bob", "previous", 1, 500)
+	if _, err := j.db.Exec(`CREATE TRIGGER fail_login BEFORE INSERT ON browser_sessions
+		BEGIN SELECT RAISE(ABORT, 'injected failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	owner := &SessionOwner{UserID: "alice", AuthenticatedAtMs: 100, Login: login}
+	ctx := t.Context()
+	err := j.Sessions().commitAtRequestTime(ctx, "new", []byte("login"), 100, 500, owner, "Browser")
+	if err == nil || !strings.Contains(err.Error(), "injected failure") {
+		t.Fatalf("session insert: %v", err)
+	}
+	if _, found, err := j.Sessions().Find(ctx, "previous", 100); err != nil || !found {
+		t.Fatalf("previous session found = %v, err = %v", found, err)
+	}
+	if _, found, err := j.Sessions().Find(ctx, "new", 100); err != nil || found {
+		t.Fatalf("new session found = %v, err = %v", found, err)
+	}
+}
+
 func TestSessionCommitRefusesToResurrectARevokedToken(t *testing.T) {
 	j := newTestJournal(t)
 	sessions := j.Sessions()
 	ctx := context.Background()
 
-	if err := sessions.Commit(ctx, "th-race", []byte("v1"), 100, 200, nil, "ua"); err != nil {
+	if err := sessions.commitAtRequestTime(ctx, "th-race", []byte("v1"), 100, 200, nil, "ua"); err != nil {
 		t.Fatalf("initial Commit: %v", err)
 	}
 	if err := sessions.Revoke(ctx, "th-race", 150); err != nil {
@@ -191,7 +269,7 @@ func TestSessionCommitRefusesToResurrectARevokedToken(t *testing.T) {
 	// A save loaded before the revocation and committed after it -- the
 	// "loaded request racing with logout" scenario -- must not clear the
 	// tombstone or write fresh data over it.
-	err := sessions.Commit(ctx, "th-race", []byte("v2-post-revoke"), 160, 260, nil, "ua")
+	err := sessions.commitAtRequestTime(ctx, "th-race", []byte("v2-post-revoke"), 160, 260, nil, "ua")
 	if !errors.Is(err, ErrSessionRevoked) {
 		t.Fatalf("Commit after revoke = %v, want ErrSessionRevoked", err)
 	}
@@ -221,7 +299,7 @@ func TestSessionRevocationSurvivesReopen(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
-	if err := j1.Sessions().Commit(ctx, "th-reopen", []byte("data"), 100, 999_999_999_999, nil, "ua"); err != nil {
+	if err := j1.Sessions().commitAtRequestTime(ctx, "th-reopen", []byte("data"), 100, 999_999_999_999, nil, "ua"); err != nil {
 		t.Fatalf("Commit: %v", err)
 	}
 	if err := j1.Sessions().Revoke(ctx, "th-reopen", 150); err != nil {
@@ -240,7 +318,7 @@ func TestSessionRevocationSurvivesReopen(t *testing.T) {
 		t.Fatalf("Find after reopen = found=%v err=%v, want found=false (revocation must survive restart)", found, err)
 	}
 	// A save racing after reopen must still refuse to resurrect it.
-	err = j2.Sessions().Commit(ctx, "th-reopen", []byte("resurrected"), 200, 999_999_999_999, nil, "ua")
+	err = j2.Sessions().commitAtRequestTime(ctx, "th-reopen", []byte("resurrected"), 200, 999_999_999_999, nil, "ua")
 	if !errors.Is(err, ErrSessionRevoked) {
 		t.Fatalf("Commit after reopen = %v, want ErrSessionRevoked", err)
 	}
@@ -248,20 +326,20 @@ func TestSessionRevocationSurvivesReopen(t *testing.T) {
 
 func TestSessionCommitEnforcesCapacityAtomicallyAndDoesNotEvict(t *testing.T) {
 	j := newTestJournal(t)
-	seedUser(t, j, "u1", "capacity@example.com", "Owner", "active", "user", 1)
+	login := seedBrowserLogin(t, j, "u1", "capacity@example.com")
 	sessions := j.Sessions()
 	ctx := context.Background()
 
 	for i := 0; i < MaxActiveSessionsPerAccount; i++ {
-		owner := &SessionOwner{UserID: "u1", AuthenticatedAtMs: 100}
+		owner := &SessionOwner{UserID: "u1", Login: login, AuthenticatedAtMs: 100}
 		tokenHash := "th-" + string(rune('a'+i))
-		if err := sessions.Commit(ctx, tokenHash, []byte("d"), 100, 10_000, owner, "ua"); err != nil {
+		if err := sessions.commitAtRequestTime(ctx, tokenHash, []byte("d"), 100, 10_000, owner, "ua"); err != nil {
 			t.Fatalf("Commit #%d: %v", i, err)
 		}
 	}
 
-	owner := &SessionOwner{UserID: "u1", AuthenticatedAtMs: 100}
-	err := sessions.Commit(ctx, "th-overflow", []byte("d"), 100, 10_000, owner, "ua")
+	owner := &SessionOwner{UserID: "u1", Login: login, AuthenticatedAtMs: 100}
+	err := sessions.commitAtRequestTime(ctx, "th-overflow", []byte("d"), 100, 10_000, owner, "ua")
 	if !errors.Is(err, ErrSessionLimitReached) {
 		t.Fatalf("Commit at capacity = %v, want ErrSessionLimitReached", err)
 	}
@@ -284,22 +362,22 @@ func TestSessionCommitEnforcesCapacityAtomicallyAndDoesNotEvict(t *testing.T) {
 	if err := sessions.Revoke(ctx, "th-a", 100); err != nil {
 		t.Fatalf("Revoke: %v", err)
 	}
-	if err := sessions.Commit(ctx, "th-replacement", []byte("d"), 100, 10_000, owner, "ua"); err != nil {
+	if err := sessions.commitAtRequestTime(ctx, "th-replacement", []byte("d"), 100, 10_000, owner, "ua"); err != nil {
 		t.Fatalf("Commit replacement after revoke: %v", err)
 	}
 }
 
 func TestSessionCommitConcurrentLoginsCannotExceedCapacity(t *testing.T) {
 	j := newTestJournal(t)
-	seedUser(t, j, "u1", "concurrent@example.com", "Owner", "active", "user", 1)
+	login := seedBrowserLogin(t, j, "u1", "concurrent@example.com")
 	sessions := j.Sessions()
 	ctx := context.Background()
 
 	// Pre-fill to one below the cap so the race is over the LAST slot.
 	for i := 0; i < MaxActiveSessionsPerAccount-1; i++ {
-		owner := &SessionOwner{UserID: "u1", AuthenticatedAtMs: 100}
+		owner := &SessionOwner{UserID: "u1", Login: login, AuthenticatedAtMs: 100}
 		tokenHash := "th-pre-" + string(rune('a'+i))
-		if err := sessions.Commit(ctx, tokenHash, []byte("d"), 100, 10_000, owner, "ua"); err != nil {
+		if err := sessions.commitAtRequestTime(ctx, tokenHash, []byte("d"), 100, 10_000, owner, "ua"); err != nil {
 			t.Fatalf("Commit #%d: %v", i, err)
 		}
 	}
@@ -311,9 +389,9 @@ func TestSessionCommitConcurrentLoginsCannotExceedCapacity(t *testing.T) {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			owner := &SessionOwner{UserID: "u1", AuthenticatedAtMs: 100}
+			owner := &SessionOwner{UserID: "u1", Login: login, AuthenticatedAtMs: 100}
 			tokenHash := "th-race-" + string(rune('a'+i))
-			results[i] = sessions.Commit(ctx, tokenHash, []byte("d"), 100, 10_000, owner, "ua")
+			results[i] = sessions.commitAtRequestTime(ctx, tokenHash, []byte("d"), 100, 10_000, owner, "ua")
 		}(i)
 	}
 	wg.Wait()
@@ -343,8 +421,10 @@ func TestSessionCommitConcurrentLoginsCannotExceedCapacity(t *testing.T) {
 
 func TestSessionListActiveReturnsOnlyTheOwnersLiveSessionsAndMarksCurrent(t *testing.T) {
 	j := newTestJournal(t)
-	seedUser(t, j, "u1", "owner@example.com", "Owner", "active", "user", 1)
-	seedUser(t, j, "u2", "other@example.com", "Other", "active", "user", 1)
+	logins := map[auth.UserID]*BrowserLogin{
+		"u1": seedBrowserLogin(t, j, "u1", "owner@example.com"),
+		"u2": seedBrowserLogin(t, j, "u2", "other@example.com"),
+	}
 	sessions := j.Sessions()
 	ctx := context.Background()
 
@@ -360,13 +440,13 @@ func TestSessionListActiveReturnsOnlyTheOwnersLiveSessionsAndMarksCurrent(t *tes
 		{"expired-hash", "u1", 100, 300, "Expired"},
 		{"foreign-hash", "u2", 100, 1_000, "Foreign"},
 	} {
-		owner := &SessionOwner{UserID: fixture.userID, AuthenticatedAtMs: fixture.nowMs}
-		if err := sessions.Commit(ctx, fixture.tokenHash, []byte("data"), fixture.nowMs, fixture.expiresMs, owner, fixture.label); err != nil {
+		owner := &SessionOwner{UserID: fixture.userID, Login: logins[fixture.userID], AuthenticatedAtMs: fixture.nowMs}
+		if err := sessions.commitAtRequestTime(ctx, fixture.tokenHash, []byte("data"), fixture.nowMs, fixture.expiresMs, owner, fixture.label); err != nil {
 			t.Fatalf("Commit(%s): %v", fixture.tokenHash, err)
 		}
 	}
-	if err := sessions.Commit(ctx, "revoked-hash", []byte("data"), 100, 1_000,
-		&SessionOwner{UserID: "u1", AuthenticatedAtMs: 100}, "Revoked"); err != nil {
+	if err := sessions.commitAtRequestTime(ctx, "revoked-hash", []byte("data"), 100, 1_000,
+		&SessionOwner{UserID: "u1", Login: logins["u1"], AuthenticatedAtMs: 100}, "Revoked"); err != nil {
 		t.Fatalf("Commit(revoked): %v", err)
 	}
 	if err := sessions.Revoke(ctx, "revoked-hash", 250); err != nil {
@@ -402,8 +482,10 @@ func TestSessionListActiveReturnsOnlyTheOwnersLiveSessionsAndMarksCurrent(t *tes
 
 func TestSessionRevokeActiveByIDIsOwnerScopedAndReportsCurrent(t *testing.T) {
 	j := newTestJournal(t)
-	seedUser(t, j, "u1", "owner@example.com", "Owner", "active", "user", 1)
-	seedUser(t, j, "u2", "other@example.com", "Other", "active", "user", 1)
+	logins := map[auth.UserID]*BrowserLogin{
+		"u1": seedBrowserLogin(t, j, "u1", "owner@example.com"),
+		"u2": seedBrowserLogin(t, j, "u2", "other@example.com"),
+	}
 	sessions := j.Sessions()
 	ctx := context.Background()
 
@@ -415,8 +497,8 @@ func TestSessionRevokeActiveByIDIsOwnerScopedAndReportsCurrent(t *testing.T) {
 		{"other-hash", "u1"},
 		{"foreign-hash", "u2"},
 	} {
-		if err := sessions.Commit(ctx, fixture.tokenHash, []byte("data"), 100, 1_000,
-			&SessionOwner{UserID: fixture.userID, AuthenticatedAtMs: 100}, "Browser"); err != nil {
+		if err := sessions.commitAtRequestTime(ctx, fixture.tokenHash, []byte("data"), 100, 1_000,
+			&SessionOwner{UserID: fixture.userID, Login: logins[fixture.userID], AuthenticatedAtMs: 100}, "Browser"); err != nil {
 			t.Fatalf("Commit(%s): %v", fixture.tokenHash, err)
 		}
 	}
@@ -472,7 +554,7 @@ func TestSessionTargetedRevocationWinsAgainstAStaleSaveAcrossConnections(t *test
 	if err != nil {
 		t.Fatal(err)
 	}
-	seedUser(t, writer, "u1", "race@example.com", "Owner", "active", "user", 1)
+	login := seedBrowserLogin(t, writer, "u1", "race@example.com")
 	revoker, err := Open(path)
 	if err != nil {
 		t.Fatal(err)
@@ -480,10 +562,11 @@ func TestSessionTargetedRevocationWinsAgainstAStaleSaveAcrossConnections(t *test
 	t.Cleanup(func() { _ = revoker.Close() })
 
 	ctx := context.Background()
-	owner := &SessionOwner{UserID: "u1", AuthenticatedAtMs: 100}
-	if err := writer.Sessions().Commit(ctx, "stale-save-hash", []byte("before"), 100, 1_000, owner, "Browser"); err != nil {
+	owner := &SessionOwner{UserID: "u1", Login: login, AuthenticatedAtMs: 100}
+	if err := writer.Sessions().commitAtRequestTime(ctx, "stale-save-hash", []byte("before"), 100, 1_000, owner, "Browser"); err != nil {
 		t.Fatalf("initial Commit: %v", err)
 	}
+	owner.Login = nil
 	listed, err := revoker.Sessions().ListActive(ctx, "u1", "stale-save-hash", 200)
 	if err != nil || len(listed) != 1 {
 		t.Fatalf("ListActive through second connection = %+v, err=%v", listed, err)
@@ -499,7 +582,7 @@ func TestSessionTargetedRevocationWinsAgainstAStaleSaveAcrossConnections(t *test
 		}
 		close(loaded)
 		<-allowSave
-		saveResult <- writer.Sessions().Commit(ctx, "stale-save-hash", []byte("after"), 300, 1_300, owner, "Browser")
+		saveResult <- writer.Sessions().commitAtRequestTime(ctx, "stale-save-hash", []byte("after"), 300, 1_300, owner, "Browser")
 	}()
 
 	<-loaded
@@ -523,7 +606,7 @@ func TestSessionTargetedRevocationWinsAgainstAStaleSaveAcrossConnections(t *test
 	if _, found, err := reopened.Sessions().Find(ctx, "stale-save-hash", 400); err != nil || found {
 		t.Fatalf("Find after reopen = found=%v err=%v, want false/nil", found, err)
 	}
-	if err := reopened.Sessions().Commit(ctx, "stale-save-hash", []byte("resurrect"), 400, 1_400, owner, "Browser"); !errors.Is(err, ErrSessionRevoked) {
+	if err := reopened.Sessions().commitAtRequestTime(ctx, "stale-save-hash", []byte("resurrect"), 400, 1_400, owner, "Browser"); !errors.Is(err, ErrSessionRevoked) {
 		t.Fatalf("Commit after reopen = %v, want ErrSessionRevoked", err)
 	}
 }
@@ -535,7 +618,7 @@ func TestSessionListAcrossConnectionsObservesCreateAndRefresh(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = writer.Close() })
-	seedUser(t, writer, "u1", "list-race@example.com", "Owner", "active", "user", 1)
+	login := seedBrowserLogin(t, writer, "u1", "list-race@example.com")
 	reader, err := Open(path)
 	if err != nil {
 		t.Fatal(err)
@@ -545,15 +628,16 @@ func TestSessionListAcrossConnectionsObservesCreateAndRefresh(t *testing.T) {
 	created := make(chan struct{})
 	listed := make(chan struct{})
 	writeResult := make(chan error, 1)
-	owner := &SessionOwner{UserID: "u1", AuthenticatedAtMs: 100}
+	owner := &SessionOwner{UserID: "u1", Login: login, AuthenticatedAtMs: 100}
 	go func() {
-		if err := writer.Sessions().Commit(context.Background(), "interleaved-hash", []byte("v1"), 100, 1_000, owner, "Browser"); err != nil {
+		if err := writer.Sessions().commitAtRequestTime(context.Background(), "interleaved-hash", []byte("v1"), 100, 1_000, owner, "Browser"); err != nil {
 			writeResult <- err
 			return
 		}
+		owner.Login = nil
 		close(created)
 		<-listed
-		writeResult <- writer.Sessions().Commit(context.Background(), "interleaved-hash", []byte("v2"), 300, 1_300, owner, "Browser")
+		writeResult <- writer.Sessions().commitAtRequestTime(context.Background(), "interleaved-hash", []byte("v2"), 300, 1_300, owner, "Browser")
 	}()
 
 	<-created
@@ -568,5 +652,130 @@ func TestSessionListAcrossConnectionsObservesCreateAndRefresh(t *testing.T) {
 	got, err = reader.Sessions().ListActive(context.Background(), "u1", "interleaved-hash", 400)
 	if err != nil || len(got) != 1 || got[0].LastSeenAtMs == nil || *got[0].LastSeenAtMs != 300 || got[0].ExpiresAtMs != 1_300 {
 		t.Fatalf("ListActive after refresh = %+v, err=%v", got, err)
+	}
+}
+
+// TestSessionCommitRefusesToRefreshAnExpiredToken walks one token through
+// refresh, expiry, and revocation: a save that reaches storage after the
+// row's expiry must not push it forward, while a fresh token still starts.
+func TestSessionCommitRefusesToRefreshAnExpiredToken(t *testing.T) {
+	j := newTestJournal(t)
+	login := seedBrowserLogin(t, j, "u1", "expired@example.com")
+	sessions := j.Sessions()
+	ctx := context.Background()
+	owner := &SessionOwner{UserID: "u1", Login: login, AuthenticatedAtMs: 100}
+
+	if err := sessions.commitAtRequestTime(ctx, "th-owned", []byte("v1"), 100, 200, owner, "ua"); err != nil {
+		t.Fatalf("initial Commit: %v", err)
+	}
+	owner.Login = nil
+	if err := sessions.commitAtRequestTime(ctx, "th-owned", []byte("v2"), 150, 300, owner, "ua"); err != nil {
+		t.Fatalf("refresh before expiry: %v", err)
+	}
+	// Expiry is half-open, matching Find: a save at exactly expires_at_ms
+	// is already too late.
+	for _, nowMs := range []int64{300, 400} {
+		err := sessions.commitAtRequestTime(ctx, "th-owned", []byte("late"), nowMs, nowMs+100, owner, "ua")
+		if !errors.Is(err, ErrSessionExpired) {
+			t.Fatalf("Commit at %d after expiry = %v, want ErrSessionExpired", nowMs, err)
+		}
+	}
+	var data []byte
+	var lastSeen, expiresAt int64
+	if err := j.db.QueryRow(`SELECT data, last_seen_at_ms, expires_at_ms FROM browser_sessions
+		WHERE token_hash = 'th-owned'`).Scan(&data, &lastSeen, &expiresAt); err != nil {
+		t.Fatalf("read row: %v", err)
+	}
+	if string(data) != "v2" || lastSeen != 150 || expiresAt != 300 {
+		t.Errorf("row = data %q last_seen %d expires %d, want v2/150/300 (unchanged by the late save)", data, lastSeen, expiresAt)
+	}
+	if _, found, err := sessions.Find(ctx, "th-owned", 400); err != nil || found {
+		t.Fatalf("Find after refused refresh = found=%v err=%v, want found=false", found, err)
+	}
+
+	// An expired pre-auth row cannot be authenticated in place either.
+	if err := sessions.commitAtRequestTime(ctx, "th-preauth", []byte("csrf"), 100, 200, nil, "ua"); err != nil {
+		t.Fatalf("pre-auth Commit: %v", err)
+	}
+	err := sessions.commitAtRequestTime(ctx, "th-preauth", []byte("login"), 250, 350, owner, "ua")
+	if !errors.Is(err, ErrSessionExpired) {
+		t.Fatalf("attach owner after expiry = %v, want ErrSessionExpired", err)
+	}
+	var userID sql.NullString
+	if err := j.db.QueryRow(`SELECT user_id FROM browser_sessions WHERE token_hash = 'th-preauth'`).Scan(&userID); err != nil {
+		t.Fatalf("read pre-auth row: %v", err)
+	}
+	if userID.Valid {
+		t.Errorf("expired pre-auth row user_id = %v, want still unowned", userID)
+	}
+
+	// Revocation outranks expiry: the tombstone is the durable answer.
+	if err := sessions.Revoke(ctx, "th-owned", 500); err != nil {
+		t.Fatalf("Revoke: %v", err)
+	}
+	if err := sessions.commitAtRequestTime(ctx, "th-owned", []byte("late"), 600, 700, owner, "ua"); !errors.Is(err, ErrSessionRevoked) {
+		t.Fatalf("Commit after expiry and revoke = %v, want ErrSessionRevoked", err)
+	}
+
+	owner.Login = login
+	if err := sessions.commitAtRequestTime(ctx, "th-fresh", []byte("new"), 600, 700, owner, "ua"); err != nil {
+		t.Fatalf("fresh session after expiry: %v", err)
+	}
+	if data, found, err := sessions.Find(ctx, "th-fresh", 650); err != nil || !found || string(data) != "new" {
+		t.Fatalf("Find(fresh) = data=%q found=%v err=%v, want new/true/nil", data, found, err)
+	}
+}
+
+// The request may load a live row, then wait behind another journal write
+// until its persisted expiry passes.
+func TestSessionCommitSamplesClockAfterWriteLock(t *testing.T) {
+	j := newTestJournal(t)
+	sessions := j.Sessions()
+	ctx := context.Background()
+	var clock atomic.Int64
+	clock.Store(150)
+	sessions.clock = clock.Load
+	if err := sessions.commitAtRequestTime(ctx, "wait-expiry", []byte("before"), 100, 200, nil, "ua"); err != nil {
+		t.Fatalf("initial Commit: %v", err)
+	}
+	if _, found, err := sessions.Find(ctx, "wait-expiry", 150); err != nil || !found {
+		t.Fatalf("loaded session: found=%v err=%v", found, err)
+	}
+	locked := make(chan struct{})
+	release := make(chan struct{})
+	holderResult := make(chan error, 1)
+	go func() {
+		holderResult <- withImmediateTx(ctx, j.db, func(context.Context, *sql.Conn) error {
+			close(locked)
+			<-release
+			return nil
+		})
+	}()
+	<-locked
+	started := make(chan struct{})
+	result := make(chan error, 1)
+	go func() {
+		close(started)
+		result <- sessions.Commit(ctx, "wait-expiry", []byte("after"), 150, 250, nil, "ua")
+	}()
+	<-started
+	clock.Store(200)
+	close(release)
+	if err := <-holderResult; err != nil {
+		t.Fatalf("holder transaction: %v", err)
+	}
+	if err := <-result; !errors.Is(err, ErrSessionExpired) {
+		t.Fatalf("Commit after expiry = %v, want ErrSessionExpired", err)
+	}
+	var data []byte
+	var expiry int64
+	if err := j.db.QueryRow(`SELECT data, expires_at_ms FROM browser_sessions WHERE token_hash = 'wait-expiry'`).Scan(&data, &expiry); err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != "before" || expiry != 200 {
+		t.Fatalf("expired row changed: data=%q expiry=%d", data, expiry)
+	}
+	if _, found, err := sessions.Find(ctx, "wait-expiry", 200); err != nil || found {
+		t.Fatalf("expired row found=%v err=%v", found, err)
 	}
 }

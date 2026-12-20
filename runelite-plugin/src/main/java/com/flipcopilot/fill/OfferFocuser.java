@@ -60,11 +60,8 @@ import net.runelite.client.callback.ClientThread;
  * address one slot in a shared-id container (inventory/bank slots use the
  * identical pattern): param0 = the target widget's own getIndex() (its
  * position within its immediate parent), param1 = its (shared, parent's)
- * packed id. If nothing in the subtree carries the option, it logs the
- * whole tree (id/index/hidden/text/actions per node) instead of guessing
- * and misfiring a click on the wrong button -- a stray click here places a
- * real, uncancellable step toward a real offer, so "no-op and report"
- * beats "guess."
+ * packed id. A missing action means no click. Widget text can contain
+ * trading details, so only the dev client's F9 diagnostic dumps it.
  *
  * The menuAction call shape's non-widget-specific parts (MenuAction.CC_OP,
  * itemId=-1) are confirmed against a live decompile of quest-helper's
@@ -74,12 +71,6 @@ import net.runelite.client.callback.ClientThread;
  * "")` -- though that widget was a plain top-level static one (its own
  * unique id), unlike the shared-id nested rows here, hence param0 there
  * being -1 rather than an index.
- *
- * The tree-walk/dump mechanics (everything above the "search by action
- * text" paragraph describes) now live in {@link WidgetSearch}, shared with
- * {@link GeOfferTypeClicker} -- the GE offer-setup screen's initial
- * Buy/Sell choice has the exact same "no real widget id, must search by
- * action text" shape as this class's own price/quantity click.
  */
 @Slf4j
 @Singleton
@@ -106,9 +97,8 @@ public class OfferFocuser
 	/**
 	 * Opens the price chatbox prompt, as if the player had clicked the price
 	 * box themselves. No-op if the offer-setup screen isn't open, or if no
-	 * widget under the offer container exposes an "Enter price" action
-	 * (logs the widget tree in that case instead of guessing). Safe to call
-	 * from any thread.
+	 * widget under the offer container exposes an "Enter price" action.
+	 * Safe to call from any thread.
 	 */
 	public void focusPrice()
 	{
@@ -117,7 +107,7 @@ public class OfferFocuser
 
 	/**
 	 * Opens the quantity chatbox prompt, as if the player had clicked the
-	 * quantity box themselves. Same no-op/log-instead-of-guess rules as
+	 * quantity box themselves. Same guards as
 	 * {@link #focusPrice()}. Safe to call from any thread.
 	 */
 	public void focusQuantity()
@@ -140,27 +130,24 @@ public class OfferFocuser
 		Widget offerContainer = client.getWidget(GE_GROUP, GE_OFFER_CONTAINER_CHILD);
 		if (offerContainer == null)
 		{
-			log.warn("focus click: GE offer container {},{} not found -- is the GE Overview even open?", GE_GROUP, GE_OFFER_CONTAINER_CHILD);
+			log.warn("focus click: GE offer container missing");
 			return;
 		}
 		if (offerContainer.isHidden())
 		{
-			log.warn("focus click: GE offer container {},{} is hidden -- open the 'Set up offer' screen for an item first", GE_GROUP, GE_OFFER_CONTAINER_CHILD);
+			log.warn("focus click: GE offer container hidden");
 			return;
 		}
 
 		Widget target = WidgetSearch.findByAction(offerContainer, wantedOption, WidgetSearch.DEFAULT_MAX_SEARCH_DEPTH);
 		if (target == null)
 		{
-			log.warn("focus click: no widget under {},{} exposes action \"{}\" -- dumping its tree so the real widget can be identified",
-				GE_GROUP, GE_OFFER_CONTAINER_CHILD, wantedOption);
-			WidgetSearch.dumpTree(offerContainer);
+			log.warn("focus click: action missing");
 			return;
 		}
 
 		int id = WidgetSearch.indexOf(target.getActions(), wantedOption) + 1;
 		int index = target.getIndex();
-		log.warn("focus click: widget={} index={} id={} option=\"{}\"", target.getId(), index, id, wantedOption);
 		client.menuAction(index, target.getId(), MenuAction.CC_OP, id, -1, wantedOption, "");
 	}
 }

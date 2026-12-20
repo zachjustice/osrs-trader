@@ -275,3 +275,37 @@ func TestViewMeasurementReadsTheInstalledGenerationsListedItems(t *testing.T) {
 		t.Errorf("a View of generation 1 changed to %+v", got)
 	}
 }
+
+// A View reports its generation's outcome, cycle times and score times from
+// what the Store installed: a partial or failed generation has no usable
+// score time even when it carries Snapshots, and a Snapshot for an
+// unconfigured tier never counts.
+func TestViewReportsTheInstalledOutcome(t *testing.T) {
+	clock := &testClock{}
+	s := NewStore(testTiers, testInterval, clock.now)
+	want := func(step string, outcome Outcome, scoredAtMs int64) {
+		t.Helper()
+		v := s.View()
+		if got := v.Outcome(); got != outcome {
+			t.Errorf("%s: Outcome() = %q, want %q", step, got, outcome)
+		}
+		if got := v.ScoredAtMs(); got != scoredAtMs {
+			t.Errorf("%s: ScoredAtMs() = %d, want %d", step, got, scoredAtMs)
+		}
+	}
+	want("before the first generation", OutcomeNone, 0)
+
+	s.Install(Generation{Number: 1, StartedAtMs: 10, CompletedAtMs: 20,
+		Snapshots: append(tierSet(100, testTiers...), tierSet(900, 120)...)})
+	want("complete", OutcomeScored, 100)
+	if started, completed := s.View().CycleTimes(); started != 10 || completed != 20 {
+		t.Errorf("CycleTimes() = %d, %d; want 10, 20", started, completed)
+	}
+
+	s.Install(Generation{Number: 2, Snapshots: tierSet(200, 30, 60)})
+	want("partial", OutcomePartial, 0)
+	s.Install(Generation{Number: 3, Snapshots: tierSet(300, testTiers...), Err: errors.New("boom")})
+	want("failed", OutcomeFailed, 0)
+	s.Install(Generation{Number: 4, Snapshots: tierSet(400, testTiers...)})
+	want("recovered", OutcomeScored, 400)
+}

@@ -6,11 +6,13 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
+import com.flipcopilot.AdviceMode;
 import com.flipcopilot.FlipCopilotConfig;
 import com.flipcopilot.FlipCopilotPlugin;
 import com.flipcopilot.GameSession;
 import com.flipcopilot.api.DecisionSubmission;
 import com.flipcopilot.api.FlipApiClient;
+import com.flipcopilot.api.ItemQuote;
 import com.flipcopilot.api.PluginCredential;
 import com.flipcopilot.api.ShortlistItem;
 import com.flipcopilot.auth.SessionHarness.Reply;
@@ -345,6 +347,104 @@ public class AccessStatesTest
 	}
 
 	@Test
+	public void aQuoteThatRecoversTheAllowanceRestoresTheSidebarAndQuotesTogether() throws Exception
+	{
+		h.server.byDefault(recommendations(MAIN), new Reply(200, served("free", "null")));
+		Window w = window(7364519283746501928L, "Zezima");
+		connect();
+		w.logIn();
+		await(() -> w.pinnedItem() == 555);
+		h.server.script(recommendations(MAIN), new Reply(200, exhaustedRecommendation()));
+		w.poll();
+		await(() -> "Finish your trades".equals(w.sidebarTitle()));
+		h.server.script(quote(MAIN, 777), new Reply(200, exhaustedQuote(777)));
+		w.personalQuote(777);
+		await(() -> h.server.requests(quote(MAIN, 777)).size() == 1 && w.personalQuote(777) != null);
+		assertFalse("sell-only Quote", ((ItemQuote) w.personalQuote(777)).hasQuote());
+
+		h.server.script(quote(MAIN, 778), new Reply(200, freeQuote(778)));
+		w.personalQuote(778);
+		await(() -> w.personalQuote(778) != null);
+		await(() -> w.pinnedItem() == 555);
+
+		assertTrue("the recovered Quote is a buy plan", ((ItemQuote) w.personalQuote(778)).hasQuote());
+		assertFalse("the Sidebar leaves sell-only guidance", "Finish your trades".equals(w.sidebarTitle()));
+		int asked = h.server.requests(quote(MAIN, 777)).size();
+		h.server.script(quote(MAIN, 777), new Reply(200, freeQuote(777)));
+		assertNull("a sell-only Quote from before recovery is not served", w.personalQuote(777));
+		await(() -> h.server.requests(quote(MAIN, 777)).size() > asked && w.personalQuote(777) != null);
+		assertTrue(((ItemQuote) w.personalQuote(777)).hasQuote());
+	}
+
+	@Test
+	public void aRecommendationThatRecoversTheAllowanceRestoresQuotesAndALaterQuoteCanExhaustAgain() throws Exception
+	{
+		h.server.byDefault(recommendations(MAIN), new Reply(200, served("free", "null")));
+		Window w = window(7364519283746501928L, "Zezima");
+		connect();
+		w.logIn();
+		await(() -> w.pinnedItem() == 555);
+		h.server.script(recommendations(MAIN), new Reply(200, exhaustedRecommendation()));
+		h.server.script(quote(MAIN, 777), new Reply(200, exhaustedQuote(777)));
+		w.personalQuote(777);
+		await(() -> "Finish your trades".equals(w.sidebarTitle()));
+		assertEquals("a Quote exhausting first clears the pin", -1, w.pinnedItem());
+
+		w.poll();
+		await(() -> w.pinnedItem() == 555);
+		h.server.script(quote(MAIN, 777), new Reply(200, freeQuote(777)));
+		assertNull("the sell-only Quote does not outlive recovery", w.personalQuote(777));
+		await(() -> w.personalQuote(777) != null);
+		assertTrue(((ItemQuote) w.personalQuote(777)).hasQuote());
+
+		h.server.script(recommendations(MAIN), new Reply(200, exhaustedRecommendation()));
+		h.server.script(quote(MAIN, 778), new Reply(200, exhaustedQuote(778)));
+		w.personalQuote(778);
+		await(() -> "Finish your trades".equals(w.sidebarTitle()));
+		assertEquals("a Quote exhausting after recovery clears the restored pin", -1, w.pinnedItem());
+		assertNull("the buy plan from the restored window is gone", w.personalQuote(777));
+	}
+
+	@Test
+	public void aQuoteAskedBeforeANewerExhaustedAnswerCannotReopenBuyAdvice() throws Exception
+	{
+		h.server.byDefault(recommendations(MAIN), new Reply(200, exhaustedRecommendation()));
+		Window w = window(7364519283746501928L, "Zezima");
+		connect();
+		w.logIn();
+		await(() -> "Finish your trades".equals(w.sidebarTitle()));
+		settleFor(Duration.ofMillis(200));
+
+		CountDownLatch release = new CountDownLatch(1);
+		try
+		{
+			Reply older = new Reply(200, freeQuote(777));
+			older.hold = release;
+			h.server.script(quote(MAIN, 777), older);
+			w.personalQuote(777);
+			await(() -> !h.server.requests(quote(MAIN, 777)).isEmpty());
+			long applied = w.adviceRevision();
+			w.poll();
+			await(() -> w.adviceRevision() > applied);
+			h.server.byDefault(quote(MAIN, 777), new Reply(200, exhaustedQuote(777)));
+			release.countDown();
+			settleFor(Duration.ofMillis(300));
+
+			assertEquals("Finish your trades", w.sidebarTitle());
+			assertEquals(-1, w.pinnedItem());
+			ItemQuote served = (ItemQuote) w.personalQuote(777);
+			assertTrue("the older buy plan never reaches a highlighter", served == null || !served.hasQuote());
+			await(() -> w.personalQuote(777) != null);
+			assertFalse(((ItemQuote) w.personalQuote(777)).hasQuote());
+			assertEquals("Finish your trades", w.sidebarTitle());
+		}
+		finally
+		{
+			release.countDown();
+		}
+	}
+
+	@Test
 	public void accessChangesShowOnTheNextRequestAndALateAnswerCannotRestoreAdvice() throws Exception
 	{
 		h.server.script(recommendations(MAIN), new Reply(200, served("free", "null")));
@@ -469,6 +569,28 @@ public class AccessStatesTest
 		body.getAsJsonObject("access_decision").addProperty("state", state);
 		body.add("billing_notice", new JsonParser().parse(notice));
 		body.add("allowance", com.google.gson.JsonNull.INSTANCE);
+		return body.toString();
+	}
+
+	/** recommendation-response-exhausted.json at the windows' horizon. */
+	private static String exhaustedRecommendation() throws IOException
+	{
+		JsonObject body = new JsonParser().parse(fixture("recommendation-response-exhausted.json")).getAsJsonObject();
+		body.addProperty("horizon_minutes", TradeHorizonTier.M480.minutes());
+		return body.toString();
+	}
+
+	private static String exhaustedQuote(int itemId) throws IOException
+	{
+		JsonObject body = new JsonParser().parse(fixture("quote-response-exhausted.json")).getAsJsonObject();
+		body.addProperty("item_id", itemId);
+		return body.toString();
+	}
+
+	private static String freeQuote(int itemId) throws IOException
+	{
+		JsonObject body = new JsonParser().parse(fixture("quote-response.json")).getAsJsonObject();
+		body.addProperty("item_id", itemId);
 		return body.toString();
 	}
 
@@ -785,6 +907,13 @@ public class AccessStatesTest
 			Method pinned = session.getClass().getDeclaredMethod("pinnedItemId");
 			pinned.setAccessible(true);
 			return (int) pinned.invoke(session);
+		}
+
+		/** The access revision of the newest answer the window accepted. */
+		long adviceRevision() throws Exception
+		{
+			flushEdt();
+			return ((AdviceMode) getFrom(plugin, "adviceMode")).revision();
 		}
 
 		int shortlistFirstItem() throws Exception

@@ -134,7 +134,7 @@ func TestSchemaGoldenIsExecutable(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer fresh.Close()
-	if got, want := schemaStructure(t, db), schemaStructure(t, fresh.db); got != want {
+	if got, want := schemaStructure(t, db), schemaStructure(t, fresh.db.DB); got != want {
 		t.Fatalf("golden file builds a different structure than a fresh journal:\n%s", firstDifference(got, want))
 	}
 }

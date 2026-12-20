@@ -36,7 +36,7 @@ function observed(overrides = {}) {
         ? null
         : {
           isDraft: false,
-          isFork: false,
+          isFork: false, headSha: HEAD, identity: { pr: 41 },
           canPush: true,
           mergeable: "MERGEABLE",
           labels: [],

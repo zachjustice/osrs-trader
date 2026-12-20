@@ -81,6 +81,7 @@ test('History selects one Character per document through the compiled HTTPS depl
       reassignment_deadline_ms: null,
     },
     slot_kind: null,
+    allowance: null,
   }
   await page.context().route('**/api/characters', async (route) => {
     await route.fulfill({

@@ -336,7 +336,7 @@ func TestSessionMutationRateLimitIsSharedAcrossAccountSessions(t *testing.T) {
 
 // TestSessionListSurvivesConcurrentRevocationOfItsOwnSession reproduces a
 // race: a session revoked (e.g. from another tab) after
-// sessionLoadMiddleware has already loaded it for this request, but before
+// authenticateBrowser has already authorized this request, but before
 // the handler's own commitSession idle-timeout refresh runs, makes
 // journal.Sessions.Commit return ErrSessionRevoked. handleMe treats that as
 // harmless (see its comment); handleSessions must now do the same rather
@@ -361,20 +361,18 @@ func TestSessionListSurvivesConcurrentRevocationOfItsOwnSession(t *testing.T) {
 
 	// Mirrors policy.go's PolicyBrowser case (authenticateBrowser +
 	// withPrincipal) so the spliced chain matches production, with the
-	// revoke landed exactly between sessionLoadMiddleware's Load and this
-	// request's own commitSession call.
-	revoked := false
+	// revoke landed exactly between authentication and commitSession.
 	inner := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !revoked {
-			db := openJournalFile(t, s.journalPath)
-			if _, err := db.Exec(`UPDATE browser_sessions SET revoked_at_ms = 1`); err != nil {
-				t.Fatal(err)
-			}
-			revoked = true
-		}
 		principal, err := s.authenticateBrowser(r.Context())
 		if err != nil || principal == nil {
-			t.Fatalf("authenticateBrowser after revoke race = %v, %v", principal, err)
+			t.Fatalf("authenticateBrowser before revocation = %v, %v", principal, err)
+		}
+		db := openJournalFile(t, s.journalPath)
+		if _, err := db.Exec(`UPDATE browser_sessions SET revoked_at_ms = 1`); err != nil {
+			t.Fatal(err)
+		}
+		if current, err := s.authenticateBrowser(r.Context()); err != nil || current != nil {
+			t.Fatalf("authenticateBrowser after revocation = %v, %v", current, err)
 		}
 		s.handleSessions(w, r.WithContext(withPrincipal(r.Context(), principal)))
 	})

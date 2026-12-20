@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"testing"
 
 	"github.com/zachjustice/osrs-trader/internal/auth"
@@ -497,5 +498,75 @@ func TestRepricedNeedsAPromptDifferentPriceReplacement(t *testing.T) {
 	want := map[string]bool{"repriced": true}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("repricedOffers = %v, want %v", got, want)
+	}
+}
+
+// TestPlacementCheckGivesTheFillAuditRestingEvidence: the Plugin's placement
+// check, a zero-fill snapshot three seconds after posting, turns a posted Offer
+// whose first later evidence is a fill from unknown into passive, read back
+// from a journal. A snapshot short of three seconds, or a fill inside them,
+// stays unknown, and a second Offer reusing the Slot is timed from its own
+// posting. The example matches OfferTrackerTest's.
+func TestPlacementCheckGivesTheFillAuditRestingEvidence(t *testing.T) {
+	_, u := newOwnedJournal(t, filepath.Join(t.TempDir(), "journal.db"))
+	offers := mustTestPortfolio(t, u).Offers()
+	slot := int64(0)
+	parent := func(uuid string, isBuy bool, posted, filled int64) journal.OfferRecord {
+		state := "SELLING"
+		if isBuy {
+			state = "BUYING"
+		}
+		spent := 5 * filled
+		return journal.OfferRecord{UUID: uuid, ItemID: 554, ItemName: "Fire rune", IsBuy: isBuy, Price: 5,
+			QtyFilled: filled, QtyTotal: 10, Slot: &slot, State: state, PostedAtMs: &posted, Spent: &spent}
+	}
+	row := func(uuid string, seq, atMS, filled int64, state, kind string) journal.ObservationRecord {
+		spent := 5 * filled
+		return journal.ObservationRecord{EventID: uuid + "-" + strconv.FormatInt(seq, 10), OfferUUID: uuid,
+			OfferSeq: seq, ObservedAtMs: atMS, QtyFilled: filled, Spent: &spent, State: state, Kind: kind}
+	}
+	// checkAt is the zero-fill snapshot's time, or 0 for none.
+	series := func(uuid string, isBuy bool, posted, checkAt, fillAt int64) {
+		state := parent(uuid, isBuy, posted, 0).State
+		rows := []journal.ObservationRecord{row(uuid, 0, posted, 0, state, "posted")}
+		if checkAt > 0 {
+			rows = append(rows, row(uuid, 1, checkAt, 0, state, "snapshot"))
+		}
+		rows = append(rows, row(uuid, int64(len(rows)), fillAt, 4, state, "fill_change"))
+		if _, err := offers.UpsertObservationBatch([]journal.OfferRecord{parent(uuid, isBuy, posted, 4)}, rows, 1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	series("buy-checked", true, 10_000, 13_000, 60_000)
+	series("sell-checked", false, 10_000, 13_000, 60_000)
+	series("buy-unchecked", true, 10_000, 0, 60_000)
+	series("buy-checked-early", true, 10_000, 12_999, 60_000)
+	series("buy-fast-fill", true, 10_000, 0, 12_000)
+	series("reuse-checked", false, 70_000, 73_000, 90_000)
+	series("reuse-early", false, 70_000, 72_999, 90_000)
+
+	all, err := offers.AllOffers()
+	if err != nil {
+		t.Fatal(err)
+	}
+	byOffer, err := offers.AllObservationsByOffer()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, o := range all {
+		got[o.UUID] = executionStatus(o, byOffer[o.UUID])
+	}
+	want := map[string]string{
+		"buy-checked":       ExecutionPassive,
+		"sell-checked":      ExecutionPassive,
+		"buy-unchecked":     ExecutionUnknown,
+		"buy-checked-early": ExecutionUnknown,
+		"buy-fast-fill":     ExecutionUnknown,
+		"reuse-checked":     ExecutionPassive,
+		"reuse-early":       ExecutionUnknown,
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("execution = %v, want %v", got, want)
 	}
 }

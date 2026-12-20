@@ -38,7 +38,7 @@ function input({ issueLabels = ["ready-for-human"], state = {}, pr = {}, ...obse
       pr: { number: 41, state: "OPEN", headRefOid: HEAD, ...pr },
       state: {
         isDraft: true,
-        isFork: false,
+        isFork: false, headSha: HEAD, identity: { pr: 41 },
         canPush: true,
         mergeable: "MERGEABLE",
         labels: ["ready-for-human"],

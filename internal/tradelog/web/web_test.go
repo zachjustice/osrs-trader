@@ -47,7 +47,7 @@ func createFreshJournal(path string) error {
 	return j.Close()
 }
 
-// testCSRFKey is the fixed 32-byte gorilla/csrf authentication key every
+// testCSRFKey is the fixed 32-byte CSRF cookie authentication key every
 // test server gets by default (mustNewServer), so the ~50 call sites in
 // this package that exercise unrelated handlers through the raw Handler()
 // do not each need to name a key just to keep GET /api/auth/csrf usable.
@@ -345,9 +345,7 @@ func attachCSRF(t *testing.T, s *Server, req *http.Request) {
 		t.Fatalf("GET /api/auth/csrf = %d: %s", tokenRR.Code, tokenRR.Body.String())
 	}
 	req.Header.Set("X-CSRF-Token", decode[csrfTokenResponse](t, tokenRR.Body.Bytes()).CSRFToken)
-	// gorilla/csrf v1.7 treats every request as HTTPS unless told otherwise,
-	// so an unsafe method with no Origin header must carry a same-host
-	// Referer. httptest.NewRequest's default Host is example.com.
+	// Supply the HTTPS Referer fallback when the test omits Origin.
 	req.Header.Set("Referer", "https://"+req.Host+"/")
 	for _, ck := range tokenRR.Result().Cookies() {
 		req.AddCookie(&http.Cookie{Name: ck.Name, Value: ck.Value})
