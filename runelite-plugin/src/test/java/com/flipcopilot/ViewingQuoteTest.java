@@ -12,10 +12,10 @@ import org.junit.Test;
 
 public class ViewingQuoteTest
 {
-	private static final Key RUNE_8H = new Key(554, 480, 1);
-	private static final Key RUNE_1H = new Key(554, 60, 1);
-	private static final Key RUNE_8H_LATER = new Key(554, 480, 2);
-	private static final Key LOGS_8H = new Key(1511, 480, 1);
+	private static final Key RUNE_8H = new Key(554, 480, 1, 500);
+	private static final Key RUNE_1H = new Key(554, 60, 1, 500);
+	private static final Key RUNE_8H_LATER = new Key(554, 480, 2, 500);
+	private static final Key LOGS_8H = new Key(1511, 480, 1, 500);
 
 	private static ItemQuote quote(int itemId, int buy)
 	{

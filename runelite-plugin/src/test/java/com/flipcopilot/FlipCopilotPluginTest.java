@@ -425,7 +425,7 @@ public class FlipCopilotPluginTest
 
 	@Test
 	@SuppressWarnings("unchecked")
-	public void theViewingQuoteReachesTheSidebarAndPricingOnlyUnderItsItemAndHorizon() throws Exception
+	public void theViewingQuoteReachesTheSidebarAndPricingOnlyForMatchingInputs() throws Exception
 	{
 		FlipCopilotPlugin plugin = new FlipCopilotPlugin();
 		FlipCopilotPanel panel = new FlipCopilotPanel(() -> { }, window -> { }, tier -> { });
@@ -447,24 +447,46 @@ public class FlipCopilotPluginTest
 			com.flipcopilot.api.ItemQuote.class);
 		viewing.set(ViewingQuote.CLOSED.open(asked).publish(asked, quote, null));
 
-		SwingUtilities.invokeAndWait(() -> invoke(render, plugin));
+		JLabel title = (JLabel) getField(panel, "messageTitle");
+		AtomicReference<String> displayed = new AtomicReference<>();
+		Runnable redraw = () -> {
+			invoke(render, plugin);
+			displayed.set(title.getText());
+		};
+		SwingUtilities.invokeAndWait(redraw);
 		assertNotNull("the same inputs keep their Quote", pricing.invoke(plugin));
-		assertFalse("Pricing item #999".equals(((JLabel) getField(panel, "messageTitle")).getText()));
+		assertFalse("Pricing item #999".equals(displayed.get()));
 
 		// The horizon moves before the reset that follows it, with the Quote still stored.
 		setField(plugin, "tradeHorizonTier", TradeHorizonTier.M60);
 		assertNull("pricing ignores a Quote asked under another horizon", pricing.invoke(plugin));
-		SwingUtilities.invokeAndWait(() -> invoke(render, plugin));
-		assertEquals("Pricing item #999", ((JLabel) getField(panel, "messageTitle")).getText());
-		viewing.updateAndGet(v -> v.publish(asked, quote, null));
+		SwingUtilities.invokeAndWait(redraw);
+		assertEquals("Pricing item #999", displayed.get());
+		viewing.set(viewing.get().publish(asked, quote, null));
 		assertNull("a lookup pending across the change does not commit", pricing.invoke(plugin));
 
 		setField(plugin, "tradeHorizonTier", TradeHorizonTier.M480);
+		Method invalidate = FlipCopilotPlugin.class.getDeclaredMethod("invalidatePersonalContext");
+		invalidate.setAccessible(true);
+		viewing.set(ViewingQuote.CLOSED.open(asked).publish(asked, quote, null));
+		invalidate.invoke(plugin);
+		SwingUtilities.invokeAndWait(redraw);
+		assertNull("accepted evidence invalidates the old price even on a cache miss", pricing.invoke(plugin));
+		assertEquals("Pricing item #999", displayed.get());
+
+		asked = (ViewingQuote.Key) currentKey.invoke(plugin);
+		viewing.set(ViewingQuote.CLOSED.open(asked).publish(asked, quote, null));
+		setField(plugin, "currentGoldCount", 500L);
+		SwingUtilities.invokeAndWait(redraw);
+		assertNull("a change in spendable gold invalidates the old price", pricing.invoke(plugin));
+		assertEquals("Pricing item #999", displayed.get());
+
+		asked = (ViewingQuote.Key) currentKey.invoke(plugin);
 		setField(plugin, "viewingItemId", 1511);
 		viewing.set(ViewingQuote.CLOSED.open(asked).publish(asked, quote, null));
 		assertNull("pricing ignores another item's Quote", pricing.invoke(plugin));
-		SwingUtilities.invokeAndWait(() -> invoke(render, plugin));
-		assertEquals("Pricing item #1511", ((JLabel) getField(panel, "messageTitle")).getText());
+		SwingUtilities.invokeAndWait(redraw);
+		assertEquals("Pricing item #1511", displayed.get());
 	}
 
 	// -- detailsScreenItemId: the Offer status screen's item, through the

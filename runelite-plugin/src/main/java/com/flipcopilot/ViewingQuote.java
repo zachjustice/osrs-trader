@@ -6,7 +6,7 @@ import javax.annotation.Nullable;
 
 /**
  * The Viewing item's on-demand Quote as one immutable value, tagged with the
- * {@link Key} it was asked under: item, trade horizon and context generation.
+ * {@link Key} it was asked under: item, trade horizon, context generation and gold.
  *
  * <p>{@link Phase#CLOSED} until a view {@link #open opens}, then
  * {@link Phase#LOADING} until a lookup for that key {@link #publish publishes}
@@ -39,12 +39,14 @@ final class ViewingQuote
 		private final int itemId;
 		private final int horizonMinutes;
 		private final long generation;
+		private final long gold;
 
-		Key(int itemId, int horizonMinutes, long generation)
+		Key(int itemId, int horizonMinutes, long generation, long gold)
 		{
 			this.itemId = itemId;
 			this.horizonMinutes = horizonMinutes;
 			this.generation = generation;
+			this.gold = gold;
 		}
 
 		int itemId()
@@ -65,13 +67,14 @@ final class ViewingQuote
 				return false;
 			}
 			Key other = (Key) o;
-			return itemId == other.itemId && horizonMinutes == other.horizonMinutes && generation == other.generation;
+			return itemId == other.itemId && horizonMinutes == other.horizonMinutes
+				&& generation == other.generation && gold == other.gold;
 		}
 
 		@Override
 		public int hashCode()
 		{
-			return Objects.hash(itemId, horizonMinutes, generation);
+			return Objects.hash(itemId, horizonMinutes, generation, gold);
 		}
 
 		@Override

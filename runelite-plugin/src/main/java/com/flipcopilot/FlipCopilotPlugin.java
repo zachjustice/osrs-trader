@@ -2860,8 +2860,8 @@ public class FlipCopilotPlugin extends Plugin
 
 	/**
 	 * What a Viewing item lookup is asked under right now: the item, the trade
-	 * horizon and the context generation that drops replies asked before a
-	 * reset or a game-context change. Null when no item is viewed. Safe
+	 * horizon, spendable gold and the context generation that drops replies asked before a
+	 * reset, a game-context change or a personal context revision. Null when no item is viewed. Safe
 	 * from the client thread and the EDT.
 	 */
 	@Nullable
@@ -2873,7 +2873,8 @@ public class FlipCopilotPlugin extends Plugin
 			return null;
 		}
 		return new ViewingQuote.Key(itemId, tradeHorizonTier.minutes(),
-			viewingGeneration.get() + gameSession.get().contextGeneration());
+			viewingGeneration.get() + gameSession.get().contextGeneration() + personalContextRevision.get(),
+			currentGoldCount);
 	}
 
 	/** Drops the Viewing item's Quote and every lookup still out for it. Safe from any thread. */
