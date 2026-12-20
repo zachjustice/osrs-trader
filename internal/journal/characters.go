@@ -415,11 +415,16 @@ func (c *Characters) List(ctx context.Context, nowMs int64) (CharacterList, erro
 		return CharacterList{}, fmt.Errorf("journal: list characters: %w", err)
 	}
 	defer tx.Rollback()
-	state, err := loadSlotState(ctx, tx, c.userID, nowMs)
+	return listCharacters(ctx, tx, c.userID, nowMs)
+}
+
+// listCharacters is List on the caller's snapshot.
+func listCharacters(ctx context.Context, q rowQuerier, userID auth.UserID, nowMs int64) (CharacterList, error) {
+	state, err := loadSlotState(ctx, q, userID, nowMs)
 	if err != nil {
 		return CharacterList{}, err
 	}
-	characters, err := queryCharacters(ctx, tx, state, ` ORDER BY 6 DESC, c.linked_at_ms, c.character_id`, string(c.userID))
+	characters, err := queryCharacters(ctx, q, state, ` ORDER BY 6 DESC, c.linked_at_ms, c.character_id`, string(userID))
 	if err != nil {
 		return CharacterList{}, err
 	}

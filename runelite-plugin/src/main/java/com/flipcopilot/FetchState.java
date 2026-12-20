@@ -6,7 +6,9 @@ import javax.annotation.Nullable;
  * One background fetch's lifecycle: idle, in flight (with at most one rerun
  * queued), or held back until a time.
  *
- * <b>Flights.</b> {@link #begin} hands out a {@link Ticket}; a reply settles
+ * <b>Flights.</b> {@link #begin} claims the flight and hands out a
+ * {@link Ticket} only when nothing is in flight and no backoff holds, so a
+ * second send can never replace a live flight or slip past a hold; a reply settles
  * the flight only with the ticket of the flight still out, so each reply
  * settles at most once and a reply sent before a {@link #reset} (the owner's
  * epoch) settles nothing. {@link #stale} tells a scheduled retry whether a
@@ -66,9 +68,17 @@ final class FetchState
 		return flight != null;
 	}
 
-	/** A send goes out: in flight, and any queued rerun is this send. */
-	Ticket begin()
+	/**
+	 * A send goes out at {@code nowMs}: in flight, and any queued rerun is this
+	 * send. Null, changing nothing, while a flight is out or a backoff holds.
+	 */
+	@Nullable
+	Ticket begin(long nowMs)
 	{
+		if (!ready(nowMs))
+		{
+			return null;
+		}
 		flight = new Ticket(epoch);
 		rerun = false;
 		return flight;
@@ -77,7 +87,7 @@ final class FetchState
 	/** Ends the flight {@code ticket} names; false, changing nothing, when it is not the flight still out. */
 	boolean settle(Ticket ticket)
 	{
-		if (ticket != flight)
+		if (ticket == null || ticket != flight)
 		{
 			return false;
 		}

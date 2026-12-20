@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -18,7 +19,8 @@ const billingContextExpiryIndex = `CREATE INDEX billing_contexts_expiry ON billi
 
 // Billing data belongs to the Account. A pending purchase and its fixed
 // Checkout parameters are durable before Stripe creation is attempted.
-// The partial index prevents a second payable Checkout for the same Account.
+// The partial indexes prevent a second pending purchase or increase;
+// reserveBillingMutation keeps the two from coexisting.
 const billingSchema = `
 CREATE TABLE billing_accounts (
  user_id TEXT PRIMARY KEY REFERENCES users(user_id) ON DELETE CASCADE,
@@ -95,7 +97,7 @@ CREATE TABLE billing_interval_mutations (user_id TEXT NOT NULL REFERENCES users(
 
 var (
 	ErrBillingMutationConflict    = errors.New("journal: billing mutation key used with different input")
-	ErrBillingPurchasePending     = errors.New("journal: another purchase is pending")
+	ErrBillingPurchasePending     = errors.New("journal: another billing mutation is pending")
 	ErrBillingAlreadyPaid         = errors.New("journal: Account already has a subscription")
 	ErrBillingPurchaseUnavailable = errors.New("journal: purchase unavailable")
 	ErrBillingTargetAssigned      = errors.New("journal: increase target already assigned")
@@ -143,13 +145,6 @@ func (b *BillingRepository) StartPurchase(ctx context.Context, key string, plan 
 		} else if !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
-		var exists int
-		if err := conn.QueryRowContext(ctx, `SELECT count(*) FROM billing_purchases WHERE user_id=? AND status='pending'`, b.userID).Scan(&exists); err != nil {
-			return err
-		}
-		if exists > 0 {
-			return ErrBillingPurchasePending
-		}
 		var active bool
 		if err := conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM users WHERE user_id=? AND status='active')`, b.userID).Scan(&active); err != nil {
 			return err
@@ -166,6 +161,9 @@ func (b *BillingRepository) StartPurchase(ctx context.Context, key string, plan 
 		// would bill twice, and paying the overdue invoice restores the plan.
 		if overdue {
 			return ErrBillingPaymentOverdue
+		}
+		if err := reserveBillingMutation(ctx, conn, b.userID); err != nil {
+			return err
 		}
 		if capacity > 0 {
 			return ErrBillingAlreadyPaid
@@ -241,15 +239,19 @@ func (b *BillingRepository) AbandonExpiredUnstartedPurchase(ctx context.Context,
 }
 
 func (b *BillingRepository) Snapshot(ctx context.Context) (BillingAccount, error) {
+	return b.snapshot(ctx, b.db)
+}
+
+func (b *BillingRepository) snapshot(ctx context.Context, q rowQuerier) (BillingAccount, error) {
 	var a BillingAccount
-	err := b.db.QueryRowContext(ctx, `SELECT coalesce(customer_id,''),coalesce(subscription_id,''),coalesce(subscription_status,''),coalesce(interval,''),capacity,coalesce(period_end_ms,0),reconciliation_seq FROM billing_accounts WHERE user_id=?`, b.userID).Scan(&a.CustomerID, &a.SubscriptionID, &a.SubscriptionStatus, &a.Interval, &a.Capacity, &a.PeriodEndMs, &a.ReconciliationSeq)
+	err := q.QueryRowContext(ctx, `SELECT coalesce(customer_id,''),coalesce(subscription_id,''),coalesce(subscription_status,''),coalesce(interval,''),capacity,coalesce(period_end_ms,0),reconciliation_seq FROM billing_accounts WHERE user_id=?`, b.userID).Scan(&a.CustomerID, &a.SubscriptionID, &a.SubscriptionStatus, &a.Interval, &a.Capacity, &a.PeriodEndMs, &a.ReconciliationSeq)
 	if errors.Is(err, sql.ErrNoRows) {
 		return a, nil
 	}
 	if err != nil {
 		return a, err
 	}
-	rows, err := b.db.QueryContext(ctx, `SELECT purchase_id,mutation_key,characters,interval,coalesce(target_character_id,''),coalesce(session_id,''),coalesce(checkout_url,''),status,created_at_ms,checkout_origin,checkout_expires_at_ms,target_superseded FROM billing_purchases WHERE user_id=? ORDER BY created_at_ms,purchase_id`, b.userID)
+	rows, err := q.QueryContext(ctx, `SELECT purchase_id,mutation_key,characters,interval,coalesce(target_character_id,''),coalesce(session_id,''),coalesce(checkout_url,''),status,created_at_ms,checkout_origin,checkout_expires_at_ms,target_superseded FROM billing_purchases WHERE user_id=? ORDER BY created_at_ms,purchase_id`, b.userID)
 	if err != nil {
 		return a, err
 	}
@@ -409,6 +411,14 @@ func (b *BillingRepository) ApplyReconciliation(ctx context.Context, t Reconcili
 		// quantity is enough to finish that intent and grant its capacity.
 		if d.Paid && d.Current != nil {
 			if _, err := conn.ExecContext(ctx, `UPDATE billing_increases SET status='completed' WHERE user_id=? AND subscription_id=? AND status='pending' AND invoice_id='' AND characters=?`, b.userID, d.Current.SubscriptionID, billing.CapacityForQuantity(d.Current.Quantity)); err != nil {
+				return err
+			}
+		}
+		// A retired Subscription cannot apply an invoiced pending update.
+		// Without an invoice, replay waits for a direct Subscription read
+		// before marking the increase failed_unsent.
+		if inc := prior.PendingIncrease; inc != nil && inc.InvoiceID != "" && slices.Contains(d.Ended, inc.SubscriptionID) {
+			if _, err := conn.ExecContext(ctx, `UPDATE billing_increases SET status='failed' WHERE user_id=? AND subscription_id=? AND status='pending'`, b.userID, inc.SubscriptionID); err != nil {
 				return err
 			}
 		}

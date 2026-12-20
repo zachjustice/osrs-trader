@@ -324,6 +324,36 @@ func TestPaymentAtGraceDeadlineRestoresWithoutPriorSettlement(t *testing.T) {
 	}
 }
 
+// A restoration committing while GET /api/billing reads lands wholly after
+// the response: the lapsed grace is never paired with the restored plan.
+func TestBillingReadIsWhollyBeforeOrAfterARestoration(t *testing.T) {
+	f := newGraceFixture(t)
+	f.lapse(t)
+	f.at(t, f.deadlineMs+24*60*60*1000)
+	if err := f.fake.PayInvoice(f.subscription); err != nil {
+		t.Fatal(err)
+	}
+	var restoreErr error
+	f.s.billingViewRead = func() {
+		f.s.billingViewRead = nil
+		restoreErr = f.s.reconcileBilling(t.Context(), ownerOf(t, f.s.journalPath), "")
+	}
+	before := billingOfRaw(t, f.s)
+	if restoreErr != nil {
+		t.Fatal(restoreErr)
+	}
+	if f.s.billingViewRead != nil {
+		t.Fatal("the restoration did not interleave with the read")
+	}
+	if before.Plan != "free" || before.Capacity != 0 || before.Restored != nil || before.RenewalGrace == nil || !before.RenewalGrace.Expired {
+		t.Fatalf("read mixed the lapse with the restoration: %+v", before)
+	}
+	after := billingOfRaw(t, f.s)
+	if after.Plan != "paid" || after.Capacity != 3 || after.Restored == nil || after.RenewalGrace != nil || after.BillingNotice != nil {
+		t.Fatalf("restoration not visible after it committed: %+v", after)
+	}
+}
+
 func TestConnectionRoutesSettleGraceAtDeadline(t *testing.T) {
 	for _, route := range []string{"preview", "confirm"} {
 		t.Run(route, func(t *testing.T) {
