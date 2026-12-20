@@ -1,7 +1,6 @@
 package com.flipcopilot;
 
 import com.flipcopilot.api.ItemQuote;
-import com.flipcopilot.api.SellGuidance;
 import com.flipcopilot.api.ShortlistItem;
 import java.util.Collections;
 import java.util.HashSet;
@@ -83,10 +82,6 @@ class RecommendationSession
 	 */
 	private volatile long generation;
 
-	/** Non-null while the Character's Free allowance is spent; see {@link #exhaust}. */
-	@Nullable
-	private volatile Exhaustion exhaustion;
-
 	/** A read-only snapshot of the skip set, for building the next request's `skip` query parameter. */
 	Set<Integer> skipIds()
 	{
@@ -156,25 +151,20 @@ class RecommendationSession
 	{
 		skipIds.clear();
 		clearPin();
-		exhaustion = null;
 		generation++;
 	}
 
 	/**
-	 * The Character's Free allowance is spent: no buy advice may stay on
-	 * screen. Clears the pin and, on the first exhausted answer, invalidates
-	 * every request in flight, because each was asked while buy advice was
-	 * still served and could pin it again. The skip set stays: it answers the
-	 * same question once buy advice returns.
+	 * The Character's Free allowance became spent ({@link AdviceMode.Kind#SELL_ONLY}):
+	 * no buy advice may stay on screen. Clears the pin and invalidates every
+	 * request in flight, because each was asked while buy advice was still
+	 * served and could pin it again. The skip set stays: it answers the same
+	 * question once buy advice returns.
 	 */
-	void exhaust(List<SellGuidance> guidance, @Nullable Long resetAtMs)
+	void exhaust()
 	{
 		clearPin();
-		if (exhaustion == null)
-		{
-			generation++;
-		}
-		exhaustion = new Exhaustion(guidance, resetAtMs);
+		generation++;
 	}
 
 	/**
@@ -185,21 +175,7 @@ class RecommendationSession
 	void deactivate()
 	{
 		clearPin();
-		exhaustion = null;
 		generation++;
-	}
-
-	/** An answer offered buy advice again (a new Usage window, or paid access). */
-	void restoreBuyAdvice()
-	{
-		exhaustion = null;
-	}
-
-	/** What the Sidebar shows instead of a candidate while the allowance is spent, or null. */
-	@Nullable
-	Exhaustion exhaustion()
-	{
-		return exhaustion;
 	}
 
 	/**
@@ -357,20 +333,6 @@ class RecommendationSession
 			this.sell = sell;
 			this.qty = qty;
 			this.netUnit = netUnit;
-		}
-	}
-
-	/** The allocated trades left to finish, and when the Usage window resets (null when unknown). */
-	static final class Exhaustion
-	{
-		final List<SellGuidance> guidance;
-		@Nullable
-		final Long resetAtMs;
-
-		Exhaustion(List<SellGuidance> guidance, @Nullable Long resetAtMs)
-		{
-			this.guidance = List.copyOf(guidance);
-			this.resetAtMs = resetAtMs;
 		}
 	}
 

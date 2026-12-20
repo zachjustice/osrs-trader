@@ -1,0 +1,42 @@
+Note: switching to '8a9cfaa8d39641b27fc5dba7ced54255438433c6'.
+
+You are in 'detached HEAD' state. You can look around, make experimental
+changes and commit them, and you can discard any commits you make in this
+state without impacting any branches by switching back to a branch.
+
+If you want to create a new branch to retain commits you create, you may
+do so (now or later) by using -c with the switch command. Example:
+
+  git switch -c <new-branch-name>
+
+Or undo this operation with:
+
+  git switch -
+
+Turn off this advice by setting config variable advice.detachedHead to false
+
+publication standard implement gate, approval and import PASS
+publication standard review gate, approval and import PASS
+publication standard fix gate, approval and import PASS
+publication clove implement gate, approval and import PASS
+publication clove review gate, approval and import PASS
+publication clove fix gate, approval and import PASS
+standard and Clove publication patches identical
+changed web/package.json PASS
+changed web/package-lock.json PASS
+lifecycle fallback no pre-provider execution PASS Clove preparation unavailable; starting a standard worker.
+invalid manifest fallback PASS Clove preparation unavailable; starting a standard worker.
+missing lab fallback PASS Clove preparation unavailable; starting a standard worker.
+Clove cleanup failed; reap the guest before reuse (workers expire after one hour).
+manifest and unavailable-lab checks complete
+time="2026-12-17T23:55:31-05:00" level=fatal msg="exit status 1"
+quota accounting fallback PASS Clove preparation unavailable; starting a standard worker.
+time="2026-12-17T23:55:34-05:00" level=fatal msg="exit status 1"
+restart reaps abandoned A while B is live PASS
+time="2026-12-17T23:55:39-05:00" level=fatal msg="exit status 1"
+concurrent real workers, quota fallback, killed driver/restart and repeat reap PASS
+actual conflict standard PASS
+stale base fallback PASS Clove preparation unavailable; starting a standard worker.
+actual conflict refreshed Clove PASS
+fresh refreshed worker PASS
+moved base, real conflict patch parity, refresh and cleanup PASS

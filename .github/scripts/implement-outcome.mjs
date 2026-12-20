@@ -52,8 +52,15 @@ function main() {
       || !["true", "false"].includes(clean)) {
     throw new Error("usage: node implement-outcome.mjs <transcript> <exit-status> <has-commits> <clean>");
   }
+  let transcript = "";
+  try {
+    transcript = readFileSync(transcriptPath, "utf8");
+  } catch (error) {
+    // A failed agent run publishes no transcript; its exit status still decides.
+    if (error.code !== "ENOENT") throw error;
+  }
   const decision = decideImplement({
-    transcript: readFileSync(transcriptPath, "utf8"),
+    transcript,
     exitStatus: Number(status),
     hasCommits: commits === "true",
     clean: clean === "true",

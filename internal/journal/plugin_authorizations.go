@@ -22,7 +22,7 @@ import (
 // PluginAuthorizations owns the request and authorization-code state for the
 // fixed public RuneLite client. A pending request has no owner. Approval
 // obtains the owner only from the authenticated Browser Principal.
-type PluginAuthorizations struct{ db *sql.DB }
+type PluginAuthorizations struct{ db *journalDB }
 
 func (j *Journal) PluginAuthorizations() *PluginAuthorizations {
 	return &PluginAuthorizations{db: j.db}

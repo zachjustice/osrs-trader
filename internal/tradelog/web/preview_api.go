@@ -57,12 +57,15 @@ type authorizePreviewResponse struct {
 	// DeviceHint is one of "none", "reauthorization", "revoked" --
 	// journal.PluginDeviceHintStatus's wire spelling.
 	DeviceHint string `json:"device_hint"`
+	// Review is the opaque proof that this Browser session saw this preview;
+	// the native decision forms submit it back (authorizationReview).
+	Review string `json:"review"`
 }
 
 const authorizePreviewUnavailableDetail = "This authorization request is unavailable."
 
 // @Summary      Preview a pending Plugin authorization request
-// @Description  Verified Browser only. Accepts only the opaque request_id GET /api/auth/authorize returned. Non-mutating: repeated calls never approve, deny, bind an owner, create/restore a device, or issue a session/code. Unknown, expired, decided, and consumed requests all answer the identical safe 404. requested_device_id, if the original request carried one, is resolved only inside the caller's own Account.
+// @Description  Verified Browser only. Accepts only the opaque request_id GET /api/auth/authorize returned. review binds this preview to the current Browser session for the native decision forms. Non-mutating: repeated calls never approve, deny, bind an owner, create/restore a device, or issue a session/code. Unknown, expired, decided, and consumed requests all answer the identical safe 404. requested_device_id, if the original request carried one, is resolved only inside the caller's own Account.
 // @Tags         auth
 // @Produce      json
 // @Param        request_id  query  string  true  "the opaque request handle from GET /api/auth/authorize"
@@ -137,6 +140,7 @@ func (s *Server) handlePreviewAuthorization(w http.ResponseWriter, r *http.Reque
 		Scopes:      strings.Fields(preview.Scope),
 		ExpiresAtMs: preview.RequestExpiresAtMs,
 		DeviceHint:  string(preview.DeviceHint),
+		Review:      s.authorizationReview(requestID, s.sessions.Token(r.Context())),
 	})
 }
 

@@ -2,7 +2,12 @@ plugins {
 	id 'java'
 }
 
-def runeLiteVersion = 'latest.release'
+def runeLiteVersion = '1.13.10'
+
+dependencyLocking {
+	lockAllConfigurations()
+	lockMode = LockMode.STRICT
+}
 
 java {
 	sourceCompatibility = JavaVersion.VERSION_11
@@ -10,7 +15,11 @@ java {
 }
 
 repositories {
-	mavenLocal()
+	if (providers.gradleProperty('useLocalRuneLite').orNull == 'true') {
+		mavenLocal {
+			content { includeGroup 'net.runelite' }
+		}
+	}
 	maven {
 		url = 'https://repo.runelite.net'
 	}

@@ -1,6 +1,7 @@
 package com.flipcopilot.fill;
 
 import com.flipcopilot.api.ShortlistItem;
+import java.util.concurrent.atomic.AtomicLong;
 import javax.annotation.Nullable;
 import javax.inject.Inject;
 import javax.inject.Singleton;
@@ -92,7 +93,10 @@ public class GeSearchSuggestion
 
 	private final Client client;
 	private final ClientThread clientThread;
-	private volatile long version;
+	// Each show and clear takes a new version; a queued attempt paints only
+	// while its version is still current, so a retry for an earlier item
+	// cannot take the row or fallback from a later one.
+	private final AtomicLong version = new AtomicLong();
 	private Widget rewrittenResults;
 	private Widget rewrittenRow;
 	private String rewrittenRowName;
@@ -106,17 +110,19 @@ public class GeSearchSuggestion
 
 	/**
 	 * Shows `item` as the Item Search screen's search-suggestion row. No-op if
-	 * that screen isn't currently open. Safe to call from any thread.
+	 * that screen isn't currently open. A later show or {@link #clear}
+	 * supersedes any attempt still waiting for the native row. Safe to call
+	 * from any thread.
 	 */
 	public void show(ShortlistItem item)
 	{
-		show(item.getItemId(), item.getName(), 0, version);
+		show(item.getItemId(), item.getName(), 0, version.incrementAndGet());
 	}
 
 	/** Removes an Account's suggestion, including a native row we repointed at it. */
 	public void clear()
 	{
-		version++;
+		version.incrementAndGet();
 		clientThread.invokeLater(() -> {
 			Widget results = client.getWidget(SEARCH_GROUP, SEARCH_RESULTS_CHILD);
 			forgetIfWidgetChanged(results);
@@ -144,7 +150,7 @@ public class GeSearchSuggestion
 	private void show(int itemId, String name, int attempt, long expectedVersion)
 	{
 		clientThread.invokeLater(() -> {
-			if (expectedVersion != version)
+			if (expectedVersion != version.get())
 			{
 				return;
 			}

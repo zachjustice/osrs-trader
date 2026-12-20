@@ -26,206 +26,39 @@ jobs:
       contents: read
       pull-requests: read
 
-  deploy:
-    needs: ci
-    # A manual run skips ci, and a skipped dependency would skip this job too.
-    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || needs.ci.result == 'success') }}
+  scope:
+    if: github.ref == 'refs/heads/main'
+    permissions: {}
     runs-on: ubuntu-latest
-    environment: production
-    # The publishing backup alone may take up to its 30-minute start timeout.
-    timeout-minutes: 45
-    # Queue rather than cancel: cancelling the job would not stop the deploy on
-    # the host, only the job reporting it. The host refuses an overlapping
-    # deploy too. GitHub keeps one pending deploy and drops older ones; the
-    # survivor compares with the commit the host runs, so it deploys what the
-    # dropped ones carried. Job-level, so the queue never holds back CI.
+    timeout-minutes: 2
+    steps:
+      # Outside production these names must all be absent. Pass only the
+      # result to the shell, even if a broader credential exists by mistake.
+      - name: Check deployment secret scope
+        env:
+          ENVIRONMENT_ONLY: ${{ secrets.DEPLOY_HOST == '' && secrets.DEPLOY_HOST_KEY == '' && secrets.DEPLOY_SSH_KEY == '' }}
+        run: |
+          if [[ "$ENVIRONMENT_ONLY" != true ]]; then
+            echo "::error::Keep deployment credentials in the production environment only."
+            exit 1
+          fi
+
+  deploy:
+    needs: [ci, scope]
+    # A manual run skips ci, and a skipped dependency would skip this job too.
+    if: ${{ !cancelled() && needs.scope.result == 'success' && github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || needs.ci.result == 'success') }}
+    # Hold the queue from reading the deployed commit through installing its
+    # successor. Later pushes can still test while this release is in flight.
     concurrency:
       group: production-deploy
       cancel-in-progress: false
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          persist-credentials: false
-          # The deployed commit may be many pushes behind.
-          fetch-depth: 0
-
-      # The comparison uses go list for the Linux build at both commits.
-      - name: Set up Go
-        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
-        with:
-          go-version-file: go.mod
-
-      # Compares with what the host runs, not the previous push. A manual run
-      # always deploys, to redeploy the same commit when asked.
-      - name: Compare with the commit the host is running
-        id: plan
-        if: github.event_name == 'push'
-        shell: bash
-        env:
-          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
-          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
-          DEPLOY_HOST_KEY: ${{ secrets.DEPLOY_HOST_KEY }}
-          # Unset means preferred (deploy/ssh-policy.sh).
-          DEPLOY_SSH_KEX: ${{ vars.DEPLOY_SSH_KEX }}
-          COMMIT: ${{ github.sha }}
-        run: |
-          set -euo pipefail
-          umask 077
-          ssh_dir="$(mktemp -d /tmp/flip-ssh.XXXXXXXX)"
-          trap 'rm -rf "$ssh_dir"' EXIT
-          printf '%s\n' "$DEPLOY_SSH_KEY" > "$ssh_dir/key"
-          printf '%s %s\n' "$DEPLOY_HOST" "$DEPLOY_HOST_KEY" > "$ssh_dir/known_hosts"
-          # The same SSH policy as the Deploy step. A host that cannot be read
-          # fails this step: never deploy blind.
-          . deploy/ssh-policy.sh
-          deploy_ssh_opts "$ssh_dir"
-          release="$(ssh "${ssh_opts[@]}" -o ConnectTimeout=30 "deploy@$DEPLOY_HOST" readlink /opt/flip)"
-          set +e
-          deploy/shipped-changes.sh "$(basename "$release")" "$COMMIT"
-          changes_status=$?
-          set -e
-          case "$changes_status" in
-            0) echo "skip=false" >> "$GITHUB_OUTPUT" ;;
-            1) echo "skip=true" >> "$GITHUB_OUTPUT" ;;
-            *) exit "$changes_status" ;;
-          esac
-
-      - name: Set up Node
-        if: steps.plan.outputs.skip != 'true'
-        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
-        with:
-          node-version: '22'
-
-      - name: Build flip for the host
-        if: steps.plan.outputs.skip != 'true'
-        env:
-          GOOS: linux
-          GOARCH: amd64
-          CGO_ENABLED: '0'
-        run: go build -trimpath -o "$RUNNER_TEMP/release/bin/flip" ./cmd/flip
-
-      - name: Build the website
-        if: steps.plan.outputs.skip != 'true'
-        working-directory: web
-        run: |
-          npm ci
-          npm run build
-          mkdir -p "$RUNNER_TEMP/release/web"
-          cp -R dist "$RUNNER_TEMP/release/web/dist"
-
-      # The units, the users and directories they name, and the Caddyfile ride
-      # in the release so one deploy changes the binary and its configuration
-      # together.
-      - name: Add the units and Caddyfile
-        if: steps.plan.outputs.skip != 'true'
-        run: |
-          mkdir -p "$RUNNER_TEMP/release/deploy"
-          cp deploy/Caddyfile deploy/validate-caddy.sh "$RUNNER_TEMP/release/deploy/"
-          cp -R deploy/systemd "$RUNNER_TEMP/release/deploy/systemd"
-          cp -R deploy/sysusers.d "$RUNNER_TEMP/release/deploy/sysusers.d"
-          cp -R deploy/tmpfiles.d "$RUNNER_TEMP/release/deploy/tmpfiles.d"
-
-      - name: Package the release
-        if: steps.plan.outputs.skip != 'true'
-        shell: bash
-        run: |
-          tar --owner=0 --group=0 --numeric-owner -czf "$RUNNER_TEMP/release.tar.gz" \
-            -C "$RUNNER_TEMP/release" bin web deploy
-
-      - name: Deploy
-        if: steps.plan.outputs.skip != 'true'
-        shell: bash
-        env:
-          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
-          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
-          DEPLOY_HOST_KEY: ${{ secrets.DEPLOY_HOST_KEY }}
-          # Unset means preferred (deploy/ssh-policy.sh).
-          DEPLOY_SSH_KEX: ${{ vars.DEPLOY_SSH_KEX }}
-          COMMIT: ${{ github.sha }}
-        run: |
-          set -euo pipefail
-          umask 077
-          # Unix socket paths are length-limited; RUNNER_TEMP may be too long.
-          ssh_dir="$(mktemp -d /tmp/flip-ssh.XXXXXXXX)"
-          upload=""
-          keep_upload=0
-          # The host script removes the upload itself. After an SSH disconnect,
-          # keep it until the unit has stopped or is absent.
-          cleanup() {
-            if [[ -n "$upload" && $keep_upload -eq 0 ]]; then
-              remote rm -rf "$upload" || true
-            fi
-            if [[ -S "$ssh_dir/control" ]]; then
-              ssh "${ssh_opts[@]}" -O exit "deploy@$DEPLOY_HOST" >/dev/null 2>&1 || true
-            fi
-            rm -rf "$ssh_dir"
-          }
-          trap cleanup EXIT
-          printf '%s\n' "$DEPLOY_SSH_KEY" > "$ssh_dir/key"
-          printf '%s %s\n' "$DEPLOY_HOST" "$DEPLOY_HOST_KEY" > "$ssh_dir/known_hosts"
-          # The pinned host key, the deploy identity and the key exchange
-          # policy, for ssh and scp alike.
-          . deploy/ssh-policy.sh
-          deploy_ssh_opts "$ssh_dir"
-          ssh_opts+=(-o ServerAliveInterval=15 -o ServerAliveCountMax=4
-            -o ControlMaster=auto -o ControlPersist=60 -o ControlPath="$ssh_dir/control")
-          remote() { ssh "${ssh_opts[@]}" "deploy@$DEPLOY_HOST" "$@"; }
-
-          upload="$(remote mktemp -d /tmp/flip-deploy.XXXXXXXX)"
-          scp "${ssh_opts[@]}" -q "$RUNNER_TEMP/release.tar.gz" deploy/deploy-release.sh \
-            "deploy@$DEPLOY_HOST:$upload/"
-
-          # One unit name per attempt, so its journal is this deploy's alone.
-          unit="flip-deploy-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-          echo "Deploying $COMMIT as $unit"
-          set +e
-          remote sudo -n systemd-run --unit="$unit" "--description='flip deploy $COMMIT'" \
-            --service-type=exec --wait --collect --quiet --property=RuntimeMaxSec=40min \
-            /bin/bash "$upload/deploy-release.sh" "$upload" "$COMMIT"
-          status=$?
-          set -e
-
-          # 255 is ssh's own failure: the session dropped, and the deploy goes
-          # on without it. Wait for the unit to finish, then judge it by the
-          # last line the script logs, since a collected unit keeps no result.
-          if [[ $status -eq 255 ]]; then
-            keep_upload=1
-            echo "::warning::Lost the SSH session; waiting for $unit on the host"
-            for _ in $(seq 240); do
-              sleep 10
-              if state="$(remote systemctl is-active "$unit")"; then
-                :
-              elif [[ $? -eq 255 ]]; then
-                continue
-              fi
-              case "$state" in
-                failed)
-                  keep_upload=0
-                  break
-                  ;;
-                inactive|unknown)
-                  # is-active can report inactive before systemd-run creates the unit.
-                  if remote pgrep -f "'[s]ystemd-run --unit=$unit'" >/dev/null; then
-                    continue
-                  elif [[ $? -eq 1 ]]; then
-                    keep_upload=0
-                    break
-                  fi
-                  ;;
-              esac
-            done
-          fi
-
-          if [[ $status -eq 255 ]]; then
-            # Use the host journal to recover the result without publishing it.
-            log="$(remote journalctl --unit="$unit" --output=cat --no-pager 2>/dev/null)" || log=""
-            if [[ "$(printf '%s\n' "$log" | grep '^deploy: ' | tail -n 1)" == "deploy: finished" ]]; then
-              status=0
-            else
-              status=1
-            fi
-          fi
-          if [[ $status -ne 0 ]]; then
-            echo "::error::The deploy of $COMMIT failed with exit status $status. Inspect the $unit journal on the production host."
-          fi
-          exit "$status"
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/release.yml
+    # GitHub requires direct named references even for environment-only
+    # secrets. Only the two SSH jobs enter production and resolve values.
+    secrets:
+      DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+      DEPLOY_HOST_KEY: ${{ secrets.DEPLOY_HOST_KEY }}
+      DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}

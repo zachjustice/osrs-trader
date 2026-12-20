@@ -93,9 +93,14 @@ version and how many Deletion receipts it carries.
   directory beside the journal and removed on success, on failure and on
   Ctrl-C or SIGTERM. Only `kill -9` or a host crash mid-run can leave one; if
   you find such a directory while no backup is running, delete it.
-- Each artifact gets a new name and is created exclusively, so a backup never
-  replaces an earlier one. The snapshot time and schema version live inside the
-  encrypted payload; trust those, not the file name.
+- Encryption writes to a private `.journal-backup-*` file in the output
+  directory. Only after encryption finishes and the file is synced and
+  closed does the command link it under a new `flip-journal-*.tar.gz.age`
+  name. The filesystem must support hard links. Existing backups stay intact.
+  A crash can leave a staging file behind. After confirming no backup is
+  running, delete the staging file. Never restore from it.
+- Use the snapshot time and schema version inside the encrypted payload
+  when choosing a backup. The file name alone cannot verify either value.
 
 Without `--out`, `--publish` (section 5) stages the encrypted artifact in a
 private `.journal-artifact-*` directory beside the journal and removes it
@@ -460,7 +465,8 @@ credential.
 | `FLIP_BACKUP_S3_ACCESS_KEY_ID` | The host credential's access key id. |
 | `FLIP_BACKUP_S3_SECRET_ACCESS_KEY` | The host credential's secret. |
 
-They go in `/etc/flip/backup.env` with `FLIP_BACKUP_HEARTBEAT_URL`
+They go in `/etc/flip/backup.env`. The HTTPS heartbeat URL lives separately in
+`/etc/credstore/flip-backup-heartbeat.curl`
 ([`deployment.md`](deployment.md#host-setup) steps 5–6), and
 `flip-backup.timer` runs the backup hourly. To run one now:
 
@@ -475,7 +481,11 @@ A successful run prints:
 journal backup flip-journal-20261025T010000Z-3f9c2a1b7d04.tar.gz.age: 182733 bytes, schema version 35, 0 deletion receipt(s)
 published hourly/flip-journal-20261025T010000Z-3f9c2a1b7d04.tar.gz.age
 published daily/flip-journal-20261025.tar.gz.age
+backup: published, sending heartbeat
 ```
+
+The final line marks the start of the heartbeat attempt. Verify the service
+exit status and monitor receipt to confirm delivery.
 
 ### Restore from the bucket
 

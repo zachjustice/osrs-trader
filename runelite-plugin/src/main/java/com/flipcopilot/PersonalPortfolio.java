@@ -249,7 +249,7 @@ public final class PersonalPortfolio
 		{
 			lastBuysInFlight.remove(itemId);
 			lastBuyNotBefore.put(itemId, Long.MAX_VALUE);
-			log.warn("last buy not sent: {}", e.getMessage());
+			log.warn("last buy not sent: invalid input");
 		}
 	}
 

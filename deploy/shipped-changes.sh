@@ -12,12 +12,15 @@
 # installed by hand, a history the clone lacks) answers 0: an unnecessary
 # deploy costs a restart, a skipped one leaves a change undeployed.
 #
-# What ships is what deploy.yml puts in the release: the website, go modules,
+# What ships is what release.yml puts in the release: the website, go modules,
 # Caddyfile, its pin, units and user and directory declarations, and the source input to the one binary it
 # builds. Tests and notes beside them do not reach the host. Derive the Go
 # package closure instead of treating all of internal/ and cmd/ as shipped:
 # research commands share that tree but are not present in bin/flip.
-set -euo pipefail
+set -Eeuo pipefail
+# Exit 1 is reserved for a successful comparison that found no changes.
+# Commands such as go list also return 1 on failure.
+trap 'exit 2' ERR
 
 [[ $# -eq 2 ]] || { echo "usage: shipped-changes.sh DEPLOYED COMMIT" >&2; exit 2; }
 deployed="$1"
@@ -35,7 +38,7 @@ work="$(cd "$work" && pwd -P)"
 trap 'git -C "$root" worktree remove --force "$work/deployed" >/dev/null 2>&1 || true; rm -rf "$work"' EXIT
 git -C "$root" worktree add --detach "$work/deployed" "$deployed" >/dev/null
 
-# Match the Linux binary deploy.yml builds at both ends of the comparison.
+# Match the Linux binary release.yml builds at both ends of the comparison.
 # HEAD supplies added inputs; the deployed checkout supplies deleted inputs,
 # including files that disappeared from an embed glob. A failed go list must
 # fail the workflow rather than silently turn an unknown graph into a skip.

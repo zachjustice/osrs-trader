@@ -479,3 +479,47 @@ func TestConcurrentRecoveriesAndRevocationNeverResurrectTheFamily(t *testing.T) 
 		}
 	}
 }
+
+func TestRecoveryRowCannotMixTwoSessionsOfOneAccount(t *testing.T) {
+	j := newTestJournal(t)
+	first, _, lost := interruptedRefresh(t, j, 2_000)
+	other := connectedPluginSession(t, j, 3_000)
+	otherLost := mustRefresh(t, j, other.RefreshToken, 4_000)
+	if other.Session.ID == first.Session.ID {
+		t.Fatal("expected a second session")
+	}
+	a, b := first.Session.ID, other.Session.ID
+	consumedA, successorA := string(first.RefreshToken.Hash()), string(lost.RefreshToken.Hash())
+	consumedB, successorB := string(other.RefreshToken.Hash()), string(otherLost.RefreshToken.Hash())
+	reset := func(t *testing.T) {
+		t.Helper()
+		if _, err := j.db.Exec(`DELETE FROM plugin_refresh_recoveries`); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for name, row := range map[string][3]string{
+		"a successor of another session":           {a, consumedA, successorB},
+		"a consumed credential of another session": {a, consumedB, successorA},
+		"both credentials of another session":      {a, consumedB, successorB},
+	} {
+		t.Run(name, func(t *testing.T) {
+			reset(t)
+			if _, err := j.db.Exec(`INSERT INTO plugin_refresh_recoveries
+				(consumed_hash, user_id, session_id, successor_hash, access_expires_at_ms, created_at_ms, expires_at_ms, key_version, key_check, ciphertext)
+				VALUES (?, 'alice', ?, ?, 9999, 2000, 9999, 1, 'check', x'00')`, row[1], row[0], row[2]); err == nil {
+				t.Fatal("journal stored a recovery row that names another session's credential")
+			}
+		})
+	}
+
+	reset(t)
+	if _, err := j.db.Exec(`INSERT INTO plugin_refresh_recoveries
+		(consumed_hash, user_id, session_id, successor_hash, access_expires_at_ms, created_at_ms, expires_at_ms, key_version, key_check, ciphertext)
+		VALUES (?, 'alice', ?, ?, 9999, 2000, 9999, 1, 'check', x'00')`, consumedA, a, successorA); err != nil {
+		t.Fatalf("same-session recovery row: %v", err)
+	}
+	if _, err := j.db.Exec(`UPDATE plugin_refresh_recoveries SET session_id = ? WHERE consumed_hash = ?`, b, consumedA); err == nil {
+		t.Fatal("journal moved a recovery row to another session of the Account")
+	}
+}

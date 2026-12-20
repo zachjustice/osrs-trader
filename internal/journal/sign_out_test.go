@@ -103,13 +103,32 @@ func (s signOutScene) assertAliceUntouched(t *testing.T) {
 }
 
 func TestSignOutEverywhereEndsEveryAccessPathOfOnlyThatAccount(t *testing.T) {
-	ctx := context.Background()
 	s := newSignOutScene(t)
 	const nowMs = int64(2_000)
 	if err := s.signOut(nowMs); err != nil {
 		t.Fatalf("SignOutEverywhere: %v", err)
 	}
 
+	s.assertAccessRetired(t, nowMs)
+
+	var actor, subject, metadata string
+	if err := s.j.db.QueryRow(`SELECT actor_user_id, subject_user_id, metadata_json FROM security_events WHERE event_type = ?`,
+		string(EventTypeAccountSignedOut)).Scan(&actor, &subject, &metadata); err != nil {
+		t.Fatalf("read sign-out event: %v", err)
+	}
+	var event lifecycleMetadata
+	if err := json.Unmarshal([]byte(metadata), &event); err != nil {
+		t.Fatalf("decode event metadata: %v", err)
+	}
+	want := []CredentialFamily{FamilyBrowserSession, FamilyPluginSession, FamilyPluginAuthorization}
+	if actor != "alice" || subject != "alice" || !slices.Equal(event.RevokedFamilies, want) {
+		t.Errorf("event = actor %q subject %q families %v, want alice alice %v", actor, subject, event.RevokedFamilies, want)
+	}
+}
+
+func (s signOutScene) assertAccessRetired(t *testing.T, nowMs int64) {
+	t.Helper()
+	ctx := t.Context()
 	for _, hash := range []string{s.caller, s.otherBrowser} {
 		if got := sessionRevokedAtMs(t, s.j, hash); !got.Valid || got.Int64 != nowMs {
 			t.Errorf("Browser session %s revoked_at_ms = %v, want %d", hash, got, nowMs)
@@ -163,20 +182,6 @@ func TestSignOutEverywhereEndsEveryAccessPathOfOnlyThatAccount(t *testing.T) {
 		if got := refreshRows(t, s.j, query); got != want {
 			t.Errorf("%s = %d, want %d", query, got, want)
 		}
-	}
-
-	var actor, subject, metadata string
-	if err := s.j.db.QueryRow(`SELECT actor_user_id, subject_user_id, metadata_json FROM security_events WHERE event_type = ?`,
-		string(EventTypeAccountSignedOut)).Scan(&actor, &subject, &metadata); err != nil {
-		t.Fatalf("read sign-out event: %v", err)
-	}
-	var event lifecycleMetadata
-	if err := json.Unmarshal([]byte(metadata), &event); err != nil {
-		t.Fatalf("decode event metadata: %v", err)
-	}
-	want := []CredentialFamily{FamilyBrowserSession, FamilyPluginSession, FamilyPluginAuthorization}
-	if actor != "alice" || subject != "alice" || !slices.Equal(event.RevokedFamilies, want) {
-		t.Errorf("event = actor %q subject %q families %v, want alice alice %v", actor, subject, event.RevokedFamilies, want)
 	}
 }
 
