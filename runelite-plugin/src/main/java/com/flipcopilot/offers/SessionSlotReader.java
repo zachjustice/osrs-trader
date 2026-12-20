@@ -31,6 +31,10 @@ import org.slf4j.LoggerFactory;
  * #characterDetected} then replaces the waiting retry with an immediate
  * attempt, so the server's view reaches reconciliation promptly instead of
  * after the backoff.
+ *
+ * <p>Each attempt is numbered, and only the current one may answer, fail or
+ * schedule the next. A retry timer whose cancel lost the race to its dispatch,
+ * or a callback arriving after its attempt was settled, does nothing.
  */
 public final class SessionSlotReader implements SlotReader
 {
@@ -63,14 +67,15 @@ public final class SessionSlotReader implements SlotReader
 	{
 		Read read = new Read(ServerOrigin.parse(origin).toString(), userId, deviceId, listener);
 		live = read;
-		read.attempt();
+		read.attempt(0);
 		return read::cancel;
 	}
 
 	/**
 	 * Detection has named a Character. A live read waiting out a retry
 	 * attempts again now, from the first backoff step; a read that is
-	 * cancelled, finished or already attempting is left alone. Safe from any
+	 * checking the gate remembers detection in case the gate misses it.
+	 * An outstanding fetch is left alone. Safe from any
 	 * thread: the read checks the session itself.
 	 */
 	public void characterDetected()
@@ -82,17 +87,19 @@ public final class SessionSlotReader implements SlotReader
 		}
 	}
 
+	private enum Phase { WAITING, CHECKING, DETECTED, FETCHING, FAILING, ANSWERED, CANCELLED }
+
 	private final class Read
 	{
 		private final String origin;
 		private final String userId;
 		private final String deviceId;
 		private final Listener listener;
-		private volatile boolean cancelled;
-		private volatile boolean answered;
+		private volatile Phase phase = Phase.WAITING;
 		// Guarded by this.
 		private long backoffMs = FIRST_RETRY_MS;
 		private Scheduler.Cancellable retry;
+		private int current;
 
 		Read(String origin, String userId, String deviceId, Listener listener)
 		{
@@ -102,23 +109,45 @@ public final class SessionSlotReader implements SlotReader
 			this.listener = listener;
 		}
 
-		void attempt()
+		private synchronized boolean owns(int attempt, Phase expected)
+		{
+			return phase == expected && attempt == current;
+		}
+
+		void attempt(int attempt)
 		{
 			synchronized (this)
 			{
+				if (!owns(attempt, Phase.WAITING))
+				{
+					return;
+				}
+				phase = Phase.CHECKING;
 				retry = null;
-			}
-			if (cancelled)
-			{
-				return;
 			}
 			SessionAuthorization authorization = session.authorization();
 			if (authorization == null || !origin.equals(authorization.origin().toString())
 				|| !userId.equals(authorization.identity().userId())
-				|| !deviceId.equals(authorization.identity().deviceId())
-				|| api.detectedCharacter() == null)
+				|| !deviceId.equals(authorization.identity().deviceId()))
 			{
-				failed(0);
+				failed(attempt, 0);
+				return;
+			}
+			boolean detected = api.detectedCharacter() != null;
+			synchronized (this)
+			{
+				if (phase == Phase.CANCELLED)
+				{
+					return;
+				}
+				if (detected)
+				{
+					phase = Phase.FETCHING;
+				}
+			}
+			if (!detected)
+			{
+				failed(attempt, 0);
 				return;
 			}
 			try
@@ -128,14 +157,22 @@ public final class SessionSlotReader implements SlotReader
 					@Override
 					public void onSuccess(OfferObservation.SlotsResponse view)
 					{
-						if (!session.isCurrent(authorization))
+						boolean valid = session.isCurrent(authorization);
+						synchronized (Read.this)
 						{
-							failed(0);
+							if (!owns(attempt, Phase.FETCHING))
+							{
+								return;
+							}
+							phase = valid ? Phase.ANSWERED : Phase.FAILING;
+						}
+						if (!valid)
+						{
+							failed(attempt, 0);
 							return;
 						}
-						answered = true;
 						clientThread.execute(() -> {
-							if (!cancelled)
+							if (phase != Phase.CANCELLED)
 							{
 								listener.onSlots(view);
 							}
@@ -145,18 +182,26 @@ public final class SessionSlotReader implements SlotReader
 					@Override
 					public void onFailure(IOException failure)
 					{
-						failedWith(authorization, failure);
+						failedWith(attempt, authorization, failure);
 					}
 				});
 			}
 			catch (RuntimeException e)
 			{
-				failedWith(authorization, new IOException(e));
+				failedWith(attempt, authorization, new IOException(e));
 			}
 		}
 
-		private void failedWith(SessionAuthorization authorization, IOException failure)
+		private void failedWith(int attempt, SessionAuthorization authorization, IOException failure)
 		{
+			synchronized (this)
+			{
+				if (!owns(attempt, Phase.FETCHING))
+				{
+					return;
+				}
+				phase = Phase.FAILING;
+			}
 			long atLeastMs = 0;
 			if (failure instanceof TransportException)
 			{
@@ -179,27 +224,44 @@ public final class SessionSlotReader implements SlotReader
 				}
 			}
 			log.info("Slot read failed; adoption and departures wait for a retry: {}", TransportException.category(failure));
-			failed(atLeastMs);
+			failed(attempt, atLeastMs);
 		}
 
 		/**
 		 * The retry is scheduled before the failure is reported, so whoever
 		 * handles the report on the client thread already sees it.
 		 */
-		private void failed(long atLeastMs)
+		private void failed(int attempt, long atLeastMs)
 		{
+			boolean retryDetection;
 			synchronized (this)
 			{
-				if (cancelled)
+				if (phase == Phase.CANCELLED || attempt != current)
 				{
 					return;
 				}
-				long delay = Math.max(backoffMs, atLeastMs);
-				backoffMs = Math.min(backoffMs * 2, MAX_RETRY_MS);
-				retry = scheduler.schedule(this::attempt, Duration.ofMillis(delay));
+				retryDetection = phase == Phase.DETECTED;
+				phase = Phase.WAITING;
+				current++;
+				if (!retryDetection)
+				{
+					long delay = Math.max(backoffMs, atLeastMs);
+					backoffMs = Math.min(backoffMs * 2, MAX_RETRY_MS);
+					int next = current;
+					retry = scheduler.schedule(() -> attempt(next), Duration.ofMillis(delay));
+				}
+				else
+				{
+					backoffMs = FIRST_RETRY_MS;
+				}
+			}
+			if (retryDetection)
+			{
+				attempt(attempt + 1);
+				return;
 			}
 			clientThread.execute(() -> {
-				if (!cancelled)
+				if (owns(attempt + 1, Phase.WAITING))
 				{
 					listener.onFailure();
 				}
@@ -208,24 +270,31 @@ public final class SessionSlotReader implements SlotReader
 
 		void retryNow()
 		{
+			int next;
 			synchronized (this)
 			{
-				if (cancelled || answered || retry == null)
+				if (phase == Phase.CHECKING)
+				{
+					phase = Phase.DETECTED;
+					return;
+				}
+				if (phase != Phase.WAITING || retry == null)
 				{
 					return;
 				}
 				retry.cancel();
 				retry = null;
 				backoffMs = FIRST_RETRY_MS;
+				next = ++current;
 			}
-			attempt();
+			attempt(next);
 		}
 
 		void cancel()
 		{
 			synchronized (this)
 			{
-				cancelled = true;
+				phase = Phase.CANCELLED;
 				if (retry != null)
 				{
 					retry.cancel();
