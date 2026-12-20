@@ -19,7 +19,7 @@ Your input is the PR's diff and the surrounding repository at the PR's head comm
   are named. Trace the state across files to catch modes encoded as combinations
   of booleans.
 - Tests: coverage for the change per `CONTRIBUTING.md`'s change guidelines
-- `ciAssessment`: one sentence on PR CI. A draft runs no CI, so during the
+- `ciAssessment`: one sentence on PR CI. A draft skips the test jobs, so during the
   review/fix loop this normally says CI has not run yet; when a run exists and
   is red, name it rather than silently ignoring it. The merge/label decision is
   computed from the PR CI run, not from this field — it exists so a broken

@@ -7,6 +7,9 @@ inputs:
   seed:
     description: Whether this runner should save downloaded packages for subsequent runs
     required: true
+  cold:
+    description: Bypass APT archive caching for a cold setup measurement
+    default: 'false'
 runs:
   using: composite
   steps:
@@ -22,35 +25,64 @@ runs:
 
     - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
       id: archives
+      if: inputs.cold != 'true'
       with:
         path: ~/playwright-apt
         key: ${{ steps.image.outputs.prefix }}${{ steps.image.outputs.version }}-v2
         restore-keys: ${{ steps.image.outputs.prefix }}
 
-    - name: Install browsers and system dependencies
+    - name: Fetch and install system dependencies
+      working-directory: web
+      shell: bash
+      env:
+        BROWSERS: ${{ inputs.browsers }}
+        COLD: ${{ inputs.cold }}
+        CACHE_HIT: ${{ steps.archives.outputs.cache-hit }}
+      run: |
+        echo "APT archive cache: cold=$COLD exact-hit=${CACHE_HIT:-false}"
+        if [[ "$COLD" != true ]] && compgen -G "$HOME/playwright-apt/*.deb" > /dev/null; then
+          sudo mv ~/playwright-apt/*.deb /var/cache/apt/archives/
+        fi
+        # Playwright needs Ubuntu packages only. An unrelated vendor feed
+        # returning 403 otherwise aborts apt-get update on some runners.
+        conf=$(sudo mktemp /etc/apt/apt.conf.d/99playwright-XXXXXX)
+        trap 'sudo unlink "$conf"' EXIT
+        # A stalled mirror download used most of an e2e runner's budget.
+        # Bound individual stalled connections and the entire setup command.
+        printf '%s\n' 'Acquire::http::Timeout "15";' \
+          'Acquire::https::Timeout "15";' 'Acquire::Retries "3";' | sudo tee "$conf"
+        if [[ -s /etc/apt/sources.list.d/ubuntu.sources ]]; then
+          printf '%s\n' 'Dir::Etc::sourcelist "sources.list.d/ubuntu.sources";' \
+            'Dir::Etc::sourceparts "-";' | sudo tee -a "$conf"
+        fi
+        read -ra engines <<< "$BROWSERS"
+        echo "Installing Playwright system dependencies"
+        SECONDS=0
+        if ! timeout --kill-after=10s 4m npx playwright install-deps "${engines[@]}"; then
+          echo "::error::Playwright system dependency setup failed"
+          exit 1
+        fi
+        echo "Playwright system dependency setup: ${SECONDS}s"
+
+    - name: Install locked Playwright browsers
       working-directory: web
       shell: bash
       env:
         BROWSERS: ${{ inputs.browsers }}
       run: |
-        if compgen -G "$HOME/playwright-apt/*.deb" > /dev/null; then
-          sudo mv ~/playwright-apt/*.deb /var/cache/apt/archives/
-        fi
-        # Playwright needs Ubuntu packages only. An unrelated vendor feed
-        # returning 403 otherwise aborts apt-get update on some runners.
-        if [[ -s /etc/apt/sources.list.d/ubuntu.sources ]]; then
-          conf=$(sudo mktemp /etc/apt/apt.conf.d/99playwright-XXXXXX)
-          trap 'sudo unlink "$conf"' EXIT
-          printf '%s\n' 'Dir::Etc::sourcelist "sources.list.d/ubuntu.sources";' \
-            'Dir::Etc::sourceparts "-";' | sudo tee "$conf"
-        fi
         read -ra engines <<< "$BROWSERS"
-        npx playwright install --with-deps --only-shell "${engines[@]}"
+        echo "Installing Playwright browser binaries"
+        SECONDS=0
+        if ! timeout --kill-after=10s 2m npx playwright install --only-shell "${engines[@]}"; then
+          echo "::error::Playwright browser binary setup failed"
+          exit 1
+        fi
+        echo "Playwright browser binary setup: ${SECONDS}s"
 
     # Save once per browser set. PR caches are private to one PR and
     # would evict the default branch's shared caches.
     - name: Collect downloaded packages
-      if: github.event_name != 'pull_request' && inputs.seed == 'true' && steps.archives.outputs.cache-hit != 'true'
+      if: github.event_name != 'pull_request' && inputs.cold != 'true' && inputs.seed == 'true' && steps.archives.outputs.cache-hit != 'true'
       id: collect
       shell: bash
       run: |
