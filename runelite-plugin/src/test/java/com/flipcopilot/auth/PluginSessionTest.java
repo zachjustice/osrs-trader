@@ -338,6 +338,33 @@ public class PluginSessionTest
 	}
 
 	@Test
+	public void shutdownWaitsForAnAlreadyDeliveringSnapshot() throws Exception
+	{
+		h.start();
+		h.connectAndApprove(Phase.CONNECTED);
+		h.session.reportForbidden(h.session.authorization());
+		h.work.runAll();
+
+		Thread shutdown = new Thread(h.session::shutdown);
+		h.beforeDelivery = () -> {
+			shutdown.start();
+			long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
+			while (shutdown.isAlive() && shutdown.getState() != Thread.State.BLOCKED
+				&& System.nanoTime() < deadline)
+			{
+				Thread.yield();
+			}
+			assertEquals(Phase.PAUSED, h.session.view().phase());
+		};
+		h.ui.runNext(Duration.ofSeconds(5));
+		h.beforeDelivery = () -> { };
+		shutdown.join(5000);
+		assertFalse(shutdown.isAlive());
+		h.ui.runAll();
+		assertEquals(Phase.STOPPED, h.last().phase());
+	}
+
+	@Test
 	public void shutdownSuppressesQueuedSnapshotsButPublishesStopped() throws Exception
 	{
 		h.start();

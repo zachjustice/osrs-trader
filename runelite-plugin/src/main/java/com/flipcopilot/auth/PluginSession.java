@@ -155,6 +155,8 @@ public final class PluginSession
 	}
 
 	private final Object lock = new Object();
+	// Serialize shutdown with Sidebar delivery without holding the state lock across UI callbacks.
+	private final Object deliveryLock = new Object();
 	private final Parts parts;
 	private final Listener listener;
 	private final BrowserAuthorization authorization;
@@ -374,22 +376,25 @@ public final class PluginSession
 	 */
 	public void shutdown()
 	{
-		synchronized (lock)
+		synchronized (deliveryLock)
 		{
-			if (!stopped())
+			synchronized (lock)
 			{
-				shutdownGeneration = generation;
+				if (!stopped())
+				{
+					shutdownGeneration = generation;
+				}
+				attempt = 0;
+				clearCredential();
+				resetRenewal();
+				resetUnauthorized();
+				generation++;
+				// Terminal: every transition checks stopped() first, and the snapshot names no one.
+				phase = SessionView.Phase.STOPPED;
+				outcome = SessionView.Outcome.NONE;
+				offeredHint = null;
+				publish();
 			}
-			attempt = 0;
-			clearCredential();
-			resetRenewal();
-			resetUnauthorized();
-			generation++;
-			// Terminal: every transition checks stopped() first, and the snapshot names no one.
-			phase = SessionView.Phase.STOPPED;
-			outcome = SessionView.Outcome.NONE;
-			offeredHint = null;
-			publish();
 		}
 		authorization.shutdown();
 		if (ownedStorage != null)
@@ -1435,16 +1440,19 @@ public final class PluginSession
 	{
 		SessionView view = snapshot();
 		parts.ui.execute(() -> {
-			synchronized (lock)
+			synchronized (deliveryLock)
 			{
-				// A previously queued Sidebar snapshot must not outlive shutdown. The
-				// terminal snapshot itself still tells a live listener that its binding ended.
-				if (stopped() && view.phase() != SessionView.Phase.STOPPED)
+				synchronized (lock)
 				{
-					return;
+					// A previously queued Sidebar snapshot must not outlive shutdown. The
+					// terminal snapshot itself still tells a live listener that its binding ended.
+					if (stopped() && view.phase() != SessionView.Phase.STOPPED)
+					{
+						return;
+					}
 				}
+				listener.onChange(view);
 			}
-			listener.onChange(view);
 		});
 	}
 

@@ -581,6 +581,7 @@ final class SessionHarness implements AutoCloseable
 	final LinkedDeviceHints hints;
 	final OkHttpClient http;
 	private final String externalOrigin;
+	Runnable beforeDelivery = () -> { };
 	final List<SessionView> views = new CopyOnWriteArrayList<>();
 	final List<Boolean> viewsOnUi = new CopyOnWriteArrayList<>();
 	final List<java.net.InetAddress> bound = new CopyOnWriteArrayList<>();
@@ -724,6 +725,7 @@ final class SessionHarness implements AutoCloseable
 			}, new java.security.SecureRandom(), lockWait);
 		parts.storage = storage;
 		session = new PluginSession(parts, "Test PC", view -> {
+			beforeDelivery.run();
 			viewsOnUi.add(ui.running);
 			views.add(view);
 		});
