@@ -455,7 +455,7 @@ func TestRunUsesGlobalCoverageAndItemOnlyTouchedVolume(t *testing.T) {
 	offers := mustTestPortfolio(t, owner).Offers()
 	seedOffers(t, offers, []journal.OfferRecord{{
 		UUID: "global-coverage", ItemID: targetItem, ItemName: "Target", IsBuy: true,
-		Price: 100, QtyFilled: 55, QtyTotal: 100, State: "BOUGHT",
+		Price: 100, QtyFilled: 100, QtyTotal: 100, State: "BOUGHT",
 		PostedAtMs: &postedMs, CompletedAtMs: &completedMs,
 	}}, base*1000)
 	if err := j.Close(); err != nil {
@@ -473,11 +473,11 @@ func TestRunUsesGlobalCoverageAndItemOnlyTouchedVolume(t *testing.T) {
 		t.Fatalf("insufficient-coverage discards = %d, want 0: %+v", got.Buy.Discards[ReasonInsufficientCoverage], got.Buy.Discards)
 	}
 
-	// Hand oracle: touched V=110, qty=100, realized=55/100, so at c=.5
-	// predicted=min(1, .5*110/100)=.55 and population bias is zero.
+	// Hand oracle: touched V=110, qty=100, realized=100/100, so at
+	// c=100/110 predicted=min(1, c*110/100)=1 and population bias is zero.
 	rate, ok := got.Buy.ZeroBiasRate()
-	if !ok || !almostEqual(rate, 0.5, 1e-12) {
-		t.Fatalf("zero-bias rate = %v, %v; want 0.5 from literal target volume 110", rate, ok)
+	if !ok || !almostEqual(rate, 100.0/110, 1e-12) {
+		t.Fatalf("zero-bias rate = %v, %v; want 100/110 from literal target volume 110", rate, ok)
 	}
 }
 
@@ -574,7 +574,7 @@ func TestRunIsolatesOverlappingOfferUUIDAcrossAccounts(t *testing.T) {
 	completedMs := postedMs + 10*60*1000
 	seedOffers(t, mustTestPortfolio(t, owner).Offers(), []journal.OfferRecord{{
 		UUID: "shared-uuid", ItemID: 1, ItemName: "Ours", IsBuy: true,
-		Price: 100, QtyFilled: 55, QtyTotal: 100, State: "BOUGHT",
+		Price: 100, QtyFilled: 100, QtyTotal: 100, State: "BOUGHT",
 		PostedAtMs: &postedMs, CompletedAtMs: &completedMs,
 	}}, postedMs)
 	// The SAME uuid, for a DIFFERENT Account, with a wildly different
@@ -582,7 +582,7 @@ func TestRunIsolatesOverlappingOfferUUIDAcrossAccounts(t *testing.T) {
 	// the discard/cohort counts below.
 	seedOffers(t, mustTestPortfolio(t, other).Offers(), []journal.OfferRecord{{
 		UUID: "shared-uuid", ItemID: 1, ItemName: "Theirs", IsBuy: true,
-		Price: 100, QtyFilled: 999, QtyTotal: 1000, State: "BOUGHT",
+		Price: 100, QtyFilled: 1000, QtyTotal: 1000, State: "BOUGHT",
 		PostedAtMs: &postedMs, CompletedAtMs: &completedMs,
 	}}, postedMs)
 	if err := j.Close(); err != nil {
