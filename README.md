@@ -23,6 +23,12 @@ player interfaces; command-line tools support internal research and operations.
   and keeping the identity that reads them.
 - [Web UI](web/README.md): frontend-specific development notes.
 
+## Local development worktrees
+
+Local development worktrees use [Clove](https://clove.fast/). Install with
+`brew install pierre-borckmans/tap/clove`, then run `clove init` in the
+main checkout.
+
 ## Internal tools and development
 
 Use `flip --help` and `flip <command> --help` to discover internal commands.

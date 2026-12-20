@@ -408,7 +408,7 @@ type HealthDoc struct {
 
 // HealthAdminDoc is GET /health's administrator detail.
 type HealthAdminDoc struct {
-	Scheduler         string `json:"scheduler" binding:"required" enums:"ok,disabled,starting,failing,stalled"`
+	Scheduler         string `json:"scheduler" binding:"required" enums:"ok,disabled,starting,failing,partial,stalled"`
 	Market            string `json:"market" binding:"required" enums:"ok,disabled,not_ready,scheduler_error,partial_tick,stale"`
 	LastScoredAtMs    *int64 `json:"last_scored_at_ms" binding:"required" extensions:"x-nullable"`
 	TickStartedAtMs   *int64 `json:"tick_started_at_ms" binding:"required" extensions:"x-nullable"`

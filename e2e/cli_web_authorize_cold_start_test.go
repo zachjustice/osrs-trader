@@ -107,6 +107,11 @@ func reviewAt(t *testing.T, client *http.Client, baseURL, handle string) string 
 // reviewedFormDecision posts the consent page's form with a given review.
 func reviewedFormDecision(t *testing.T, client *http.Client, baseURL, decision, handle, review string) *http.Response {
 	t.Helper()
+	return reviewedFormDecisionFrom(t, client, baseURL, decision, handle, review, baseURL+"/authorize?request_id="+url.QueryEscape(handle))
+}
+
+func reviewedFormDecisionFrom(t *testing.T, client *http.Client, baseURL, decision, handle, review, referer string) *http.Response {
+	t.Helper()
 	form := url.Values{
 		"request_id":         {handle},
 		"review":             {review},
@@ -117,7 +122,7 @@ func reviewedFormDecision(t *testing.T, client *http.Client, baseURL, decision, 
 		t.Fatal(err)
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req.Header.Set("Referer", baseURL+"/authorize?request_id="+url.QueryEscape(handle))
+	req.Header.Set("Referer", referer)
 	resp, err := client.Do(req)
 	if err != nil {
 		t.Fatalf("POST /api/auth/authorize/%s: %v", decision, err)
@@ -286,17 +291,15 @@ func TestWebAuthorizeColdStartCompletesTheLoopbackApproval(t *testing.T) {
 		t.Fatalf("verification link = %q, want the configured origin's /verify-email page", link)
 	}
 	visit("/verify-email", http.StatusOK)
-	resp = e2ePostJSON(t, browser, proc.BaseURL, "/api/auth/email/verify",
-		func() []byte { b, _ := json.Marshal(map[string]string{"token": tokenFromLink(t, link)}); return b }())
-	body = readAndClose(t, resp)
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("verify = %d: %s", resp.StatusCode, body)
+	status, body = verifyAt(t, browser, proc.BaseURL, tokenFromLink(t, link))
+	if status != http.StatusOK {
+		t.Fatalf("verify = %d: %s", status, body)
 	}
-	live.record(t, "verify", resp.StatusCode, body)
+	live.record(t, "verify", status, body)
 
 	// -- sign in again and review the request ------------------------------
 	visit(loginPage, http.StatusOK)
-	resp = e2eLoginClient(t, browser, proc.BaseURL, coldStartEmail, registerPassword)
+	resp = e2eLoginClient(t, browser, proc.BaseURL, coldStartEmail, verifiedPassword)
 	body = readAndClose(t, resp)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("login = %d: %s", resp.StatusCode, body)

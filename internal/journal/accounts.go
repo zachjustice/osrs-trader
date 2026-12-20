@@ -105,13 +105,31 @@ func (a *Accounts) LookupUserContext(ctx context.Context, userID auth.UserID) (*
 	if userID == "" {
 		return nil, nil
 	}
+	return scanUser(a.db.QueryRowContext(ctx,
+		"SELECT user_id, email, display_name, status, role, email_verified_at_ms, live_mode FROM users WHERE user_id = ?",
+		string(userID),
+	))
+}
+
+// LookupBrowserUser reads the live session and its Account in one snapshot.
+// SCS may already have loaded a pending session when activation revokes it.
+// Reading only the Account here could give that session verified access.
+func (s *Sessions) LookupBrowserUser(ctx context.Context, userID auth.UserID, tokenHash string, nowMs int64) (*User, error) {
+	if userID == "" || tokenHash == "" {
+		return nil, nil
+	}
+	return scanUser(s.db.QueryRowContext(ctx, `SELECT u.user_id, u.email, u.display_name, u.status, u.role, u.email_verified_at_ms, u.live_mode
+		FROM browser_sessions s JOIN users u ON u.user_id = s.user_id
+		WHERE s.token_hash = ? AND s.user_id = ? AND s.revoked_at_ms IS NULL AND s.expires_at_ms > ?`,
+		tokenHash, string(userID), nowMs,
+	))
+}
+
+func scanUser(row *sql.Row) (*User, error) {
 	var u User
 	var id, status, role string
 	var verifiedAtMs sql.NullInt64
-	err := a.db.QueryRowContext(ctx,
-		"SELECT user_id, email, display_name, status, role, email_verified_at_ms, live_mode FROM users WHERE user_id = ?",
-		string(userID),
-	).Scan(&id, &u.Email, &u.DisplayName, &status, &role, &verifiedAtMs, &u.LiveMode)
+	err := row.Scan(&id, &u.Email, &u.DisplayName, &status, &role, &verifiedAtMs, &u.LiveMode)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -221,37 +239,6 @@ func (a *Accounts) LookupCredentialByUserID(userID auth.UserID) (*Credential, er
 		cred.Hash = auth.EncodedHash(hash.String)
 	}
 	return cred, nil
-}
-
-// EmailClaimed reports whether any Account already holds emailKey
-// (auth.NormalizeEmail's lookup form), including the caller's own.
-//
-// It answers a BOOLEAN deliberately, and no Account projection: its one
-// caller is the email-change request, which must behave identically
-// whether a proposed address is free, held by a stranger, or the caller's
-// own current one, because whether a proposed address is already
-// registered must never be exposed. A caller that could see WHOSE it is
-// would eventually be tempted to say so.
-//
-// This is not the authority on a contested address, and must not be used as
-// one: between this read and any later write the address can be claimed by
-// somebody else. users.email_key's UNIQUE constraint decides that race, in
-// the transaction that writes (see ReplaceEmailWithTarget). This check
-// exists to avoid mailing a proof-of-control link for an address that is
-// already taken, not to reserve it.
-func (a *Accounts) EmailClaimed(emailKey string) (bool, error) {
-	if emailKey == "" {
-		return false, nil
-	}
-	var one int
-	err := a.db.QueryRow(`SELECT 1 FROM users WHERE email_key = ?`, emailKey).Scan(&one)
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
-	}
-	if err != nil {
-		return false, fmt.Errorf("journal: lookup account email: %w", err)
-	}
-	return true, nil
 }
 
 // OutcomeSuccess is the security_events outcome the registration, lifecycle

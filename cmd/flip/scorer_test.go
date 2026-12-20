@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"reflect"
 	"runtime"
 	"slices"
@@ -349,4 +352,49 @@ func TestGenerationDirComesFromItsSetting(t *testing.T) {
 	if got := generationDir(); got != "/var/lib/flip-market/generations" {
 		t.Errorf("generation dir = %q", got)
 	}
+}
+
+func TestScorerKeepsCurrentGenerationAfterOversizedMarketUpdates(t *testing.T) {
+	cfg := tickConfig()
+	cfg.CacheDir = t.TempDir()
+	cfg.DBPath = filepath.Join(t.TempDir(), "market.db")
+	s := &scorer{dir: t.TempDir(), tiers: cfg.TradeHorizonMinutes, market: &marketScorer{cfg: cfg}, logf: t.Logf}
+
+	cycle := func(number uint64, oversized string, want uint64) {
+		t.Helper()
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == oversized {
+				_, _ = fmt.Fprint(w, `{"data":[]}`, strings.Repeat(" ", 2<<20))
+				return
+			}
+			switch r.URL.Path {
+			case "/mapping":
+				_, _ = fmt.Fprint(w, `[{"id":1079,"name":"Rune platebody","limit":10000}]`)
+			case "/latest":
+				_, _ = fmt.Fprint(w, `{"data":{}}`)
+			case "/1h":
+				_, _ = fmt.Fprint(w, `{"data":{"1079":{"avgHighPrice":1200,"avgLowPrice":1000,"highPriceVolume":50000,"lowPriceVolume":50000}}}`)
+			case "/timeseries":
+				_, _ = fmt.Fprint(w, `{"data":[]}`)
+			default:
+				t.Errorf("unexpected fetch %s", r.URL.Path)
+			}
+		}))
+		defer server.Close()
+		t.Setenv("FLIP_API_BASE", server.URL)
+		if s.publishCycle(context.Background(), number) {
+			t.Fatal("scorer stopped")
+		}
+		g, err := snapshot.LoadGeneration(s.dir)
+		if err != nil || g.Err != nil || g.Number != want {
+			t.Errorf("cycle %d: current generation %d, %v, %v; want %d", number, g.Number, g.Err, err, want)
+		}
+		if n, err := snapshot.LastPublished(s.dir); err != nil || n != want {
+			t.Errorf("cycle %d: published %d, %v; want %d", number, n, err, want)
+		}
+	}
+	cycle(1, "", 1)
+	cycle(2, "/timeseries", 1)
+	cycle(3, "/latest", 1)
+	cycle(4, "", 4)
 }

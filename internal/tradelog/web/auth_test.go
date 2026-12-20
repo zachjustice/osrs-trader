@@ -297,7 +297,7 @@ func TestLoginRequiresCSRF(t *testing.T) {
 	// No X-CSRF-Token, no CSRF cookie at all.
 	rr := c.do(http.MethodPost, "/api/auth/login", loginBody("csrf@example.com", authTestPassword), nil)
 	if rr.Code != http.StatusForbidden {
-		t.Fatalf("status = %d, want 403 (gorilla/csrf denial) without a CSRF token", rr.Code)
+		t.Fatalf("status = %d, want 403 (CSRF middleware denial) without a CSRF token", rr.Code)
 	}
 	if _, ok := c.sessionCookie(); ok {
 		t.Error("a CSRF-denied login must not set a browser session cookie")
@@ -337,16 +337,7 @@ func TestLoginRefusesAtSessionCapacityWithoutEvicting(t *testing.T) {
 	userID := auth.UserID("66666666-6666-4666-8666-666666666666")
 	seedCredential(t, s.journalPath, userID, "capacity@example.com", authTestPassword, "active", true)
 
-	j := openJournal(t, s.journalPath)
-	sessions := j.Sessions()
-	farFuture := nowMS() + int64(30*24*time.Hour/time.Millisecond)
-	for i := 0; i < journal.MaxActiveSessionsPerAccount; i++ {
-		owner := &journal.SessionOwner{UserID: userID, AuthenticatedAtMs: nowMS()}
-		tokenHash := "capacity-fixture-" + string(rune('a'+i))
-		if err := sessions.Commit(t.Context(), tokenHash, []byte("x"), nowMS(), farFuture, owner, ""); err != nil {
-			t.Fatalf("seed session #%d: %v", i, err)
-		}
-	}
+	fillBrowserSessionCapacity(t, openJournal(t, s.journalPath), userID)
 
 	c := newAuthClient(t, s)
 	rr := c.postCSRF("/api/auth/login", loginBody("capacity@example.com", authTestPassword))
@@ -362,15 +353,28 @@ func TestLoginRefusesAtSessionCapacityWithoutEvicting(t *testing.T) {
 	}
 }
 
-// TestLoginRefusedAtCapacityDoesNotEvictAnUnrelatedSession is the scenario
-// the capacity check must not create as a side effect: a shared browser
-// already holds a VALID session for one Account (e.g. a kiosk, or a second
-// tab), and the caller then attempts to log in as a DIFFERENT Account that
-// happens to be at its session cap. That second login must be refused
-// without disturbing the first Account's still-valid session -- checking
-// capacity before ever rotating away whatever session the request's cookie
-// already named is what makes that true (see handleLogin's HasCapacity
-// call and journal.Sessions.HasCapacity's doc comment).
+func fillBrowserSessionCapacity(t *testing.T, j *journal.Journal, userID auth.UserID) {
+	t.Helper()
+	cred, err := j.Accounts().LookupCredentialByUserID(userID)
+	if err != nil || cred == nil {
+		t.Fatalf("lookup fixture: %v", err)
+	}
+	owner := &journal.SessionOwner{UserID: userID, AuthenticatedAtMs: nowMS(), Login: &journal.BrowserLogin{
+		EmailKey: strings.ToLower(cred.User.Email), ExpectedHash: cred.Hash,
+		Status: cred.User.Status, EmailVerified: cred.User.EmailVerified,
+	}}
+	sessions := j.Sessions()
+	farFuture := nowMS() + int64(30*24*time.Hour/time.Millisecond)
+	for i := range journal.MaxActiveSessionsPerAccount {
+		tokenHash := fmt.Sprintf("capacity-fixture-%d", i)
+		if err := sessions.Commit(t.Context(), tokenHash, []byte("x"), nowMS(), farFuture, owner, ""); err != nil {
+			t.Fatalf("seed session #%d: %v", i, err)
+		}
+	}
+}
+
+// A shared browser can present another Account's cookie. Refusing a login
+// for lack of capacity must leave that session intact.
 func TestLoginRefusedAtCapacityDoesNotEvictAnUnrelatedSession(t *testing.T) {
 	s := secureTestServer(t)
 	bystanderID := auth.UserID("66666666-bbbb-4666-8666-666666666bb1")
@@ -378,16 +382,7 @@ func TestLoginRefusedAtCapacityDoesNotEvictAnUnrelatedSession(t *testing.T) {
 	seedCredential(t, s.journalPath, bystanderID, "bystander@example.com", authTestPassword, "active", true)
 	seedCredential(t, s.journalPath, atCapacityID, "atcapacity@example.com", authTestPassword, "active", true)
 
-	j := openJournal(t, s.journalPath)
-	sessions := j.Sessions()
-	farFuture := nowMS() + int64(30*24*time.Hour/time.Millisecond)
-	for i := 0; i < journal.MaxActiveSessionsPerAccount; i++ {
-		owner := &journal.SessionOwner{UserID: atCapacityID, AuthenticatedAtMs: nowMS()}
-		tokenHash := "capacity-bystander-fixture-" + string(rune('a'+i))
-		if err := sessions.Commit(t.Context(), tokenHash, []byte("x"), nowMS(), farFuture, owner, ""); err != nil {
-			t.Fatalf("seed session #%d: %v", i, err)
-		}
-	}
+	fillBrowserSessionCapacity(t, openJournal(t, s.journalPath), atCapacityID)
 
 	// One client, one cookie jar: log in as the bystander Account first.
 	c := newAuthClient(t, s)
@@ -633,6 +628,21 @@ func TestLoginRotatesAwayThePreviousSession(t *testing.T) {
 	}
 	if secondCookie.Value == firstCookie.Value {
 		t.Fatal("second login reused the first session's token; expected rotation")
+	}
+
+	j := openJournal(t, s.journalPath)
+	cred, err := j.Accounts().LookupCredentialByUserID(userID)
+	if err != nil || cred == nil {
+		t.Fatalf("lookup fixture: %v", err)
+	}
+	data, found, err := j.Sessions().Find(t.Context(), sessionTokenHash(secondCookie.Value), nowMS())
+	if err != nil || !found {
+		t.Fatalf("rotated session found = %v, err = %v", found, err)
+	}
+	for _, secret := range []string{string(cred.Hash), authTestPassword, sessionTokenHash(firstCookie.Value)} {
+		if bytes.Contains(data, []byte(secret)) {
+			t.Error("session data retained a login secret")
+		}
 	}
 
 	req := httptest.NewRequest(http.MethodGet, "/api/me", nil)

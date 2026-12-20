@@ -363,8 +363,8 @@ func TestPluginApprovalReservesSharedSessionCapacity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if room, err := j.Sessions().HasCapacity(context.Background(), "alice", 2_000); err != nil || room {
-		t.Fatalf("login capacity with unexchanged code = %v, %v", room, err)
+	if used, err := countSessionCapacity(context.Background(), j.db, "alice", 2_000); err != nil || used != MaxActiveSessionsPerAccount {
+		t.Fatalf("login capacity with unexchanged code = %d, %v, want full", used, err)
 	}
 	second := testPluginRequest(t, j, nil)
 	if _, err := j.PluginAuthorizations().Approve(context.Background(), ApprovePluginAuthorization{
@@ -378,8 +378,8 @@ func TestPluginApprovalReservesSharedSessionCapacity(t *testing.T) {
 	if _, err := j.PluginCredentials().ExchangeCode(context.Background(), redeemPluginRequest(approved, 3_000)); err != nil {
 		t.Fatalf("exchange reserved code: %v", err)
 	}
-	if room, err := j.Sessions().HasCapacity(context.Background(), "alice", 3_000); err != nil || room {
-		t.Fatalf("login capacity after exchange = %v, %v", room, err)
+	if used, err := countSessionCapacity(context.Background(), j.db, "alice", 3_000); err != nil || used != MaxActiveSessionsPerAccount {
+		t.Fatalf("login capacity after exchange = %d, %v, want full", used, err)
 	}
 }
 
@@ -1258,8 +1258,8 @@ func TestExchangeRechecksSharedSessionCapacity(t *testing.T) {
 		fmt.Sprint("browser", MaxActiveSessionsPerAccount-1)); err != nil {
 		t.Fatal(err)
 	}
-	if room, err := j.Sessions().HasCapacity(ctx, "alice", 3_000); err != nil || room {
-		t.Fatalf("capacity before the exchange = %v, %v, want full", room, err)
+	if used, err := countSessionCapacity(ctx, j.db, "alice", 3_000); err != nil || used != MaxActiveSessionsPerAccount {
+		t.Fatalf("capacity before the exchange = %d, %v, want full", used, err)
 	}
 	if _, err := j.PluginCredentials().ExchangeCode(ctx, redeemPluginRequest(approved, 3_000)); err != nil {
 		t.Fatalf("exchange of the code holding the last slot: %v", err)

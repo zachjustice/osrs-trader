@@ -1,11 +1,13 @@
 package com.flipcopilot.fill;
 
+import com.flipcopilot.TradingLog;
 import java.lang.reflect.Proxy;
 import java.util.ArrayList;
 import java.util.List;
 import net.runelite.api.Client;
 import net.runelite.api.widgets.Widget;
 import net.runelite.api.widgets.WidgetType;
+import net.runelite.client.callback.ClientThread;
 import org.junit.Test;
 
 import static org.junit.Assert.assertEquals;
@@ -67,6 +69,24 @@ public class OfferFillerTest
 		new OfferFiller(client, null).labelPricePrompt(155, 160, "E");
 
 		assertEquals("Suggested price (E): 155", layer.dynamicChildren.get(0).text);
+	}
+
+	@Test
+	public void missingFocusActionDoesNotDumpPrivateWidgetText()
+	{
+		FakeWidget offer = new FakeWidget(WidgetType.LAYER);
+		offer.hidden = false;
+		offer.text = "Synthetic candidate 835219";
+		ClientThread immediate = new ClientThread()
+		{
+			@Override public void invokeLater(Runnable task) { task.run(); }
+		};
+		try (TradingLog log = new TradingLog())
+		{
+			new OfferFocuser(client(0, null, offer.widget, null), immediate).focusPrice();
+			assertTrue(log.text().contains("focus click"));
+			log.assertOmits("Synthetic candidate", "835219");
+		}
 	}
 
 	private static Client client(int chatboxState, Widget title, Widget offerContainer, Widget offerText)

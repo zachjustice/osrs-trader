@@ -63,7 +63,7 @@ func sessionShellRequest(t *testing.T, client *http.Client, method, target, acce
 	if csrf != "" {
 		req.Header.Set("X-CSRF-Token", csrf)
 	}
-	// gorilla/csrf checks a same-origin Referer under TLS, as a browser sends.
+	// CSRF middleware checks a same-origin Referer under TLS, as a browser sends.
 	req.Header.Set("Referer", target)
 	resp, err := client.Do(req)
 	if err != nil {

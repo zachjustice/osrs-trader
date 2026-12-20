@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/zachjustice/osrs-trader/internal/snapshot"
 	tlweb "github.com/zachjustice/osrs-trader/internal/tradelog/web"
+	"github.com/zachjustice/osrs-trader/internal/wiki"
 )
 
 // generationDirEnv names the directory the scorer publishes generations
@@ -49,8 +51,8 @@ func newScorerCmd() *cobra.Command {
 			"cleared. Each cycle, scored or failed, is published as one generation file, atomically " +
 			"replacing the previous one, in the directory FLIP_GENERATION_DIR names " +
 			"(default " + defaultGenerationDir + "). Generation numbers continue from the highest " +
-			"ever published there, so a restart never reuses one. A cycle cut short by shutdown is " +
-			"not published.\n\n" +
+			"ever published there, so a restart never reuses one. Shutdown or an oversized update " +
+			"leaves the previous generation in place.\n\n" +
 			"Reads the same operator configuration as flip web (config.yaml if present: tiers, " +
 			"db_path and user_agent). It needs no FLIP_WEB_* setting and never opens journal.db. " +
 			"Each cycle logs one 'market pass' line naming how long each stage took.",
@@ -179,6 +181,10 @@ func (s *scorer) publishCycle(ctx context.Context, number uint64) (stopped bool)
 		// The cycle failed because the scorer is stopping, which says
 		// nothing about the market: the last generation stays current.
 		return true
+	}
+	if errors.Is(g.Err, wiki.ErrResponseTooLarge) {
+		s.logf("flip scorer: refused generation %d: %v", number, g.Err)
+		return false
 	}
 	if err := snapshot.PublishGeneration(s.dir, g); err != nil {
 		s.logf("flip scorer: publish generation %d: %v", number, err)
