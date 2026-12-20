@@ -1110,7 +1110,7 @@ export class Session {
             forgetPluginContext(handle)
           throw error
         })
-        await this.http.token(lease, false, signal)
+        await this.http.token(lease, signal)
         this.http.assertCurrent(lease, signal)
         return preview
       },
