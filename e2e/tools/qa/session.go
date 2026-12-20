@@ -139,13 +139,12 @@ func startSession(opts options) (*session, error) {
 func startSessionWithPort(opts options, portOn func(string) (string, error)) (*session, error) {
 	_, requestedPort, parseErr := net.SplitHostPort(opts.Addr)
 	autoPort := opts.Addr == "" || (parseErr == nil && requestedPort == "0")
-	const maxAttempts = 4
 	// Another launcher can take an ephemeral port after it is selected but
 	// before flip web binds it. A fresh workdir lets the whole attempt retry.
 	for attempt := 1; ; attempt++ {
 		s, err := startSessionOnce(opts, portOn)
 		if err == nil || !autoPort || opts.Dir != "" ||
-			!strings.Contains(err.Error(), "bind: address already in use") || attempt >= maxAttempts {
+			!strings.Contains(err.Error(), "bind: address already in use") || attempt >= hermetic.QAStartupAttempts {
 			return s, err
 		}
 	}
@@ -156,6 +155,7 @@ func startSessionOnce(opts options, portOn func(string) (string, error)) (*sessi
 	if log == nil {
 		log = io.Discard
 	}
+	log = hermetic.SynchronizeWriter(log)
 
 	// The repository root and the binary are both resolved to absolute paths
 	// before anything else: ensureWebDist compares two derived paths for
@@ -319,7 +319,7 @@ func startSessionOnce(opts options, portOn func(string) (string, error)) (*sessi
 		if opts.ClockFile != "" {
 			args = append(args, "-short-period-seconds", "120")
 		}
-		s.fakeStripe, s.FakeStripeURL, err = hermetic.StartFakeStripe(opts.FakeStripeBin, args...)
+		s.fakeStripe, s.FakeStripeURL, err = hermetic.StartFakeStripe(opts.FakeStripeBin, log, args...)
 		if err != nil {
 			return nil, err
 		}
@@ -341,7 +341,7 @@ func startSessionOnce(opts options, portOn func(string) (string, error)) (*sessi
 	// accept the connection and then never answer, so a probe on the client's
 	// ordinary timeout would outlast the deadline and hide the bind error the
 	// server printed.
-	probe.Timeout = 2 * time.Second
+	probe.Timeout = hermetic.QAProbeTimeout
 
 	env := s.serverEnv(addr)
 	fmt.Fprintf(log, "starting %s scorer in %s\n", bin, dir)

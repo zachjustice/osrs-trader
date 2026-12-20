@@ -11,6 +11,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"os/exec"
@@ -48,7 +49,7 @@ func startFakeStripe(t *testing.T, webhook, certFile string) *fakeStripe {
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build fakestripe: %v\n%s", err, out)
 	}
-	proc, origin, err := hermetic.StartFakeStripe(bin, "-webhook", webhook, "-cert", certFile)
+	proc, origin, err := hermetic.StartFakeStripe(bin, io.Discard, "-webhook", webhook, "-cert", certFile)
 	if err != nil {
 		t.Fatal(err)
 	}
