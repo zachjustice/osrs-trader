@@ -264,6 +264,7 @@ func ResearchManifestPath(outPath string) string { return outPath + ".manifest.j
 type researchExportStage string
 
 const (
+	researchStageDatabaseRemoval researchExportStage = "database-removal"
 	// researchStageBeforeCheck follows the copy-out, before the staged
 	// database is checked.
 	researchStageBeforeCheck researchExportStage = "before-check"
@@ -673,24 +674,40 @@ func publishResearchExport(lock *os.File, stagedOut, outPath string) error {
 	if err := os.Link(ResearchManifestPath(stagedOut), manifestPath); err != nil {
 		return fmt.Errorf("journal: research export: publish manifest: %w", err)
 	}
-	err := researchExportSyncDir(filepath.Dir(outPath))
+	dir := filepath.Dir(outPath)
+	err := researchExportSyncDir(dir)
 	if err == nil {
 		err = reachResearchExportStage(researchStageManifestPublished)
 	}
 	if err == nil {
 		err = os.Link(stagedOut, outPath)
-		if err == nil {
-			if err = researchExportSyncDir(filepath.Dir(outPath)); err != nil {
-				err = errors.Join(err, os.Remove(outPath))
-			}
-		}
 	}
 	if err != nil {
 		return errors.Join(fmt.Errorf("journal: research export: publish: %w", err), os.Remove(manifestPath))
 	}
+	if err := researchExportSyncDir(dir); err != nil {
+		publishErr := fmt.Errorf("journal: research export: publish: %w", err)
+		removeErr := reachResearchExportStage(researchStageDatabaseRemoval)
+		if removeErr == nil {
+			removeErr = os.Remove(outPath)
+		}
+		if removeErr != nil {
+			return errors.Join(publishErr, removeErr)
+		}
+		return errors.Join(publishErr, removeResearchManifestAfterDatabase(manifestPath))
+	}
 	// The pair is durable. A later attempt can retire a stale marker.
 	_ = clearResearchPublication(lock)
 	return nil
+}
+
+// A crash must never restore a database without its manifest. A retry may
+// also observe an unlink that the previous attempt could not sync.
+func removeResearchManifestAfterDatabase(path string) error {
+	if err := researchExportSyncDir(filepath.Dir(path)); err != nil {
+		return fmt.Errorf("sync database removal: %w", err)
+	}
+	return os.Remove(path)
 }
 
 // removeOrphanedResearchManifest removes only the manifest inode and bytes
@@ -715,7 +732,7 @@ func removeOrphanedResearchManifest(lock *os.File, path string) error {
 	if err != nil || current != *identity {
 		return fmt.Errorf("journal: research export: manifest %s already exists", path)
 	}
-	if err := os.Remove(path); err != nil {
+	if err := removeResearchManifestAfterDatabase(path); err != nil {
 		return fmt.Errorf("journal: research export: remove interrupted manifest: %w", err)
 	}
 	if err := syncDir(filepath.Dir(path)); err != nil {

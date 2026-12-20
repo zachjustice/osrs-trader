@@ -1187,3 +1187,73 @@ func TestResearchExportSyncsManifestBeforeDatabaseLink(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestResearchExportRollbackKeepsPairWhenDatabaseRemovalFails(t *testing.T) {
+	source := researchFixture(t)
+	out := filepath.Join(t.TempDir(), "research.db")
+	oldSync := researchExportSyncDir
+	t.Cleanup(func() {
+		researchExportSyncDir = oldSync
+		researchExportStageHook = nil
+	})
+	researchExportSyncDir = func(dir string) error {
+		if _, err := os.Lstat(out); err == nil {
+			return syscall.EIO
+		}
+		return oldSync(dir)
+	}
+	researchExportStageHook = func(stage researchExportStage) error {
+		if stage == researchStageDatabaseRemoval {
+			return syscall.EPERM
+		}
+		return nil
+	}
+	_, err := ExportResearch(context.Background(), source, out, 1)
+	if !errors.Is(err, syscall.EIO) || !errors.Is(err, syscall.EPERM) {
+		t.Errorf("expected sync and removal errors, got %v", err)
+	}
+	if _, err := VerifyResearchExport(out); err != nil {
+		t.Fatalf("expected complete pair after failed removal: %v", err)
+	}
+}
+
+func TestResearchExportRollbackRetainsManifestUntilDatabaseRemovalIsDurable(t *testing.T) {
+	source := researchFixture(t)
+	out := filepath.Join(t.TempDir(), "research.db")
+	oldSync := researchExportSyncDir
+	t.Cleanup(func() { researchExportSyncDir = oldSync })
+	linked := false
+	researchExportSyncDir = func(dir string) error {
+		if _, err := os.Lstat(out); err == nil {
+			linked = true
+			return syscall.EIO
+		}
+		if linked {
+			return syscall.ENOSPC
+		}
+		return oldSync(dir)
+	}
+	_, err := ExportResearch(context.Background(), source, out, 1)
+	if !errors.Is(err, syscall.EIO) || !errors.Is(err, syscall.ENOSPC) {
+		t.Errorf("expected publication and rollback sync errors, got %v", err)
+	}
+	if _, err := os.Lstat(out); !os.IsNotExist(err) {
+		t.Fatalf("expected database removed, got %v", err)
+	}
+	if _, err := os.Lstat(ResearchManifestPath(out)); err != nil {
+		t.Fatalf("expected manifest retained: %v", err)
+	}
+	if _, err := ExportResearch(context.Background(), source, out, 2); !errors.Is(err, syscall.ENOSPC) {
+		t.Fatalf("expected retry blocked by continuing sync error, got %v", err)
+	}
+	if _, err := os.Lstat(ResearchManifestPath(out)); err != nil {
+		t.Fatalf("retry lost manifest: %v", err)
+	}
+	researchExportSyncDir = oldSync
+	if _, err := ExportResearch(context.Background(), source, out, 3); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := VerifyResearchExport(out); err != nil {
+		t.Fatal(err)
+	}
+}
