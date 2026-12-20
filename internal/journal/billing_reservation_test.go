@@ -134,15 +134,13 @@ func TestBillingReservationSpansPurchasesAndIncreases(t *testing.T) {
 // longer observed unended; Stripe may still bill one listed as a duplicate.
 func TestReconciliationKeepsIncreaseOnUnendedDuplicateSubscription(t *testing.T) {
 	f := newReservationFixture(t, "sub_b")
-	if _, err := f.repo.StartIncrease(t.Context(), "increase-key", 3, "", 1, 300); err != nil {
-		t.Fatal(err)
-	}
+	inc := f.startInvoicedIncrease(t)
 	f.reconcile(t, billing.Decision{
 		Marker:  billing.Marker{PeriodEndMs: 1000, InvoiceCreatedUnix: 1, InvoiceID: "in_first", Stage: 2},
 		Current: &billing.Current{SubscriptionID: "sub_a", Status: "active", Interval: billing.Monthly, Quantity: 1, CurrentPeriodEndMs: 1000},
 		Paid:    true, Capacity: 1, Duplicates: []string{"sub_b"},
 	}, 400)
-	if got := f.increaseStatus(t, "increase-key"); got != "pending" {
+	if got := f.increaseStatus(t, inc.MutationKey); got != "pending" {
 		t.Fatalf("increase on duplicate Subscription = %q, want pending", got)
 	}
 }

@@ -409,9 +409,10 @@ func (b *BillingRepository) ApplyReconciliation(ctx context.Context, t Reconcili
 				return err
 			}
 		}
-		// Stripe never bills an ended Subscription again, so an intent on one
-		// can never settle. One still observed unended may yet be paid.
-		if inc := prior.PendingIncrease; inc != nil && retiredSubscription(d, inc.SubscriptionID) {
+		// A retired Subscription cannot apply an invoiced pending update.
+		// Without an invoice, replay waits for a direct Subscription read
+		// before marking the increase failed_unsent.
+		if inc := prior.PendingIncrease; inc != nil && inc.InvoiceID != "" && retiredSubscription(d, inc.SubscriptionID) {
 			if _, err := conn.ExecContext(ctx, `UPDATE billing_increases SET status='failed' WHERE user_id=? AND subscription_id=? AND status='pending'`, b.userID, inc.SubscriptionID); err != nil {
 				return err
 			}
