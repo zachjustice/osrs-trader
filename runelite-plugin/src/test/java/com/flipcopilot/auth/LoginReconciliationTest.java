@@ -518,24 +518,10 @@ public class LoginReconciliationTest
 			}
 		};
 		SessionSlotReader reader = new SessionSlotReader(held, device.h.session, device.client, device.retries);
-		List<OfferObservation.SlotsResponse> answers = new ArrayList<>();
-		List<Boolean> failures = new ArrayList<>();
+		RecordingListener listener = new RecordingListener();
 		SessionView view = device.h.last();
 		active[0] = reader;
-		reader.read(view.origin(), view.accountId(), view.deviceId(), new SlotReader.Listener()
-		{
-			@Override
-			public void onSlots(OfferObservation.SlotsResponse slots)
-			{
-				answers.add(slots);
-			}
-
-			@Override
-			public void onFailure()
-			{
-				failures.add(true);
-			}
-		});
+		reader.read(view.origin(), view.accountId(), view.deviceId(), listener);
 		assertEquals("detection bypasses the wait", 1, fetches.size());
 		fetches.get(0).onFailure(new IOException("retry"));
 		reader.characterDetected();
@@ -546,7 +532,7 @@ public class LoginReconciliationTest
 		fetches.get(0).onFailure(new IOException("late"));
 		fetches.get(1).onSuccess(slots);
 		device.client.runAll();
-		assertEquals(List.of(slots), answers);
+		assertEquals(List.of(slots), listener.answers);
 		assertEquals(1, device.retries.tasks.size());
 	}
 
@@ -563,25 +549,11 @@ public class LoginReconciliationTest
 			}
 		};
 		SessionSlotReader reader = new SessionSlotReader(held, device.h.session, device.client, device.retries);
-		List<OfferObservation.SlotsResponse> answers = new ArrayList<>();
-		List<Boolean> failures = new ArrayList<>();
+		RecordingListener listener = new RecordingListener();
 		SessionView view = device.h.last();
-		reader.read(view.origin(), view.accountId(), view.deviceId(), new SlotReader.Listener()
-		{
-			@Override
-			public void onSlots(OfferObservation.SlotsResponse slots)
-			{
-				answers.add(slots);
-			}
-
-			@Override
-			public void onFailure()
-			{
-				failures.add(true);
-			}
-		});
+		reader.read(view.origin(), view.accountId(), view.deviceId(), listener);
 		device.client.runAll();
-		assertEquals("the undetected attempt fails and waits", 1, failures.size());
+		assertEquals("the undetected attempt fails and waits", 1, listener.failures);
 		assertEquals(1, device.retries.tasks.size());
 
 		held.setDetectedCharacter(SessionHarness.CHARACTER);
@@ -599,9 +571,27 @@ public class LoginReconciliationTest
 		device.client.runAll();
 
 		assertEquals("one attempt for the detected Character", 1, fetches.size());
-		assertEquals(List.of(slots), answers);
-		assertEquals("no failure after the answer", 1, failures.size());
+		assertEquals(List.of(slots), listener.answers);
+		assertEquals("no failure after the answer", 1, listener.failures);
 		assertEquals("no retry after the answer", 1, device.retries.tasks.size());
+	}
+
+	private static final class RecordingListener implements SlotReader.Listener
+	{
+		final List<OfferObservation.SlotsResponse> answers = new ArrayList<>();
+		int failures;
+
+		@Override
+		public void onSlots(OfferObservation.SlotsResponse slots)
+		{
+			answers.add(slots);
+		}
+
+		@Override
+		public void onFailure()
+		{
+			failures++;
+		}
 	}
 
 	@Test
