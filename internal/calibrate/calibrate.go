@@ -55,7 +55,6 @@ const (
 	// though the policy is now stricter: every bucket must be present.
 	ReasonInsufficientCoverage = "insufficient_bucket_coverage"
 	ReasonZeroTouchedVolume    = "zero_touched_volume"
-	ReasonAfterEndTS           = "window_exceeds_end_ts"
 )
 
 type SweepPoint struct {
@@ -114,6 +113,7 @@ type LegacyDiagnostic struct {
 }
 
 type LegResult struct {
+	Selection *SelectionCounts
 	// N, Spearman, Sweep, and endpoint masses describe offers whose horizon
 	// quantity is exact. NItems and NClusters describe every selected exact or
 	// bounded horizon outcome.
@@ -510,7 +510,7 @@ type classified struct {
 // classifyOffer requires global collection coverage for every complete bucket
 // in the calibration window, then measures touches from the target item's rows.
 // A window containing no complete bucket is insufficiently covered.
-func classifyOfferMillis(o journal.Offer, pts []store.SeriesPoint, coverage marketCoverage, horizonMS int64, endTS *int64) classified {
+func classifyOfferMillis(o journal.Offer, pts []store.SeriesPoint, coverage marketCoverage, horizonMS int64) classified {
 	if o.PostedAtMs == nil {
 		return classified{reason: ReasonMissingPostedAt}
 	}
@@ -519,9 +519,6 @@ func classifyOfferMillis(o journal.Offer, pts []store.SeriesPoint, coverage mark
 	}
 	postedTS := *o.PostedAtMs / millisecondsPerSecond
 	windowStart, windowEnd := calibrationWindowMillis(*o.PostedAtMs, horizonMS)
-	if endTS != nil && windowEnd > *endTS {
-		return classified{reason: ReasonAfterEndTS}
-	}
 	if coverage.firstTS == nil || coverage.lastTS == nil {
 		return classified{reason: ReasonNoMarketData}
 	}
@@ -567,8 +564,8 @@ func lifecycleMillis(o journal.Offer, horizonMS int64) classified {
 
 // classifyOffer retains the whole-second package seam while production keeps
 // exact millisecond lifecycle boundaries through classifyOfferMillis.
-func classifyOffer(o journal.Offer, pts []store.SeriesPoint, coverage marketCoverage, horizonSeconds int64, endTS *int64) classified {
-	return classifyOfferMillis(o, pts, coverage, horizonSeconds*millisecondsPerSecond, endTS)
+func classifyOffer(o journal.Offer, pts []store.SeriesPoint, coverage marketCoverage, horizonSeconds int64) classified {
+	return classifyOfferMillis(o, pts, coverage, horizonSeconds*millisecondsPerSecond)
 }
 
 func prediction(o observation, c float64) float64 {
@@ -860,7 +857,7 @@ func horizonMillis(hours float64) (int64, error) {
 		return 0, fmt.Errorf("must be a finite positive number of hours")
 	}
 	millis := hours * 3600 * float64(millisecondsPerSecond)
-	if math.IsInf(millis, 0) || millis > float64(math.MaxInt64) {
+	if math.IsInf(millis, 0) || millis >= float64(math.MaxInt64) {
 		return 0, fmt.Errorf("is too large")
 	}
 	if millis < 1 {
@@ -873,7 +870,10 @@ func horizonMillis(hours float64) (int64, error) {
 // fill calibration is built from that Character's own offers and
 // observations, and a population blended across two Portfolios describes
 // neither.
-func Run(cfg *config.Config, owner journal.PortfolioOwner, buyHorizonHours, sellHorizonHours float64, endTS *int64) (Result, error) {
+func Run(cfg *config.Config, owner journal.PortfolioOwner, buyHorizonHours, sellHorizonHours float64, selection Selection) (Result, error) {
+	if err := selection.Validate(); err != nil {
+		return Result{}, err
+	}
 	buyHorizonMS, err := horizonMillis(buyHorizonHours)
 	if err != nil {
 		return Result{}, fmt.Errorf("calibrate: buy horizon %v %w", buyHorizonHours, err)
@@ -896,10 +896,6 @@ func Run(cfg *config.Config, owner journal.PortfolioOwner, buyHorizonHours, sell
 	if err != nil {
 		return Result{}, fmt.Errorf("calibrate: load offers: %w", err)
 	}
-	timing, err := offers.TimingObservations()
-	if err != nil {
-		return Result{}, fmt.Errorf("calibrate: load offer observations: %w", err)
-	}
 	overrides, err := pf.Overrides().AllOverrides()
 	if err != nil {
 		return Result{}, fmt.Errorf("calibrate: load overrides: %w", err)
@@ -915,6 +911,33 @@ func Run(cfg *config.Config, owner journal.PortfolioOwner, buyHorizonHours, sell
 	suggestions, err := pf.LoadSuggestions(nil, nil)
 	if err != nil {
 		return Result{}, fmt.Errorf("calibrate: load suggestions: %w", err)
+	}
+	links := linkSuggestions(decisions, recommendations, suggestions)
+	// Matching and repricing are Portfolio facts. A counterpart or replacement
+	// outside the selection must not erase an actual sale or a reprice.
+	money := observedMoneyByOffer(all, overrides)
+	repriced := repricedOffers(all)
+	var selectedIDs map[string]bool
+	var buyCounts, sellCounts *SelectionCounts
+	if selection != (Selection{}) {
+		buyCounts, sellCounts = &SelectionCounts{}, &SelectionCounts{}
+		selectedIDs = make(map[string]bool)
+		selected := make([]journal.Offer, 0, len(all))
+		for _, o := range all {
+			h, counts := sellHorizonMS, sellCounts
+			if o.IsBuy {
+				h, counts = buyHorizonMS, buyCounts
+			}
+			if selection.include(o, h, links[o.UUID].context, counts) {
+				selectedIDs[o.UUID] = true
+				selected = append(selected, o)
+			}
+		}
+		all = selected
+	}
+	timing, err := offers.TimingObservations(selectedIDs)
+	if err != nil {
+		return Result{}, fmt.Errorf("calibrate: load offer observations: %w", err)
 	}
 	st, err := store.Open(cfg.DBPath)
 	if err != nil {
@@ -939,9 +962,6 @@ func Run(cfg *config.Config, owner journal.PortfolioOwner, buyHorizonHours, sell
 				h = buyHorizonMS
 			}
 			windowStart, windowEnd := calibrationWindowMillis(*o.PostedAtMs, h)
-			if endTS != nil && windowEnd > *endTS {
-				continue
-			}
 			windowLast := windowEnd - store.BucketSeconds
 			if windowLast < *coverage.firstTS || windowStart > *coverage.lastTS {
 				continue
@@ -981,15 +1001,13 @@ func Run(cfg *config.Config, owner journal.PortfolioOwner, buyHorizonHours, sell
 		itemIDs = append(itemIDs, id)
 	}
 	sort.Slice(itemIDs, func(i, j int) bool { return itemIDs[i] < itemIDs[j] })
-	seriesByItem, err := st.LoadAllSeries(itemIDs, nil, endTS)
+	seriesByItem, err := st.LoadAllSeries(itemIDs, selection.StartTS, selection.EndTS)
 	if err != nil {
 		return Result{}, fmt.Errorf("calibrate: load market series: %w", err)
 	}
 
 	evidence := timing.Exclusions
-	links := linkSuggestions(decisions, recommendations, suggestions)
-	money := observedMoneyByOffer(all, overrides)
-	repriced := repricedOffers(all)
+
 	buy, sell := newLegAccumulator(), newLegAccumulator()
 	buyStrata, sellStrata := strataAccumulator{}, strataAccumulator{}
 	for _, o := range all {
@@ -1006,7 +1024,7 @@ func Run(cfg *config.Config, owner journal.PortfolioOwner, buyHorizonHours, sell
 		if l, ok := links[o.UUID]; ok {
 			audit.link = &l
 		}
-		classified := classifyOfferMillis(o, seriesByItem[o.ItemID], coverage, h, endTS)
+		classified := classifyOfferMillis(o, seriesByItem[o.ItemID], coverage, h)
 		a.add(classified)
 		if classified.reason != "" {
 			audit.outcome = outcomeForReason(classified.reason)
@@ -1028,8 +1046,10 @@ func Run(cfg *config.Config, owner journal.PortfolioOwner, buyHorizonHours, sell
 		strata.add(audit)
 	}
 	buyResult := buildLegResult(buy, float64(buyHorizonMS)/float64(millisecondsPerSecond))
+	buyResult.Selection = buyCounts
 	buyResult.Strata = buyStrata.build()
 	sellResult := buildLegResult(sell, float64(sellHorizonMS)/float64(millisecondsPerSecond))
+	sellResult.Selection = sellCounts
 	sellResult.Strata = sellStrata.build()
 	return Result{
 		HorizonHours: buyHorizonHours, BuyHorizonHours: buyHorizonHours,
