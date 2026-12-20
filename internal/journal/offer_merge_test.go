@@ -397,18 +397,24 @@ func TestMergeImportedRefusesMalformedRecords(t *testing.T) {
 	stateless.State = ""
 	wrongSide := parent("wrong-side", "BOUGHT", 100).OfferRecord
 	wrongSide.IsBuy = false
+	shortFilled := parent("short-filled", "BOUGHT", 99).OfferRecord
+	openCompleted := parent("open-completed", "BUYING", 40).OfferRecord
+	openCompleted.CompletedAtMs = i64(8_000)
 	good := parent("good", "BOUGHT", 100).OfferRecord
+	cancelled := parent("cancelled", "CANCELLED_BUY", 40).OfferRecord
+	cancelled.CompletedAtMs = i64(8_000)
 
-	res, err := portfolioOf(t, f.u).Offers().MergeImported(context.Background(), []OfferRecord{stateless, good, wrongSide}, 9_000)
+	res, err := portfolioOf(t, f.u).Offers().MergeImported(context.Background(),
+		[]OfferRecord{stateless, good, wrongSide, shortFilled, openCompleted, cancelled}, 9_000)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{ImportInvalidRecord, "", ImportInvalidRecord}
-	if res.Accepted != 1 || res.Unresolved != 2 || !reflect.DeepEqual(res.Reasons, want) {
-		t.Fatalf("MergeImported = %+v, want 1 accepted and reasons %v", res, want)
+	want := []string{ImportInvalidRecord, "", ImportInvalidRecord, ImportInvalidRecord, ImportInvalidRecord, ""}
+	if res.Accepted != 2 || res.Unresolved != 4 || !reflect.DeepEqual(res.Reasons, want) {
+		t.Fatalf("MergeImported = %+v, want 2 accepted and reasons %v", res, want)
 	}
-	if got := countedUUIDs(t, f); !reflect.DeepEqual(got, []string{"good"}) {
-		t.Fatalf("stored Offers = %v, want only the well-formed record", got)
+	if got := countedUUIDs(t, f); !reflect.DeepEqual(got, []string{"cancelled", "good"}) {
+		t.Fatalf("stored Offers = %v, want only the well-formed records", got)
 	}
 }
 

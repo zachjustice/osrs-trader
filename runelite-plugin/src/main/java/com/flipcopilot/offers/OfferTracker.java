@@ -7,8 +7,9 @@ import java.io.IOException;
 import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.Map;
-import java.util.Objects;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.LongSupplier;
+import java.util.function.UnaryOperator;
 import javax.annotation.Nullable;
 import javax.inject.Inject;
 import javax.inject.Singleton;
@@ -61,8 +62,13 @@ import net.runelite.client.game.ItemManager;
  *
  * Thread-confinement: like every other RuneLite event-driven collaborator in
  * this plugin, `startUp()`/`shutDown()` and all {@code @Subscribe} callbacks
- * run on the single client thread, so the recording state is only ever touched
- * there and needs no synchronization. Every append is fsynced before its
+ * run on the single client thread, so the evidence itself is only ever touched
+ * there. The connection and this login's binding are one
+ * {@link RecordingBinding}, which the EDT replaces on a connection change and
+ * the client thread advances only from the value it bound under, each through
+ * one compare-and-set: verification is derived from it, a login bound under a
+ * replaced identity publishes nothing, and whatever replaces a value cancels
+ * its slot read. Every append is fsynced before its
  * callback returns, so what was seen is durable; {@link EvidenceDelivery}
  * sends it from its own thread.
  */
@@ -80,19 +86,9 @@ public class OfferTracker
 	// the Sidebar reads it on the EDT through heldBuyPrice().
 	private volatile Map<Integer, Long> heldBuyPrices = Map.of();
 	private volatile PartitionedOfferEvidence authenticatedEvidence;
-	private volatile String[] connectedPartition;
-	private volatile String[] recordingPartition;
-	// Recording opened the detected Character's partition for the connected
-	// identity; only then does personal traffic go out for it.
-	private volatile boolean characterVerified;
-	// Another process was creating this Account's partition marker; the Plugin retries while this login is current.
-	private volatile boolean bindingBusy;
+	private final AtomicReference<RecordingBinding> binding = new AtomicReference<>(RecordingBinding.DISCONNECTED);
 	private volatile EvidenceDelivery evidenceDelivery;
 	private volatile SlotReader slotReader;
-	// The login's slot read, cancelled by anything that ends that login's
-	// recording. The reconciliation itself is client-thread-only.
-	private volatile Scheduler.Cancellable slotRead;
-	private SlotReconciliation reconciliation;
 	// Each slot's latest live callback since the last login or hop, recorded
 	// or not, so a Connect made in the game can reconcile without waiting for
 	// every slot to change. Client-thread-only.
@@ -108,11 +104,8 @@ public class OfferTracker
 	/** Names the root the partitions live under. Must precede {@link #register}. */
 	public void configureAuthenticated(Path root)
 	{
-		recordingPartition = null;
-		connectedPartition = null;
+		transition(b -> RecordingBinding.DISCONNECTED);
 		authenticatedEvidence = new PartitionedOfferEvidence(root, this::resolveItemName);
-		characterVerified = false;
-		bindingBusy = false;
 		heldBuyPrices = Map.of();
 	}
 
@@ -150,9 +143,7 @@ public class OfferTracker
 		{
 			return connected(view.origin(), view.accountId(), view.deviceId());
 		}
-		String[] current = connectedPartition;
-		if (view.renewing() && current != null && Objects.equals(current[0], view.origin())
-			&& Objects.equals(current[1], view.accountId()) && Objects.equals(current[2], view.deviceId()))
+		if (view.renewing() && binding.get().isConnectedAs(view.origin(), view.accountId(), view.deviceId()))
 		{
 			return false;
 		}
@@ -169,17 +160,11 @@ public class OfferTracker
 	 */
 	public boolean connected(String origin, String userId, String deviceId)
 	{
-		String[] current = connectedPartition;
-		if (current != null && Objects.equals(current[0], origin)
-			&& Objects.equals(current[1], userId) && Objects.equals(current[2], deviceId))
+		RecordingBinding fresh = RecordingBinding.connected(origin, userId, deviceId);
+		if (transition(b -> b.isConnectedAs(origin, userId, deviceId) ? b : fresh) != fresh)
 		{
 			return false;
 		}
-		recordingPartition = null;
-		characterVerified = false;
-		bindingBusy = false;
-		connectedPartition = new String[]{origin, userId, deviceId};
-		cancelSlotRead();
 		deliverEvidence();
 		return true;
 	}
@@ -214,17 +199,35 @@ public class OfferTracker
 	/** True while a login is recording into the connected partition. */
 	public boolean isRecording()
 	{
-		String[] recording = recordingPartition;
-		return recording != null && recording == connectedPartition;
+		return binding.get().isRecording();
 	}
 
 	public void disconnected()
 	{
-		connectedPartition = null;
-		recordingPartition = null;
-		characterVerified = false;
-		bindingBusy = false;
-		cancelSlotRead();
+		transition(b -> RecordingBinding.DISCONNECTED);
+	}
+
+	/**
+	 * Publishes {@code step} of the current binding and cancels the slot read
+	 * of the value it replaced, unless the next value keeps it. Pure steps
+	 * only: a lost race reruns it.
+	 */
+	private RecordingBinding transition(UnaryOperator<RecordingBinding> step)
+	{
+		RecordingBinding previous;
+		RecordingBinding next;
+		do
+		{
+			previous = binding.get();
+			next = step.apply(previous);
+		}
+		while (!binding.compareAndSet(previous, next));
+		Scheduler.Cancellable read = previous.slotRead();
+		if (read != null && read != next.slotRead())
+		{
+			read.cancel();
+		}
+		return next;
 	}
 
 	/**
@@ -236,64 +239,62 @@ public class OfferTracker
 	 */
 	public void characterLogin(DetectedCharacter character)
 	{
-		cancelSlotRead();
-		reconciliation = null;
-		characterVerified = false;
-		bindingBusy = false;
-		if (authenticatedEvidence == null || connectedPartition == null)
+		RecordingBinding start = transition(RecordingBinding::unbound);
+		String[] selected = start.partition();
+		if (authenticatedEvidence == null || selected == null)
 		{
 			log.info("Authenticated Offer evidence not started: configured={}, connected={}",
-				authenticatedEvidence != null, connectedPartition != null);
+				authenticatedEvidence != null, selected != null);
 			return;
 		}
-		String[] selected = connectedPartition;
 		try
 		{
 			authenticatedEvidence.connected(selected[0], selected[1]);
-			if (authenticatedEvidence.login(character))
-			{
-				recordingPartition = selected;
-				characterVerified = true;
-				log.info("Authenticated Offer evidence started; reconciling slots");
-				refreshHoldings();
-				reconcileSlots(selected);
-			}
-			else
+			if (!authenticatedEvidence.login(character))
 			{
 				log.info("Authenticated Offer evidence not started: no detected Character");
 				refreshHoldings();
+				return;
 			}
+			SlotReconciliation pass = new SlotReconciliation(authenticatedEvidence);
+			if (!transition(b -> b.recording(selected, pass)).isRecordingInto(selected))
+			{
+				log.info("Authenticated Offer evidence not started: the connection changed while binding");
+				authenticatedEvidence.logout();
+				refreshHoldings();
+				return;
+			}
+			log.info("Authenticated Offer evidence started; reconciling slots");
+			refreshHoldings();
+			reconcileSlots(pass, selected);
 		}
 		catch (PartitionedOfferEvidence.BindingBusyException e)
 		{
 			authenticatedEvidence.logout();
-			recordingPartition = null;
-			bindingBusy = true;
+			transition(b -> b.busy(selected));
 			refreshHoldings();
 		}
 		catch (IOException | IllegalArgumentException e)
 		{
 			log.warn("Failed to bind authenticated Offer evidence: {}", e.getClass().getSimpleName());
 			authenticatedEvidence.logout();
-			recordingPartition = null;
+			transition(b -> b.failed(selected));
 			refreshHoldings();
 		}
 	}
 
 	/**
-	 * Starts this login's reconciliation: a bounded delivery of the
-	 * partition's pending evidence that nothing waits on, then the slot
+	 * Starts {@code pass}, this login's reconciliation: a bounded delivery of
+	 * the partition's pending evidence that nothing waits on, then the slot
 	 * read, whose answer comes back on the client thread.
 	 */
-	private void reconcileSlots(String[] partition)
+	private void reconcileSlots(SlotReconciliation pass, String[] partition)
 	{
-		SlotReconciliation pass = new SlotReconciliation(authenticatedEvidence);
-		reconciliation = pass;
 		deliverEvidence();
 		SlotReader reader = slotReader;
 		if (reader == null)
 		{
-			applyReconciliation(pass, partition, () -> pass.slotsReadFailed(clock.getAsLong()));
+			applyReconciliation(pass, () -> pass.slotsReadFailed(clock.getAsLong()));
 			return;
 		}
 		Scheduler.Cancellable read = reader.read(partition[0], partition[1], partition[2], new SlotReader.Listener()
@@ -301,21 +302,19 @@ public class OfferTracker
 			@Override
 			public void onSlots(OfferObservation.SlotsResponse view)
 			{
-				applyReconciliation(pass, partition, () -> pass.slotsRead(view, clock.getAsLong()));
+				applyReconciliation(pass, () -> pass.slotsRead(view, clock.getAsLong()));
 			}
 
 			@Override
 			public void onFailure()
 			{
-				applyReconciliation(pass, partition, () -> pass.slotsReadFailed(clock.getAsLong()));
+				applyReconciliation(pass, () -> pass.slotsReadFailed(clock.getAsLong()));
 			}
 		});
-		slotRead = read;
-		// The EDT changes the connected identity first and cancels second, so
-		// a change it made while this read started is seen here.
-		if (connectedPartition != partition)
+		// A binding replaced while the read started no longer owns it.
+		if (transition(b -> b.withSlotRead(partition, read)).slotRead() != read)
 		{
-			cancelSlotRead();
+			read.cancel();
 		}
 	}
 
@@ -325,9 +324,9 @@ public class OfferTracker
 	}
 
 	/** Client thread. Applies a step of {@code pass} only while its login is still the one recording. */
-	private void applyReconciliation(SlotReconciliation pass, String[] partition, EvidenceStep step)
+	private void applyReconciliation(SlotReconciliation pass, EvidenceStep step)
 	{
-		if (reconciliation != pass || recordingPartition != partition || connectedPartition != partition)
+		if (binding.get().reconciliation() != pass)
 		{
 			return;
 		}
@@ -342,7 +341,7 @@ public class OfferTracker
 			if (before != authenticatedEvidence.recordedChanges()) deliverEvidence();
 			if (pass.complete())
 			{
-				reconciliation = null;
+				transition(b -> b.reconciled(pass));
 			}
 			refreshHoldings();
 		}
@@ -353,23 +352,9 @@ public class OfferTracker
 		}
 	}
 
-	private void cancelSlotRead()
-	{
-		Scheduler.Cancellable read = slotRead;
-		slotRead = null;
-		if (read != null)
-		{
-			read.cancel();
-		}
-	}
-
 	private void stopRecording()
 	{
-		cancelSlotRead();
-		reconciliation = null;
-		recordingPartition = null;
-		characterVerified = false;
-		bindingBusy = false;
+		transition(RecordingBinding::unbound);
 		authenticatedEvidence.logout();
 		refreshHoldings();
 	}
@@ -407,13 +392,13 @@ public class OfferTracker
 	/** Recording opened the detected Character's partition for the currently connected identity. */
 	public boolean characterVerified()
 	{
-		return characterVerified;
+		return binding.get().isRecording();
 	}
 
 	/** True when another process held the Account's marker lock during this login's start. */
 	public boolean bindingBusy()
 	{
-		return bindingBusy;
+		return binding.get().phase() == RecordingBinding.Phase.BUSY;
 	}
 
 	Path authenticatedOutboxPath()
@@ -494,7 +479,7 @@ public class OfferTracker
 		}
 		if (event.getGameState() == GameState.HOPPING || event.getGameState() == GameState.LOADING)
 		{
-			SlotReconciliation pass = reconciliation;
+			SlotReconciliation pass = binding.get().reconciliation();
 			if (pass != null)
 			{
 				pass.clearGameSnapshots();
@@ -525,16 +510,16 @@ public class OfferTracker
 	private void recordOfferChange(int slot, GrandExchangeOffer offer, boolean adopted, long observedAtMs)
 	{
 		// A callback while not logged in is a loading placeholder.
-		String[] partition = recordingPartition;
-		if (connectedPartition != null && connectedPartition == partition
-			&& (client == null || client.getGameState() == GameState.LOGGED_IN))
+		RecordingBinding current = binding.get();
+		String[] partition = current.partition();
+		if (current.isRecording() && (client == null || client.getGameState() == GameState.LOGGED_IN))
 		{
-			SlotReconciliation pass = reconciliation;
+			SlotReconciliation pass = current.reconciliation();
 			if (pass != null)
 			{
 				boolean wasReconciled = authenticatedEvidence.reconciled(slot);
-				applyReconciliation(pass, partition, () -> pass.offer(slot, offer, observedAtMs));
-				if (!wasReconciled || recordingPartition != partition)
+				applyReconciliation(pass, () -> pass.offer(slot, offer, observedAtMs));
+				if (!wasReconciled || !binding.get().isRecordingInto(partition))
 				{
 					return;
 				}

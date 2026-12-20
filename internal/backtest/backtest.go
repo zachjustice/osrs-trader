@@ -715,6 +715,10 @@ type Options struct {
 	// seam for the parameter sweeps, and a strategy axis pinned invisibly
 	// inside Run is exactly the failure those sweeps exist to detect.
 	RankByScore bool
+
+	// mapping, when supplied, is the decoded input already pinned by a
+	// checkpointed comparison. The ordinary Run path fetches it lazily.
+	mapping []evaluate.MappingItem
 }
 
 // Run replays cfg's strategy over the universe opts describes and reports
@@ -808,14 +812,14 @@ func Run(ctx context.Context, cfg *config.Config, opts Options) (*Result, error)
 	// Options.ItemIDs. topN is len(ItemIDs) there: the universe is the list.
 	if len(opts.ItemIDs) > 0 {
 		return runDBWithStart(ctx, cfg, len(opts.ItemIDs), opts.StartTS, opts.EndTS, opts.LastDecisionTS,
-			opts.Schedule, opts.Trace, opts.Experiment, opts.ItemIDs, opts.RankByScore, opts.exports())
+			opts.Schedule, opts.Trace, opts.Experiment, opts.ItemIDs, opts.RankByScore, opts.exports(), opts.mapping)
 	}
 	if opts.Source == SourceDB {
 		if opts.Universe == UniversePrefilter {
 			return runDBPrefilter(ctx, cfg, opts)
 		}
 		return runDBWithStart(ctx, cfg, opts.TopN, opts.StartTS, opts.EndTS, opts.LastDecisionTS,
-			opts.Schedule, opts.Trace, opts.Experiment, nil, opts.RankByScore, opts.exports())
+			opts.Schedule, opts.Trace, opts.Experiment, nil, opts.RankByScore, opts.exports(), opts.mapping)
 	}
 	if !opts.Experiment.IsControl() {
 		return nil, &InsufficientDataError{fmt.Sprintf("Experiment %s replay currently requires --source db.", opts.Experiment)}
