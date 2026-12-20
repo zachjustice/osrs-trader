@@ -770,8 +770,10 @@ func retireIncreaseTargets(ctx context.Context, conn *sql.Conn, userID auth.User
 
 // BillingAccountsDue is the scheduler's only unscoped billing read. It
 // returns Account ids, then the caller opens an Account-scoped repository.
+// A pending increase keeps its Account due after the Subscription ends, so the
+// replay can settle it.
 func (j *Journal) BillingAccountsDue(ctx context.Context) ([]auth.UserID, error) {
-	rows, err := j.db.QueryContext(ctx, `SELECT a.user_id FROM billing_accounts a JOIN users u ON u.user_id=a.user_id WHERE u.status='active' AND (a.subscription_id IS NOT NULL OR EXISTS(SELECT 1 FROM billing_purchases p WHERE p.user_id=a.user_id AND p.status='pending'))`)
+	rows, err := j.db.QueryContext(ctx, `SELECT a.user_id FROM billing_accounts a JOIN users u ON u.user_id=a.user_id WHERE u.status='active' AND (a.subscription_id IS NOT NULL OR EXISTS(SELECT 1 FROM billing_purchases p WHERE p.user_id=a.user_id AND p.status='pending') OR EXISTS(SELECT 1 FROM billing_increases i WHERE i.user_id=a.user_id AND i.status='pending'))`)
 	if err != nil {
 		return nil, err
 	}
