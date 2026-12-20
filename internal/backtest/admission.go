@@ -11,7 +11,6 @@ import (
 	"github.com/zachjustice/osrs-trader/internal/config"
 	"github.com/zachjustice/osrs-trader/internal/evaluate"
 	"github.com/zachjustice/osrs-trader/internal/store"
-	"github.com/zachjustice/osrs-trader/internal/wiki"
 )
 
 const dbPrefilterNote = "Note: admission uses completed historical hours; the 5m-bucket replay " +
@@ -348,15 +347,7 @@ func runDBPrefilter(ctx context.Context, cfg *config.Config, opts Options) (*Res
 		return nil, &InsufficientDataError{"Not enough history to build a historical admission schedule."}
 	}
 
-	wc, err := wiki.NewClient(cfg.CacheDir, cfg.UserAgent, cfg.Concurrency)
-	if err != nil {
-		return nil, err
-	}
-	mappingRaw, err := wc.Mapping(ctx)
-	if err != nil {
-		return nil, err
-	}
-	mapping, err := decodeMapping(mappingRaw)
+	mapping, err := replayMapping(ctx, cfg, opts.mapping)
 	if err != nil {
 		return nil, err
 	}
