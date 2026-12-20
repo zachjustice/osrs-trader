@@ -51,6 +51,7 @@ export function routinePaths(base, tree) {
 export function requireChecks(names, checks) {
   const changed = pattern => names.some(path => pattern.test(path));
   const required = {
+    "PR checks": true,
     go: changed(/^(cmd|internal|web|runelite-plugin|e2e)\//),
     web: changed(/^web\//),
     "runelite-plugin": changed(/^runelite-plugin\//),
