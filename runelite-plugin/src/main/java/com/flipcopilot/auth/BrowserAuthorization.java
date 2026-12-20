@@ -71,7 +71,7 @@ public final class BrowserAuthorization
 
 	private enum Step
 	{
-		AWAITING, EXCHANGING
+		AWAITING, DRAINING, EXCHANGING
 	}
 
 	private final class Attempt
@@ -172,7 +172,7 @@ public final class BrowserAuthorization
 				// callback can fire only once a request arrives, and every
 				// callback takes the lock this method still holds.
 				attempt.listener = CallbackListener.open(parts.binder, attempt.pkce.state(),
-					result -> onCallback(attempt, result));
+					(result, drain) -> onCallback(attempt, result, drain));
 			}
 			catch (IOException e)
 			{
@@ -246,16 +246,26 @@ public final class BrowserAuthorization
 		}
 	}
 
-	private void onCallback(Attempt attempt, CallbackListener.Result result)
+	private void onCallback(Attempt attempt, CallbackListener.Result result, Runnable drain)
 	{
 		synchronized (lock)
 		{
-			if (current != attempt || attempt.step != Step.AWAITING)
+			if (current == attempt && attempt.step == Step.AWAITING)
+			{
+				attempt.step = Step.DRAINING;
+				cancel(attempt.deadline);
+				attempt.deadline = null;
+			}
+		}
+		// A valid response claims the deadline before the bounded listener drain.
+		// Release the lock while draining so cancellation and reconnect stay prompt.
+		drain.run();
+		synchronized (lock)
+		{
+			if (current != attempt || attempt.step != Step.DRAINING)
 			{
 				return;
 			}
-			cancel(attempt.deadline);
-			attempt.deadline = null;
 			if (result.isError())
 			{
 				finish(attempt, "access_denied".equals(result.error())

@@ -1,42 +1,7 @@
 package web
 
-// registration_api.go is POST /api/auth/register: the public
-// entry point that creates a pending Account and mails it the single-use
-// link that will activate it.
-//
-// Three rules run through the handler below.
-//
-//   - Nothing in the response depends on whether the submitted address is
-//     already registered. A free address, an address a PENDING Account holds,
-//     and an address an active, deactivated, or disabled Account holds all
-//     produce the same 202 with the same body, and the branch between them is
-//     taken inside journal.Accounts.Register's transaction so this handler is
-//     never told which one happened beyond whether a message follows. Both
-//     send budgets are consumed identically on all three paths, so the rate at
-//     which responses change is not an oracle either.
-//
-//     One difference remains, and naming it is better than implying it is
-//     absent: a registration that mails something waits for an SMTP round
-//     trip, and one that does not returns sooner, so the two are measurably
-//     different in latency. Status never differs: a delivery failure answers
-//     the same 202, whose message promises nothing was delivered. Closing the
-//     latency gap means taking delivery off the response path entirely,
-//     which is a change for whichever slice makes sending asynchronous. The
-//     three-per-hour budget is what bounds how often the difference can be
-//     sampled.
-//
-//   - An existing Account is never overwritten. The prepared password hash,
-//     display name, and freshly minted Account id are all discarded when the
-//     address turns out to be taken, so submitting somebody else's address
-//     cannot change their credential, their label, their role, their status, or
-//     their authoritative address -- it can only ask their mailbox to finish a
-//     verification it was already waiting on.
-//
-//   - Registration is unavailable before it could deliver. The mail
-//     configuration check is the FIRST thing past the query-string check and
-//     runs before any budget is spent and any row is written, so a deployment
-//     with no transport cannot leave behind an Account that has no way to prove
-//     its address.
+// Register never overwrites an existing Account. Charge both send budgets
+// before looking up the address, even when no verification can follow.
 
 import (
 	"encoding/json"
@@ -198,26 +163,9 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "could not complete registration")
 		return
 	}
-	if registration.Verification == nil {
-		// An Account that is not pending holds this address. Nothing was
-		// written, nothing is sent, and the answer is byte-identical to the
-		// other two paths'.
-		writeJSON(w, http.StatusAccepted, messageResponse{Message: registrationAcceptedMessage})
-		return
+	if registration.Verification != nil {
+		s.queueMail(j, mailJob{issued: registration.Verification, to: registration.Address})
 	}
-
-	// Only now, with the action durably committed, may a message describing it
-	// leave the process (internal/mail's package doc comment: a Transport
-	// cannot un-send). The link is built from the deployment's canonical origin
-	// -- mail.LinkBuilder takes no request and reads no header, so no Host,
-	// Origin, Referer or forwarding value can influence it -- and carries the
-	// token in a fragment. The recipient is the address the transaction
-	// returned, never one echoed from this request. A failed delivery answers
-	// the same 202 (see deliverActionLink); the pending Account recovers by
-	// requesting a fresh verification.
-	s.deliverActionLink(r, j, *registration.Verification, registration.Address)
-	// No session, no cookie: registering is not signing in, and the Account
-	// cannot sign in usefully until it has proven the address anyway.
 	writeJSON(w, http.StatusAccepted, messageResponse{Message: registrationAcceptedMessage})
 }
 

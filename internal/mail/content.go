@@ -39,7 +39,7 @@ var kindPolicies = map[Kind]kindPolicy{
 		path:        pathVerifyEmail,
 		subject:     "Verify your email address",
 		carriesLink: true,
-		bodyTemplate: "Use the link below to verify your email address:\n\n%s\n\n" +
+		bodyTemplate: "Use this link to verify your email address and set your password.\n\n%s\n\n" +
 			"This link expires in 24 hours. If you did not create this account, you can ignore this message.",
 	},
 	KindResetPassword: {

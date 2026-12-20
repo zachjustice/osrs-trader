@@ -1,53 +1,8 @@
 package web
 
-// password_reset_api.go is the two-endpoint forgotten-password
-// recovery: POST /api/auth/password/reset-request mails a single-use,
-// 30-minute reset link to an eligible Account's registered address, and the
-// public POST /api/auth/password/reset redeems that link's token to replace
-// the password without ever creating a session.
-//
-// Both endpoints are public. Neither takes a Browser session: a person who
-// forgot their password is, by definition, not signed in, and a reset link
-// carries its whole authority in the token it redeems through
-// journal.AccountActions.Redeem(auth.ActionResetPassword, ...,
-// journal.RevokingEveryCredential{...}) -- one transaction that rechecks
-// Account eligibility, replaces the password hash, closes every credential
-// family and outstanding action, and appends the audit event, or commits
-// nothing at all. That composition already exists (the actions,
-// the revocation registry); this file is the HTTP surface over it,
-// the same shape as the email-change request/confirm pair and
-// PUT /api/me/password.
-//
-// Three rules run through every branch below:
-//
-//   - Nothing a submitter sends distinguishes an existing Account from an
-//     absent one, or a pending/active one from a deactivated/disabled one.
-//     Every case answers the same generic 202 Message, and only an eligible
-//     pending or active Account gets an issued action and a sent message;
-//     see requestPasswordResetAcceptedMessage.
-//
-//     One difference does remain: an eligible address waits for an SMTP
-//     round trip and an ineligible one does not, so the two differ in
-//     latency. Their status never differs, because a failed delivery
-//     answers the same 202 (see deliverActionLink). Closing the latency gap
-//     would mean taking delivery off the synchronous response path entirely.
-//     The per-address, per-email-hash send budget (mail.Limiters.AllowSend)
-//     bounds how often it can be sampled.
-//   - Redemption's password bounds (auth.ValidatePassword) are checked
-//     BEFORE auth.HashPassword's Argon2id work runs, exactly as
-//     handleChangePassword orders its own check before its own hash: a
-//     submitter who sends a password outside 15-128 Unicode characters
-//     never makes this server pay for the expensive path. The bearer is
-//     held to the same ordering: auth.ParseActionToken's cheap
-//     length-and-alphabet check runs before HashPassword too, so a token
-//     that was never going to parse -- and Redeem would reject regardless --
-//     cannot be used to force Argon2id work merely by pairing it with an
-//     in-bounds password.
-//   - Every way redemption can fail for a bearer -- unknown, malformed,
-//     expired, superseded, consumed, wrong-purpose, raced, or an Account no
-//     longer eligible -- returns the one generic 422 invalid_action
-//     (journal.ErrInvalidAction), and success creates no session: a person
-//     who reset a password must sign in with it explicitly.
+// Reset requests charge both budgets before lookup. Redemption proves
+// authority with the token alone, revokes all credentials and creates
+// no session. Reject malformed input before Argon2id.
 
 import (
 	"encoding/json"
@@ -119,23 +74,6 @@ const passwordResetBodyMalformedDetail = `Body must be exactly {"token":string,"
 const requestPasswordResetAcceptedMessage = "If that email is registered and eligible, a password reset link has been sent to it. " +
 	"The link expires in 30 minutes."
 
-// eligibleForPasswordReset reports whether status may receive a reset
-// action: pending (an unverified Account may still have forgotten its
-// password) and active. Deactivated and disabled Accounts are excluded in
-// both directions -- the "Password reset checks the current Account
-// status again during redemption" -- and are re-checked at redemption time
-// by journal.ReplacePasswordHash's own requireLiveAccount, so an Account
-// that changes status between the request and a still-live token is refused
-// there too.
-func eligibleForPasswordReset(status auth.Status) bool {
-	switch status {
-	case auth.StatusPending, auth.StatusActive:
-		return true
-	default:
-		return false
-	}
-}
-
 // @Summary      Request a password reset link
 // @Description  Public, requires X-CSRF-Token. No query parameters. Body exactly {"email": string}. Sends a single-use reset link, valid 30 minutes, to the address when it belongs to a pending or active Account; the response is the same generic 202 for an absent, pending, active, deactivated, or disabled Account, and consumes the same send budget on every branch.
 // @Tags         auth
@@ -203,39 +141,16 @@ func (s *Server) handleRequestPasswordReset(w http.ResponseWriter, r *http.Reque
 		writeError(w, http.StatusInternalServerError, "could not start the password reset")
 		return
 	}
-	cred, err := j.Accounts().LookupCredentialByEmail(normalized.Key)
-	if err != nil {
-		s.logger.Printf("flip web: look up account for password reset request: %v", err)
-		writeError(w, http.StatusInternalServerError, "could not start the password reset")
-		return
-	}
-	if cred == nil || !eligibleForPasswordReset(cred.User.Status) {
-		// No Account, or one a reset must not act on. Nothing is issued and
-		// nothing is sent, and the answer is byte-identical to the success
-		// path's.
-		writeJSON(w, http.StatusAccepted, messageResponse{Message: requestPasswordResetAcceptedMessage})
-		return
-	}
-
-	// Issuing supersedes every earlier reset_password action of this
-	// Account (journal.AccountActions.Issue), so a link requested a moment
-	// ago stops being redeemable the instant a fresh one is requested --
-	// unless the fresh one's delivery is refused (deliverActionLink).
-	issued, err := j.AccountActions().Issue(r.Context(), journal.NewAction{
-		UserID:  cred.User.UserID,
-		Purpose: auth.ActionResetPassword,
-		NowMs:   nowMS(),
-	})
+	reset, err := j.Accounts().RequestPasswordReset(r.Context(), normalized.Key, nowMS())
 	if err != nil {
 		s.logger.Printf("flip web: issue password-reset action: %v", err)
 		writeError(w, http.StatusInternalServerError, "could not start the password reset")
 		return
 	}
 
-	// Only now, with the action durably committed, may a message
-	// describing it leave the process. A failed delivery answers the same
-	// generic 202 (see deliverActionLink).
-	s.deliverActionLink(r, j, issued, cred.User.Email)
+	if reset != nil {
+		s.queueMail(j, mailJob{issued: &reset.Action, to: reset.Address})
+	}
 	writeJSON(w, http.StatusAccepted, messageResponse{Message: requestPasswordResetAcceptedMessage})
 }
 
@@ -259,68 +174,10 @@ func (s *Server) handleResetPassword(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnprocessableEntity, "POST /api/auth/password/reset accepts no query parameters")
 		return
 	}
-	if !hasJSONContentType(r) {
-		writeErrorCode(w, http.StatusUnsupportedMediaType, "unsupported_media_type", "Content-Type must be application/json.")
-		return
-	}
-
-	clientAddr, ok := s.security.resolveClientAddr(r.RemoteAddr, r.Header.Get("X-Forwarded-For"))
+	tokenStr, newHash, ok := s.preparePasswordAction(w, r)
 	if !ok {
-		writeErrorCode(w, http.StatusBadRequest, "invalid_forwarding", "Request forwarding information is malformed.")
 		return
 	}
-	// A public endpoint that consumes a bearer credential gets the same
-	// client-address budget the email-change confirmation does -- see
-	// handleConfirmEmailChange for the same call and the same reasoning.
-	if res := s.limits.actionRedeem.Take(clientAddr.String(), time.Now()); !res.Allowed {
-		writeRetryAfter(w, res.RetryAfter)
-		return
-	}
-
-	var wire resetPasswordWire
-	if !decodeExactJSONObject(w, r, maxPasswordResetBodyBytes, passwordResetBodyMalformedDetail, &wire) {
-		return
-	}
-
-	tokenStr, tokenOK := decodeStrictJSONString(wire.Token)
-	newPassword, newOK := decodeStrictJSONString(wire.NewPassword)
-	if wire.Token == nil || wire.NewPassword == nil || !tokenOK || !newOK {
-		writeError(w, http.StatusUnprocessableEntity, passwordResetBodyMalformedDetail)
-		return
-	}
-	// The 15-128 character rule is auth.ValidatePassword's, checked before
-	// any Argon2id work: a submitter who sends a password outside bounds
-	// never makes this server pay for hashing it, exactly as
-	// handleChangePassword orders its own check.
-	if err := auth.ValidatePassword(newPassword); err != nil {
-		writeError(w, http.StatusUnprocessableEntity, newPasswordErrorDetail(err))
-		return
-	}
-	// A syntactically invalid bearer can never redeem -- Redeem calls
-	// auth.ParseActionToken itself and would fail here regardless -- so a
-	// cheap length-and-alphabet check runs before Argon2id, not after it.
-	// Without this, an unauthenticated caller could force full hashing work
-	// with a token that was never going to parse, by paying only for
-	// ValidatePassword to get past the check above; that would spend the
-	// shared Argon2id slot pool login also depends on. The response is
-	// unchanged: Redeem would have produced this same 422 invalid_action
-	// once it reached the token, just after hashing instead of before it.
-	if _, err := auth.ParseActionToken(tokenStr); err != nil {
-		writeErrorCode(w, http.StatusUnprocessableEntity, "invalid_action", invalidActionDetail)
-		return
-	}
-
-	newHash, err := auth.HashPassword([]byte(newPassword))
-	if err != nil {
-		if errors.Is(err, auth.ErrPasswordHashBusy) {
-			writeRetryAfter(w, time.Second)
-			return
-		}
-		s.logger.Printf("flip web: hash reset password: %v", err)
-		writeError(w, http.StatusInternalServerError, "could not reset password")
-		return
-	}
-
 	j, err := s.rawJournal()
 	if err != nil {
 		s.logger.Printf("flip web: open journal for password reset: %v", err)
@@ -334,9 +191,6 @@ func (s *Server) handleResetPassword(w http.ResponseWriter, r *http.Request) {
 		})
 	if err != nil {
 		if errors.Is(err, journal.ErrInvalidAction) {
-			// Every unusable case, collapsed: malformed, unknown, expired,
-			// superseded, consumed, wrong purpose, and an Account no longer
-			// eligible.
 			writeErrorCode(w, http.StatusUnprocessableEntity, "invalid_action", invalidActionDetail)
 			return
 		}
@@ -344,15 +198,60 @@ func (s *Server) handleResetPassword(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "could not reset password")
 		return
 	}
-
-	// The redemption already revoked every Browser session of the Account
-	// whose password changed. Expiring the cookie this request presented
-	// (if any) stops the browser from replaying a token that now
-	// authenticates nothing, and creates no session in its place --
-	// redeeming a reset link is not a sign-in.
 	if _, err := r.Cookie(browserSessionCookieName); err == nil {
 		s.sessions.WriteSessionCookie(r.Context(), w, "", time.Time{})
 	}
-
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// Activation and password reset both require an emailed proof and a newly
+// chosen password. Bound the request and decode both strings strictly before
+// spending an Argon2id slot, outside the write transaction.
+func (s *Server) preparePasswordAction(w http.ResponseWriter, r *http.Request) (string, auth.EncodedHash, bool) {
+	if !hasJSONContentType(r) {
+		writeErrorCode(w, http.StatusUnsupportedMediaType, "unsupported_media_type", "Content-Type must be application/json.")
+		return "", "", false
+	}
+
+	clientAddr, ok := s.security.resolveClientAddr(r.RemoteAddr, r.Header.Get("X-Forwarded-For"))
+	if !ok {
+		writeErrorCode(w, http.StatusBadRequest, "invalid_forwarding", "Request forwarding information is malformed.")
+		return "", "", false
+	}
+	if res := s.limits.actionRedeem.Take(clientAddr.String(), time.Now()); !res.Allowed {
+		writeRetryAfter(w, res.RetryAfter)
+		return "", "", false
+	}
+
+	var wire resetPasswordWire
+	if !decodeExactJSONObject(w, r, maxPasswordResetBodyBytes, passwordResetBodyMalformedDetail, &wire) {
+		return "", "", false
+	}
+
+	tokenStr, tokenOK := decodeStrictJSONString(wire.Token)
+	newPassword, newOK := decodeStrictJSONString(wire.NewPassword)
+	if wire.Token == nil || wire.NewPassword == nil || !tokenOK || !newOK {
+		writeError(w, http.StatusUnprocessableEntity, passwordResetBodyMalformedDetail)
+		return "", "", false
+	}
+	if err := auth.ValidatePassword(newPassword); err != nil {
+		writeError(w, http.StatusUnprocessableEntity, newPasswordErrorDetail(err))
+		return "", "", false
+	}
+	if _, err := auth.ParseActionToken(tokenStr); err != nil {
+		writeErrorCode(w, http.StatusUnprocessableEntity, "invalid_action", invalidActionDetail)
+		return "", "", false
+	}
+
+	newHash, err := auth.HashPassword([]byte(newPassword))
+	if err != nil {
+		if errors.Is(err, auth.ErrPasswordHashBusy) {
+			writeRetryAfter(w, time.Second)
+			return "", "", false
+		}
+		s.logger.Printf("flip web: hash password for emailed action: %v", err)
+		writeError(w, http.StatusInternalServerError, "could not set password")
+		return "", "", false
+	}
+	return tokenStr, newHash, true
 }

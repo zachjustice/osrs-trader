@@ -5,6 +5,7 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
+import com.flipcopilot.TradingLog;
 import com.flipcopilot.api.DetectedCharacter;
 import com.flipcopilot.highlight.LastBuyPriceCache;
 import java.io.IOException;
@@ -386,6 +387,21 @@ public class OfferTrackerTest
 		assertFalse(tracker.isRecording());
 		assertFalse(tracker.characterVerified());
 		assertTrue("no Character, no partition files", !Files.exists(root) || storeContents(root).isEmpty());
+	}
+
+	@Test
+	public void aStorageErrorIdentifiesTheFailedOperationWithoutThePrivatePath() throws Exception
+	{
+		tracker.configureAuthenticated(tmp.newFile("item-835219").toPath());
+		tracker.connected("https://example.com", "account-a", "device-a");
+
+		try (TradingLog log = new TradingLog())
+		{
+			login(tracker, A);
+			assertFalse(tracker.isRecording());
+			assertTrue(log.text().contains("Failed to bind"));
+			log.assertOmits("835219", A.characterId());
+		}
 	}
 
 	@Test

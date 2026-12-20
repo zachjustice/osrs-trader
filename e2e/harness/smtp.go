@@ -46,9 +46,7 @@ func StartMailServer(t *testing.T, dir string) *MailServer {
 
 // WaitForMessages blocks until at least n messages have been accepted and
 // returns them, failing the test if that does not happen within a few
-// seconds. Delivery is a separate TCP conversation the server process
-// makes while answering the request, so a test that asserts immediately
-// after its HTTP response can otherwise race it.
+// seconds. Delivery can begin after the HTTP reply.
 func (s *MailServer) WaitForMessages(n int) []MailMessage {
 	s.t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
