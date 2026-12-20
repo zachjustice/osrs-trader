@@ -1277,6 +1277,72 @@ public class EvidenceDeliveryTest
 	}
 
 	@Test
+	public void aSupersededRetryCallbackNeitherRunsNorClearsTheNewerRetryAfter() throws Exception
+	{
+		delivery.start();
+		assertEquals(Outcome.IDLE, nextStatus().outcome());
+		recordOffers(1);
+		Set<String> ids = queuedIds();
+		h.server.respond(PATH, seen -> new Reply(429, "{}").header("Retry-After", "30"));
+		assertEquals(Outcome.RATE_LIMITED, pass().outcome());
+		int oldRetry = scheduler.tasks.size() - 1;
+		assertEquals(Duration.ofSeconds(30), scheduler.delays.get(oldRetry));
+
+		h.clock.now += 30_000;
+		h.server.respond(PATH, seen -> new Reply(429, "{}").header("Retry-After", "600"));
+		assertEquals(Outcome.RATE_LIMITED, pass().outcome());
+		assertTrue("the immediate pass cancelled the older retry", scheduler.cancelled.get(oldRetry));
+		int newRetry = scheduler.tasks.size() - 1;
+		assertEquals(Duration.ofMinutes(10), scheduler.delays.get(newRetry));
+		int timers = scheduler.tasks.size();
+
+		scheduler.forceFire(oldRetry);
+		assertNoDelivery();
+		assertEquals("the stale callback scheduled nothing", timers, scheduler.tasks.size());
+		assertFalse("the newer retry is still pending", scheduler.cancelled.get(newRetry));
+		scheduler.forceFire(newRetry - 1);
+		assertNoDelivery();
+		assertEquals("the ordinary wait still yields to the newer retry", timers, scheduler.tasks.size());
+		assertEquals(2, h.server.requests(PATH).size());
+		assertEquals(ids, queuedIds());
+
+		h.clock.now += 600_000;
+		h.server.respond(PATH, seen -> answer(seen, eventIds(seen), Map.of(), Map.of()));
+		scheduler.forceFire(newRetry);
+		assertEquals("the newer Retry-After controls the next pass", Outcome.DELIVERED, nextStatus().outcome());
+		assertEquals(ids, new HashSet<>(eventIds(h.server.requests(PATH).get(2))));
+		assertTrue(queued().isEmpty());
+		scheduler.forceFire(oldRetry);
+		assertNoDelivery();
+	}
+
+	@Test
+	public void retryCallbacksArrivingAfterShutdownLeaveTheQueueIntact() throws Exception
+	{
+		delivery.start();
+		assertEquals(Outcome.IDLE, nextStatus().outcome());
+		recordOffers(1);
+		Set<String> ids = queuedIds();
+		h.server.respond(PATH, seen -> new Reply(429, "{}").header("Retry-After", "30"));
+		assertEquals(Outcome.RATE_LIMITED, pass().outcome());
+		int oldRetry = scheduler.tasks.size() - 1;
+		h.clock.now += 30_000;
+		assertEquals(Outcome.RATE_LIMITED, pass().outcome());
+		int newRetry = scheduler.tasks.size() - 1;
+		delivery.shutdown();
+		h.settle();
+		assertTrue(scheduler.cancelled.get(newRetry));
+		int timers = scheduler.tasks.size();
+		h.clock.now += 600_000;
+		scheduler.forceFire(oldRetry);
+		scheduler.forceFire(newRetry);
+		assertNoDelivery();
+		assertEquals(timers, scheduler.tasks.size());
+		assertEquals(2, h.server.requests(PATH).size());
+		assertEquals(ids, queuedIds());
+	}
+
+	@Test
 	public void retryPassesRestartTheOrdinaryWaitAndExhaustionWaitsForFreshJitter() throws Exception
 	{
 		delivery.start();
