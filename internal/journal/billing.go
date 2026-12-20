@@ -241,15 +241,19 @@ func (b *BillingRepository) AbandonExpiredUnstartedPurchase(ctx context.Context,
 }
 
 func (b *BillingRepository) Snapshot(ctx context.Context) (BillingAccount, error) {
+	return b.snapshot(ctx, b.db)
+}
+
+func (b *BillingRepository) snapshot(ctx context.Context, q rowQuerier) (BillingAccount, error) {
 	var a BillingAccount
-	err := b.db.QueryRowContext(ctx, `SELECT coalesce(customer_id,''),coalesce(subscription_id,''),coalesce(subscription_status,''),coalesce(interval,''),capacity,coalesce(period_end_ms,0),reconciliation_seq FROM billing_accounts WHERE user_id=?`, b.userID).Scan(&a.CustomerID, &a.SubscriptionID, &a.SubscriptionStatus, &a.Interval, &a.Capacity, &a.PeriodEndMs, &a.ReconciliationSeq)
+	err := q.QueryRowContext(ctx, `SELECT coalesce(customer_id,''),coalesce(subscription_id,''),coalesce(subscription_status,''),coalesce(interval,''),capacity,coalesce(period_end_ms,0),reconciliation_seq FROM billing_accounts WHERE user_id=?`, b.userID).Scan(&a.CustomerID, &a.SubscriptionID, &a.SubscriptionStatus, &a.Interval, &a.Capacity, &a.PeriodEndMs, &a.ReconciliationSeq)
 	if errors.Is(err, sql.ErrNoRows) {
 		return a, nil
 	}
 	if err != nil {
 		return a, err
 	}
-	rows, err := b.db.QueryContext(ctx, `SELECT purchase_id,mutation_key,characters,interval,coalesce(target_character_id,''),coalesce(session_id,''),coalesce(checkout_url,''),status,created_at_ms,checkout_origin,checkout_expires_at_ms,target_superseded FROM billing_purchases WHERE user_id=? ORDER BY created_at_ms,purchase_id`, b.userID)
+	rows, err := q.QueryContext(ctx, `SELECT purchase_id,mutation_key,characters,interval,coalesce(target_character_id,''),coalesce(session_id,''),coalesce(checkout_url,''),status,created_at_ms,checkout_origin,checkout_expires_at_ms,target_superseded FROM billing_purchases WHERE user_id=? ORDER BY created_at_ms,purchase_id`, b.userID)
 	if err != nil {
 		return a, err
 	}
