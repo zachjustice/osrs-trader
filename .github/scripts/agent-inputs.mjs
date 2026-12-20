@@ -197,7 +197,8 @@ function prInput(source, inputs, state, round) {
     }
   }
   const previousSha = state.review?.sha;
-  const canReviewDelta = (!process.env.TICKET_REVISION || state.review?.revision === process.env.TICKET_REVISION)
+  const publication = process.env.TICKET_REVISION && JSON.parse(readFileSync(resolve(process.env.RUNNER_TEMP, "publication.json")));
+  const canReviewDelta = (!publication || (state.review?.revision === publication.revision && state.review?.base === publication.base))
     && SHA.test(previousSha) && previousSha !== state.headSha
     && inputs.comments.some((comment) => comment.id === state.review.id && comment.body === state.review.body)
     && findings.every((thread) => approvedFinding(thread.id, thread.body));

@@ -76,5 +76,10 @@ cd e2e && FLIP_BIN=$PWD/../bin/flip go test ./...
 
 ## Workflow
 
+- `clove new <branch> --json` creates a warmed worktree.
+  Run `clove guide` for the command reference. `.clove.toml` warms Go,
+  e2e, Gradle and web dependencies. The ticket driver uses Clove for its
+  custom-path worktrees on managed macOS checkouts.
+
 - Branches: `ticket/<issue-number>` with an issue; `feature/<name>` or `bug/<name>` otherwise.
 - PRs: use `.github/pull_request_template.md`.

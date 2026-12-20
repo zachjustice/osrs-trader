@@ -82,18 +82,54 @@ func TestCSRFTokenEndpointRejectsBody(t *testing.T) {
 	}
 }
 
-// TestCSRFTokenEndpointReachableThroughRawHandlerToo pins that the
-// gorilla/csrf wiring itself (not just SecureHandler's policy pass-through)
-// works when exercised the same way this package's other handler tests
-// are: directly through Handler(), no SecureHandler policy/origin layer at
-// all. Confirms the composition in routes() (register wraps handleCSRFToken
-// with csrf.Protect before it ever reaches s.mux), not just that
-// SecureHandler happens to let PolicyPublic through.
 func TestCSRFTokenEndpointReachableThroughRawHandlerToo(t *testing.T) {
 	s := newTestServer(t, nil, nil)
 	rr := httptest.NewRecorder()
 	s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/auth/csrf", nil))
 	if rr.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200: %s", rr.Code, rr.Body.String())
+	}
+}
+
+func TestCSRFMutationChecksOriginAndSignedCookie(t *testing.T) {
+	s := secureTestServer(t)
+	client := newAuthClient(t, s)
+	first := client.csrfToken()
+	second := client.csrfToken()
+	if first == second {
+		t.Fatal("responses reused a CSRF mask")
+	}
+	cookie := client.cookies[csrfCookieName].Value
+	other := newAuthClient(t, s).csrfToken()
+	handler := s.csrf(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	for _, tc := range []struct {
+		name, origin, referer, site, token, cookie string
+		want                                       int
+	}{
+		{"earlier tab", "https://example.com", "", "same-origin", first, cookie, 204},
+		{"referer fallback", "", "https://example.com/authorize", "", second, cookie, 204},
+		{"same host plaintext", "http://example.com", "https://example.com/", "", first, cookie, 403},
+		{"plaintext referer", "", "http://example.com/", "", first, cookie, 403},
+		{"opaque origin", "null", "https://example.com/", "same-origin", first, cookie, 403},
+		{"missing origin and referer", "", "", "", first, cookie, 403},
+		{"cross-site fetch", "https://example.com", "", "cross-site", first, cookie, 403},
+		{"different browser", "https://example.com", "", "", other, cookie, 403},
+		{"modified cookie", "https://example.com", "", "", first, "bad" + cookie, 403},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, "/", nil)
+			req.Header.Set("Origin", tc.origin)
+			req.Header.Set("Referer", tc.referer)
+			req.Header.Set("Sec-Fetch-Site", tc.site)
+			req.Header.Set("X-CSRF-Token", tc.token)
+			req.AddCookie(&http.Cookie{Name: csrfCookieName, Value: tc.cookie})
+			rr := httptest.NewRecorder()
+			handler.ServeHTTP(rr, req)
+			if rr.Code != tc.want {
+				t.Fatalf("status = %d, want %d: %s", rr.Code, tc.want, rr.Body.String())
+			}
+		})
 	}
 }

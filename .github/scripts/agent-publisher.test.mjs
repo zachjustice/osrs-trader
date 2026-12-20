@@ -214,6 +214,10 @@ if test -d /opt/go-build; then
     go env GOCACHE >/dev/null
     test -e "$cache/previous-worker"
 fi
+if command -v agent-web-install >/dev/null; then
+    test ! -e "$HOME/.npm"
+    test ! -e web/node_modules
+fi
 mkdir /tmp/mod
 cd /tmp/mod
 go mod init example.invalid/local
@@ -237,6 +241,40 @@ GO
 if go test -count=1 . >/tmp/test.log 2>&1; then exit 1; fi
 grep -q 'fresh test executed' /tmp/test.log
 rm main_test.go
+if command -v agent-web-install >/dev/null; then
+    test ! -e "$HOME/.npm"
+    test ! -w /opt/npm
+    if test -f /opt/web.tar; then
+        mkdir web
+        cp /opt/deps/web/package*.json web/
+        cd web
+        agent-web-install
+        test -d node_modules
+        test ! -e "$HOME/.npm-seeded"
+        test ! -e node_modules/.previous-worker
+        touch node_modules/.previous-worker
+        npm run --silent 2>/dev/null
+        test -e node_modules/.previous-worker
+        test ! -e "$HOME/.npm-seeded"
+        echo '{"workspaces":["web"]}' > ../package.json
+        agent-web-install >/tmp/workspace-install.log 2>&1 || grep -q "npm error" /tmp/workspace-install.log
+        test -e "$HOME/.npm-seeded"
+        rm ../package.json
+        rm -rf "$HOME/.npm" "$HOME/.npm-seeded"
+        cd ..
+        npx --offline --yes --package=https://registry.npmjs.org/typescript/-/typescript-6.0.3.tgz tsc --version
+        test -e "$HOME/.npm-seeded"
+        cd web
+        echo '{}' > package-lock.json
+        if agent-web-install >/tmp/invalid-lock.log 2>&1; then exit 1; fi
+        test -e "$HOME/.npm-seeded"
+        test ! -e "$HOME/.npm/previous-worker"
+        touch "$HOME/.npm/previous-worker"
+        test ! -e /opt/npm/previous-worker
+        cd ..
+        rm -rf web
+    fi
+fi
 /tmp/app > hello
 python3 - <<'PY'
 import http.server, threading, urllib.request

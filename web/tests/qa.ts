@@ -14,7 +14,11 @@ const mailEvent = z.object({
   subject: z.string(),
   links: z.array(z.string()),
 })
-export async function mailedLink(to: string, subject: string) {
+export async function mailedLink(
+  to: string,
+  subject: string,
+  previous?: string,
+) {
   const events = process.env.FLIP_QA_EVENTS
   if (!events) throw new Error('FLIP_QA_EVENTS must name the QA event log')
   let link = ''
@@ -29,7 +33,8 @@ export async function mailedLink(to: string, subject: string) {
             parsed.success &&
             parsed.data.to.includes(to) &&
             parsed.data.subject === subject &&
-            parsed.data.links[0]
+            parsed.data.links[0] &&
+            parsed.data.links[0] !== previous
           )
             link = parsed.data.links[0]
         }
@@ -230,31 +235,60 @@ export function completedOffer(
   }
 }
 
-// registerVerified registers, signs in, and verifies an Account through
-// the real pages, ending on History.
-export async function registerVerified(
+export async function registerPending(
   page: Page,
   email: string,
   password: string,
+  displayName: string,
 ) {
   await page.goto('/register')
-  await page.getByLabel('Display name').fill('History Operator')
+  await page.getByLabel('Display name').fill(displayName)
   await page.getByLabel('Email address').fill(email)
   await page.getByLabel('Password', { exact: true }).fill(password)
   await page.getByRole('button', { name: 'Create Account' }).click()
   await expect(
     page.getByRole('heading', { name: 'Check your email' }),
   ).toBeVisible()
-  await page.getByRole('link', { name: 'Go to sign in' }).click()
+}
+
+// Opening the email never signs in, even in the pending browser. Finish
+// with the password chosen at verification and follow the saved return.
+export async function activateAndSignIn(
+  page: Page,
+  email: string,
+  password: string,
+  link?: string,
+) {
+  await page.goto(
+    link ?? (await mailedLink(email, 'Verify your email address')),
+  )
+  await expect(page).toHaveURL(/\/verify-email$/)
+  const chosen = page.getByLabel('New password', { exact: true })
+  await expect(chosen).toBeEmpty()
+  await chosen.fill(password)
+  await page.getByRole('button', { name: 'Verify email' }).click()
+  await expect(
+    page.getByRole('heading', { name: 'Email verified' }),
+  ).toBeVisible()
+  await page.getByRole('link', { name: 'Continue to sign in' }).click()
   await page.getByLabel('Email address').fill(email)
   await page.getByLabel('Password', { exact: true }).fill(password)
   await page.getByRole('button', { name: 'Sign in', exact: true }).click()
-  await expect(
-    page.getByRole('heading', { name: 'Verify your email' }),
-  ).toBeVisible()
-  await page.goto(await mailedLink(email, 'Verify your email address'))
-  await page.getByRole('button', { name: 'Verify email' }).click()
-  await page.getByRole('link', { name: 'Continue to Analytics' }).click()
+}
+
+export async function registerVerified(
+  page: Page,
+  email: string,
+  password: string,
+  displayName = 'History Operator',
+) {
+  await registerPending(
+    page,
+    email,
+    'temporary registration password',
+    displayName,
+  )
+  await activateAndSignIn(page, email, password)
   await expect(
     page.getByRole('heading', { level: 1, name: 'Analytics' }),
   ).toBeVisible()

@@ -361,7 +361,14 @@ public class FlipCopilotPlugin extends Plugin
 	@Nullable
 	private volatile CharacterAccess currentAccess;
 	private final AtomicLong accessRevision = new AtomicLong();
-	private long appliedAccessRevision;
+	/**
+	 * Which advice the Character may be shown, at the revision of the newest
+	 * accepted access answer. The Sidebar renders from it and
+	 * {@link PersonalQuotes} serves only Quotes of its kind, so both change
+	 * together. Written on the EDT; read by {@link PersonalQuotes} from the
+	 * client thread too.
+	 */
+	private volatile AdviceMode adviceMode = AdviceMode.initial();
 
 	private FlipCopilotPanel panel;
 	private NavigationButton navButton;
@@ -1104,7 +1111,7 @@ public class FlipCopilotPlugin extends Plugin
 					{
 						return;
 					}
-					if (revision <= appliedAccessRevision)
+					if (!adviceMode.accepts(revision))
 					{
 						// A Quote can supersede access but cannot replace this shortlist.
 						fetchRecommendations();
@@ -1112,16 +1119,13 @@ public class FlipCopilotPlugin extends Plugin
 					}
 					panel.clearPersonalUnreachable();
 					panel.clearDecisionNotice();
-					applyAccess(set.currentAccess(), revision);
+					applyAdviceMode(set.isExhausted(), set.sellGuidance(),
+						set.allowance() == null ? null : set.allowance().windowEndMs(), revision);
+					applyAccess(set.currentAccess());
 					if (set.isExhausted())
 					{
-						applyExhaustion(set.sellGuidance(), set.allowance() == null ? null : set.allowance().windowEndMs());
+						renderCurrentCandidate();
 						return;
-					}
-					session.restoreBuyAdvice();
-					if (personalQuotes != null)
-					{
-						personalQuotes.reset();
 					}
 					applyShortlist(set.getItems(), set.getRecommendationId(), set.getRemainingSlots(),
 						set.getScoreGeneratedAtMs() / 1000.0);
@@ -1148,7 +1152,7 @@ public class FlipCopilotPlugin extends Plugin
 				@Override
 				public void onDecisionRefused(DecisionSubmission decision, TransportException why)
 				{
-					log.warn("decision {} was refused: {} ({})", decision.decisionId(), why.kind(), why.code());
+					log.warn("decision refused: {}", why.kind());
 					if (panel != null)
 					{
 						panel.showDecisionNotice(why.kind() == TransportException.Kind.NOT_FOUND
@@ -1187,11 +1191,28 @@ public class FlipCopilotPlugin extends Plugin
 				}
 
 				@Override
-				public void onAccess(CharacterAccess access, long revision)
+				public void onAnswer(@Nullable CharacterAccess access, boolean exhausted, @Nullable Long resetAtMs,
+					long revision)
 				{
-					if (panel != null)
+					if (panel == null || !adviceMode.accepts(revision))
 					{
-						applyAccess(access, revision);
+						return;
+					}
+					AdviceMode before = applyAdviceMode(exhausted, null, resetAtMs, revision);
+					if (access != null)
+					{
+						applyAccess(access);
+					}
+					else
+					{
+						renderCurrentCandidate();
+					}
+					AdviceMode.Kind now = adviceMode.kind();
+					if (before.kind() != now
+						&& (before.kind() == AdviceMode.Kind.SELL_ONLY || now == AdviceMode.Kind.SELL_ONLY))
+					{
+						// The sell guidance, or the shortlist buy advice returns with, comes with the next Recommendation.
+						fetchRecommendations();
 					}
 				}
 
@@ -1205,28 +1226,11 @@ public class FlipCopilotPlugin extends Plugin
 				}
 
 				@Override
-				public void onExhausted(@Nullable Long resetAtMs)
-				{
-					onExhausted(resetAtMs, appliedAccessRevision);
-				}
-
-				@Override
-				public void onExhausted(@Nullable Long resetAtMs, long revision)
-				{
-					if (revision == appliedAccessRevision && panel != null && session.exhaustion() == null)
-					{
-						// The sell guidance comes with the next Recommendation.
-						applyExhaustion(Collections.emptyList(), resetAtMs);
-						fetchRecommendations();
-					}
-				}
-
-				@Override
 				public boolean onInactive(CharacterDetection.Character character, long revision)
 				{
 					return applyInactiveAccess(character, revision);
 				}
-			}, accessRevision::incrementAndGet);
+			}, accessRevision::incrementAndGet, () -> adviceMode);
 		quoteCache.setPersonalSource(new QuoteCache.PersonalSource()
 		{
 			@Override
@@ -1259,7 +1263,7 @@ public class FlipCopilotPlugin extends Plugin
 					panel.showCharacter(detection);
 					// A refresh answer is newer than any advice reply already in
 					// flight, which may predate a website assignment.
-					appliedAccessRevision = accessRevision.incrementAndGet();
+					adviceMode = adviceMode.superseded(accessRevision.incrementAndGet());
 					currentAccess = null;
 					applyAccess(detection == null || detection.character() == null ? null
 						: detection.character().currentAccess());
@@ -1625,6 +1629,7 @@ public class FlipCopilotPlugin extends Plugin
 	private void resetShownRecommendations()
 	{
 		session.startNewSession();
+		adviceMode = adviceMode.newSession();
 		geSearchSuggestion.clear();
 		if (personal != null)
 		{
@@ -2019,6 +2024,7 @@ public class FlipCopilotPlugin extends Plugin
 	private void handleLogin()
 	{
 		session.startNewSession();
+		adviceMode = adviceMode.newSession();
 		currentItems = Collections.emptyList();
 		fetchRecommendations();
 	}
@@ -2161,26 +2167,27 @@ public class FlipCopilotPlugin extends Plugin
 	}
 
 	/**
-	 * The Character's Free allowance is spent. The first exhausted answer drops
-	 * every piece of buy advice the plugin holds -- the pin, the shortlist and
-	 * its search suggestion, the Viewing item's Quote and every cached or
-	 * in-flight Quote the highlighters read -- and the session generation moves
-	 * on, so no reply asked before it can bring one back. Recording and
-	 * evidence delivery are untouched. EDT-only.
+	 * An accepted Recommendation or Quote answer at {@code revision} said
+	 * whether the Free allowance is spent; null {@code guidance} keeps the
+	 * guidance known (a Quote names one item). Becoming sell-only drops every
+	 * piece of buy advice the plugin holds -- the pin, the shortlist and its
+	 * search suggestion, the Viewing item's Quote -- and the session generation
+	 * moves on, so no reply asked before it can bring one back. Every cached or
+	 * in-flight Quote asked under the other kind stops serving the highlighters
+	 * with the same change. Recording and evidence delivery are untouched.
+	 * Returns the mode before. EDT-only.
 	 */
-	private void applyExhaustion(List<SellGuidance> guidance, @Nullable Long resetAtMs)
+	private AdviceMode applyAdviceMode(boolean exhausted, @Nullable List<SellGuidance> guidance,
+		@Nullable Long resetAtMs, long revision)
 	{
-		boolean first = session.exhaustion() == null;
-		session.exhaust(guidance, resetAtMs);
-		if (first)
+		AdviceMode before = adviceMode;
+		adviceMode = exhausted ? before.exhausted(revision, guidance, resetAtMs) : before.restored(revision);
+		if (adviceMode.kind() == AdviceMode.Kind.SELL_ONLY && before.kind() != AdviceMode.Kind.SELL_ONLY)
 		{
+			session.exhaust();
 			dropHeldAdvice();
-			if (personalQuotes != null)
-			{
-				personalQuotes.exhaust();
-			}
 		}
-		renderCurrentCandidate();
+		return before;
 	}
 
 	/** Drops the shortlist, its search suggestion and the Viewing item's Quote. EDT-only. */
@@ -2209,32 +2216,6 @@ public class FlipCopilotPlugin extends Plugin
 	 * answer that serves advice again lifts it. Recording and evidence
 	 * delivery are untouched. EDT-only.
 	 */
-	private void applyAccess(@Nullable CharacterAccess next, long revision)
-	{
-		if (revision <= appliedAccessRevision)
-		{
-			return;
-		}
-		appliedAccessRevision = revision;
-		applyAccess(next);
-	}
-
-	/** An older refusal drops advice, then asks again because a newer flight may be invalidated by deactivation. */
-	private boolean applyInactiveAccess(CharacterDetection.Character character, long revision)
-	{
-		if (panel == null || revision <= appliedAccessRevision)
-		{
-			return false;
-		}
-		boolean newerRequestIssued = revision < accessRevision.get();
-		applyAccess(character.currentAccess(), revision);
-		if (newerRequestIssued)
-		{
-			fetchRecommendations();
-		}
-		return true;
-	}
-
 	private void applyAccess(@Nullable CharacterAccess next)
 	{
 		DetectedCharacter detected = apiClient.detectedCharacter();
@@ -2246,16 +2227,41 @@ public class FlipCopilotPlugin extends Plugin
 		boolean wasInactive = previous != null && previous.inactive();
 		currentAccess = next == null ? null : next.orCapacityOf(previous);
 		panel.showAccess(currentAccess);
-		if (next != null && next.inactive() && !wasInactive)
+		if (next != null && next.inactive())
 		{
-			session.deactivate();
-			dropHeldAdvice();
-			if (personalQuotes != null)
+			adviceMode = adviceMode.deactivated();
+			if (!wasInactive)
 			{
-				personalQuotes.reset();
+				session.deactivate();
+				dropHeldAdvice();
+				if (personalQuotes != null)
+				{
+					personalQuotes.reset();
+				}
 			}
 		}
+		else
+		{
+			adviceMode = adviceMode.reactivated();
+		}
 		renderCurrentCandidate();
+	}
+
+	/** An older refusal drops advice, then asks again because a newer flight may be invalidated by deactivation. */
+	private boolean applyInactiveAccess(CharacterDetection.Character character, long revision)
+	{
+		if (panel == null || !adviceMode.accepts(revision))
+		{
+			return false;
+		}
+		boolean newerRequestIssued = revision < accessRevision.get();
+		adviceMode = adviceMode.superseded(revision);
+		applyAccess(character.currentAccess());
+		if (newerRequestIssued)
+		{
+			fetchRecommendations();
+		}
+		return true;
 	}
 
 	/**
@@ -2373,7 +2379,7 @@ public class FlipCopilotPlugin extends Plugin
 		}
 		catch (IllegalArgumentException e)
 		{
-			log.warn("decision for item {} not sent: {}", pending.itemId, e.getMessage());
+			log.warn("decision not sent: invalid input");
 		}
 	}
 
@@ -3013,7 +3019,6 @@ public class FlipCopilotPlugin extends Plugin
 		GrandExchangeOffer offer = event.getOffer();
 		GrandExchangeOfferState state = offer.getState();
 		int itemId = offer.getItemId();
-		log.warn("GE offer changed: slot={} state={} itemId={}", event.getSlot(), state, itemId);
 		// Recomputed here, on the client thread this subscriber runs on, so
 		// cached Quotes stop answering for the old snapshot at once. The
 		// refresh itself waits for the next GameTick, whose read already
@@ -3026,7 +3031,6 @@ public class FlipCopilotPlugin extends Plugin
 				|| state == GrandExchangeOfferState.BOUGHT;
 			if (buyOffer && session.pinnedItemId() == itemId)
 			{
-				log.warn("GE offer changed: itemId={} matches the pinned candidate -- unpinning", itemId);
 				RecommendationSession.PendingDecision pending = session.pendingDecision();
 				session.accept();
 				reportDecision(pending, "accept");
@@ -3097,7 +3101,7 @@ public class FlipCopilotPlugin extends Plugin
 	 */
 	private int displayedItemId()
 	{
-		if (session.exhaustion() != null)
+		if (adviceMode.kind() == AdviceMode.Kind.SELL_ONLY)
 		{
 			return NO_ITEM;
 		}
@@ -3148,17 +3152,18 @@ public class FlipCopilotPlugin extends Plugin
 			panel.showIdentificationPending();
 			return;
 		}
-		RecommendationSession.Exhaustion exhaustion = session.exhaustion();
-		if (exhaustion != null && exhaustion.guidance.isEmpty())
+		AdviceMode advice = adviceMode;
+		boolean sellOnly = advice.kind() == AdviceMode.Kind.SELL_ONLY;
+		if (sellOnly && advice.guidance().isEmpty())
 		{
 			// The upgrade card says what the billing notice would.
-			panel.showAccessGuide(AccessGuide.exhausted(exhaustion.resetAtMs, access == null ? null : access.notice()));
+			panel.showAccessGuide(AccessGuide.exhausted(advice.resetAtMs(), access == null ? null : access.notice()));
 			return;
 		}
 		panel.showBillingNotice(access == null ? null : AccessGuide.notice(access));
-		if (exhaustion != null)
+		if (sellOnly)
 		{
-			panel.showSellGuidance(exhaustion.guidance);
+			panel.showSellGuidance(advice.guidance());
 			return;
 		}
 		if (viewingItemId != NO_ITEM)
@@ -3297,6 +3302,7 @@ public class FlipCopilotPlugin extends Plugin
 		clientToolbar.removeNavigation(navButton);
 		currentItems = Collections.emptyList();
 		session.startNewSession();
+		adviceMode = adviceMode.newSession();
 		lastGeneratedAt = null;
 		viewingItemId = NO_ITEM;
 		closeViewingQuote();

@@ -1,5 +1,13 @@
 # Docker worker readiness · #793
 
+The [final retained configuration comparison](final/README.md) reruns the
+original control against the combined Go and deferred web setup changes,
+after the #794 follow-up. The initial trials and Go-only comparison follow.
+
+The [#811 Clove opt-in comparison](clove-final/README.md) found small
+readiness gains but a 47.1% sequence regression including teardown. The
+standard worker remains the default and the final retained configuration.
+
 [Private Btrfs snapshot trial (#808)](btrfs.md) · [Clove with preinstalled dependencies](clove.md)
 
 Keep the lazy Go compilation cache. The other candidates failed to show a repeatable win without a readiness trade-off. All 374 timed and warmup attempts passed, with zero worker timeouts and OOMs. A setup attempt reached the Docker socket before the engine was ready. The cold build below started after a successful info probe.
@@ -53,6 +61,10 @@ Only control included pulling the base. Each candidate rebuilt dependencies on t
 ## Experiments
 
 ### #794 · Reject preinstalled web dependencies
+
+The later [deferred setup experiment](web-deferred/README.md) removed the
+eager cache copy and retained the web snapshot following a fresh comparison.
+The original trial is recorded below.
 
 A Linux tar of node_modules built with scripts disabled replaced offline npm ci only on exact manifest and lock matches. Both images still copied the npm cache for fallback. All 226 offline tests passed and sorted file hashes and symlink targets matched a clean install. A second fresh worker saw no edits, ran the changed manifest's preinstall offline, rejected an invalid lock and passed typecheck after restoration.
 

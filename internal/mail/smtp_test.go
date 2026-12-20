@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	gomail "github.com/wneessen/go-mail"
+
 	"github.com/zachjustice/osrs-trader/internal/auth"
 	"github.com/zachjustice/osrs-trader/internal/tlsprobe"
 )
@@ -161,6 +163,67 @@ func TestTLSProbeTargetMatchesTheTransport(t *testing.T) {
 		want := smtpTLSConfig(cfg)
 		if target.Config.RootCAs != cfg.rootCAs || target.Config.MinVersion != want.MinVersion || target.Config.ServerName != want.ServerName {
 			t.Errorf("port %s: probe TLS config differs from the transport's", port)
+		}
+	}
+}
+
+// TestSMTPTransportReportsAnUncertainDeliveryAsSuch keeps the two failure
+// outcomes apart: a send that failed after the relay had the whole message
+// may have been delivered, and Send must not report it as a refusal.
+func TestSMTPTransportReportsAnUncertainDeliveryAsSuch(t *testing.T) {
+	transport := NewSMTPTransport(testSMTPConfig(t, 4))
+	transport.dial = func(ctx context.Context, cfg Config, msg Message) error {
+		return classifySendError(&gomail.SendError{Reason: gomail.ErrSMTPDataClose})
+	}
+	err := transport.Send(context.Background(), validMessage(t))
+	if !errors.Is(err, ErrMailOutcomeUnknown) {
+		t.Fatalf("Send = %v, want ErrMailOutcomeUnknown", err)
+	}
+	if OutcomeOf(err) != DeliveryUncertain {
+		t.Errorf("OutcomeOf(%v) = %v, want DeliveryUncertain", err, OutcomeOf(err))
+	}
+}
+
+// TestClassifySendErrorSplitsAtEndOfData pins where a relay can first have
+// accepted a message: every go-mail failure before the end-of-data reply is
+// definite, and everything from there on is uncertain.
+func TestClassifySendErrorSplitsAtEndOfData(t *testing.T) {
+	definite := []gomail.SendErrReason{
+		gomail.ErrGetSender, gomail.ErrGetRcpts, gomail.ErrConnCheck, gomail.ErrNoUnencoded,
+		gomail.ErrSMTPMailFrom, gomail.ErrSMTPRcptTo, gomail.ErrSMTPData, gomail.ErrWriteContent,
+	}
+	uncertain := []gomail.SendErrReason{gomail.ErrSMTPDataClose, gomail.ErrSMTPReset, gomail.ErrAmbiguous}
+	for _, reason := range definite {
+		// errors.Join is how go-mail hands one message's failure back.
+		if err := classifySendError(errors.Join(&gomail.SendError{Reason: reason})); errors.As(err, new(uncertainDelivery)) {
+			t.Errorf("%v classified uncertain, want definite", reason)
+		}
+	}
+	for _, reason := range uncertain {
+		if err := classifySendError(errors.Join(&gomail.SendError{Reason: reason})); !errors.As(err, new(uncertainDelivery)) {
+			t.Errorf("%v classified definite, want uncertain", reason)
+		}
+	}
+	if err := classifySendError(errors.New("an error go-mail did not attribute")); !errors.As(err, new(uncertainDelivery)) {
+		t.Error("an unattributed send failure classified definite, want uncertain")
+	}
+}
+
+func TestOutcomeOfTreatsOnlyDocumentedRefusalsAsFailed(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		want DeliveryOutcome
+	}{
+		{nil, DeliveryAccepted},
+		{ErrMailUnavailable, DeliveryFailed},
+		{ErrMailBusy, DeliveryFailed},
+		{ErrInvalidRecipient, DeliveryFailed},
+		{ErrMessageTooLarge, DeliveryFailed},
+		{ErrMailOutcomeUnknown, DeliveryUncertain},
+		{errors.New("a transport this package does not know"), DeliveryUncertain},
+	} {
+		if got := OutcomeOf(tc.err); got != tc.want {
+			t.Errorf("OutcomeOf(%v) = %v, want %v", tc.err, got, tc.want)
 		}
 	}
 }

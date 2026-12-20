@@ -137,6 +137,87 @@ function focusConfirmation(node: HTMLFormElement | null) {
   node?.focus()
 }
 
+// The submitting state owns its target: other rows stay locked until that
+// request settles, and only that request can settle it, so its failure,
+// retry and focus return to the row that was submitted.
+type RevocationState =
+  | { kind: 'idle'; success: string }
+  | { kind: 'reviewing'; target: Revocation; failure: string }
+  | { kind: 'submitting'; target: Revocation }
+
+function useRevocation(done: string) {
+  const [state, setState] = useState<RevocationState>({
+    kind: 'idle',
+    success: '',
+  })
+  const submitting = useRef<Revocation | null>(null)
+  const restoreFocus = useRef<string | null>(null)
+  function review(target: Revocation) {
+    if (submitting.current) return
+    restoreFocus.current = null
+    setState({ kind: 'reviewing', target, failure: '' })
+  }
+  function cancel(target: Revocation) {
+    if (submitting.current) return
+    restoreFocus.current = target.id
+    setState({ kind: 'idle', success: '' })
+  }
+  function confirm(target: Revocation) {
+    if (submitting.current) return
+    submitting.current = target
+    setState({ kind: 'submitting', target })
+    const settle = (next: RevocationState) => {
+      if (submitting.current !== target) return
+      submitting.current = null
+      setState(next)
+    }
+    target.revoke().then(
+      () => settle({ kind: 'idle', success: done }),
+      (error: unknown) =>
+        settle({ kind: 'reviewing', target, failure: safeMessage(error) }),
+    )
+  }
+  function triggerRef(id: string) {
+    return (node: HTMLButtonElement | null) => {
+      if (node && restoreFocus.current === id) {
+        node.focus()
+        restoreFocus.current = null
+      }
+    }
+  }
+  return { state, review, cancel, confirm, triggerRef }
+}
+
+function RevocationRow({
+  id,
+  revocation,
+  children,
+}: {
+  id: string
+  revocation: ReturnType<typeof useRevocation>
+  children: (lock: {
+    ref: (node: HTMLButtonElement | null) => void
+    disabled: boolean
+  }) => React.ReactNode
+}) {
+  const { state } = revocation
+  if (state.kind !== 'idle' && state.target.id === id)
+    return (
+      <RevocationConfirmation
+        value={state.target}
+        pending={state.kind === 'submitting'}
+        failure={state.kind === 'reviewing' ? state.failure : ''}
+        focusRef={focusConfirmation}
+        onCancel={() => revocation.cancel(state.target)}
+        onConfirm={() => revocation.confirm(state.target)}
+      />
+    )
+  return children({
+    ref: revocation.triggerRef(id),
+    disabled: state.kind === 'submitting',
+  })
+}
+
 function RevocationConfirmation({
   value,
   pending,
@@ -223,31 +304,11 @@ function BrowserSessions({
   onSignedOut: () => void
 }) {
   const [manuallyOpen, setManuallyOpen] = useState(false)
-  const [selected, setSelected] = useState<Revocation | null>(null)
-  const [pending, setPending] = useState(false)
-  const [failure, setFailure] = useState('')
-  const [success, setSuccess] = useState('')
-  const restoreFocus = useRef<string | null>(null)
+  const revocation = useRevocation('Session revoked.')
   const open = manuallyOpen || hash === 'sessions'
   const sessions = useQuery({ ...session.sessionsOptions(), enabled: open })
   function retry() {
     sessions.refetch().catch(() => {})
-  }
-  function confirm() {
-    if (!selected || pending) return
-    setPending(true)
-    setFailure('')
-    selected.revoke().then(
-      () => {
-        setPending(false)
-        setSelected(null)
-        setSuccess('Session revoked.')
-      },
-      (error: unknown) => {
-        setPending(false)
-        setFailure(safeMessage(error))
-      },
-    )
   }
   function choose(value: ManagedSession, trigger: HTMLButtonElement) {
     const label = value.current
@@ -258,10 +319,7 @@ function BrowserSessions({
     const target =
       value.kind === 'plugin' ? `${value.label} Plugin session` : label
     const identifier = accessIdentifier(value.created_at_ms, value.id)
-    restoreFocus.current = null
-    setFailure('')
-    setSuccess('')
-    setSelected({
+    revocation.review({
       id: value.id,
       target: `Revoke ${target}, ${identifier}?`,
       confirmation: `Revoke ${target}, ${identifier} confirmation`,
@@ -297,9 +355,9 @@ function BrowserSessions({
               retry={retry}
             />
           )}
-          {success ? (
+          {revocation.state.kind === 'idle' && revocation.state.success ? (
             <Notice tone="success" focusOnMount>
-              {success}
+              {revocation.state.success}
             </Notice>
           ) : null}
           {sessions.data.sessions.length === 0 ? (
@@ -338,33 +396,19 @@ function BrowserSessions({
                         </time>
                       </p>
                     </div>
-                    {selected?.id === value.id ? (
-                      <RevocationConfirmation
-                        value={selected}
-                        pending={pending}
-                        failure={failure}
-                        focusRef={focusConfirmation}
-                        onCancel={() => {
-                          restoreFocus.current = value.id
-                          setSelected(null)
-                          setFailure('')
-                        }}
-                        onConfirm={confirm}
-                      />
-                    ) : (
-                      <Button
-                        ref={(node) => {
-                          if (node && restoreFocus.current === value.id) {
-                            node.focus()
-                            restoreFocus.current = null
+                    <RevocationRow id={value.id} revocation={revocation}>
+                      {(lock) => (
+                        <Button
+                          {...lock}
+                          variant="secondary"
+                          onClick={(event) =>
+                            choose(value, event.currentTarget)
                           }
-                        }}
-                        variant="secondary"
-                        onClick={(event) => choose(value, event.currentTarget)}
-                      >
-                        Revoke {label}, {identifier}
-                      </Button>
-                    )}
+                        >
+                          Revoke {label}, {identifier}
+                        </Button>
+                      )}
+                    </RevocationRow>
                   </li>
                 )
               })}
@@ -479,38 +523,15 @@ function LinkedDevices({
   hash: string
 }) {
   const [manuallyOpen, setManuallyOpen] = useState(false)
-  const [selected, setSelected] = useState<Revocation | null>(null)
-  const [pending, setPending] = useState(false)
-  const [failure, setFailure] = useState('')
-  const [success, setSuccess] = useState('')
-  const restoreFocus = useRef<string | null>(null)
+  const revocation = useRevocation('Device disconnected.')
   const open = manuallyOpen || hash === 'devices'
   const devices = useQuery({ ...session.devicesOptions(), enabled: open })
   function retry() {
     devices.refetch().catch(() => {})
   }
-  function confirm() {
-    if (!selected || pending) return
-    setPending(true)
-    setFailure('')
-    selected.revoke().then(
-      () => {
-        setPending(false)
-        setSelected(null)
-        setSuccess('Device disconnected.')
-      },
-      (error: unknown) => {
-        setPending(false)
-        setFailure(safeMessage(error))
-      },
-    )
-  }
   function choose(value: LinkedDevice, trigger: HTMLButtonElement) {
     const identifier = accessIdentifier(value.created_at_ms, value.id)
-    restoreFocus.current = null
-    setFailure('')
-    setSuccess('')
-    setSelected({
+    revocation.review({
       id: value.id,
       target: `Disconnect ${value.name}, ${identifier}?`,
       confirmation: `Disconnect ${value.name}, ${identifier} confirmation`,
@@ -542,9 +563,9 @@ function LinkedDevices({
               retry={retry}
             />
           )}
-          {success ? (
+          {revocation.state.kind === 'idle' && revocation.state.success ? (
             <Notice tone="success" focusOnMount>
-              {success}
+              {revocation.state.success}
             </Notice>
           ) : null}
           {devices.data.devices.length === 0 ? (
@@ -581,34 +602,22 @@ function LinkedDevices({
                       )}
                     </p>
                   </div>
-                  {value.revoked_at_ms === null && selected?.id === value.id ? (
-                    <RevocationConfirmation
-                      value={selected}
-                      pending={pending}
-                      failure={failure}
-                      focusRef={focusConfirmation}
-                      onCancel={() => {
-                        restoreFocus.current = value.id
-                        setSelected(null)
-                        setFailure('')
-                      }}
-                      onConfirm={confirm}
-                    />
-                  ) : value.revoked_at_ms === null ? (
-                    <Button
-                      ref={(node) => {
-                        if (node && restoreFocus.current === value.id) {
-                          node.focus()
-                          restoreFocus.current = null
-                        }
-                      }}
-                      variant="secondary"
-                      onClick={(event) => choose(value, event.currentTarget)}
-                    >
-                      Disconnect {value.name},{' '}
-                      {accessIdentifier(value.created_at_ms, value.id)}
-                    </Button>
-                  ) : null}
+                  {value.revoked_at_ms === null && (
+                    <RevocationRow id={value.id} revocation={revocation}>
+                      {(lock) => (
+                        <Button
+                          {...lock}
+                          variant="secondary"
+                          onClick={(event) =>
+                            choose(value, event.currentTarget)
+                          }
+                        >
+                          Disconnect {value.name},{' '}
+                          {accessIdentifier(value.created_at_ms, value.id)}
+                        </Button>
+                      )}
+                    </RevocationRow>
+                  )}
                 </li>
               ))}
             </ul>

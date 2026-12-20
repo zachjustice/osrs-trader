@@ -21,9 +21,10 @@ package mail
 // opaque type so a test can substitute a Sink for Transport while keeping
 // the real LinkBuilder and Limiters.
 type Service struct {
-	Transport Transport
-	Links     LinkBuilder
-	Limits    *Limiters
+	Transport          Transport
+	Links              LinkBuilder
+	Limits             *Limiters
+	MaxConcurrentSends int
 }
 
 // NewService builds the production Service from cfg: an SMTPTransport, a
@@ -38,9 +39,10 @@ func NewService(cfg Config) (Service, error) {
 		return Service{}, err
 	}
 	return Service{
-		Transport: NewSMTPTransport(cfg),
-		Links:     links,
-		Limits:    NewLimiters(cfg.EmailHashKey),
+		Transport:          NewSMTPTransport(cfg),
+		Links:              links,
+		Limits:             NewLimiters(cfg.EmailHashKey),
+		MaxConcurrentSends: cfg.MaxConcurrentSends,
 	}, nil
 }
 
