@@ -8,15 +8,19 @@ import (
 )
 
 // decisionForCharacter uses the same policy for lists, detection and advice.
-// Journal state is always read within the Principal's Account first.
-func decisionForCharacter(c journal.Character) access.Contract {
-	return access.Decide(access.Input{
+// Journal state is always read within the Principal's Account first. An
+// error means the journal projected facts no access phase has.
+func decisionForCharacter(c journal.Character) (access.Contract, error) {
+	in := access.Input{
 		Assignment:             access.Assignment(c.SlotKind),
-		InactiveReason:         access.Reason(c.Access),
 		ReassignmentDeadlineMs: c.ReassignmentDeadlineMs,
 		Allowance:              allowanceOf(c.FreeUsage),
 		BillingNotice:          billingNotice(c.Payment, c.RenewalGrace),
-	})
+	}
+	if c.Access != journal.AccessActive {
+		in.InactiveReason = access.Reason(c.Access)
+	}
+	return access.Decide(in)
 }
 
 // billingNotice is the Account's billing state a client offers a remedy
@@ -30,9 +34,9 @@ func billingNotice(payment journal.PaymentStatus, grace *journal.RenewalGrace) *
 	}
 	switch payment {
 	case journal.PaymentPending:
-		return &access.BillingNotice{Kind: "payment_pending"}
+		return &access.BillingNotice{Kind: access.NoticePaymentPending}
 	case journal.PaymentFailed:
-		return &access.BillingNotice{Kind: "payment_failed"}
+		return &access.BillingNotice{Kind: access.NoticePaymentFailed}
 	}
 	return nil
 }
@@ -42,10 +46,10 @@ func billingNotice(payment journal.PaymentStatus, grace *journal.RenewalGrace) *
 // fallback to restore the paid plan.
 func graceNotice(grace *journal.RenewalGrace) *access.BillingNotice {
 	if grace.ExpiredAtMs != nil {
-		return &access.BillingNotice{Kind: "payment_failed"}
+		return &access.BillingNotice{Kind: access.NoticePaymentFailed}
 	}
 	deadline := grace.DeadlineMs
-	return &access.BillingNotice{Kind: "renewal_grace", DeadlineMs: &deadline}
+	return &access.BillingNotice{Kind: access.NoticeRenewalGrace, DeadlineMs: &deadline}
 }
 
 // allowanceOf is the Free allowance a client shows for usage; nil usage is
@@ -91,11 +95,17 @@ func (s *Server) adviceDecision(w http.ResponseWriter, r *http.Request, j *journ
 		writeErrorCode(w, http.StatusNotFound, "not_found", "Not found.")
 		return access.Contract{}, false
 	}
-	decision := decisionForCharacter(*c)
+	decision, err := decisionForCharacter(*c)
+	if err != nil {
+		s.logger.Printf("flip web: check character access: %v", err)
+		writeError(w, http.StatusInternalServerError, "could not check Character access")
+		return access.Contract{}, false
+	}
 	if !decision.AllowsAdvice() {
+		character, _ := toCharacterJSON(*c) // the same facts were just decided
 		writeJSON(w, http.StatusForbidden, characterInactiveBody{
 			Detail: "This Character needs an assignment to receive advice.", Code: "character_inactive",
-			Character: toCharacterJSON(*c),
+			Character: character,
 		})
 		return decision, false
 	}
@@ -106,9 +116,9 @@ func (s *Server) adviceDecision(w http.ResponseWriter, r *http.Request, j *journ
 // follows the usage the serving transaction read, so no use can land between
 // deciding and serving; for any other Character it is the request's check,
 // which the handler repeats once the advice is committed.
-func gatedDecision(checked access.Contract, gate journal.AdviceGate) access.Contract {
+func gatedDecision(checked access.Contract, gate journal.AdviceGate) (access.Contract, error) {
 	if gate.FreeUsage == nil {
-		return checked
+		return checked, nil
 	}
 	return access.Decide(access.Input{
 		Assignment: access.AssignmentFree, Allowance: allowanceOf(gate.FreeUsage), BillingNotice: checked.BillingNotice,

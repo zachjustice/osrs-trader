@@ -117,6 +117,8 @@ func (st *sessionStore) Commit(tokenHash string, data []byte, expiry time.Time) 
 	return st.CommitCtx(context.Background(), tokenHash, data, expiry)
 }
 
+type browserLoginKey struct{}
+
 // CommitCtx is where a session's SCS-encoded values map becomes
 // browser_sessions' real user_id/authenticated_at_ms columns. SCS's
 // GobCodec (this codebase's default and only codec -- newSessionManager
@@ -126,11 +128,8 @@ func (st *sessionStore) Commit(tokenHash string, data []byte, expiry time.Time) 
 // sessionValueAuthenticatedAtMs) is reading SCS's own wire format, not
 // reaching past an abstraction boundary it didn't intend to expose.
 //
-// This is what makes the owner attach ATOMIC with the data/expiry write
-// (an authenticated save carries Account ownership and authentication time
-// together): both arrive in the same []byte, decoded
-// and written in the one SQL statement journal.Sessions.Commit executes,
-// rather than a second UPDATE issued afterward from here.
+// The password proof is separate from those values. It exists only for
+// the duration of a login and never enters the encoded session.
 func (st *sessionStore) CommitCtx(ctx context.Context, tokenHash string, data []byte, expiry time.Time) error {
 	sessions, err := st.sessions()
 	if err != nil {
@@ -140,6 +139,12 @@ func (st *sessionStore) CommitCtx(ctx context.Context, tokenHash string, data []
 	if err != nil {
 		return err
 	}
+	if login, ok := ctx.Value(browserLoginKey{}).(*journal.BrowserLogin); ok {
+		if owner == nil {
+			return auth.ErrInvalidCredentials
+		}
+		owner.Login = login
+	}
 	return sessions.Commit(ctx, tokenHash, data, nowMS(), expiry.UnixMilli(), owner, "Browser")
 }
 
@@ -147,13 +152,13 @@ func (st *sessionStore) Delete(tokenHash string) error {
 	return st.DeleteCtx(context.Background(), tokenHash)
 }
 
-// DeleteCtx tombstones rather than physically deletes (see
-// journal.Sessions.Revoke), so both SCS's RenewToken (rotating away a
-// pre-auth or superseded session at login) and this package's own logout
-// handler (calling scs.SessionManager.Destroy) revoke through this ONE
-// path, uniformly, regardless of whether the session being replaced was
-// pre-auth or already authenticated.
+// RenewToken calls DeleteCtx before it generates the replacement token.
+// Defer this tombstone to the login transaction. Logout is immediate.
 func (st *sessionStore) DeleteCtx(ctx context.Context, tokenHash string) error {
+	if login, ok := ctx.Value(browserLoginKey{}).(*journal.BrowserLogin); ok {
+		login.PreviousTokenHash = tokenHash
+		return nil
+	}
 	sessions, err := st.sessions()
 	if err != nil {
 		return err
@@ -161,15 +166,8 @@ func (st *sessionStore) DeleteCtx(ctx context.Context, tokenHash string) error {
 	return sessions.Revoke(ctx, tokenHash, nowMS())
 }
 
-// decodeSessionOwner extracts a *journal.SessionOwner from an SCS-encoded
-// data blob, or nil if it carries no sessionValueUserID -- the ordinary
-// shape for a pre-authentication session (GET /api/auth/csrf, an
-// unauthenticated GET /api/auth/login attempt before its POST). A value
-// present but not a string/int64 of the expected shape is treated as absent
-// rather than erroring: this file is the only writer of these two keys, so
-// that shape mismatch cannot happen outside a bug in this same file, and
-// failing an otherwise-valid idle-refresh commit over it would be the wrong
-// trade.
+// A pre-authentication session has no user ID. Refuse malformed ownership
+// so a blob containing an identity can never be saved as an unowned session.
 func decodeSessionOwner(data []byte) (*journal.SessionOwner, error) {
 	_, values, err := scs.GobCodec{}.Decode(data)
 	if err != nil {
@@ -181,11 +179,11 @@ func decodeSessionOwner(data []byte) (*journal.SessionOwner, error) {
 	}
 	userID, ok := rawUserID.(string)
 	if !ok || userID == "" {
-		return nil, nil
+		return nil, auth.ErrInvalidCredentials
 	}
 	authAtMs, ok := values[sessionValueAuthenticatedAtMs].(int64)
 	if !ok {
-		return nil, nil
+		return nil, auth.ErrInvalidCredentials
 	}
 	return &journal.SessionOwner{UserID: auth.UserID(userID), AuthenticatedAtMs: authAtMs}, nil
 }

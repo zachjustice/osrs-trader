@@ -130,22 +130,61 @@ export const linkedDevicesSchema = z.object({
   devices: z.array(linkedDeviceSchema),
 })
 export type LinkedDevice = z.infer<typeof linkedDeviceSchema>
-export const accessDecisionSchema = z.object({
-  state: z.enum(['free', 'free_exhausted', 'paid', 'inactive']),
-  reason: z.enum(['unassigned', 'no_capacity', 'cooldown']).nullable(),
-  reassignment_deadline_ms: z.number().int().safe().nullable(),
-})
+const deadlineMsSchema = z.number().int().safe()
+// One variant per access phase: the free slot runs no Reassignment cooldown,
+// a held purchased slot's may be running, and an inactive Character's reason
+// says whether a cooldown blocks it.
+export const accessDecisionSchema = z.discriminatedUnion('state', [
+  z.object({
+    state: z.enum(['free', 'free_exhausted']),
+    reason: z.null(),
+    reassignment_deadline_ms: z.null(),
+  }),
+  z.object({
+    state: z.literal('paid'),
+    reason: z.null(),
+    reassignment_deadline_ms: deadlineMsSchema.nullable(),
+  }),
+  z.discriminatedUnion('reason', [
+    z.object({
+      state: z.literal('inactive'),
+      reason: z.literal('unassigned'),
+      reassignment_deadline_ms: z.null(),
+    }),
+    z.object({
+      state: z.literal('inactive'),
+      reason: z.literal('no_capacity'),
+      reassignment_deadline_ms: deadlineMsSchema.nullable(),
+    }),
+    z.object({
+      state: z.literal('inactive'),
+      reason: z.literal('cooldown'),
+      reassignment_deadline_ms: deadlineMsSchema,
+    }),
+  ]),
+])
+// The Account's billing notice, independent of any Character's access.
 export const billingNoticeSchema = z
-  .object({
-    kind: z.enum(['payment_pending', 'payment_failed', 'renewal_grace']),
-    deadline_ms: z.number().int().safe().nullable(),
-  })
+  .discriminatedUnion('kind', [
+    z.object({
+      kind: z.enum(['payment_pending', 'payment_failed']),
+      deadline_ms: z.null(),
+    }),
+    z.object({
+      kind: z.literal('renewal_grace'),
+      deadline_ms: deadlineMsSchema,
+    }),
+  ])
   .nullable()
-export const allowanceSchema = z.object({
-  uses: z.number().int().nonnegative(),
-  limit: z.number().int().positive(),
-  window_end_ms: z.number().int().safe().nullable(),
-})
+export const allowanceSchema = z
+  .object({
+    uses: z.number().int().nonnegative(),
+    limit: z.literal(10),
+    window_end_ms: z.number().int().safe().nullable(),
+  })
+  .refine((a) => a.window_end_ms !== null || a.uses === 0, {
+    message: 'Uses need an open Usage window.',
+  })
 export const keptCharacterSchema = z.object({
   character_id: z.string().min(1),
   display_label: z.string().min(1),
@@ -271,20 +310,55 @@ export const purchaseSchema = z.object({
   interval: z.enum(['monthly', 'annual']),
 })
 export const portalSchema = z.object({ url: z.url() })
-export const characterSchema = z.object({
-  access_decision: accessDecisionSchema,
-  billing_notice: billingNoticeSchema,
-  allowance: allowanceSchema.nullable(),
-  character_id: z.string().min(1),
-  display_label: z.string().min(1),
-  is_primary: z.boolean(),
-  linked_at_ms: z.number().int().safe(),
-  membership: z.enum(['member', 'f2p', 'unknown']),
-  membership_observed_at_ms: z.number().int().safe().nullable(),
-  access: z.enum(['active', 'no_capacity', 'unassigned', 'cooldown']),
-  slot_kind: z.enum(['free', 'purchased']).nullable(),
-  reassignment_deadline_ms: z.number().int().safe().nullable(),
-})
+// The allowance belongs to the free slot's phase: a free Character's is
+// unspent or absent (unmetered), and free_exhausted is exactly a spent one.
+export const characterSchema = z
+  .object({
+    access_decision: accessDecisionSchema,
+    billing_notice: billingNoticeSchema,
+    allowance: allowanceSchema.nullable(),
+    character_id: z.string().min(1),
+    display_label: z.string().min(1),
+    is_primary: z.boolean(),
+    linked_at_ms: z.number().int().safe(),
+    membership: z.enum(['member', 'f2p', 'unknown']),
+    membership_observed_at_ms: z.number().int().safe().nullable(),
+    access: z.enum(['active', 'no_capacity', 'unassigned', 'cooldown']),
+    slot_kind: z.enum(['free', 'purchased']).nullable(),
+    reassignment_deadline_ms: z.number().int().safe().nullable(),
+  })
+  .refine(
+    ({ access_decision: { state }, allowance }) =>
+      allowance === null
+        ? state !== 'free_exhausted'
+        : state ===
+          (allowance.uses < allowance.limit ? 'free' : 'free_exhausted'),
+    { message: 'The allowance does not match the access state.' },
+  )
+  .refine(
+    ({
+      access,
+      access_decision: decision,
+      reassignment_deadline_ms: characterDeadline,
+      slot_kind,
+    }) => {
+      if (decision.reassignment_deadline_ms !== characterDeadline) return false
+
+      switch (decision.state) {
+        case 'free':
+        case 'free_exhausted':
+          return access === 'active' && slot_kind === 'free'
+        case 'paid':
+          return access === 'active' && slot_kind === 'purchased'
+        case 'inactive':
+          return access === decision.reason && slot_kind === null
+      }
+    },
+    {
+      message:
+        'The Character assignment fields do not match its access decision.',
+    },
+  )
 export const charactersSchema = z.object({
   characters: z.array(characterSchema),
   slots: z.array(
@@ -340,6 +414,7 @@ export const authorizationSchema = z.object({
   device_name: z.string(),
   device_hint: z.enum(['none', 'reauthorization', 'revoked']),
   expires_at_ms: z.number().int().safe(),
+  review: z.string().min(1),
   scopes: z.array(
     z.enum([
       'recommendations:read',

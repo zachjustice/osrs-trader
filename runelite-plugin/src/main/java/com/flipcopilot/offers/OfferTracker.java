@@ -273,7 +273,7 @@ public class OfferTracker
 		}
 		catch (IOException | IllegalArgumentException e)
 		{
-			log.warn("Failed to bind authenticated Offer evidence: {}", e.toString());
+			log.warn("Failed to bind authenticated Offer evidence: {}", e.getClass().getSimpleName());
 			authenticatedEvidence.logout();
 			recordingPartition = null;
 			refreshHoldings();
@@ -348,7 +348,7 @@ public class OfferTracker
 		}
 		catch (IOException e)
 		{
-			log.warn("Failed to persist reconciled Offer evidence: {}", e.toString());
+			log.warn("Failed to persist reconciled Offer evidence: {}", e.getClass().getSimpleName());
 			stopRecording();
 		}
 	}
@@ -547,7 +547,7 @@ public class OfferTracker
 			}
 			catch (IOException e)
 			{
-				log.warn("Failed to persist authenticated Offer evidence: {}", e.toString());
+				log.warn("Failed to persist authenticated Offer evidence: {}", e.getClass().getSimpleName());
 				stopRecording();
 			}
 		}

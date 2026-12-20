@@ -25,10 +25,19 @@ export function isUnusableLink(error: unknown) {
 
 // One submission at a time, cancelled when its form unmounts. Failures are
 // presented as safe copy; `attempt` remounts the focused error summary so a
-// repeated failure is announced again.
-export function useSubmission() {
-  const [pending, setPending] = useState(false)
-  const [failure, setFailure] = useState('')
+// repeated failure is announced again. A resolved action's `outcome` is
+// committed only once the submission has settled, so a form replaced by its
+// result never leaves the submission pending.
+type Submission<T> =
+  | { step: 'editing'; failure: string }
+  | { step: 'pending' }
+  | { step: 'done'; outcome: T }
+
+export function useSubmission<T = void>() {
+  const [state, setState] = useState<Submission<T>>({
+    step: 'editing',
+    failure: '',
+  })
   const [attempt, setAttempt] = useState(0)
   const submitting = useRef(false)
   const lifetime = useRef<AbortController | null>(null)
@@ -42,29 +51,31 @@ export function useSubmission() {
   }, [])
   function fail(message: string) {
     setAttempt((value) => value + 1)
-    setFailure(message)
+    setState({ step: 'editing', failure: message })
   }
   function submit(
-    action: (signal: AbortSignal) => Promise<void>,
+    action: (signal: AbortSignal) => Promise<T>,
     describe: (error: unknown) => string = safeMessage,
   ) {
     const signal = lifetime.current?.signal
     if (submitting.current || !signal || signal.aborted) return
     submitting.current = true
-    setPending(true)
-    setFailure('')
-    const settle = () => {
-      submitting.current = false
-      if (!signal.aborted) setPending(false)
-    }
-    action(signal).then(settle, (error: unknown) => {
-      settle()
-      if (!signal.aborted) fail(describe(error))
-    })
+    setState({ step: 'pending' })
+    action(signal).then(
+      (outcome) => {
+        submitting.current = false
+        if (!signal.aborted) setState({ step: 'done', outcome })
+      },
+      (error: unknown) => {
+        submitting.current = false
+        if (!signal.aborted) fail(describe(error))
+      },
+    )
   }
   return {
-    pending,
-    failure,
+    pending: state.step === 'pending',
+    failure: state.step === 'editing' ? state.failure : '',
+    outcome: state.step === 'done' ? state.outcome : undefined,
     attempt,
     formRef,
     submit,

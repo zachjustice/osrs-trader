@@ -151,7 +151,9 @@ func (c *Characters) Release(ctx context.Context, characterID string, nowMs int6
 			WHERE user_id=? AND target_character_id=? AND status='pending'`, c.userID, characterID); err != nil {
 			return fmt.Errorf("journal: supersede pending purchase target: %w", err)
 		}
-		if _, err := conn.ExecContext(ctx, `UPDATE billing_increases SET target_superseded=1 WHERE user_id=? AND target_character_id=? AND status='pending'`, c.userID, characterID); err != nil {
+		// A paid increase whose target still waits for its Subscription's
+		// capacity is released too: the release is the later explicit choice.
+		if _, err := conn.ExecContext(ctx, `UPDATE billing_increases SET target_state='superseded' WHERE user_id=? AND target_character_id=? AND status IN ('pending','completed') AND target_state='open'`, c.userID, characterID); err != nil {
 			return err
 		}
 		var err error

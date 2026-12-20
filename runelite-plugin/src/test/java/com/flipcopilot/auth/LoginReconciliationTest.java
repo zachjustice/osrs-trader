@@ -493,6 +493,64 @@ public class LoginReconciliationTest
 	}
 
 	@Test
+	public void detectionDuringTheGateStartsAReadAndOldRepliesCannotWin() throws Exception
+	{
+		SessionSlotReader[] active = new SessionSlotReader[1];
+		List<FlipApiClient.SlotsCallback> fetches = new ArrayList<>();
+		FlipApiClient held = new FlipApiClient(device.h.http, new Gson())
+		{
+			@Override
+			public DetectedCharacter detectedCharacter()
+			{
+				if (super.detectedCharacter() == null)
+				{
+					setDetectedCharacter(SessionHarness.CHARACTER);
+					active[0].characterDetected();
+					return null;
+				}
+				return super.detectedCharacter();
+			}
+
+			@Override
+			public void fetchSlots(PluginCredential credential, SlotsCallback callback)
+			{
+				fetches.add(callback);
+			}
+		};
+		SessionSlotReader reader = new SessionSlotReader(held, device.h.session, device.client, device.retries);
+		List<OfferObservation.SlotsResponse> answers = new ArrayList<>();
+		List<Boolean> failures = new ArrayList<>();
+		SessionView view = device.h.last();
+		active[0] = reader;
+		reader.read(view.origin(), view.accountId(), view.deviceId(), new SlotReader.Listener()
+		{
+			@Override
+			public void onSlots(OfferObservation.SlotsResponse slots)
+			{
+				answers.add(slots);
+			}
+
+			@Override
+			public void onFailure()
+			{
+				failures.add(true);
+			}
+		});
+		assertEquals("detection bypasses the wait", 1, fetches.size());
+		fetches.get(0).onFailure(new IOException("retry"));
+		reader.characterDetected();
+		assertEquals(2, fetches.size());
+		OfferObservation.SlotsResponse slots = new Gson().fromJson(slotsBody(Map.of()),
+			OfferObservation.SlotsResponse.class);
+		fetches.get(0).onSuccess(null);
+		fetches.get(0).onFailure(new IOException("late"));
+		fetches.get(1).onSuccess(slots);
+		device.client.runAll();
+		assertEquals(List.of(slots), answers);
+		assertEquals(1, device.retries.tasks.size());
+	}
+
+	@Test
 	public void aRetryTimerThatFiresAsDetectionRetriesStartsNoSecondAttempt() throws Exception
 	{
 		List<FlipApiClient.SlotsCallback> fetches = new ArrayList<>();

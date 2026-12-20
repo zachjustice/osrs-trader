@@ -2,6 +2,18 @@
 // response status and the Account's billing notice; every message is derived
 // from it, so rewording one never changes which notice or tone is shown.
 
+import type { AccountSession } from '../../infrastructure/session'
+
+// The increase preview as the Session decodes it.
+export type IncreaseQuote = Awaited<
+  ReturnType<
+    Extract<
+      ReturnType<AccountSession['increasePreviewOptions']>['queryFn'],
+      (...args: never[]) => unknown
+    >
+  >
+>
+
 export type IncreaseOutcome = 'completed' | 'pending' | 'failed'
 
 export type IncreasePhase =
@@ -13,11 +25,12 @@ export type IncreasePhase =
   | { kind: 'error'; message: string; reviewing: boolean }
 
 // The attempt an increase is submitted under. A pending or uncertain attempt
-// is retried under the same key and proration date so the server recognizes
-// it; anything else starts a new attempt.
+// is retried under the same key and quote (its proration date and charge) so
+// the server recognizes it and the review shows what the retry charges;
+// anything else starts a new attempt.
 export type IncreaseAttempt = {
   key: string
-  prorationDate: number | null
+  quote: IncreaseQuote | null
   // The server last answered this attempt with a pending invoice.
   pending: boolean
 }
@@ -37,7 +50,7 @@ export type IncreaseAction =
 
 const fresh = (key: string): IncreaseAttempt => ({
   key,
-  prorationDate: null,
+  quote: null,
   pending: false,
 })
 
@@ -56,15 +69,30 @@ export function isReviewing(phase: IncreasePhase) {
 
 // A pending invoice the Account later reports as failed will not complete, so
 // its retry needs a new attempt.
+function replaced(attempt: IncreaseAttempt, billingNotice: string) {
+  return attempt.pending && billingNotice === 'payment_failed'
+}
+
+// The quote the review presents: a retried attempt's own, otherwise the
+// current one.
+export function reviewedQuote(
+  attempt: IncreaseAttempt,
+  current: IncreaseQuote,
+  billingNotice: string,
+): IncreaseQuote {
+  if (attempt.quote === null || replaced(attempt, billingNotice)) return current
+  return attempt.quote
+}
+
 export function nextAttempt(
   attempt: IncreaseAttempt,
-  quoteDate: number,
+  current: IncreaseQuote,
   billingNotice: string,
   freshKey: string,
-): IncreaseAttempt & { prorationDate: number } {
-  if (attempt.pending && billingNotice === 'payment_failed')
-    return { key: freshKey, prorationDate: quoteDate, pending: false }
-  return { ...attempt, prorationDate: attempt.prorationDate ?? quoteDate }
+): IncreaseAttempt & { quote: IncreaseQuote } {
+  if (replaced(attempt, billingNotice))
+    return { key: freshKey, quote: current, pending: false }
+  return { ...attempt, quote: attempt.quote ?? current }
 }
 
 export function reduceIncrease(

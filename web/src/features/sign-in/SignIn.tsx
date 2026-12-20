@@ -13,6 +13,16 @@ const credentialsSchema = z.object({
     .max(254, 'Enter a valid email address.'),
   password: z.string().min(1, 'Enter your password.'),
 })
+type Errors = { email?: string; password?: string }
+// Credentials are checked (`authenticating`), then the signed-in Account is
+// handed to navigation (`handoff`). The terminal `signed-in` and failed
+// `stalled` presentations keep the session and offer only the continuation.
+type Phase =
+  | { step: 'editing'; errors: Errors; failure?: string }
+  | { step: 'authenticating' }
+  | { step: 'handoff'; continuation: boolean }
+  | { step: 'signed-in' }
+  | { step: 'stalled' }
 export function SignIn({
   session,
   onSignedIn,
@@ -26,15 +36,11 @@ export function SignIn({
 }) {
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
-  const [pending, setPending] = useState(false)
-  const [errors, setErrors] = useState<{ email?: string; password?: string }>(
-    {},
-  )
-  const [failure, setFailure] = useState('')
+  const [phase, setPhase] = useState<Phase>({ step: 'editing', errors: {} })
   const [attempt, setAttempt] = useState(0)
   const submitting = useRef(false)
   const lifetime = useRef<AbortController | null>(null)
-  const formRef = useCallback((node: HTMLFormElement | null) => {
+  const formRef = useCallback((node: HTMLElement | null) => {
     if (!node) return
     const controller = new AbortController()
     lifetime.current = controller
@@ -47,41 +53,100 @@ export function SignIn({
     const signal = lifetime.current?.signal
     if (submitting.current || !signal || signal.aborted) return
     setAttempt((value) => value + 1)
-    setFailure('')
     const result = credentialsSchema.safeParse({
       email: email.trim(),
       password,
     })
     if (!result.success) {
       const fields = z.flattenError(result.error).fieldErrors
-      setErrors({
-        ...(fields.email?.[0] ? { email: fields.email[0] } : {}),
-        ...(fields.password?.[0] ? { password: fields.password[0] } : {}),
+      setPhase({
+        step: 'editing',
+        errors: {
+          ...(fields.email?.[0] ? { email: fields.email[0] } : {}),
+          ...(fields.password?.[0] ? { password: fields.password[0] } : {}),
+        },
       })
       return
     }
-    setErrors({})
     submitting.current = true
-    setPending(true)
+    setPhase({ step: 'authenticating' })
+    let authenticated = false
     try {
       const user = await session.signIn(result.data, signal)
       if (!user) throw new ApiError('unauthorized')
-      setPassword('')
-      await onSignedIn()
+      authenticated = true
     } catch (error) {
-      if (
-        !signal.aborted &&
-        !(error instanceof ApiError && error.kind === 'cancelled')
-      )
-        setFailure(safeMessage(error))
+      if (!signal.aborted)
+        setPhase(
+          error instanceof ApiError && error.kind === 'cancelled'
+            ? { step: 'editing', errors: {} }
+            : { step: 'editing', errors: {}, failure: safeMessage(error) },
+        )
     } finally {
+      if (!signal.aborted) setPassword('')
+      submitting.current = false
+    }
+    if (authenticated) await handOff(signal)
+  }
+
+  // The Account is signed in from here on; a failed navigation is retried
+  // without the credentials, which have already been cleared.
+  async function handOff(signal: AbortSignal) {
+    if (submitting.current || signal.aborted) return
+    submitting.current = true
+    setPhase((current) => ({
+      step: 'handoff',
+      continuation: current.step === 'stalled' || current.step === 'signed-in',
+    }))
+    try {
+      await onSignedIn()
+      if (!signal.aborted) setPhase({ step: 'signed-in' })
+    } catch {
       if (!signal.aborted) {
-        setPassword('')
-        setPending(false)
+        setAttempt((value) => value + 1)
+        setPhase({ step: 'stalled' })
       }
+    } finally {
       submitting.current = false
     }
   }
+
+  const pending = phase.step === 'authenticating' || phase.step === 'handoff'
+  const errors = phase.step === 'editing' ? phase.errors : {}
+  const failure = phase.step === 'editing' ? (phase.failure ?? '') : ''
+  const continuation =
+    phase.step === 'stalled' ||
+    phase.step === 'signed-in' ||
+    (phase.step === 'handoff' && phase.continuation)
+  if (continuation)
+    return (
+      <Page
+        title="Sign in"
+        eyebrow={connecting ? 'CONNECT RUNELITE' : 'YOUR FLIP ACCOUNT'}
+      >
+        <div ref={formRef} className="form-panel">
+          <Notice
+            key={attempt}
+            tone={phase.step === 'stalled' ? 'error' : 'success'}
+            focusOnMount
+          >
+            {phase.step === 'stalled'
+              ? 'You’re signed in, but the next page couldn’t be opened. Continue to try again.'
+              : 'You’re signed in. Continue if the next page does not open automatically.'}
+          </Notice>
+          <Button
+            pending={pending}
+            onClick={() => {
+              const signal = lifetime.current?.signal
+              if (signal)
+                handOff(signal).catch(() => setPhase({ step: 'stalled' }))
+            }}
+          >
+            {pending ? 'Continuing…' : 'Continue'}
+          </Button>
+        </div>
+      </Page>
+    )
   return (
     <Page
       title="Sign in"
@@ -99,7 +164,11 @@ export function SignIn({
         onSubmit={(event) => {
           event.preventDefault()
           submit().catch(() =>
-            setFailure('Sign-in could not be completed. Try again.'),
+            setPhase({
+              step: 'editing',
+              errors: {},
+              failure: 'Sign-in could not be completed. Try again.',
+            }),
           )
         }}
         className="form-panel"

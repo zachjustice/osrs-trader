@@ -71,7 +71,7 @@ public final class BrowserAuthorization
 
 	private enum Step
 	{
-		AWAITING, EXCHANGING
+		AWAITING, DRAINING, EXCHANGING
 	}
 
 	private final class Attempt
@@ -172,12 +172,12 @@ public final class BrowserAuthorization
 				// callback can fire only once a request arrives, and every
 				// callback takes the lock this method still holds.
 				attempt.listener = CallbackListener.open(parts.binder, attempt.pkce.state(),
-					result -> onCallback(attempt, result));
+					(result, drain) -> onCallback(attempt, result, drain));
 			}
 			catch (IOException e)
 			{
 				log.debug("authorization listener could not bind");
-				emit(AuthorizationStatus.of(0, AuthorizationStatus.Phase.BIND_FAILED));
+				emit(AuthorizationStatus.bindFailed());
 				return 0;
 			}
 			attempt.authorizationUrl = authorizationUrl(base, attempt.listener.redirectUri(), attempt.pkce);
@@ -241,33 +241,42 @@ public final class BrowserAuthorization
 		{
 			if (current == attempt && attempt.step == Step.AWAITING)
 			{
-				finish(attempt, AuthorizationStatus.of(attempt.id, AuthorizationStatus.Phase.TIMED_OUT));
+				finish(attempt, AuthorizationStatus.timedOut(attempt.id));
 			}
 		}
 	}
 
-	private void onCallback(Attempt attempt, CallbackListener.Result result)
+	private void onCallback(Attempt attempt, CallbackListener.Result result, Runnable drain)
 	{
 		synchronized (lock)
 		{
-			if (current != attempt || attempt.step != Step.AWAITING)
+			if (current == attempt && attempt.step == Step.AWAITING)
+			{
+				attempt.step = Step.DRAINING;
+				cancel(attempt.deadline);
+				attempt.deadline = null;
+			}
+		}
+		// A valid response claims the deadline before the bounded listener drain.
+		// Release the lock while draining so cancellation and reconnect stay prompt.
+		drain.run();
+		synchronized (lock)
+		{
+			if (current != attempt || attempt.step != Step.DRAINING)
 			{
 				return;
 			}
-			cancel(attempt.deadline);
-			attempt.deadline = null;
 			if (result.isError())
 			{
-				AuthorizationStatus.Phase phase = "access_denied".equals(result.error())
-					? AuthorizationStatus.Phase.DENIED : AuthorizationStatus.Phase.REFUSED;
-				finish(attempt, AuthorizationStatus.of(attempt.id, phase));
+				finish(attempt, "access_denied".equals(result.error())
+					? AuthorizationStatus.denied(attempt.id) : AuthorizationStatus.refused(attempt.id));
 				return;
 			}
 			TokenExchanger.Grant grant = new TokenExchanger.Grant(result.code(), attempt.listener.redirectUri(),
 				attempt.pkce.verifier());
 			attempt.step = Step.EXCHANGING;
 			attempt.pkce = null;
-			emit(AuthorizationStatus.of(attempt.id, AuthorizationStatus.Phase.EXCHANGING));
+			emit(AuthorizationStatus.exchanging(attempt.id));
 			attempt.exchange = parts.exchanger.exchange(attempt.origin, grant, new TokenExchanger.Result()
 			{
 				@Override
@@ -305,7 +314,7 @@ public final class BrowserAuthorization
 		{
 			if (current == attempt)
 			{
-				finish(attempt, AuthorizationStatus.of(attempt.id, AuthorizationStatus.Phase.EXCHANGE_FAILED));
+				finish(attempt, AuthorizationStatus.exchangeFailed(attempt.id));
 			}
 		}
 	}
@@ -317,7 +326,7 @@ public final class BrowserAuthorization
 		{
 			if (current != null)
 			{
-				finish(current, AuthorizationStatus.of(current.id, AuthorizationStatus.Phase.CANCELLED));
+				finish(current, AuthorizationStatus.cancelled(current.id));
 			}
 		}
 	}

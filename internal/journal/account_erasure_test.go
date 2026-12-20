@@ -3,6 +3,7 @@ package journal
 import (
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -318,7 +319,7 @@ func TestReapplyDeletionsToARestoredCopy(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := journalRows(t, restored)
-	if _, err := restored.ReapplyDeletions(t.Context(), []auth.UserID{"deleted"}, nil, 800); !errors.Is(err, ErrRestoreCleanupIncomplete) {
+	if _, err := restored.ReapplyDeletions(t.Context(), []auth.UserID{"deleted"}, nil, "", 800); !errors.Is(err, ErrRestoreCleanupIncomplete) {
 		t.Fatalf("incomplete cleanup = %v", err)
 	}
 	if journalRows(t, restored) != before {
@@ -334,7 +335,7 @@ func TestReapplyDeletionsToARestoredCopy(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	got, err := restored.ReapplyDeletions(t.Context(), []auth.UserID{"deleted", "never-existed"}, nil, 800)
+	got, err := restored.ReapplyDeletions(t.Context(), []auth.UserID{"deleted", "never-existed"}, nil, "", 800)
 	retired := RestoredCredentials{BrowserSessions: 1, PluginSessions: 1, RefreshRecoveries: 1, PluginAuthorizationCodes: 1, PluginRequests: 1, AccountActions: 1}
 	if err != nil || got != (RestoreCleanup{Erased: 1, AlreadyAbsent: 1, BillingRetained: 1, Accounts: 1, Retired: retired}) {
 		t.Fatalf("reapply = %+v %v", got, err)
@@ -359,8 +360,119 @@ func TestReapplyDeletionsToARestoredCopy(t *testing.T) {
 		t.Errorf("restore cleanup changed the kept Account's evidence")
 	}
 
-	if again, err := restored.ReapplyDeletions(t.Context(), []auth.UserID{"deleted"}, nil, 900); err != nil || again.Erased != 0 || again.AlreadyAbsent != 1 {
+	if again, err := restored.ReapplyDeletions(t.Context(), []auth.UserID{"deleted"}, nil, "", 900); err != nil || again.Erased != 0 || again.AlreadyAbsent != 1 {
 		t.Fatalf("second reapply = %+v %v", again, err)
+	}
+}
+
+func TestRestoreWithoutCurrentIdentityClosesSignInAndRecovery(t *testing.T) {
+	j := newTestJournal(t)
+	populatedAccount(t, j, "kept")
+	if _, err := j.ReapplyDeletions(t.Context(), nil, nil, "", 800); err != nil {
+		t.Fatal(err)
+	}
+	cred, err := j.Accounts().LookupCredentialByUserID("kept")
+	if err != nil || cred == nil {
+		t.Fatalf("retained Account missing: %v", err)
+	}
+	if cred.Hash != "" || cred.User.Status != auth.StatusDisabled || cred.User.EmailVerified {
+		t.Fatalf("backup still grants access: password present=%t, status=%s, verified=%t", cred.Hash != "", cred.User.Status, cred.User.EmailVerified)
+	}
+	resend, err := j.Accounts().RequestVerification(t.Context(), cred.User.Email, 801)
+	if err != nil || resend.Verification != nil {
+		t.Fatalf("backup mailbox issued a verification: %v", err)
+	}
+}
+
+func TestRestoreKeepsIncompleteOrContradictoryIdentitiesClosed(t *testing.T) {
+	restored, source := newTestJournal(t), newTestJournal(t)
+	for _, id := range []string{"moved", "unverified", "missing", "inconsistent", "older", "recreated", "blocked", "other", "test", "deactivated"} {
+		seedUser(t, restored, id, id+"@example.com", id, "active", "admin", 10)
+		if id != "missing" {
+			seedUser(t, source, id, "new-"+id+"@example.com", id, "active", "user", 10)
+		}
+	}
+	for _, stmt := range []string{
+		`UPDATE users SET status='pending',email_verified_at_ms=NULL WHERE user_id='unverified'`,
+		`UPDATE users SET email_key='mismatch@example.com' WHERE user_id='inconsistent'`,
+		`UPDATE users SET created_at_ms=9 WHERE user_id='recreated'`,
+		`UPDATE users SET email='other@example.com',email_key='other@example.com' WHERE user_id='blocked'`,
+		`UPDATE users SET status='disabled' WHERE user_id='other'`,
+		`UPDATE users SET live_mode=0 WHERE user_id='test'`,
+		`UPDATE users SET status='deactivated' WHERE user_id='deactivated'`,
+	} {
+		if _, err := source.db.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := restored.db.Exec(`UPDATE users SET updated_at_ms=15 WHERE user_id='older'`); err != nil {
+		t.Fatal(err)
+	}
+	got, err := restored.ReapplyDeletions(t.Context(), nil, nil, source.JournalPath, 100)
+	if err != nil || got.Recoverable != 1 {
+		t.Fatalf("cleanup = %+v, %v", got, err)
+	}
+	users, err := restored.Accounts().AllUsers()
+	if err != nil || len(users) != 10 {
+		t.Fatalf("retained %d Accounts: %v", len(users), err)
+	}
+	for _, u := range users {
+		if u.UserID == "moved" {
+			if u.Email != "new-moved@example.com" || u.Role != auth.RoleUser || !u.EmailVerified || u.Status != auth.StatusActive {
+				t.Errorf("lost current identity or restored former privileges: %+v", u)
+			}
+		} else if u.Status != auth.StatusDisabled || u.EmailVerified {
+			t.Errorf("reopened %s without current evidence", u.UserID)
+		}
+	}
+}
+
+func TestRestoreRejectsHardLinkThatHidesCurrentWAL(t *testing.T) {
+	restored, source := newTestJournal(t), newTestJournal(t)
+	for _, j := range []*Journal{restored, source} {
+		seedUser(t, j, "kept", "former@example.com", "Kept", "active", "user", 10)
+	}
+	if _, err := source.db.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := source.db.Exec(`UPDATE users SET status='disabled' WHERE user_id='kept'`); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(t.TempDir(), "current.db")
+	if err := os.Link(source.JournalPath, alias); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := restored.ReapplyDeletions(t.Context(), nil, nil, alias, 100); err == nil {
+		t.Fatalf("accepted a hard link without the disabling WAL: %+v", got)
+	}
+}
+
+func TestRestoreRefusesItselfAsEvidenceAndRollsBackRecoveryFailure(t *testing.T) {
+	restored, source := newTestJournal(t), newTestJournal(t)
+	populatedAccount(t, restored, "deleted")
+	populatedAccount(t, restored, "kept")
+	seedUser(t, source, "kept", "current@example.com", "Kept", "active", "user", 1)
+	alias := filepath.Join(t.TempDir(), "alias.db")
+	if err := os.Link(restored.JournalPath, alias); err != nil {
+		t.Fatal(err)
+	}
+	before := journalRows(t, restored)
+	for _, path := range []string{restored.JournalPath, alias, filepath.Join(t.TempDir(), "missing")} {
+		if _, err := restored.ReapplyDeletions(t.Context(), []auth.UserID{"deleted"}, nil, path, 100); err == nil {
+			t.Error("restore accepted invalid identity evidence")
+		}
+		if journalRows(t, restored) != before {
+			t.Fatal("failed recovery changed journal or replayed a deletion")
+		}
+	}
+	if _, err := restored.db.Exec(`CREATE TRIGGER refuse_recovery BEFORE UPDATE ON users WHEN NEW.status='active' BEGIN SELECT RAISE(ABORT,'failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := restored.ReapplyDeletions(t.Context(), []auth.UserID{"deleted"}, nil, source.JournalPath, 100); err == nil {
+		t.Fatal("restore succeeded after recovery failed")
+	}
+	if journalRows(t, restored) != before {
+		t.Fatal("failed identity update did not roll back the entire restore")
 	}
 }
 

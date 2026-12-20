@@ -157,10 +157,22 @@ command reports it.
 
 ## Restoring a journal backup
 
-A restored journal predates every deletion made since its backup, and its
-Browser sessions, Plugin credentials and Account actions may have been revoked
-since. `flip accounts restore-check` corrects both before the copy exists
-anywhere a server could open it. Never hand-write SQL for this.
+Both `restore-check` and `deletion-ledger apply` replay deletions and
+retire all credentials. Restored Accounts stay closed by default because
+the backup can predate an email change or disablement.
+
+To allow fresh password resets, stop writers and pass
+`--current-journal /private/path/current.db` on the final restore command.
+Use the last serving journal with its WAL, or a consistent SQLite copy
+taken after shutdown. Keep writers stopped through promotion. Never use a
+historical backup as evidence. If the current journal is lost or suspect,
+omit the flag and leave Accounts closed.
+
+The tool reads a separate, matching-schema journal and refuses hard links.
+Only active live Accounts with matching IDs and creation times can reset
+at the current verified address. Missing, older or conflicting records stay
+closed. If replay freed a mailbox, rerun `deletion-ledger apply` on the
+isolated copy with the same evidence before promotion.
 
 Do steps 1–3 on the trusted machine that holds the backup identity, never on
 the host, from a checkout of this repository built with
@@ -209,18 +221,10 @@ fix ([schema recovery](deployment-recovery.md#restore-after-a-schema-upgrade)).
    rm ~/flip-restore/identity.txt ~/flip-restore/web.env
    ```
 
-   Omit `--receipts-from` only when restoring the newest backup itself. In a
-   private directory beside the destination it decrypts the backup, opens it
-   through the normal journal open path (an older schema upgrades, a newer one
-   is refused), and in one transaction erases every receipt Account again,
-   retaining Cancellation obligations for Customers found in Stripe, and retires every
-   Browser session, Plugin session and refresh token, refresh recovery result,
-   approved authorization code, pending Plugin request and pending Account
-   action. It then checks integrity, foreign keys and schema version, and only
-   then moves the copy to `--destination`. It only reads Stripe Customers;
-   flip web attempts pending cancellations after promotion.
-
-   The report has one line per stage, with counts only:
+   Omit `--receipts-from` only when restoring the newest backup. The check
+   upgrades older schemas, refuses newer ones and writes `--destination`
+   only after integrity and foreign key checks pass. Check the counts
+   before promotion.
 
    ```
    Decrypted backup: schema version 35, snapshot 2026-10-20T00:00:00Z.
@@ -228,16 +232,22 @@ fix ([schema recovery](deployment-recovery.md#restore-after-a-schema-upgrade)).
    Opened: schema version 35.
    Reapplied 2 receipt(s): 1 Account(s) erased, 1 already absent, 0 Cancellation obligation(s) retained.
    Retired credentials: 14 Browser session(s), 3 Plugin session(s) with their access and refresh tokens, 0 refresh recovery result(s), 0 approved authorization code(s), 0 pending Plugin request(s), 2 Account action(s).
+   Access: all passwords retired. 0 Account(s) eligible for a fresh password reset, 4 closed.
    Checks passed: integrity, foreign keys, schema version 35.
    Billing: 0 Stripe cancellation(s) pending; flip web attempts them when it starts.
    Restored copy written to /home/operator/flip-restore/journal.db. Promote it only with every journal writer stopped.
    ```
 
-   It refuses, and writes nothing to the destination, when the destination
-   already exists, `--identity` is missing or does not open the artifacts,
-   either artifact is corrupt or truncated, the receipts source is older than
-   the backup, or any stage fails. Fix the reported problem and run it again
-   with the same destination.
+   The command never replaces an existing destination. A missing or wrong
+   identity, a corrupt or truncated artifact, or an older receipts source
+   stops the restore before publication.
+
+   If the command fails after linking the checked copy into place, it tries
+   to remove that link and sync the directory again. If it confirms removal,
+   fix the reported problem and retry at the same path. If it reports
+   **publication uncertain**, the destination may still contain personal
+   data. Do not promote it. Inspect the path, resolve the filesystem error
+   and retry with a new destination. Promote only after the command succeeds.
 
 4. **Promote the checked copy** with every writer stopped. Copy it to the host
    with `scp ~/flip-restore/journal.db root@HOST:`. On the host, run
@@ -258,11 +268,11 @@ fix ([schema recovery](deployment-recovery.md#restore-after-a-schema-upgrade)).
    ```
 
 5. **Restart** as in section 5 above, then run
-   `systemctl start flip-backup.timer`. Every Account signs in again; Plugins
-   reconnect. The billing sweep attempts any Cancellation obligation the
-   erasure retained; any already settled in Stripe are confirmed without a
-   charge. Delete `~/flip-restore` on the trusted machine, and treat
-   `data/replaced` like any other backup that may contain deleted Accounts.
+   `systemctl start flip-backup.timer`. Eligible owners reset their password,
+   sign in and reconnect Plugins. The billing sweep retries pending
+   cancellations and confirms any already settled in Stripe without a charge.
+   Delete temporary journal copies and `~/flip-restore` on the trusted machine.
+   Treat `data/replaced` like any other backup containing deleted Accounts.
 
 `flip accounts deletion-ledger apply --ledger … --journal …` is for a
 plaintext copy already on the host, such as a journal upgrade backup or a

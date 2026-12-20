@@ -364,12 +364,18 @@ public class FlipCopilotPluginTest
 		session.applyResponse(Collections.singletonList(pinned), 42L);
 		setField(plugin, "currentItems", Collections.singletonList(pinned));
 		long asked = session.generation();
-		Method exhaust = FlipCopilotPlugin.class.getDeclaredMethod("applyExhaustion", List.class, Long.class);
+		Method exhaust = FlipCopilotPlugin.class.getDeclaredMethod("applyAdviceMode", boolean.class, List.class,
+			Long.class, long.class);
 		exhaust.setAccessible(true);
+		Method render = FlipCopilotPlugin.class.getDeclaredMethod("renderCurrentCandidate");
+		render.setAccessible(true);
 		List<SellGuidance> guidance = List.of(new com.google.gson.Gson().fromJson(
 			"{\"item_id\":555,\"name\":\"Water rune\",\"units\":40,\"active_buy_offers\":1,\"sell\":7}", SellGuidance.class));
 
-		SwingUtilities.invokeAndWait(() -> invoke(exhaust, plugin, guidance, 1_787_359_402_000L));
+		SwingUtilities.invokeAndWait(() -> {
+			invoke(exhaust, plugin, true, guidance, 1_787_359_402_000L, 1L);
+			invoke(render, plugin);
+		});
 
 		assertEquals(RecommendationSession.NO_ITEM, session.pinnedItemId());
 		assertTrue(((List<?>) getField(plugin, "currentItems")).isEmpty());
@@ -378,8 +384,6 @@ public class FlipCopilotPluginTest
 		String body = ((JLabel) getField(panel, "messageBody")).getText();
 		assertTrue(body, body.contains("Sell 40 Water rune at 7 gp") && body.contains("Sell Water rune when its buy offer fills"));
 		assertFalse(body, body.contains("Buy"));
-		Method render = FlipCopilotPlugin.class.getDeclaredMethod("renderCurrentCandidate");
-		render.setAccessible(true);
 		Method displayedItem = FlipCopilotPlugin.class.getDeclaredMethod("displayedItemId");
 		displayedItem.setAccessible(true);
 		for (int viewed : new int[]{555, 999})
@@ -394,7 +398,10 @@ public class FlipCopilotPluginTest
 		}
 
 		long exhaustedGeneration = session.generation();
-		SwingUtilities.invokeAndWait(() -> invoke(exhaust, plugin, Collections.emptyList(), 1_787_359_402_000L));
+		SwingUtilities.invokeAndWait(() -> {
+			invoke(exhaust, plugin, true, Collections.emptyList(), 1_787_359_402_000L, 2L);
+			invoke(render, plugin);
+		});
 		assertEquals("a later exhausted answer is not a new session", exhaustedGeneration, session.generation());
 		assertEquals("Upgrade to see more", ((JLabel) getField(panel, "messageTitle")).getText());
 		assertTrue(((javax.swing.JButton[]) getField(panel, "remedyButtons"))[0].isVisible());
@@ -409,7 +416,8 @@ public class FlipCopilotPluginTest
 				displayedItem.invoke(plugin));
 		}
 
-		session.restoreBuyAdvice();
+		SwingUtilities.invokeAndWait(() -> invoke(exhaust, plugin, false, null, null, 3L));
+		assertEquals("a newer answer shows the viewed item again", 999, displayedItem.invoke(plugin));
 		session.applyResponse(Collections.singletonList(pinned), 44L);
 		assertEquals("buy advice returns with the next window", 554, session.pinnedItemId());
 	}
@@ -590,12 +598,30 @@ public class FlipCopilotPluginTest
 	}
 
 	@Test
+	public void offerChangesAndPinnedBuysKeepTradingDetailsOutOfLogs() throws Exception
+	{
+		FakeClient client = new FakeClient();
+		FlipCopilotPlugin plugin = observingOffers(client);
+		RecommendationSession session = (RecommendationSession) getField(plugin, "session");
+		ShortlistItem candidate = new Gson().fromJson(
+			"{\"item_id\":786451,\"name\":\"Synthetic candidate\",\"buy\":100,\"sell\":110,\"qty\":10,\"net_unit\":8}",
+			ShortlistItem.class);
+		try (TradingLog log = new TradingLog())
+		{
+			session.applyResponse(Collections.singletonList(candidate));
+			deliver(plugin, client, 6, offer(GrandExchangeOfferState.SELLING, 835219));
+			assertEquals(786451, session.pinnedItemId());
+			deliver(plugin, client, 7, offer(GrandExchangeOfferState.BOUGHT, 786451));
+			assertEquals(RecommendationSession.NO_ITEM, session.pinnedItemId());
+			log.assertOmits("835219", "786451", "6", "7", "SELLING", "BOUGHT", "pinned", "Synthetic candidate");
+		}
+	}
+
+	@Test
 	public void offerAcceptAdvancesForAnyPinnedBuyStateAndIgnoresRepeats() throws Exception
 	{
-		FlipCopilotPlugin plugin = new FlipCopilotPlugin();
-		setField(plugin, "config", unsetOriginConfig());
 		FakeClient client = new FakeClient();
-		setField(plugin, "client", client.asClient());
+		FlipCopilotPlugin plugin = observingOffers(client);
 
 		RecommendationSession session = (RecommendationSession) getField(plugin, "session");
 		ShortlistItem pinned = new com.google.gson.Gson().fromJson(
@@ -620,6 +646,14 @@ public class FlipCopilotPluginTest
 		session.applyResponse(Collections.singletonList(pinned));
 		deliver(plugin, client, 0, offer(GrandExchangeOfferState.BOUGHT, 554));
 		assertEquals(RecommendationSession.NO_ITEM, session.pinnedItemId());
+	}
+
+	private static FlipCopilotPlugin observingOffers(FakeClient client) throws Exception
+	{
+		FlipCopilotPlugin plugin = new FlipCopilotPlugin();
+		setField(plugin, "config", unsetOriginConfig());
+		setField(plugin, "client", client.asClient());
+		return plugin;
 	}
 
 	// Keeps the fake client's own offers array in sync with what's being

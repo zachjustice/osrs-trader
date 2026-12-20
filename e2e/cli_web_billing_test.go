@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -30,6 +31,50 @@ type e2eBilling struct {
 	Plan          string        `json:"plan"`
 	BillingNotice any           `json:"billing_notice"`
 	Allowance     *e2eAllowance `json:"allowance"`
+}
+
+func TestWebBillingContextThrottle(t *testing.T) {
+	stripe := httptest.NewServer(http.NotFoundHandler())
+	t.Cleanup(stripe.Close)
+	w := harness.NewWorkdir(t)
+	proc := w.StartWeb(t, map[string]string{
+		"FLIP_NOW":                   "1700000000",
+		"FLIP_WEB_TRUSTED_PROXIES":   "127.0.0.1",
+		"FLIP_STRIPE_SECRET_KEY":     "sk_test_flip",
+		"FLIP_STRIPE_WEBHOOK_SECRET": "whsec_test_flip",
+		"FLIP_STRIPE_PRODUCT_ID":     "prod_test_flip",
+		"FLIP_STRIPE_PRICE_MONTHLY":  "price_test_monthly",
+		"FLIP_STRIPE_PRICE_ANNUAL":   "price_test_annual",
+		"FLIP_STRIPE_API_BASE":       stripe.URL,
+	})
+	token := e2eCSRFToken(t, proc.Client, proc.BaseURL)
+	post := func(addr string, status int, code, retry string) {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodPost, proc.BaseURL+"/api/billing/contexts", strings.NewReader(`{"characters":3,"interval":"annual"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("X-Forwarded-For", addr)
+		req.Header.Set("X-CSRF-Token", token)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Origin", proc.BaseURL)
+		resp, err := proc.Client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw := readAndClose(t, resp)
+		var got struct{ Code, Context string }
+		if err := json.Unmarshal([]byte(raw), &got); err != nil || resp.StatusCode != status || got.Code != code ||
+			(got.Context != "") != (status == http.StatusOK) || resp.Header.Get("Retry-After") != retry {
+			t.Fatalf("billing context response = %d, Retry-After %q: %s", resp.StatusCode, resp.Header.Get("Retry-After"), raw)
+		}
+	}
+	post("invalid", http.StatusBadRequest, "invalid_forwarding", "")
+	for range 10 {
+		post("192.0.2.1", http.StatusOK, "", "")
+	}
+	post("192.0.2.1", http.StatusTooManyRequests, "rate_limited", "6")
+	post("192.0.2.2", http.StatusOK, "", "")
 }
 
 func TestWebBillingShowsTheFreeAllowanceAcrossBothAdvicePaths(t *testing.T) {

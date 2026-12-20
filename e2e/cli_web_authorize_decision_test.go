@@ -76,6 +76,72 @@ func TestWebPluginDecisionTwoAccountsDenialAndRestart(t *testing.T) {
 	readAndClose(t, resp)
 }
 
+// TestWebPluginDecisionNativeFormRequiresReviewByCurrentSession reviews two
+// requests, one reauthorizing an existing device, then signs the same
+// browser in to the other Account and back to the first. Neither later
+// session can approve, deny or change the device with the earlier review;
+// once the current session reviews again, the ordinary forms decide.
+func TestWebPluginDecisionNativeFormRequiresReviewByCurrentSession(t *testing.T) {
+	t.Parallel()
+	w := decisionFixture(t)
+	const deviceA = "7d5d39c7-50fa-4c09-92f9-f15c53bb9333"
+	seedPreviewDevice(t, w, deviceA, previewOwnerA)
+	proc := w.StartWeb(t, nil)
+	fresh := createDecisionRequest(t, proc, "")
+	reauth := createDecisionRequest(t, proc, "&requested_device_id="+deviceA)
+	browser := loginDecisionClient(t, proc, previewMailA)
+	staleFresh := reviewAt(t, browser, proc.BaseURL, fresh)
+	staleReauth := reviewAt(t, browser, proc.BaseURL, reauth)
+
+	for _, email := range []string{previewMailB, previewMailA} {
+		resp := e2eLoginClient(t, browser, proc.BaseURL, email, loginFixturePassword)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("login %s = %d: %s", email, resp.StatusCode, readAndClose(t, resp))
+		}
+		readAndClose(t, resp)
+		for _, stale := range []struct{ decision, handle, review string }{
+			{"approve", fresh, staleFresh},
+			{"deny", fresh, staleFresh},
+			{"approve", reauth, staleReauth},
+			{"deny", reauth, staleReauth},
+		} {
+			resp := reviewedFormDecision(t, browser, proc.BaseURL, stale.decision, stale.handle, stale.review)
+			body := readAndClose(t, resp)
+			if resp.StatusCode != http.StatusConflict || resp.Header.Get("Location") != "" || !strings.Contains(body, `"code":"authorization_review_required"`) {
+				t.Fatalf("%s: stale %s = %d, Location %q: %s", email, stale.decision, resp.StatusCode, resp.Header.Get("Location"), body)
+			}
+		}
+		for _, handle := range []string{fresh, reauth} {
+			if row := readPendingAuthorization(t, w, handle); row.Status != "pending" || row.UserID != nil || row.DeviceID != nil {
+				t.Fatalf("%s: after stale decisions the request is %+v", email, row)
+			}
+		}
+	}
+	db := harness.OpenJournalDB(t, w.JournalPath())
+	defer db.Close()
+	var devices int
+	if err := db.QueryRow(`SELECT count(*) FROM plugin_devices`).Scan(&devices); err != nil || devices != 1 {
+		t.Fatalf("devices after stale decisions = %d, %v", devices, err)
+	}
+
+	resp := pageFormDecision(t, browser, proc.BaseURL, "approve", reauth)
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("reviewed approval = %d: %s", resp.StatusCode, readAndClose(t, resp))
+	}
+	readAndClose(t, resp)
+	if row := readPendingAuthorization(t, w, reauth); row.UserID == nil || *row.UserID != previewOwnerA || row.DeviceID == nil || *row.DeviceID != deviceA {
+		t.Fatalf("reviewed reauthorization binding = %+v", row)
+	}
+	resp = pageFormDecision(t, browser, proc.BaseURL, "deny", fresh)
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("reviewed denial = %d: %s", resp.StatusCode, readAndClose(t, resp))
+	}
+	readAndClose(t, resp)
+	if row := readPendingAuthorization(t, w, fresh); row.Status != "denied" {
+		t.Fatalf("reviewed denial status = %s", row.Status)
+	}
+}
+
 func TestWebPluginDecisionOversizedFormIsRejectedBeforeCSRF(t *testing.T) {
 	t.Parallel()
 	w := decisionFixture(t)
