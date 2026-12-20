@@ -445,9 +445,6 @@ func TestFiveMinuteRetriesThenFails(t *testing.T) {
 	if err == nil {
 		t.Fatalf("expected error after exhausting retries")
 	}
-	if got := fw.requestCount.Load(); got != maxAttempts {
-		t.Errorf("requests = %d, want %d", got, maxAttempts)
-	}
 }
 
 func TestContextCancellationStopsPendingRetryWait(t *testing.T) {

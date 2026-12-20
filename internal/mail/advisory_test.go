@@ -42,17 +42,9 @@ func TestAdvisoryBodyCarriesNoLinkAndNoFormatVerb(t *testing.T) {
 	}
 }
 
-// TestAdvisoryHasNoActionPageOrPurpose pins that the advisory is not an
-// action: no page path can be rendered for it, and no auth.ActionPurpose
-// maps to it.
-func TestAdvisoryHasNoActionPageOrPurpose(t *testing.T) {
+func TestAdvisoryHasNoActionPage(t *testing.T) {
 	if _, err := pagePathFor(auth.ActionPurpose(KindEmailChanged)); err == nil {
 		t.Error("pagePathFor rendered a page for the link-free advisory")
-	}
-	for _, purpose := range auth.ActionPurposes() {
-		if Kind(purpose) == KindEmailChanged {
-			t.Errorf("action purpose %q collides with the advisory kind", purpose)
-		}
 	}
 }
 

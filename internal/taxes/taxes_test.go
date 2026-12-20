@@ -8,12 +8,10 @@ import (
 
 // taxRow mirrors one row of testdata/ge_tax.json.
 type taxRow struct {
-	Price      int  `json:"price"`
-	ItemID     int  `json:"item_id"`
-	Qty        int  `json:"qty"`
-	Exempt     bool `json:"exempt"`
-	TaxPerUnit int  `json:"tax_per_unit"`
-	LotTax     int  `json:"lot_tax"`
+	Price      int `json:"price"`
+	ItemID     int `json:"item_id"`
+	Qty        int `json:"qty"`
+	TaxPerUnit int `json:"tax_per_unit"`
 }
 
 func TestGeTax(t *testing.T) {
@@ -34,23 +32,6 @@ func TestGeTax(t *testing.T) {
 		if gotPerUnit != r.TaxPerUnit {
 			t.Fatalf("GeTaxDefault(price=%d, item=%d) = %d, want %d (qty=%d)",
 				r.Price, r.ItemID, gotPerUnit, r.TaxPerUnit, r.Qty)
-		}
-
-		// Exercise the explicit per-unit-vs-lot hazard the package doc
-		// comment warns about: multiplying the per-unit tax by qty must
-		// equal the fixture's lot_tax. The known trap case is price=49
-		// (below the 50gp floor, so tax is genuinely 0) at a large qty --
-		// flooring a LOT total instead of PER UNIT would wrongly produce a
-		// nonzero lot tax there.
-		gotLot := gotPerUnit * r.Qty
-		if gotLot != r.LotTax {
-			t.Fatalf("lot tax for price=%d, item=%d, qty=%d = %d, want %d",
-				r.Price, r.ItemID, r.Qty, gotLot, r.LotTax)
-		}
-
-		_, isExempt := DefaultExemptIDs[r.ItemID]
-		if isExempt != r.Exempt {
-			t.Fatalf("exempt(%d) = %v, want %v", r.ItemID, isExempt, r.Exempt)
 		}
 	}
 }

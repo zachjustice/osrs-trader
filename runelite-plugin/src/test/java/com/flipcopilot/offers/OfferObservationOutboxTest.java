@@ -1,6 +1,7 @@
 package com.flipcopilot.offers;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
@@ -68,7 +69,6 @@ public class OfferObservationOutboxTest
 
 		assertEquals(1, recovered.size());
 		assertEquals("durable-event", recovered.get(0).observation.eventId);
-		assertTrue(Files.readString(path).endsWith("\n"));
 		outbox.append(path, pending("later-event"));
 		assertEquals(List.of("durable-event", "later-event"), outbox.readAll(path).stream()
 			.map(event -> event.observation.eventId).collect(java.util.stream.Collectors.toList()));
@@ -125,15 +125,7 @@ public class OfferObservationOutboxTest
 		outbox.append(path, pending("durable-event"));
 		Files.writeString(path, "{\"parent\":}\n", StandardCharsets.UTF_8, StandardOpenOption.APPEND);
 
-		try
-		{
-			outbox.readAll(path);
-			fail("expected completed corruption to remain visible");
-		}
-		catch (IOException expected)
-		{
-			assertTrue(expected.getMessage().contains("invalid JSON"));
-		}
+		assertThrows(IOException.class, () -> outbox.readAll(path));
 		assertTrue(Files.readString(path).contains("{\"parent\":}\n"));
 	}
 

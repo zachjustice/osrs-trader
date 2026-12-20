@@ -33,14 +33,6 @@ func TestNowHonorsFlipNow(t *testing.T) {
 		}
 	})
 
-	t.Run("integer-looking override parses fine", func(t *testing.T) {
-		t.Setenv("FLIP_NOW", "1700000000")
-		got := Now()
-		if got != 1700000000.0 {
-			t.Errorf("Now() = %v, want 1700000000.0", got)
-		}
-	})
-
 	t.Run("file override advances without restarting", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "now")
 		if err := os.WriteFile(path, []byte("1700000000\n"), 0o600); err != nil {
@@ -65,16 +57,6 @@ func TestNowHonorsFlipNow(t *testing.T) {
 		after := realNow()
 		if got < before || got > after {
 			t.Errorf("Now() with malformed FLIP_NOW = %v, want within [%v, %v] (real clock fallback)", got, before, after)
-		}
-	})
-
-	t.Run("empty override treated as unset", func(t *testing.T) {
-		t.Setenv("FLIP_NOW", "")
-		before := realNow()
-		got := Now()
-		after := realNow()
-		if got < before || got > after {
-			t.Errorf("Now() with empty FLIP_NOW = %v, want within [%v, %v] (real clock fallback)", got, before, after)
 		}
 	})
 

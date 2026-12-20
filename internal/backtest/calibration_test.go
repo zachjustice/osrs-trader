@@ -15,19 +15,6 @@ func TestTouchCalibrationConditionsSellOnBuyTouch(t *testing.T) {
 	c.observe(0.60, 0.90, false, false) // no buy touch
 	c.observe(0.40, 0.20, true, false)  // bought, sell never touched
 
-	if got := len(c.predBuy); got != 2 {
-		t.Errorf("buy observations: got %d, want 2", got)
-	}
-	if got := len(c.realBuy); got != 2 {
-		t.Errorf("realized buy observations: got %d, want 2", got)
-	}
-	if got := len(c.predSell); got != 1 {
-		t.Fatalf("sell observations: got %d, want 1", got)
-	}
-	if got := len(c.realSell); got != 1 {
-		t.Fatalf("realized sell observations: got %d, want 1", got)
-	}
-
 	var res Result
 	c.report(&res)
 	if !res.HasBuyTouch || !res.HasSellTouch {

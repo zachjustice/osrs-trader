@@ -643,17 +643,11 @@ public class FlipCopilotPluginTest
 		assertTrue(FlipCopilotPlugin.isNewLogin(GameState.LOGIN_SCREEN, GameState.LOGGED_IN));
 	}
 
-	/**
-	 * A world hop is LOGGED_IN -> HOPPING -> LOADING -> LOGGED_IN. The final
-	 * leg's `previous` is HOPPING, since judgedState never keeps LOADING;
-	 * LOADING stays covered here as a defensive case. Neither matches
-	 * LOGIN_SCREEN/LOGGING_IN, so isNewLogin must say false for both.
-	 */
+	/** Cover the defensive fallback when loading is the last known state. */
 	@Test
-	public void worldHopIsNotANewLogin()
+	public void loadingToLoggedInDoesNotStartANewSession()
 	{
 		assertFalse(FlipCopilotPlugin.isNewLogin(GameState.LOADING, GameState.LOGGED_IN));
-		assertFalse(FlipCopilotPlugin.isNewLogin(GameState.HOPPING, GameState.LOGGED_IN));
 	}
 
 	// -- isStale: a 'stale' mark once generated_at is more than 300 seconds

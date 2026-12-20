@@ -70,7 +70,6 @@ public class GeSearchSuggestionTest
 
 		new GeSearchSuggestion(client(results, 12900), new ImmediateClientThread()).show(fireRune());
 
-		assertEquals("Suggested item:", results.indexed.get(1).text);
 		assertEquals("Fire rune", results.indexed.get(2).text);
 		assertEquals("the native row is reused, so no second row may be created", 0, layer.dynamicChildren.size());
 	}

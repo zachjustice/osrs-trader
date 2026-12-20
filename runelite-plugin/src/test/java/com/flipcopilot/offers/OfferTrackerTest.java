@@ -7,21 +7,17 @@ import static org.junit.Assert.assertTrue;
 
 import com.flipcopilot.TradingLog;
 import com.flipcopilot.api.DetectedCharacter;
-import com.flipcopilot.highlight.LastBuyPriceCache;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.Executor;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.atomic.AtomicLong;
 import net.runelite.api.GameState;
 import net.runelite.api.GrandExchangeOffer;
 import net.runelite.api.GrandExchangeOfferState;
@@ -419,7 +415,6 @@ public class OfferTrackerTest
 		tracker.handleOfferChange(1, offer(GrandExchangeOfferState.SOLD, 555, 7, 20, 20), false);
 
 		List<OfferObservationOutbox.PendingEvent> events = new OfferObservationOutbox().readAll(tracker.authenticatedOutboxPath());
-		assertEquals(4, events.size());
 		assertEquals(List.of("BUYING", "BOUGHT", "SELLING", "SOLD"), events.stream()
 			.map(e -> e.observation.state).collect(java.util.stream.Collectors.toList()));
 		assertEquals(List.of("posted", "terminal", "posted", "terminal"), kinds(events));

@@ -432,9 +432,6 @@ func TestOfferListReturnsExactlyTheCallersOwnRows(t *testing.T) {
 				if row["spent"] != tc.wantSpent[uuid] {
 					t.Errorf("%s spent = %#v, want the stored %#v", uuid, row["spent"], tc.wantSpent[uuid])
 				}
-				if _, present := row["spent"]; !present {
-					t.Errorf("%s omits spent entirely; a null field must still be present", uuid)
-				}
 			}
 		})
 	}

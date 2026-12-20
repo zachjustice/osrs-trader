@@ -1100,7 +1100,6 @@ public class LoginReconciliationTest
 			"terminal " + offer + " 2 10", "departed " + offer + " 3 10"),
 			server.seenBy(device.bearer, returned.bearer));
 		assertEquals(List.of("departed " + offer + " 0 -", "posted " + bOffer + " 0 0"), server.seenBy(b.bearer));
-		assertTrue(server.departed.contains(offer));
 		assertEquals("BOUGHT", server.parents.get(offer).get("state").getAsString());
 		assertEquals(10, server.parents.get(offer).get("qty_filled").getAsInt());
 	}

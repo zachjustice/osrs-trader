@@ -129,9 +129,7 @@ func TestWebMarketAgesOutWithoutTheScorerAndRecoversWhenItRestarts(t *testing.T)
 	expectMarketUnavailable(t, "past two intervals", user, admin, proc.BaseURL, "stalled", "stale")
 
 	scorer := w.StartScorer(t, fw.BaseURL(), 0, map[string]string{"FLIP_NOW": clock.EnvValue()})
-	if got := w.WaitForPublishedGeneration(t, scorer, published+1, scorerWait); got <= published {
-		t.Fatalf("restarted scorer published generation %d, want above %d", got, published)
-	}
+	w.WaitForPublishedGeneration(t, scorer, published+1, scorerWait)
 	waitForMarket(t, user, admin, proc.BaseURL)
 }
 

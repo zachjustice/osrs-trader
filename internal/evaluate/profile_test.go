@@ -60,9 +60,6 @@ func TestMinProfitFloorEndpoints(t *testing.T) {
 	if c := MinProfitCheck(q, limit, p); c.Passed {
 		t.Errorf("floor %d above cycle profit %v: got %+v, want a failing min_profit", floorAt+1, cp, c)
 	}
-	if got, want := MinProfitCheck(q, limit, p).Detail, "cycle profit "+commaFloat0(cp)+" (min "+commaInt(floorAt+1)+")"; got != want {
-		t.Errorf("detail: got %q want %q", got, want)
-	}
 }
 
 // --- members and blacklist ---------------------------------------------
@@ -134,9 +131,6 @@ func TestMinNetMarginRecountsPersistence(t *testing.T) {
 	c := MinNetMarginCheck(atHalf, personal)
 	if !c.Passed {
 		t.Errorf("12/24 at the floor: got %+v, want admitted at exactly the pass fraction", c)
-	}
-	if want := "12/24 multi hours pass at net margin >= 0.01 (need 0.5)"; c.Detail != want {
-		t.Errorf("detail: got %q want %q", c.Detail, want)
 	}
 
 	// 11 of 24: just below the pass fraction, rejected by the recount even

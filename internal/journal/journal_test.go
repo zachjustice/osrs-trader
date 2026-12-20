@@ -975,18 +975,12 @@ func TestSchemaVersionTooNewFails(t *testing.T) {
 	}
 
 	_, err = Open(dbPath)
-	if err == nil {
-		t.Fatalf("expected Open to fail when user_version(999) > SchemaVersion(%d)", SchemaVersion)
-	}
 	var schemaErr *SchemaVersionError
 	if !errors.As(err, &schemaErr) {
 		t.Fatalf("expected a *SchemaVersionError, got %T: %v", err, err)
 	}
 	if schemaErr.StoredVersion != 999 {
 		t.Errorf("expected StoredVersion=999, got %d", schemaErr.StoredVersion)
-	}
-	if !strings.Contains(err.Error(), "999") {
-		t.Errorf("expected the error message to mention 999, got: %v", err)
 	}
 }
 

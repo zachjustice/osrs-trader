@@ -99,9 +99,6 @@ func TestTruncatedJSONErrors(t *testing.T) {
 	}
 
 	_, err := LoadPluginFile(truncatedPath)
-	if err == nil {
-		t.Fatal("expected an error loading truncated/invalid JSON")
-	}
 	if _, ok := err.(*ImportError); !ok {
 		t.Errorf("expected *ImportError, got %T: %v", err, err)
 	}

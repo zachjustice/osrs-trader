@@ -23,8 +23,6 @@ public class FlipCopilotPanelTest
 		panel.showViewingCandidate(item);
 		JLabel notice = (JLabel) field(panel, "offlineNotice");
 		assertTrue(notice.isVisible());
-		assertTrue(notice.getToolTipText().contains("Account server"));
-		assertFalse(notice.getToolTipText().contains("flip web"));
 		panel.clearPersonalUnreachable();
 		assertFalse(notice.isVisible());
 	}

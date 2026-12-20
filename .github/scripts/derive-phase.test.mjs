@@ -272,7 +272,6 @@ test("merge needs a completed, non-draft run on the head, never less", () => {
   ];
   for (const ci of noVerdict) {
     const { phase } = derivePhase(observed({ state: ci }));
-    assert.notEqual(phase, PHASES.MERGE, JSON.stringify(ci));
     assert.equal(phase, PHASES.WAIT_CI, JSON.stringify(ci));
   }
 });

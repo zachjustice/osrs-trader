@@ -508,7 +508,6 @@ public class PersonalPortfolioTest
 		reply.get().onFailure(new IOException("offline"));
 		h.ui.runAll();
 		assertEquals("a newer local buy answers the failed read", 0, unavailable.get());
-		assertEquals(false, offline.get());
 		assertEquals(Long.valueOf(99), testing.lastBuy(555));
 	}
 

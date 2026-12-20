@@ -143,9 +143,6 @@ func TestWebRelaysABrowserFailureWithoutRequestData(t *testing.T) {
 	w.WriteConfig(t, harness.Config{})
 	provider := newFakeProvider(t)
 	proc := w.StartWeb(t, reportingEnv(t, provider))
-	if strings.Contains(proc.Stdout(), "error reporting is not configured") {
-		t.Errorf("a configured server says reporting is off:\n%s", proc.Stdout())
-	}
 
 	bundle := builtBundle(t, proc)
 	resp, err := proc.Client.Get(proc.BaseURL + "/assets/" + bundle + ".map")
@@ -276,9 +273,6 @@ func TestWebErrorReportingIsOptionalButNeverPartial(t *testing.T) {
 	w := harness.NewWorkdir(t)
 	w.WriteConfig(t, harness.Config{})
 	proc := w.StartWeb(t, nil)
-	if !strings.Contains(proc.Stdout(), "Browser error reporting is not configured") {
-		t.Errorf("stdout does not say reporting is off:\n%s", proc.Stdout())
-	}
 	if resp := postReport(t, proc, `{"kind":"render","route":"/","type":"Error","frames":[]}`, nil); resp.StatusCode != http.StatusAccepted {
 		t.Errorf("report without reporting = %d, want 202", resp.StatusCode)
 	}

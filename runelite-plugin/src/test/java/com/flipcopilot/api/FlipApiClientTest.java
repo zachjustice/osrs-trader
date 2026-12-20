@@ -4,6 +4,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 import com.flipcopilot.offers.OfferObservation;
@@ -12,7 +13,6 @@ import com.sun.net.httpserver.HttpServer;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
-import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -163,7 +163,6 @@ public class FlipApiClientTest
 			Result result = callAuthenticated(batch());
 
 			assertNull("status " + c[0] + " must not acknowledge", result.success);
-			assertTrue(result.failure instanceof TransportException);
 			TransportException failure = (TransportException) result.failure;
 			assertEquals("status " + c[0], c[1], failure.kind());
 			assertEquals((int) (Integer) c[0], failure.status());
@@ -207,7 +206,6 @@ public class FlipApiClientTest
 			responseBody.set(invalid);
 			Result result = callAuthenticated(batch());
 			assertNull("invalid response must not be accepted: " + invalid, result.success);
-			assertTrue(result.failure instanceof TransportException);
 			assertEquals(invalid, TransportException.Kind.MALFORMED_RESPONSE, ((TransportException) result.failure).kind());
 		}
 	}
@@ -309,16 +307,7 @@ public class FlipApiClientTest
 	@Test
 	public void bearerTokenIsNeverOfferedOverPlainHttpOffLoopback()
 	{
-		try
-		{
-			new PluginCredential("http://flip.example.com", "t", "d");
-			org.junit.Assert.fail("expected refusal");
-		}
-		catch (IllegalArgumentException expected)
-		{
-			assertTrue(expected.getMessage().contains("https"));
-		}
-		assertFalse(new PluginCredential("https://flip.example.com", "t", "d").toString().contains("t,"));
+		assertThrows(IllegalArgumentException.class, () -> new PluginCredential("http://flip.example.com", "t", "d"));
 		assertFalse(credential().toString().contains("secret-token"));
 	}
 

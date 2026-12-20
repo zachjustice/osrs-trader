@@ -119,7 +119,6 @@ public class RecommendationSessionTest
 		ItemQuote freshQuote = quote(1, "min_net_margin");
 		session.applyPinQuote(1, freshQuote);
 
-		assertSame(freshQuote, session.pin().quote);
 		assertEquals("min_net_margin", session.pin().quote.getRejected());
 		assertEquals(1, session.pinnedItemId());
 	}

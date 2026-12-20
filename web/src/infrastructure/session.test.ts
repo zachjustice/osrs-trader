@@ -865,7 +865,6 @@ it('re-resolves a pending Account after authorization eligibility changes', asyn
     session.queryClient.fetchQuery(session.authorizationOptions('opaque-281')),
   ).rejects.toBeDefined()
   await vi.waitFor(() => expect(session.getSnapshot().status).toBe('pending'))
-  expect(session.getSnapshot().status).toBe('pending')
   expect(session.getSnapshot().user?.email).toBe('pending-shell@example.com')
   expect(
     session.queryClient.getQueryData(['personal', 'record']),

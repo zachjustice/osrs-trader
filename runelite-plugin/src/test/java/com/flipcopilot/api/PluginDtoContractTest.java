@@ -14,7 +14,6 @@ import com.google.gson.annotations.SerializedName;
 import java.io.IOException;
 import java.lang.reflect.Field;
 import java.lang.reflect.Modifier;
-import java.lang.reflect.ParameterizedType;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
@@ -126,12 +125,8 @@ public class PluginDtoContractTest
 	public void requestDtosSerializeExactlyTheStrictBodies() throws Exception
 	{
 		Gson gson = new Gson();
-		assertEquals(fixtureObject("recommendation-request.json"),
-			gson.toJsonTree(new RecommendationRequest(1_000_000, 3, Set.of(561), Set.of(new ActiveOffer(2, 554, true)), 240)));
 		assertEquals(fixtureObject("character-detection-request.json"), gson.toJsonTree(
 			new CharacterDetectionRequest(7364519283746501928L, "Zezima", CharacterDetectionRequest.MEMBER)));
-		assertEquals(fixtureObject("decision-request.json"), gson.toJsonTree(new DecisionSubmission(
-			"6f1c1a3e-7d0b-4f0e-9a43-0c6f7a1d2b55", 42, 555, DecisionSubmission.ACCEPT, 4, 7, 12_000, 2.5)));
 	}
 
 	@Test

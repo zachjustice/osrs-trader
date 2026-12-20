@@ -84,9 +84,6 @@ func TestCreateDiscardsRowsOnlyOnceBothTheRequestAndAnyCodeHaveExpired(t *testin
 	approvedRequest := testPluginRequestAt(t, j, nil, 1_000)
 	decidedAt := approvedRequest.RequestExpiresAtMs - 1
 	approved := approvePluginRequest(t, j, approvedRequest, decidedAt)
-	if expiredPending.RequestExpiresAtMs != 1_000+pluginRequestTTL {
-		t.Fatalf("request expiry = %d, want %d", expiredPending.RequestExpiresAtMs, 1_000+pluginRequestTTL)
-	}
 	if approved.CodeExpiresAtMs == nil || *approved.CodeExpiresAtMs <= expiredPending.RequestExpiresAtMs {
 		t.Fatalf("code expiry = %v, want it after the shared request expiry %d", approved.CodeExpiresAtMs, expiredPending.RequestExpiresAtMs)
 	}

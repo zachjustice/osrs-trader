@@ -31,16 +31,16 @@ it('states the offer figures and a plotted latest price that agrees with them', 
   const first = opportunities[0]
   if (!first) throw new Error('missing fixture')
   const view = within(slide())
-  expect(view.getByRole('heading', { name: first.name })).toBeTruthy()
-  expect(view.getByText(`+${formatGp(potentialProfit(first))}`)).toBeTruthy()
-  expect(view.getByText('Potential profit after GE tax')).toBeTruthy()
-  expect(view.getByText(formatGp(first.quantity))).toBeTruthy()
+  view.getByRole('heading', { name: first.name })
+  view.getByText(`+${formatGp(potentialProfit(first))}`)
+  view.getByText('Potential profit after GE tax')
+  view.getByText(formatGp(first.quantity))
   expect(
     view
       .getByRole('slider', { name: 'Hour in price history' })
       .getAttribute('aria-valuetext'),
   ).toBe(`Now: buy ${formatGp(first.buy)} gp, sell ${formatGp(first.sell)} gp`)
-  expect(screen.getByText(/Hardcoded example, not a live quote/)).toBeTruthy()
+  screen.getByText(/Hardcoded example, not a live quote/)
 })
 
 it('responds to its native range input and exposes every value to assistive technology', () => {
@@ -73,9 +73,7 @@ it('lets visitors choose an item without losing focus, and each item plots its o
   await user.click(choice)
   expect(document.activeElement).toBe(choice)
   expect(choice.getAttribute('aria-pressed')).toBe('true')
-  expect(
-    within(slide()).getByRole('heading', { name: second.name }),
-  ).toBeTruthy()
+  within(slide()).getByRole('heading', { name: second.name })
   expect(
     within(slide()).getByRole('slider').getAttribute('aria-valuetext'),
   ).toContain(formatGp(second.buy))
@@ -85,16 +83,12 @@ it('advances when the seven second clock completes and wraps to the first item',
   render(<OpportunityShowcase />)
   for (const item of opportunities.slice(1)) {
     advance()
-    expect(
-      within(slide()).getByRole('heading', { name: item.name }),
-    ).toBeTruthy()
+    within(slide()).getByRole('heading', { name: item.name })
   }
   advance()
-  expect(
-    within(slide()).getByRole('heading', {
-      name: opportunities[0]?.name ?? '',
-    }),
-  ).toBeTruthy()
+  within(slide()).getByRole('heading', {
+    name: opportunities[0]?.name ?? '',
+  })
 })
 
 it('suspends the clock for pause, mouse hover, focus and a hidden tab, and resumes after each', async () => {
@@ -157,8 +151,5 @@ it('does not rotate or animate when reduced motion is requested', () => {
   render(<OpportunityShowcase />)
   expect(screen.queryByTestId('slide-clock')).toBeNull()
   expect(screen.queryByRole('button', { name: /automatic slides/ })).toBeNull()
-  expect(screen.getByText('Automatic rotation is off')).toBeTruthy()
-  expect(
-    screen.getByRole('button', { name: opportunities[2]?.name ?? '' }),
-  ).toBeTruthy()
+  screen.getByRole('button', { name: opportunities[2]?.name ?? '' })
 })

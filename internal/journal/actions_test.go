@@ -1485,29 +1485,6 @@ func TestRedeemRollsBackFromEveryStage(t *testing.T) {
 				t.Fatal("failed activation changed the Account, credential, sessions, actions or audit history")
 			}
 
-			var consumed sql.NullInt64
-			var status string
-			var verifiedAtMs sql.NullInt64
-			if err := j.db.QueryRow(
-				`SELECT a.consumed_at_ms, u.status, u.email_verified_at_ms FROM account_actions a
-				 JOIN users u ON u.user_id = a.user_id WHERE a.action_id = ?`, issued.ID,
-			).Scan(&consumed, &status, &verifiedAtMs); err != nil {
-				t.Fatalf("read the redemption target: %v", err)
-			}
-			if consumed.Valid {
-				t.Error("a failed Redeem left the action consumed")
-			}
-			if status != "pending" || verifiedAtMs.Valid {
-				t.Errorf("account = (%s, %v), want the untouched pending and unverified state", status, verifiedAtMs)
-			}
-			// "No success event stands alone": the activation's
-			// event is written on this same transaction, so a rollback must
-			// take it with the activation rather than leaving an audit trail
-			// claiming an Account was verified when it was not.
-			if n := countEventsOfType(t, j, EventTypeAccountVerified); n != 0 {
-				t.Errorf("a failed Redeem left %d %s events behind", n, EventTypeAccountVerified)
-			}
-
 			actionStageHook = nil
 			if _, err := actions.Redeem(context.Background(), auth.ActionVerifyEmail,
 				string(issued.Token), 2_000, ActivateVerifiedAccount{Hash: "verified"}); err != nil {

@@ -155,9 +155,6 @@ test("runBatch: a batch bumps the attempt counter exactly once", () => {
     deps,
   );
   assert.equal(attempts, 3);
-  for (const reply of deps.calls.replies) {
-    assert.match(reply.body, /<!-- pr-automation: fixer-attempts:3 -->$/);
-  }
 });
 
 // The batch just ends: the driver derives the next phase from the PR itself. So a

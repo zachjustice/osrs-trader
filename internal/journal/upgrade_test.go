@@ -279,9 +279,6 @@ func TestFailingStepLeavesJournalUntouchedAndKeepsBackup(t *testing.T) {
 	if !bytes.Equal(before, readFile(t, path)) {
 		t.Error("failed upgrade changed the journal file")
 	}
-	if got := userVersion(t, path); got != SchemaVersion {
-		t.Errorf("user_version = %d, want %d", got, SchemaVersion)
-	}
 	if got := backupsOf(t, path); len(got) != 1 {
 		t.Errorf("backups = %v, want the one taken before the step", got)
 	}

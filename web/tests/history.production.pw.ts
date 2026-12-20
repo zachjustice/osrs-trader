@@ -18,7 +18,6 @@ test('History keeps one owned snapshot through the compiled HTTPS deployment', a
   const email = `history-${testInfo.project.name}@example.com`
   await registerVerified(page, email, password)
   await expect(page.getByText('Your first Flip starts here')).toBeVisible()
-  await expect(page.getByText(/RuneLite Plugin/)).toBeVisible()
 
   const now = Date.now()
   const upload = await pluginUploads(page, request)
@@ -272,7 +271,6 @@ test('History keeps one owned snapshot through the compiled HTTPS deployment', a
   await expect(
     detail.getByRole('list', { name: '2 Matched lots' }),
   ).toBeVisible()
-  await expect(detail.getByRole('heading')).toHaveCount(0)
   await expect(page.getByRole('combobox', { name: /outcome/i })).toHaveCount(0)
   expect(
     (

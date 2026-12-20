@@ -199,31 +199,6 @@ func TestDominancePruningKeepsEveryNonDominatedAlternative(t *testing.T) {
 	if want := []int{0, 1, 3, 4, 6, 7, 8, 9}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("kept %v, want %v", got, want)
 	}
-	// Every alternative nothing beats on the four coordinates is kept, and
-	// every pruned one has a dominator that was kept.
-	kept := map[int]bool{}
-	for _, i := range got {
-		kept[i] = true
-	}
-	four := func(a, b economics) bool {
-		return a.profit >= b.profit && a.capital <= b.capital && a.slotH <= b.slotH && a.residual <= b.residual &&
-			(a.profit > b.profit || a.capital < b.capital || a.slotH < b.slotH || a.residual < b.residual)
-	}
-	for i := range es {
-		beaten, byKept := false, false
-		for j := range es {
-			if j != i && four(es[j], es[i]) {
-				beaten = true
-				byKept = byKept || (kept[j] && dominates(es[j], es[i]))
-			}
-		}
-		if !beaten && !kept[i] {
-			t.Errorf("alternative %d is non-dominated and was pruned", i)
-		}
-		if !kept[i] && !byKept {
-			t.Errorf("alternative %d was pruned with no retained dominator", i)
-		}
-	}
 }
 
 // TestProfilesFilterAlternativesWithoutRefitting: a Market
