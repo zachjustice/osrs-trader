@@ -454,20 +454,19 @@ public class FlipCopilotPlugin extends Plugin
 	// suggestion label use.
 	private volatile int viewingItemId = NO_ITEM;
 
-	// On-demand quote for viewingItemId, fetched via FlipApiClient.fetchQuote
-	// when the open offer screen's item ISN'T one of the current shortlist
-	// candidates (e.g. birdhouse loot the operator is offloading) -- lets the
-	// sidebar show a suggested price/quantity for it anyway, see
-	// FlipCopilotPanel.showViewingQuote. Reset to null (both fields) every
-	// time viewingItemId changes (onGameTick), so a stale quote from a
-	// previously viewed item can never linger into a new one. Written only on
-	// the EDT (the fetch callback hops there before touching either field,
-	// same discipline as currentItems/session's state), read from the client
-	// thread by onGameTick to label the price/quantity prompt -- volatile
-	// makes those EDT writes visible there, mirroring viewingItemId's own
-	// comment but in the opposite write/read direction.
-	private volatile ItemQuote viewingItemQuote;
-	private volatile PersonalQuotes.Failure viewingItemQuoteFailure;
+	// On-demand Quote for viewingItemId when the open offer screen's item
+	// ISN'T one of the current shortlist candidates (e.g. birdhouse loot the
+	// operator is offloading), so the sidebar and the prompt labels can still
+	// show a price for it. Tagged with the item, horizon and context
+	// generation it was asked under (currentViewingKey); a lookup commits only
+	// under the key still open, and readers ask for the current key, so a
+	// reply pending across a horizon, item or context change is never shown.
+	// Closed whenever viewingItemId changes or the showing session drops.
+	// Written from the client thread and the EDT, read from both.
+	private final AtomicReference<ViewingQuote> viewingQuote = new AtomicReference<>(ViewingQuote.CLOSED);
+	// Moves on with every closeViewingQuote, so a lookup asked before a reset
+	// (tier, binding, exhaustion, deactivation) cannot commit after it.
+	private final AtomicLong viewingGeneration = new AtomicLong();
 
 	// Item ids with a standing (state == BUYING, i.e. posted but not yet
 	// fully filled) buy offer in any of the 8 GE slots right now -- sent as
@@ -1652,8 +1651,7 @@ public class FlipCopilotPlugin extends Plugin
 		currentItems = Collections.emptyList();
 		currentRemainingSlots = Integer.MAX_VALUE;
 		lastGeneratedAt = null;
-		viewingItemQuote = null;
-		viewingItemQuoteFailure = null;
+		closeViewingQuote();
 		personalPinQuoteItem = NO_ITEM;
 		quoteCache.clear();
 		if (panel != null)
@@ -2215,8 +2213,7 @@ public class FlipCopilotPlugin extends Plugin
 		currentItems = Collections.emptyList();
 		currentRemainingSlots = Integer.MAX_VALUE;
 		lastGeneratedAt = null;
-		viewingItemQuote = null;
-		viewingItemQuoteFailure = null;
+		closeViewingQuote();
 		personalPinQuoteItem = NO_ITEM;
 		panel.setShortlistAge(null);
 	}
@@ -2546,8 +2543,7 @@ public class FlipCopilotPlugin extends Plugin
 			if (viewingItemId != NO_ITEM)
 			{
 				viewingItemId = NO_ITEM;
-				viewingItemQuote = null;
-				viewingItemQuoteFailure = null;
+				closeViewingQuote();
 				SwingUtilities.invokeLater(this::renderCurrentCandidate);
 			}
 			return;
@@ -2636,14 +2632,13 @@ public class FlipCopilotPlugin extends Plugin
 			return;
 		}
 		viewingItemId = itemId;
-		viewingItemQuote = null;
-		viewingItemQuoteFailure = null;
+		closeViewingQuote();
 		SwingUtilities.invokeLater(this::renderCurrentCandidate);
 		if (itemId != NO_ITEM && findCandidateByItemId(itemId) == null)
 		{
 			// Not one of the current shortlist candidates -- fetch an
 			// on-demand quote so the sidebar/prompt suggestion can still
-			// show a price for it (see viewingItemQuote's field comment).
+			// show a price for it (see viewingQuote's field comment).
 			fetchViewingItemQuote(itemId);
 		}
 	}
@@ -2863,21 +2858,43 @@ public class FlipCopilotPlugin extends Plugin
 	 */
 	private void refreshPersonalViewingQuote(int itemId)
 	{
-		int horizon = tradeHorizonTier.minutes();
-		ItemQuote quote = personalQuote(itemId, horizon);
-		if (itemId != viewingItemId)
+		ViewingQuote.Key key = currentViewingKey();
+		if (key == null || key.itemId() != itemId)
 		{
 			return;
 		}
-		if (quote != null)
+		viewingQuote.updateAndGet(v -> key.equals(currentViewingKey()) ? v.open(key) : v);
+		ItemQuote quote = personalQuote(itemId, key.horizonMinutes());
+		PersonalQuotes quotes = personalQuotes;
+		PersonalQuotes.Failure failure = quote == null && quotes != null
+			? quotes.failure(itemId, key.horizonMinutes()) : null;
+		viewingQuote.updateAndGet(v -> key.equals(currentViewingKey()) ? v.publish(key, quote, failure) : v);
+	}
+
+	/**
+	 * What a Viewing item lookup is asked under right now: the item, the trade
+	 * horizon, spendable gold and the context generation that drops replies asked before a
+	 * reset, a game-context change or a personal context revision. Null when no item is viewed. Safe
+	 * from the client thread and the EDT.
+	 */
+	@Nullable
+	private ViewingQuote.Key currentViewingKey()
+	{
+		int itemId = viewingItemId;
+		if (itemId == NO_ITEM)
 		{
-			viewingItemQuote = quote;
-			viewingItemQuoteFailure = null;
+			return null;
 		}
-		else if (personalQuotes != null)
-		{
-			viewingItemQuoteFailure = personalQuotes.failure(itemId, horizon);
-		}
+		return new ViewingQuote.Key(itemId, tradeHorizonTier.minutes(),
+			viewingGeneration.get() + gameSession.get().contextGeneration() + personalContextRevision.get(),
+			currentGoldCount);
+	}
+
+	/** Drops the Viewing item's Quote and every lookup still out for it. Safe from any thread. */
+	private void closeViewingQuote()
+	{
+		viewingGeneration.incrementAndGet();
+		viewingQuote.set(ViewingQuote.CLOSED);
 	}
 
 	/** buy/sell/qty for whatever's actually open in the offer screen right now, or null if neither a matched shortlist candidate nor a viewing quote has one. */
@@ -2898,7 +2915,7 @@ public class FlipCopilotPlugin extends Plugin
 	/**
 	 * Resolves the numbers to use for whatever's open in the offer screen: the
 	 * matched shortlist candidate if viewingItemId is one, else the on-demand
-	 * viewingItemQuote if it has a viable quote, else null. Called from both
+	 * viewingQuote if it holds a viable Quote for the current key, else null. Called from both
 	 * the client thread (onGameTick) and the EDT (fillPrice/fillQuantity) --
 	 * safe from either, like findCandidateByItemId, since it only reads
 	 * volatile fields.
@@ -2911,8 +2928,8 @@ public class FlipCopilotPlugin extends Plugin
 		{
 			return new ViewingPricing(matched.getBuy(), matched.getSell(), matched.getQty());
 		}
-		ItemQuote quote = viewingItemQuote;
-		if (quote != null && quote.getItemId() == viewingItemId && quote.hasQuote())
+		ItemQuote quote = viewingQuote.get().quoteFor(currentViewingKey());
+		if (quote != null && quote.hasQuote())
 		{
 			return new ViewingPricing(quote.getBuy(), quote.getSell(), quote.getQty());
 		}
@@ -3170,17 +3187,21 @@ public class FlipCopilotPlugin extends Plugin
 			{
 				refreshPersonalViewingQuote(viewingItemId);
 			}
+			ViewingQuote.Key key = currentViewingKey();
+			ViewingQuote view = viewingQuote.get();
+			ItemQuote quote = view.quoteFor(key);
+			PersonalQuotes.Failure failure = view.failureFor(key);
 			if (matched != null)
 			{
 				panel.showViewingCandidate(matched);
 			}
-			else if (viewingItemQuote != null)
+			else if (quote != null)
 			{
-				panel.showViewingQuote(viewingItemQuote);
+				panel.showViewingQuote(quote);
 			}
-			else if (viewingItemQuoteFailure != null)
+			else if (failure != null)
 			{
-				panel.showViewingQuoteUnavailable(viewingItemId, viewingItemQuoteFailure);
+				panel.showViewingQuoteUnavailable(viewingItemId, failure);
 			}
 			else
 			{
@@ -3298,8 +3319,7 @@ public class FlipCopilotPlugin extends Plugin
 		adviceMode = adviceMode.newSession();
 		lastGeneratedAt = null;
 		viewingItemId = NO_ITEM;
-		viewingItemQuote = null;
-		viewingItemQuoteFailure = null;
+		closeViewingQuote();
 		resetClientGeState();
 		currentGoldCount = 0;
 		gameSession.updateAndGet(GameSession::stopped);
