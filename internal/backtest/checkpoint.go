@@ -15,6 +15,7 @@ import (
 	"syscall"
 
 	"github.com/zachjustice/osrs-trader/internal/config"
+	"github.com/zachjustice/osrs-trader/internal/evaluate"
 )
 
 const checkpointVersion = 1
@@ -34,13 +35,14 @@ type comparisonCheckpoint struct {
 }
 
 type checkpointHeader struct {
-	Version      int      `json:"version"`
-	BinarySHA256 string   `json:"binary_sha256"`
-	Manifest     Manifest `json:"manifest"`
-	Export       bool     `json:"export"`
+	Version              int      `json:"version"`
+	BinarySHA256         string   `json:"binary_sha256"`
+	OrderedMappingSHA256 string   `json:"ordered_mapping_sha256"`
+	Manifest             Manifest `json:"manifest"`
+	Export               bool     `json:"export"`
 }
 
-func (c *comparisonCheckpoint) open(m Manifest, export bool) error {
+func (c *comparisonCheckpoint) open(m Manifest, export bool, mapping []evaluate.MappingItem) error {
 	binary, err := os.Executable()
 	if err != nil {
 		return err
@@ -55,7 +57,17 @@ func (c *comparisonCheckpoint) open(m Manifest, export bool) error {
 	if err != nil {
 		return err
 	}
-	header := checkpointHeader{Version: checkpointVersion, BinarySHA256: hex.EncodeToString(h.Sum(nil)), Manifest: m, Export: export}
+	// The report's mapping pin sorts by ID. Admission ties can depend on
+	// the incoming order, so checkpoint compatibility also pins the exact
+	// sequence that every replay in this comparison uses.
+	orderedMapping, err := json.Marshal(mapping)
+	if err != nil {
+		return err
+	}
+	header := checkpointHeader{
+		Version: checkpointVersion, BinarySHA256: hex.EncodeToString(h.Sum(nil)),
+		OrderedMappingSHA256: checkpointHash(orderedMapping), Manifest: m, Export: export,
+	}
 	raw, err := json.Marshal(header)
 	if err != nil {
 		return err
@@ -101,6 +113,8 @@ func (c *comparisonCheckpoint) open(m Manifest, export bool) error {
 			return fmt.Errorf("checkpoint build identity mismatch; use the original binary or a new directory")
 		case previous.Export != header.Export:
 			return fmt.Errorf("checkpoint export mode mismatch; use the original export mode or a new directory")
+		case previous.OrderedMappingSHA256 != header.OrderedMappingSHA256:
+			return fmt.Errorf("checkpoint input pins mismatch: ordered mapping changed; use the original mapping or a new directory")
 		case !bytes.Equal(got, raw):
 			return fmt.Errorf("checkpoint resolved manifest or input pins mismatch (or corrupt header); use the original inputs or a new directory")
 		}

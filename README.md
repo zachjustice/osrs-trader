@@ -109,7 +109,7 @@ bin/flip backtest compare --manifest comparison.json --json \
 After an interruption, repeat the command with the same manifest, configuration,
 market history, mapping and exact binary. Use a frozen copy of market.db.
 All replays in a process share the same pinned mapping snapshot. Resuming
-checks the current mapping against that pin.
+checks the current mapping and its order against the checkpoint pins.
 The checkpoint checks the resolved manifest, input pins, executable digest,
 format version and whether arm exports were requested. An incompatible or
 corrupt checkpoint fails with an explanation. Start with a new directory if

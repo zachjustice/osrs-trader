@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -117,6 +118,49 @@ func TestCompareCheckpointingUsesPinnedMapping(t *testing.T) {
 	if _, _, err := CompareCheckpointing(context.Background(), cfg, m, false, dir, &resumed); err == nil ||
 		!strings.Contains(err.Error(), "input pins mismatch") || strings.Contains(resumed.String(), "checkpoint: reused") {
 		t.Fatalf("changed mapping accepted on resume: %v, %s", err, &resumed)
+	}
+}
+
+func TestCompareCheckpointingRejectsReorderedMapping(t *testing.T) {
+	cfg := compareFixture(t)
+	m := compareManifest(t)
+	dir := t.TempDir()
+	first, _, err := CompareCheckpointing(context.Background(), cfg, m, false, dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	files, err := filepath.Glob(filepath.Join(cfg.CacheDir, "*.json"))
+	if err != nil || len(files) != 1 {
+		t.Fatalf("mapping cache files = %v, %v", files, err)
+	}
+	raw, err := os.ReadFile(files[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rows []json.RawMessage
+	if err := json.Unmarshal(raw, &rows); err != nil {
+		t.Fatal(err)
+	}
+	slices.Reverse(rows)
+	raw, err = json.Marshal(rows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(files[0], raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// The established report pin is order-independent. Checkpoint reuse
+	// must additionally preserve order, because admission ties depend on it.
+	ordinary, _ := mustCompare(t, cfg, m)
+	if *ordinary.Manifest.Pins.Mapping != *first.Manifest.Pins.Mapping {
+		t.Fatalf("ordinary mapping identity changed on reordering: %+v vs %+v", ordinary.Manifest.Pins.Mapping, first.Manifest.Pins.Mapping)
+	}
+	var progress bytes.Buffer
+	if _, _, err := CompareCheckpointing(context.Background(), cfg, m, false, dir, &progress); err == nil ||
+		!strings.Contains(err.Error(), "ordered mapping") || strings.Contains(progress.String(), "checkpoint: reused") {
+		t.Fatalf("reordered mapping accepted on resume: %v, %s", err, &progress)
 	}
 }
 

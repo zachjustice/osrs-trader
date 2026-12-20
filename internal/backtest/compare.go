@@ -999,7 +999,7 @@ func compare(ctx context.Context, cfg *config.Config, m Manifest, export bool, c
 	}
 	if checkpoint != nil {
 		defer checkpoint.close()
-		if err := checkpoint.open(pinned, export); err != nil {
+		if err := checkpoint.open(pinned, export, mapping); err != nil {
 			return nil, nil, fmt.Errorf("checkpoint: %w", err)
 		}
 	}
