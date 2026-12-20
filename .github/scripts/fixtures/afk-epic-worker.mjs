@@ -47,6 +47,15 @@ if (mode === "review") {
   // unrelated main change, exactly as an isolated resolution would.
   patch = execFileSync("git", ["diff", "--binary", head, taskBase, "--", ".github/unrelated.txt"], { encoding: "utf8" });
   console.log("OUTCOME: complete");
+} else if (t.editShared) {
+  patch = `diff --git a/internal/rehearsal/shared.txt b/internal/rehearsal/shared.txt
+--- a/internal/rehearsal/shared.txt
++++ b/internal/rehearsal/shared.txt
+@@ -1 +1 @@
+-original
++ticket
+`;
+  console.log("OUTCOME: complete");
 } else {
   const path = t.sensitive ? ".github/workflows/new.yml" : `internal/rehearsal/${ticket}-${phase}.txt`;
   patch = `diff --git a/${path} b/${path}

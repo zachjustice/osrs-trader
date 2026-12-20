@@ -13,7 +13,7 @@ const execute = (cmd, ...args) => execFileSync(cmd, args, {
 });
 const git = (...args) => execute("git", ...args).trimEnd();
 const read = path => readFileSync(path, "utf8");
-class Hold extends Error {}
+export class Hold extends Error {}
 export class BaseAdvanced extends Error {}
 class ConflictRequired extends Error {}
 function requireEvidence(condition, reason) {
@@ -100,6 +100,13 @@ export function requireCurrentBase(repository, ticket, base, head) {
   }
 }
 
+export function requireStrictMain(repository) {
+  const rules = JSON.parse(execute("gh", "api", "repos/" + repository + "/rules/branches/main"));
+  requireEvidence(rules.some(rule => rule.type === "required_status_checks" &&
+    rule.parameters?.strict_required_status_checks_policy === true),
+  "main must require branches to be up to date before merging");
+}
+
 function ancestor(base, head) {
   const result = spawnSync("git", ["merge-base", "--is-ancestor", base, head]);
   requireEvidence(result.status === 0 || result.status === 1, "could not verify base ancestry");
@@ -117,14 +124,40 @@ function save(file, record) {
   renameSync(file + ".tmp", file);
 }
 
-function integrateBase(base, head) {
-  if (ancestor(head, base)) return base;
+function mergedTree(base, head) {
   const merge = spawnSync("git", ["merge-tree", "--write-tree", head, base], { encoding: "utf8" });
   if (merge.status === 1) return null; // The isolated conflict phase resolves this.
   requireEvidence(merge.status === 0 && /^[a-f0-9]{40}\n?$/.test(merge.stdout), "could not merge main");
   const tree = merge.stdout.trim();
   routinePaths(base, tree);
-  return git("commit-tree", tree, "-p", head, "-p", base, "-m", "Merge main into ticket");
+  return tree;
+}
+
+function integrateBase(base, head) {
+  if (ancestor(head, base)) return base;
+  const tree = mergedTree(base, head);
+  return tree && git("commit-tree", tree, "-p", head, "-p", base, "-m", "Merge main into ticket");
+}
+
+function finishIntegration(file, record, branch) {
+  const head = git("rev-parse", "HEAD");
+  requireEvidence(git("symbolic-ref", "HEAD") === branch && !git("status", "--porcelain") &&
+    (head === record.head || head === record.pendingBaseIntegration), "ticket checkout changed");
+  if (head !== record.head) {
+    git("-c", "core.hooksPath=/dev/null", "merge", "--ff-only", "--no-overwrite-ignore", record.head);
+  }
+  delete record.pendingBaseIntegration;
+  save(file, record);
+}
+
+function refreshTrackingBase(repository, ticket, base, remote) {
+  if (git("rev-parse", "refs/remotes/origin/main") !== base) {
+    git("fetch", "--quiet", "origin", "+refs/heads/main:refs/remotes/origin/main");
+    requireCurrentBase(repository, ticket, base, remote);
+    if (git("rev-parse", "refs/remotes/origin/main") !== base) {
+      throw new BaseAdvanced("main advanced during fetch; rechecking ticket");
+    }
+  }
 }
 
 function requireRecord(record) {
@@ -161,32 +194,34 @@ function verifyHeads(record, { head, remote, pr, allowPending, requeue = false }
     record.id = view.id;
   } else requireEvidence(!record.pr, "previous PR disappeared");
   record.published = remote;
-
 }
 
 // Fetch otherwise unavailable objects into a disposable Git directory. A
 // requeue preview can verify ancestry without touching the driver's refs,
 // object store, checkout or publication record.
 function inspectBase(base, inspect) {
-  if (spawnSync("git", ["cat-file", "-e", base + "^{commit}"]).status === 0) {
-    inspect();
-    return;
-  }
   const temp = mkdtempSync(join(tmpdir(), "ticket-base-"));
+  const objects = git("rev-parse", "--path-format=absolute", "--git-path", "objects");
   const alternate = process.env.GIT_ALTERNATE_OBJECT_DIRECTORIES;
+  const objectDirectory = process.env.GIT_OBJECT_DIRECTORY;
   try {
-    const objects = git("rev-parse", "--path-format=absolute", "--git-path", "objects");
-    const url = git("config", "--get", "remote.origin.url");
     git("init", "--bare", "--quiet", temp);
-    execFileSync("git", ["--git-dir", temp, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", url, base], {
-      env: { ...process.env, GIT_ALTERNATE_OBJECT_DIRECTORIES: objects },
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    process.env.GIT_ALTERNATE_OBJECT_DIRECTORIES = join(temp, "objects") + (alternate ? ":" + alternate : "");
+    const alternates = objects + (alternate ? ":" + alternate : "");
+    if (spawnSync("git", ["cat-file", "-e", base + "^{commit}"]).status !== 0) {
+      const url = git("config", "--get", "remote.origin.url");
+      execFileSync("git", ["--git-dir", temp, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", url, base], {
+        env: { ...process.env, GIT_OBJECT_DIRECTORY: join(temp, "objects"), GIT_ALTERNATE_OBJECT_DIRECTORIES: alternates },
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+    }
+    process.env.GIT_OBJECT_DIRECTORY = join(temp, "objects");
+    process.env.GIT_ALTERNATE_OBJECT_DIRECTORIES = alternates;
     inspect();
   } finally {
     if (alternate === undefined) delete process.env.GIT_ALTERNATE_OBJECT_DIRECTORIES;
     else process.env.GIT_ALTERNATE_OBJECT_DIRECTORIES = alternate;
+    if (objectDirectory === undefined) delete process.env.GIT_OBJECT_DIRECTORY;
+    else process.env.GIT_OBJECT_DIRECTORY = objectDirectory;
     rmSync(temp, { recursive: true, force: true });
   }
 }
@@ -198,7 +233,7 @@ function inspectAuthorization() {
   const { base, remote } = remoteHeads(repository, branch);
   let head = remote;
   if (checkout === "worktree") {
-    requireEvidence(git("symbolic-ref", "HEAD") === branch && !git("status", "--porcelain"), "ticket checkout changed");
+    requireEvidence(git("symbolic-ref", "HEAD") === branch && !git("--no-optional-locks", "status", "--porcelain"), "ticket checkout changed");
     head = git("rev-parse", "HEAD");
   } else if (spawnSync("git", ["show-ref", "--verify", "--quiet", branch]).status === 0) {
     head = git("rev-parse", branch);
@@ -218,6 +253,7 @@ function inspectAuthorization() {
     requireEvidence(ancestor(record.base, base), "main was rewritten since authorization");
     verifyHeads(record, { head, remote, pr, allowPending: true, requeue: true });
     if (record.head !== record.base) ticketPaths(base, record.head);
+    if (record.base !== base && !ancestor(record.head, base)) mergedTree(base, record.head);
     if (record.base !== base || record.pendingBaseIntegration) {
       console.log("main advanced; the next run will revalidate the ticket before publication");
     }
@@ -236,20 +272,14 @@ function guard() {
   const branch = "refs/heads/ticket/" + ticket;
   const head = git("rev-parse", "HEAD");
   requireEvidence(git("symbolic-ref", "HEAD") === branch && !git("status", "--porcelain"), "ticket checkout changed");
-  let { base, remote } = remoteHeads(repository, branch);
-  if (git("rev-parse", "refs/remotes/origin/main") !== base) {
-    git("fetch", "--quiet", "origin", "+refs/heads/main:refs/remotes/origin/main");
-    ({ base, remote } = remoteHeads(repository, branch));
-    if (git("rev-parse", "refs/remotes/origin/main") !== base) {
-      throw new BaseAdvanced("main advanced during fetch; rechecking ticket");
-    }
-  }
+  const { base, remote } = remoteHeads(repository, branch);
 
   const file = join(process.env.RUNNER_TEMP, "publication.json");
   const scope = { repository, epic, ticket, revision };
   const release = join(scratch, "agent-input-previews", "ticket-" + ticket, "revision.requeued");
   let record;
   if (!existsSync(file)) {
+    refreshTrackingBase(repository, ticket, base, remote);
     requireEvidence(action === "check" && phase === "implement" && !pr && !remote && ancestor(head, base),
       "existing work has no authorization for this ticket");
     record = { ...scope, base: head, head, published: "", pr: "" };
@@ -263,8 +293,6 @@ function guard() {
     requireEvidence(Object.entries(scope).every(([key, value]) => record[key] === value),
       "ticket, epic or revision changed since authorization");
   }
-  requireEvidence(ancestor(record.base, base), "main was rewritten since authorization");
-
   if (action === "accept") {
     // Charge fix attempts and classify the implementation before authorizing
     // its exact imported commit. An interruption earlier cannot publish it.
@@ -284,10 +312,10 @@ function guard() {
   // journaled before changing the checkout so an interruption can finish it.
   save(file, record);
   rmSync(release, { force: true });
+  refreshTrackingBase(repository, ticket, base, remote);
+  requireEvidence(ancestor(record.base, base), "main was rewritten since authorization");
   if (record.pendingBaseIntegration) {
-    if (head !== record.head) git("-c", "core.hooksPath=/dev/null", "merge", "--ff-only", "--no-overwrite-ignore", record.head);
-    delete record.pendingBaseIntegration;
-    save(file, record);
+    finishIntegration(file, record, branch);
     throw new BaseAdvanced("completed interrupted base integration; rechecking ticket");
   }
   if (record.base !== base) {
@@ -300,11 +328,7 @@ function guard() {
       }
       record.base = base;
       save(file, record);
-      if (record.pendingBaseIntegration) {
-        git("-c", "core.hooksPath=/dev/null", "merge", "--ff-only", "--no-overwrite-ignore", record.head);
-        delete record.pendingBaseIntegration;
-        save(file, record);
-      }
+      if (record.pendingBaseIntegration) finishIntegration(file, record, branch);
     }
     throw new BaseAdvanced("main advanced; rechecking ticket");
   }

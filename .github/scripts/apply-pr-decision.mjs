@@ -1,6 +1,6 @@
 // Apply bookkeeping separately from merging. A merge always derives a new
 // decision from authenticated state and fresh GitHub observations.
-import { BaseAdvanced, requireChecks, requireCurrentBase, requireDescription, ticketPaths } from "./ticket-publication.mjs";
+import { BaseAdvanced, Hold, requireChecks, requireCurrentBase, requireDescription, requireStrictMain, ticketPaths } from "./ticket-publication.mjs";
 import { gatherState } from "./gh-pr-state.mjs";
 import { derivePhase, PHASES } from "./derive-phase.mjs";
 import { execFileSync } from "node:child_process";
@@ -62,8 +62,9 @@ export function mergeReviewed({ repository, pr, branch, base, headSha }, gather 
       state.identity.base !== base || state.mergeable !== "MERGEABLE") {
     throw new Error("Current review and checks do not authorize this merge");
   }
+  let record;
   if (process.env.TICKET_REVISION) {
-    const record = JSON.parse(readFileSync(resolve(process.env.RUNNER_TEMP, "publication.json")));
+    record = JSON.parse(readFileSync(resolve(process.env.RUNNER_TEMP, "publication.json")));
     if (record.revision !== process.env.TICKET_REVISION || record.head !== headSha ||
         record.published !== headSha || record.id !== state.identity.id || record.pr !== String(pr) ||
         state.review?.revision !== record.revision || state.review?.base !== record.base) {
@@ -72,10 +73,18 @@ export function mergeReviewed({ repository, pr, branch, base, headSha }, gather 
     requireDescription(record.ticket, state);
     execFileSync("git", ["merge-base", "--is-ancestor", record.base, headSha], { stdio: "ignore" });
     requireChecks(ticketPaths(record.base, headSha), state.checks);
+    requireStrictMain(repository);
     requireCurrentBase(repository, record.ticket, record.base, headSha);
   }
-  run(["pr", "merge", String(pr), "--repo", repository, "--squash", "--delete-branch",
-    "--match-head-commit", headSha]);
+  try {
+    run(["pr", "merge", String(pr), "--repo", repository, "--squash", "--delete-branch",
+      "--match-head-commit", headSha]);
+  } catch (error) {
+    // A strict main rule can refuse a merge if the base advanced after the
+    // final read. Resume on the new base instead of handing back the ticket.
+    if (record) requireCurrentBase(repository, record.ticket, record.base, headSha);
+    throw error;
+  }
 }
 
 function main() {
@@ -92,8 +101,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   try {
     main();
   } catch (error) {
-    if (!(error instanceof BaseAdvanced)) throw error;
+    if (!(error instanceof BaseAdvanced) && !(error instanceof Hold)) throw error;
     console.error(error.message);
-    process.exitCode = 80;
+    process.exitCode = error instanceof BaseAdvanced ? 80 : 78;
   }
 }

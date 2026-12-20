@@ -74,6 +74,8 @@ function execute() {
     if (endpoint === "") return !existsSync(process.env.HOME + "/no-push");
     if (endpoint?.startsWith("/actions/runs")) return { workflow_runs: [] };
     if (endpoint === "/issues/99/sub_issues?per_page=100") return [state.map(issue)];
+    if (endpoint === "/rules/branches/main") return [{ type: "required_status_checks",
+      parameters: { strict_required_status_checks_policy: !state.some(t => t.looseMain) } }];
     if (endpoint?.startsWith("/actions/workflows/pr-ci.yml/runs?")) {
       const sha = new URLSearchParams(endpoint.split("?")[1]).get("head_sha");
       const t = state.find(t => t.pr && !t.pr.isDraft && head(t) === sha);
@@ -83,7 +85,7 @@ function execute() {
       return { workflow_runs: runs };
     }
     const [, resource, id, action, label] = endpoint?.split("/") ?? [];
-    if (resource === "issues" && !action) return ticket(id).blockedBy?.filter(n => !ticket(n).merged).length ?? 0;
+    if (resource === "issues" && !action) return ticket(id).blockedBy?.filter(n => !ticket(n)?.merged).length ?? 0;
     const t = byPr(id);
     if (action === "merge") return merge(t, field("sha"));
     if (action === "comments") return comment(t);
@@ -139,7 +141,21 @@ function execute() {
       return pr(t);
     }
     if (sub === "comment") return comment(t);
-    if (sub === "merge") return merge(t, flag("--match-head-commit"));
+    if (sub === "merge") {
+      if (t.advanceAtMergeCall && !t.advanced) {
+        const base = git("rev-parse", "main");
+        const tree = git("rev-parse", base + "^{tree}");
+        t.advanced = git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+          "commit-tree", tree, "-p", base, "-m", "Concurrent merge just before merge request");
+        git("update-ref", "refs/heads/main", t.advanced, base);
+        save();
+        // Strict required checks reject a head behind main, even if the
+        // client's previous base observation and matching head were valid.
+        console.error("The head branch is not up to date with the base branch");
+        process.exit(1);
+      }
+      return merge(t, flag("--match-head-commit"));
+    }
     if (sub === "ready") {
       t.pr.isDraft = args.includes("--undo");
       if (!t.pr.isDraft) {

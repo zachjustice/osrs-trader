@@ -64,7 +64,9 @@ What a run authorizes
   The driver pins issue revisions and filters discussion. Each provider
   works through an offline Docker shell with cached Go and npm dependencies.
   Only the driver publishes. It requires independent review and passing
-  applicable CI on the same head. After both providers hit quota it waits
+  applicable CI on the same head. Main must require branches to be up to
+  date before merging, so GitHub enforces the base check at merge time.
+  After both providers hit quota it waits
   and retries. Runner, workflow, approval, deployment and unfamiliar changes
   require a maintainer. Independent routine tickets continue after a hold.
 
@@ -430,15 +432,16 @@ fi
 # first so a killed run can resume its claimed work.
 # ---------------------------------------------------------------------------
 frontier_candidates() {
-  local pages
+  local pages epic="${1:-$EPIC}" include_held="${2:-false}"
   if ! pages="$(gh_retry api --paginate --slurp \
-      "repos/$REPO/issues/$EPIC/sub_issues?per_page=100")"; then
+      "repos/$REPO/issues/$epic/sub_issues?per_page=100")"; then
     return 1
   fi
-  jq -r --arg repo "https://api.github.com/repos/$REPO" --arg login "$GH_LOGIN" '
+  jq -r --arg repo "https://api.github.com/repos/$REPO" --arg login "$GH_LOGIN" --argjson includeHeld "$include_held" '
     [ .[][] |
       select(.repository_url == $repo and .state == "open") |
-      select(any(.labels[]; .name == "ready-for-agent")) |
+      select(any(.labels[]; .name == "ready-for-agent" or ($includeHeld and .name == "ready-for-human"))) |
+      select(($includeHeld | not) or all(.labels[]; .name != "research")) |
       {number, mine: any(.assignees[]; .login == $login),
        free: (.assignees | length == 0)} |
       select(.mine or .free)
@@ -1509,6 +1512,10 @@ run_merge() {
     2>&1 | tee -a "$LOG"
   local merge_status="${PIPESTATUS[0]}"
   if [[ $merge_status -eq $EXIT_BASE_ADVANCED ]]; then return "$merge_status"; fi
+  if [[ $merge_status -eq $EXIT_INPUT_HOLD ]]; then
+    PHASE_FAILURE="merge authorization could not be verified; see the private log"
+    return "$merge_status"
+  fi
 
   # Ask GitHub whether it actually merged, rather than trusting the exit status
   # of a pipeline. This is the only irreversible step the driver takes -- the
@@ -1606,10 +1613,21 @@ hand_back() {
 # ---------------------------------------------------------------------------
 inspect_publication() {
   local num="$1" wt="$2" path="$ROOT_DIR" checkout="branch" scope="${3:-}"
-  local temp pin="$ROOT_DIR/.scratch/agent-input-previews/ticket-$num/revision" status=0
+  local temp pin="$ROOT_DIR/.scratch/agent-input-previews/ticket-$num/revision" status=0 epic candidates base_status
   [[ "${AGENT_EXCHANGE:-}" != 1 && "$BASE_BRANCH" == main ]] || return 0
   if [[ -d "$wt" ]]; then path="$wt"; checkout="worktree"; fi
-  (cd "$path" && RUNNER_TEMP="$LOG_DIR/ticket-$num" node "$SCRIPTS_DIR/ticket-publication.mjs" inspect "$REPO" "$num" "$PR_NUMBER" "$checkout") || return $?
+  base_status="$(cd "$path" && RUNNER_TEMP="$LOG_DIR/ticket-$num" node "$SCRIPTS_DIR/ticket-publication.mjs" inspect "$REPO" "$num" "$PR_NUMBER" "$checkout")" || return $?
+  if ! open_blockers "$num" || [[ "$OPEN_BLOCKERS" != 0 ]]; then
+    echo "ticket has open or unverifiable dependencies" >&2
+    return 1
+  fi
+  if [[ -f "$LOG_DIR/ticket-$num/publication.json" ]]; then
+    epic="$(jq -er '.epic' "$LOG_DIR/ticket-$num/publication.json")" || return 1
+    if ! candidates="$(frontier_candidates "$epic" true)" || ! grep -qx "$num" <<< "$candidates"; then
+      echo "ticket is no longer eligible in its authorized epic" >&2
+      return 1
+    fi
+  fi
   # A requeue explicitly reselects inputs. A selection preview instead checks
   # the current pin, when present. Neither operation writes a real preview.
   temp="$(mktemp -d)" || return 1
@@ -1621,6 +1639,7 @@ inspect_publication() {
       "$APPROVAL_FILE" "$temp/issue-inputs.json" >/dev/null || status=$?
   fi
   rm -rf "$temp"
+  if [[ $status -eq 0 && -n "$base_status" ]]; then printf '%s\n' "$base_status"; fi
   return "$status"
 }
 

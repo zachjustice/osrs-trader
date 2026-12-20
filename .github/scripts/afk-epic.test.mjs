@@ -6,8 +6,9 @@
 // checkout. For container isolation checks run agent-publisher.test.mjs
 // separately with AGENT_TEST_IMAGE as documented alongside those tests.
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { execFileSync, spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -31,6 +32,8 @@ function epic(t, tickets) {
     cpSync(new URL("../../" + name, import.meta.url), join(repo, name));
   }
   writeFileSync(join(repo, ".gitignore"), ".scratch/\n");
+  mkdirSync(join(repo, "internal/rehearsal"), { recursive: true });
+  writeFileSync(join(repo, "internal/rehearsal/shared.txt"), "original\n");
   writeFileSync(file, JSON.stringify(tickets.map(ticket => ({ work: [], comments: [], checks: [], ...ticket }))));
   const env = {
     HOME: dir, GIT_CONFIG_NOSYSTEM: "1", GIT_ALLOW_PROTOCOL: "file", PATH: tools + ":" + process.env.PATH,
@@ -72,6 +75,17 @@ function epic(t, tickets) {
 case " $* " in
   *" remote get-url "*" origin ") echo git@github.com:zachjustice/osrs-trader.git; exit 0 ;;
   *" push "*) echo "$*" >> "$EPIC_STATE.pushes" ;;
+  *" fetch --quiet origin +refs/heads/main:refs/remotes/origin/main "*)
+    if [ -e "$HOME/advance-on-fetch" ] && [ ! -e "$HOME/fetch-advanced" ]; then
+      "$REAL_GIT" "$@" || exit $?
+      base=$("$REAL_GIT" --git-dir "$EPIC_ORIGIN" rev-parse main)
+      tree=$("$REAL_GIT" --git-dir "$EPIC_ORIGIN" rev-parse "$base^{tree}")
+      next=$("$REAL_GIT" --git-dir "$EPIC_ORIGIN" -c user.name=Fixture -c user.email=fixture@example.invalid commit-tree "$tree" -p "$base" -m "Advance during fetch")
+      "$REAL_GIT" --git-dir "$EPIC_ORIGIN" update-ref refs/heads/main "$next" "$base"
+      touch "$HOME/fetch-advanced"
+      exit 0
+    fi ;;
+
   *" merge --ff-only --no-overwrite-ignore "*)
     for last; do :; done
     if [ -e "$HOME/interrupt-integration" ] && [ ! -e "$HOME/integration-interrupted" ] &&
@@ -103,7 +117,30 @@ exec "$REAL_GIT" "$@"
     git("--git-dir", origin, "update-ref", "refs/heads/main", advanced, base);
     return advanced;
   }
-  return { state, run, advance,
+  function renameSharedOnMain() {
+    const base = git("--git-dir", origin, "rev-parse", "main");
+    const treeEnv = { ...env, GIT_INDEX_FILE: join(dir, "main-rename-index") };
+    const treeGit = (...args) => execFileSync(env.REAL_GIT, ["--git-dir", origin, ...args],
+      { env: treeEnv, encoding: "utf8" }).trim();
+    treeGit("read-tree", base);
+    const blob = treeGit("rev-parse", base + ":internal/rehearsal/shared.txt");
+    execFileSync(env.REAL_GIT, ["--git-dir", origin, "update-index", "--index-info"], {
+      env: treeEnv, input: "0 " + "0".repeat(40) + "\tinternal/rehearsal/shared.txt\n",
+    });
+    treeGit("update-index", "--add", "--cacheinfo", "100644", blob, ".github/sensitive.txt");
+    const tree = treeGit("write-tree");
+    const next = treeGit("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit-tree", tree, "-p", base, "-m", "Rename file on main");
+    treeGit("update-ref", "refs/heads/main", next, base);
+  }
+  function indexHash(number) {
+    const wt = join(dir, "worktrees", "osrs-ticket-" + number);
+    const index = git("-C", wt, "rev-parse", "--path-format=absolute", "--git-path", "index");
+    return createHash("sha256").update(readFileSync(index)).digest("hex");
+  }
+  return { state, run, advance, renameSharedOnMain, indexHash,
+    touchTracked: number => utimesSync(join(dir, "worktrees", "osrs-ticket-" + number, "internal/rehearsal/shared.txt"), 1700000000, 1700000000),
+    advanceOnFetch: () => writeFileSync(join(dir, "advance-on-fetch"), ""),
+    fetchAdvanced: () => existsSync(join(dir, "fetch-advanced")),
     edit: change => { const data = state(); change(data[0]); writeFileSync(file, JSON.stringify(data)); },
     authorization: number => read(join(repo, `.scratch/afk-logs/ticket-${number}/publication.json`)),
     removeAuthorization: number => rmSync(join(repo, `.scratch/afk-logs/ticket-${number}/publication.json`)),
@@ -255,6 +292,8 @@ test("requeue previews a held authorized PR without writing and resumes on an ad
   const before = f.state();
   const record = f.authorization(14);
   const tracking = f.trackingBase();
+  f.touchTracked(14);
+  const index = f.indexHash(14);
   const preview = f.run("--requeue", "14", "--dry-run");
   assert.equal(preview.status, 0, preview.diagnostics);
   assert.match(preview.output, /Would change/);
@@ -264,6 +303,7 @@ test("requeue previews a held authorized PR without writing and resumes on an ad
   assert.deepEqual(publicState(f.state()), publicState(before));
   assert.equal(f.authorization(14), record);
   assert.equal(f.trackingBase(), tracking);
+  assert.equal(f.indexHash(14), index);
   const requeued = f.run("--requeue", "14");
   assert.equal(requeued.status, 0, requeued.diagnostics);
   const resumed = f.run();
@@ -309,7 +349,11 @@ test("a requeue retains missing authorization and changed remote heads as holds"
   assert.equal(initial.status, 0, initial.diagnostics);
   const [t] = f.state();
   const advanced = f.advance();
-  f.edit(ticket => { ticket.hold = true; });
+  f.edit(ticket => { ticket.hold = true; ticket.blockedBy = [999]; });
+  const blocked = f.run("--requeue", "17", "--dry-run");
+  assert.equal(blocked.status, 1, blocked.diagnostics);
+  assert.match(blocked.output, /open or unverifiable dependencies/);
+  f.edit(ticket => { delete ticket.blockedBy; });
   f.moveRemote(17, advanced);
   const moved = f.run("--requeue", "17", "--dry-run");
   assert.equal(moved.status, 1, moved.diagnostics);
@@ -347,4 +391,50 @@ test("main advancing at the merge-time evidence check requires a new reviewed an
   assert.deepEqual(t.work.map(w => w.phase), ["implement", "review", "review"]);
   assert.notEqual(t.created, t.merged);
   assert.equal(f.pushes().length, 2);
+});
+
+test("another main advance during the accept fetch preserves the already authorized worker head", context => {
+  const f = epic(context, [{ number: 20, advanceDuring: "implement" }]);
+  f.advanceOnFetch();
+  const result = f.run();
+  assert.ok(f.fetchAdvanced());
+  const [t] = f.state();
+  assertMerged(t, result.diagnostics);
+  assert.deepEqual(t.work.map(w => w.phase), ["implement", "review"]);
+  assert.equal(f.pushes().length, 1);
+});
+
+test("requeue detects a main-side rename that would apply ticket edits at a sensitive destination", context => {
+  const f = epic(context, [{ number: 21, editShared: true }]);
+  const initial = f.run("--no-merge");
+  assert.equal(initial.status, 0, initial.diagnostics);
+  f.renameSharedOnMain();
+  f.edit(t => { t.hold = true; });
+  const preview = f.run("--requeue", "21", "--dry-run");
+  assert.equal(preview.status, 1, preview.diagnostics);
+  assert.match(preview.output, /sensitive or unfamiliar change/);
+  assert.ok(f.state()[0].hold);
+  assert.equal(f.pushes().length, 1);
+});
+
+test("strict required checks reject a merge when main advances after the final base check", context => {
+  const f = epic(context, [{ number: 22, advanceAtMergeCall: true }]);
+  const result = f.run();
+  const [t] = f.state();
+  assertMerged(t, result.diagnostics);
+  assert.ok(t.advanced);
+  assert.deepEqual(t.work.map(w => w.phase), ["implement", "review", "review"]);
+  assert.equal(f.pushes().length, 2);
+});
+
+test("unattended merging requires strict main protection", context => {
+  const f = epic(context, [{ number: 23, looseMain: true }]);
+  const verified = f.run("--no-merge");
+  assert.equal(verified.status, 0, verified.diagnostics);
+  assert.ok(!f.state()[0].hold);
+  const result = f.run();
+  const [t] = f.state();
+  assert.ok(t.hold && !t.merged, result.diagnostics);
+  assert.match(result.diagnostics, /main must require branches to be up to date/);
+  assert.equal(f.pushes().length, 1);
 });
