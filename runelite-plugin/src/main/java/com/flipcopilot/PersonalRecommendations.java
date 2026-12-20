@@ -35,13 +35,17 @@ import org.slf4j.LoggerFactory;
  * shape: {@link #decide} retries the same {@link DecisionSubmission}, so its
  * {@code decision_id} survives every retry; a 409 or 404 is handed to
  * {@link Listener#onDecisionRefused} and never sent again as a new Decision.
+ * Every queued attempt (a back-off, a 429 cooldown or a wait for renewal)
+ * holds the Decision with the binding, session generation and tier it was
+ * made under, not a bearer: the bearer is resolved when the attempt sends.
  *
  * <b>Replies.</b> A Recommendation applies only while the session that sent it
  * is still the current one ({@link PluginSession#isCurrent}: same Account,
  * Linked device and origin), the plugin's session generation and tier are
- * unchanged, the live-state/history revision matches, and no newer poll exists. A Decision retry also stops once its
- * session is gone, so a Decision made under Account A can never be re-sent
- * with Account B's bearer.
+ * unchanged, the live-state/history revision matches, and no newer poll exists. A Decision retry
+ * is dropped once the binding (origin, Account, Linked device), session
+ * generation or tier changes, so a Decision made under Account A can never be
+ * re-sent with Account B's bearer, while a renewal of the same binding keeps it.
  *
  * <b>Renewal.</b> 401 goes to {@link PluginSession#reportUnauthorized}
  * (silent renewal). A Decision refused with 401, whether its bearer is still
@@ -51,7 +55,9 @@ import org.slf4j.LoggerFactory;
  * device. {@link #resumePending} sends it, as the same
  * {@link DecisionSubmission} and within {@link #MAX_ATTEMPTS}, under the
  * verified successor only while that binding, the session generation and the
- * tier still match; otherwise it is dropped.
+ * tier still match; otherwise it is dropped. A back-off or 429 retry that
+ * comes due during a renewal joins that wait, and one that comes due after it
+ * goes out under the successor.
  *
  * <b>Failures.</b> A 403 that says the Character is inactive goes to
  * {@link Listener#onInactive} with the Character's current access: the
@@ -133,26 +139,31 @@ public final class PersonalRecommendations
 	private Scheduler.Cancellable pollCooldownTimer;
 	private long pollCooldownVersion;
 	private Runnable pendingPoll;
-	private final List<Runnable> pendingDecisions = new ArrayList<>();
+	private final List<PendingDecision> pendingDecisions = new ArrayList<>();
 	private final List<PendingDecision> pendingRenewalDecisions = new ArrayList<>();
 
-	/** A Decision waiting for a renewed bearer, with the binding it was made under. */
+	/** One attempt at a Decision, with the binding and question it was made under; never a bearer. */
 	private static final class PendingDecision
 	{
 		final String binding;
 		final DecisionSubmission decision;
 		final long generation;
 		final int horizonMinutes;
-		final int nextAttempt;
+		final int attempt;
 
 		PendingDecision(String binding, DecisionSubmission decision, long generation,
-			int horizonMinutes, int nextAttempt)
+			int horizonMinutes, int attempt)
 		{
 			this.binding = binding;
 			this.decision = decision;
 			this.generation = generation;
 			this.horizonMinutes = horizonMinutes;
-			this.nextAttempt = nextAttempt;
+			this.attempt = attempt;
+		}
+
+		PendingDecision next()
+		{
+			return new PendingDecision(binding, decision, generation, horizonMinutes, attempt + 1);
 		}
 	}
 
@@ -245,7 +256,7 @@ public final class PersonalRecommendations
 			log.debug("decision not sent: no connected session");
 			return;
 		}
-		sendDecision(auth, decision, context.generation(), context.horizonMinutes(), 1);
+		sendDecision(new PendingDecision(bindingOf(auth), decision, context.generation(), context.horizonMinutes(), 1));
 	}
 
 	/**
@@ -260,25 +271,15 @@ public final class PersonalRecommendations
 		{
 			return;
 		}
-		SessionAuthorization current = session.authorization();
-		if (current == null || pendingRenewalDecisions.isEmpty())
+		if (session.authorization() == null || pendingRenewalDecisions.isEmpty())
 		{
 			return;
 		}
-		String binding = bindingOf(current);
 		List<PendingDecision> ready = new ArrayList<>(pendingRenewalDecisions);
 		pendingRenewalDecisions.clear();
 		for (PendingDecision pending : ready)
 		{
-			if (pending.binding.equals(binding) && pending.generation == context.generation()
-				&& pending.horizonMinutes == context.horizonMinutes())
-			{
-				sendDecision(current, pending.decision, pending.generation, pending.horizonMinutes, pending.nextAttempt);
-			}
-			else
-			{
-				log.debug("decision dropped: the binding or the question changed during renewal");
-			}
+			sendDecision(pending);
 		}
 	}
 
@@ -385,29 +386,54 @@ public final class PersonalRecommendations
 
 	// -- decisions --------------------------------------------------------------
 
-	private boolean currentDecision(SessionAuthorization auth, long generation, int horizonMinutes)
+	/** The binding the session holds now: connected, or renewing in place; null otherwise. */
+	private String currentBinding()
 	{
-		return session.isCurrent(auth) && generation == context.generation()
-			&& horizonMinutes == context.horizonMinutes();
+		SessionAuthorization auth = session.authorization();
+		if (auth != null)
+		{
+			return bindingOf(auth);
+		}
+		SessionView view = session.view();
+		return view.renewing() ? bindingOf(view) : null;
 	}
 
-	private void sendDecision(SessionAuthorization auth, DecisionSubmission decision, long generation,
-		int horizonMinutes, int attempt)
+	/** True while the Decision's binding, session generation and tier are all still the current ones. */
+	private boolean wanted(PendingDecision pending)
+	{
+		return pending.generation == context.generation() && pending.horizonMinutes == context.horizonMinutes()
+			&& pending.binding.equals(currentBinding());
+	}
+
+	/**
+	 * Sends one attempt under the bearer connected now. It waits for a renewal
+	 * of its own binding or for a 429 cooldown, and is dropped once its binding
+	 * or question changed.
+	 */
+	private void sendDecision(PendingDecision pending)
 	{
 		if (!personalAllowed.getAsBoolean())
 		{
 			return;
 		}
-		if (!currentDecision(auth, generation, horizonMinutes))
+		if (!wanted(pending))
 		{
+			log.debug("decision dropped: the binding or the question changed");
 			return;
 		}
 		if (activeDecisionCooldowns > 0)
 		{
-			pendingDecisions.add(() -> sendDecision(auth, decision, generation, horizonMinutes, attempt));
+			pendingDecisions.add(pending);
 			return;
 		}
-		api.postDecision(auth.credential(), decision, new FlipApiClient.DecisionAckCallback()
+		SessionAuthorization auth = session.authorization();
+		if (auth == null)
+		{
+			// The bearer is withheld only while it renews; the Decision waits for the successor.
+			pendingRenewalDecisions.add(pending);
+			return;
+		}
+		api.postDecision(auth.credential(), pending.decision, new FlipApiClient.DecisionAckCallback()
 		{
 			@Override
 			public void onSuccess(DecisionAck ack)
@@ -418,15 +444,15 @@ public final class PersonalRecommendations
 			@Override
 			public void onFailure(IOException e)
 			{
-				ui.execute(() -> decisionFailed(auth, decision, generation, horizonMinutes, attempt, e));
+				ui.execute(() -> decisionFailed(auth, pending, e));
 			}
 		});
 	}
 
-	private void decisionFailed(SessionAuthorization auth, DecisionSubmission decision, long generation,
-		int horizonMinutes, int attempt, IOException failure)
+	private void decisionFailed(SessionAuthorization auth, PendingDecision pending, IOException failure)
 	{
 		TransportException transport = failure instanceof TransportException ? (TransportException) failure : null;
+		int attempt = pending.attempt;
 		if (transport != null && transport.kind() == TransportException.Kind.AUTHENTICATION)
 		{
 			// A current bearer starts the renewal; a stale one changes nothing, as a renewal
@@ -438,18 +464,17 @@ public final class PersonalRecommendations
 				log.warn("decision not recorded after {} attempts", attempt);
 				return;
 			}
-			pendingRenewalDecisions.add(new PendingDecision(bindingOf(auth), decision, generation, horizonMinutes,
-				attempt + 1));
+			pendingRenewalDecisions.add(pending.next());
 			resumePending();
 			return;
 		}
-		if (!currentDecision(auth, generation, horizonMinutes) || reportRefusal(auth, transport))
+		if (!wanted(pending) || reportRefusal(auth, transport))
 		{
 			return;
 		}
 		if (transport != null && !retryable(transport))
 		{
-			listener.onDecisionRefused(decision, transport);
+			listener.onDecisionRefused(pending.decision, transport);
 			return;
 		}
 		if (attempt >= MAX_ATTEMPTS)
@@ -460,16 +485,11 @@ public final class PersonalRecommendations
 		}
 		if (isRateLimited(transport))
 		{
-			pendingDecisions.add(() -> sendDecision(auth, decision, generation, horizonMinutes, attempt + 1));
+			pendingDecisions.add(pending.next());
 			coolDecisions(delayFor(transport, attempt));
 			return;
 		}
-		scheduler.schedule(() -> ui.execute(() -> {
-			if (currentDecision(auth, generation, horizonMinutes))
-			{
-				sendDecision(auth, decision, generation, horizonMinutes, attempt + 1);
-			}
-		}), delayFor(transport, attempt));
+		scheduler.schedule(() -> ui.execute(() -> sendDecision(pending.next())), delayFor(transport, attempt));
 	}
 
 	private void coolPoll(Duration delay)
@@ -505,11 +525,11 @@ public final class PersonalRecommendations
 			{
 				return;
 			}
-			List<Runnable> ready = new ArrayList<>(pendingDecisions);
+			List<PendingDecision> ready = new ArrayList<>(pendingDecisions);
 			pendingDecisions.clear();
-			for (Runnable next : ready)
+			for (PendingDecision next : ready)
 			{
-				next.run();
+				sendDecision(next);
 			}
 		}), delay);
 	}

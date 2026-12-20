@@ -732,6 +732,96 @@ public class PersonalRecommendationsTest
 	}
 
 	@Test
+	public void aRateLimitedDecisionIsSentOnceUnderTheRenewedBearer() throws Exception
+	{
+		retryAcrossRenewal(new Reply(429, String.format(ERROR_JSON, "rate_limited")).header("Retry-After", "7"));
+	}
+
+	@Test
+	public void aTransientDecisionRetryIsSentOnceUnderTheRenewedBearer() throws Exception
+	{
+		retryAcrossRenewal(new Reply(503, String.format(ERROR_JSON, "unavailable")));
+	}
+
+	@Test
+	public void aDecisionRetryDueWhileTheBearerRenewsWaitsForTheSuccessor() throws Exception
+	{
+		h.server.script(DECISIONS, new Reply(429, String.format(ERROR_JSON, "rate_limited")).header("Retry-After", "7"));
+		h.server.byDefault(DECISIONS, new Reply(200, ACK_JSON));
+		feed.decide(decision("retry-during-renewal", 42));
+		untilTimers(1);
+		int retry = h.scheduler.tasks.size() - 1;
+
+		h.storage.held = true;
+		h.session.reportUnauthorized(h.session.authorization());
+		h.settle();
+		assertTrue(h.last().toString(), h.last().renewing());
+		h.scheduler.forceFire(retry);
+		h.settle();
+		assertEquals("nothing goes out without a bearer", 1, h.server.requests(DECISIONS).size());
+
+		h.storage.held = false;
+		h.until(view -> view.phase() == Phase.CONNECTED && h.refreshes.get() == 1);
+		feed.resumePending();
+		h.untilRequested(DECISIONS, 2);
+		feed.resumePending();
+		pumpUntilQuiet();
+		List<Seen> sent = h.server.requests(DECISIONS);
+		assertEquals("one successful send", 2, sent.size());
+		assertEquals(sent.get(0).body, sent.get(1).body);
+		assertEquals("Bearer bearer-2", sent.get(1).authorization);
+	}
+
+	@Test
+	public void aRateLimitedDecisionIsDroppedAfterTheBindingChanges() throws Exception
+	{
+		h.server.script(DECISIONS, new Reply(429, String.format(ERROR_JSON, "rate_limited")).header("Retry-After", "7"));
+		h.server.byDefault(DECISIONS, new Reply(200, ACK_JSON));
+		feed.decide(decision("a-limited", 42));
+		untilTimers(1);
+		int retry = h.scheduler.tasks.size() - 1;
+
+		h.session.logout();
+		h.until(Phase.RECONNECT_REQUIRED);
+		h.server.byDefault(OkHttpIdentityCheck.ME_PATH, new Reply(200, me("u-2", "Op Beta", "active", DEVICE_B)));
+		h.connectAndApprove(Phase.DEVICE_CHANGED);
+		h.session.acceptDeviceChange();
+		h.until(view -> view.phase() == Phase.CONNECTED && "Op Beta".equals(view.accountName()));
+
+		h.scheduler.forceFire(retry);
+		feed.resumePending();
+		pumpUntilQuiet();
+		assertEquals("A's Decision is never sent under B's bearer", 1, h.server.requests(DECISIONS).size());
+	}
+
+	/**
+	 * {@code first} fails the Decision under bearer-1; the same binding renews
+	 * to bearer-2 before the retry is due, and the retry goes out once under it.
+	 */
+	private void retryAcrossRenewal(Reply first) throws Exception
+	{
+		h.server.script(DECISIONS, first);
+		h.server.byDefault(DECISIONS, new Reply(200, ACK_JSON));
+		feed.decide(decision("across-renewal", 42));
+		untilTimers(1);
+		int retry = h.scheduler.tasks.size() - 1;
+
+		h.session.reportUnauthorized(h.session.authorization());
+		h.until(view -> view.phase() == Phase.CONNECTED && h.refreshes.get() == 1);
+		h.scheduler.forceFire(retry);
+		h.untilRequested(DECISIONS, 2);
+		feed.resumePending();
+		pumpUntilQuiet();
+
+		List<Seen> sent = h.server.requests(DECISIONS);
+		assertEquals("one successful send after the failed one", 2, sent.size());
+		assertEquals("the same decision_id and body", sent.get(0).body, sent.get(1).body);
+		assertEquals("Bearer bearer-1", sent.get(0).authorization);
+		assertEquals("Bearer bearer-2", sent.get(1).authorization);
+		assertTrue(refusals.isEmpty());
+	}
+
+	@Test
 	public void accountAsInFlightRepliesNeverReachAccountB() throws Exception
 	{
 		CountDownLatch hold = new CountDownLatch(1);
