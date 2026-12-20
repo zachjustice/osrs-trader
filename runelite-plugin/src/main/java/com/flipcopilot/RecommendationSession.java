@@ -21,11 +21,12 @@ import javax.annotation.Nullable;
  * applyResponse(), applyPinQuote()) must only ever be called from the Swing
  * EDT. Callers on the client thread or a background timer hop there first --
  * see FlipCopilotPlugin.fetchRecommendations, whose own doc comment states
- * this as its precondition. pinnedItemId/pinnedItem/pinnedItemQuote are
- * still `volatile`, not because more than one thread ever WRITES them, but
- * because FlipCopilotPlugin's onGameTick (client thread) reads the
- * currently pinned item directly, without hopping to the EDT first --
- * mirroring viewingItemId's own cross-thread rule in that file. skipIds has
+ * this as its precondition. The pin is one immutable {@link Pin} behind a
+ * single `volatile` reference, replaced whole on every transition, because
+ * FlipCopilotPlugin's client-thread readers (onGameTick, the search
+ * suggestion) read it without hopping to the EDT. A reader captures
+ * {@link #pin()} once and reads every field from that capture, so it never
+ * pairs one answer's item with another's source or quote. skipIds has
  * no such reader, so it stays a plain (non-volatile, non-thread-safe)
  * HashSet -- safe only because every access to it, read or write, is
  * already confined to the EDT.
@@ -61,16 +62,9 @@ class RecommendationSession
 	}
 
 	private final Set<Integer> skipIds = new HashSet<>();
-	private volatile int pinnedItemId = NO_ITEM;
-	private volatile ShortlistItem pinnedItem;
-	private volatile ItemQuote pinnedItemQuote;
-	/**
-	 * Which saved Recommendation (its {@code recommendation_id}) the pinned
-	 * item's numbers came from; null until an answer has pinned one.
-	 * A Decision must echo the Recommendation that showed the numbers, and a
-	 * pin that dropped out of the newest answer still shows an older one's.
-	 */
-	private volatile Long pinnedSourceId;
+	/** Null while nothing is pinned. */
+	@Nullable
+	private volatile Pin pin;
 
 	/**
 	 * Bumped whenever a response would no longer describe the card we want to
@@ -88,22 +82,17 @@ class RecommendationSession
 		return Collections.unmodifiableSet(skipIds);
 	}
 
+	/** The current pin, or null. Capture it once per reader; see the class comment. */
+	@Nullable
+	Pin pin()
+	{
+		return pin;
+	}
+
 	int pinnedItemId()
 	{
-		return pinnedItemId;
-	}
-
-	@Nullable
-	ShortlistItem pinnedItem()
-	{
-		return pinnedItem;
-	}
-
-	/** Non-null only once the pinned item has dropped out of a response and an on-demand quote was fetched for it -- see {@link Outcome#DROPPED}. */
-	@Nullable
-	ItemQuote pinnedItemQuote()
-	{
-		return pinnedItemQuote;
+		Pin current = pin;
+		return current == null ? NO_ITEM : current.itemId;
 	}
 
 	/**
@@ -114,9 +103,10 @@ class RecommendationSession
 	 */
 	void skip()
 	{
-		if (pinnedItemId != NO_ITEM)
+		Pin current = pin;
+		if (current != null)
 		{
-			skipIds.add(pinnedItemId);
+			skipIds.add(current.itemId);
 		}
 		clearPin();
 	}
@@ -131,9 +121,10 @@ class RecommendationSession
 	 */
 	void accept()
 	{
-		if (pinnedItemId != NO_ITEM)
+		Pin current = pin;
+		if (current != null)
 		{
-			skipIds.add(pinnedItemId);
+			skipIds.add(current.itemId);
 		}
 		clearPin();
 		generation++;
@@ -197,10 +188,7 @@ class RecommendationSession
 	 */
 	void clearPin()
 	{
-		pinnedItemId = NO_ITEM;
-		pinnedItem = null;
-		pinnedItemQuote = null;
-		pinnedSourceId = null;
+		pin = null;
 	}
 
 	/**
@@ -221,26 +209,25 @@ class RecommendationSession
 			clearPin();
 			return Outcome.EMPTY;
 		}
-		if (pinnedItemId == NO_ITEM)
+		Pin current = pin;
+		if (current == null)
 		{
 			if (items.isEmpty())
 			{
 				return Outcome.EMPTY;
 			}
-			ShortlistItem first = items.get(0);
-			pinnedItemId = first.getItemId();
-			pinnedItem = first;
-			pinnedItemQuote = null;
-			pinnedSourceId = sourceId;
+			pin = Pin.listed(items.get(0), sourceId);
 			return Outcome.NEW_PIN;
 		}
-		ShortlistItem match = findItemInList(items, pinnedItemId);
+		ShortlistItem match = findItemInList(items, current.itemId);
 		if (match != null)
 		{
-			pinnedItem = match;
-			pinnedItemQuote = null;
-			pinnedSourceId = sourceId;
+			pin = Pin.listed(match, sourceId);
 			return Outcome.UPDATED_IN_PLACE;
+		}
+		if (current.stage == Pin.Stage.LISTED)
+		{
+			pin = current.dropped();
 		}
 		return Outcome.DROPPED;
 	}
@@ -249,63 +236,116 @@ class RecommendationSession
 	 * Applies an on-demand GET /api/quote/{item_id} fetched for the pinned
 	 * item after it dropped out of a response ({@link Outcome#DROPPED}) --
 	 * supplies fresh numbers and, if set, the reason it stopped qualifying.
-	 * Dropped silently if the pin already moved on to a different item
-	 * before this landed (a skip, or a fresher response, arrived first).
+	 * Dropped silently if the pin already moved on to a different item, or
+	 * is listed again, before this landed (a skip, or a fresher response,
+	 * arrived first).
 	 */
 	void applyPinQuote(int itemId, ItemQuote quote)
 	{
-		if (pinnedItemId == itemId)
+		Pin current = pin;
+		if (current != null && current.itemId == itemId && current.stage != Pin.Stage.LISTED)
 		{
-			pinnedItemQuote = quote;
+			pin = current.requoted(quote);
 		}
 	}
 
 	/**
 	 * The numbers a POST /api/decisions call for the currently pinned item
-	 * should carry -- the numbers that were on screen at that moment, not
-	 * numbers re-fetched afterward. Callers (FlipCopilotPlugin's
-	 * skip and accept paths) must resolve this BEFORE calling {@link #skip()}
-	 * or {@link #clearPin()}, since both blank the pin this reads from.
-	 *
-	 * Resolves from whichever source is actually driving the card right now,
-	 * mirroring FlipCopilotPlugin.renderCurrentCandidate's own precedence:
-	 * the on-demand {@link #pinnedItemQuote()} if one has been fetched (only
-	 * possible once the pin has dropped out of a response --
-	 * since applyResponse() clears it on every NEW_PIN/UPDATED_IN_PLACE),
-	 * else the live {@link #pinnedItem()} (the common case, and also the
-	 * dropped-but-not-yet-requoted case). Once a quote has landed it is
-	 * authoritative and pinnedItem's now-stale numbers are never used again
-	 * for this pin, even though pinnedItem itself is left untouched (the card
-	 * must never blank). Returns null if nothing is pinned, or
-	 * if the only thing known about the pin is a quote missing any of
-	 * buy/sell/qty ({@link ItemQuote#hasQuote()} false) or net_unit (checked
-	 * separately -- hasQuote() doesn't cover it) -- callers must not post a
-	 * decision with fabricated or stale numbers, so no pending decision
-	 * beats a wrong one.
+	 * should carry; see {@link Pin#pendingDecision()}. Callers
+	 * (FlipCopilotPlugin's skip and accept paths) must resolve this BEFORE
+	 * calling {@link #skip()} or {@link #clearPin()}, since both blank the pin
+	 * this reads from. Null if nothing is pinned.
 	 */
 	@Nullable
 	PendingDecision pendingDecision()
 	{
-		if (pinnedItemId == NO_ITEM)
+		Pin current = pin;
+		return current == null ? null : current.pendingDecision();
+	}
+
+	/**
+	 * One pinned item as a single immutable value: its last listed numbers,
+	 * the saved Recommendation they came from, and the on-demand Quote once it
+	 * has dropped out and been requoted. Transitions return a new Pin.
+	 */
+	static final class Pin
+	{
+		enum Stage
 		{
-			return null;
+			/** The newest answer lists the item; {@link Pin#item} drives the card. */
+			LISTED,
+			/** The newest answer no longer lists it; its last numbers stay on screen pending a Quote. */
+			DROPPED,
+			/** Dropped, and an on-demand {@link Pin#quote} now drives the card. */
+			REQUOTED,
 		}
-		ItemQuote quote = pinnedItemQuote;
-		if (quote != null)
+
+		final int itemId;
+		/** The last listed numbers; never null, so the card never blanks. */
+		final ShortlistItem item;
+		/**
+		 * Which saved Recommendation (its {@code recommendation_id}) {@link #item}
+		 * came from; null for an answer that names none. A Decision must echo
+		 * the Recommendation that showed the numbers, and a dropped pin still
+		 * shows an older one's.
+		 */
+		@Nullable
+		final Long sourceId;
+		/** Non-null exactly when {@link #stage} is {@link Stage#REQUOTED}. */
+		@Nullable
+		final ItemQuote quote;
+		final Stage stage;
+
+		private Pin(ShortlistItem item, @Nullable Long sourceId, @Nullable ItemQuote quote, Stage stage)
 		{
-			if (quote.hasQuote() && quote.getNetUnit() != null)
+			this.itemId = item.getItemId();
+			this.item = item;
+			this.sourceId = sourceId;
+			this.quote = quote;
+			this.stage = stage;
+		}
+
+		static Pin listed(ShortlistItem item, @Nullable Long sourceId)
+		{
+			return new Pin(item, sourceId, null, Stage.LISTED);
+		}
+
+		Pin dropped()
+		{
+			return new Pin(item, sourceId, null, Stage.DROPPED);
+		}
+
+		Pin requoted(ItemQuote quote)
+		{
+			return new Pin(item, sourceId, quote, Stage.REQUOTED);
+		}
+
+		/**
+		 * The numbers on screen for this pin, not numbers re-fetched
+		 * afterward, mirroring FlipCopilotPlugin.renderCurrentCandidate's
+		 * precedence: the on-demand {@link #quote} once requoted, else the
+		 * listed {@link #item} (also while dropped but not yet requoted). A
+		 * landed Quote is authoritative, so item's stale numbers are never used
+		 * again for this pin. Null if that Quote is missing any of
+		 * buy/sell/qty ({@link ItemQuote#hasQuote()} false) or net_unit
+		 * (checked separately -- hasQuote() doesn't cover it): no pending
+		 * decision beats one with fabricated or stale numbers.
+		 */
+		@Nullable
+		PendingDecision pendingDecision()
+		{
+			if (quote != null)
 			{
-				return new PendingDecision(pinnedItemId, quote.getBuy(), quote.getSell(),
-					quote.getQty(), quote.getNetUnit(), pinnedSourceId);
+				if (quote.hasQuote() && quote.getNetUnit() != null)
+				{
+					return new PendingDecision(itemId, quote.getBuy(), quote.getSell(),
+						quote.getQty(), quote.getNetUnit(), sourceId);
+				}
+				return null;
 			}
-			return null;
+			return new PendingDecision(itemId, item.getBuy(), item.getSell(),
+				item.getQty(), item.getNetUnit(), sourceId);
 		}
-		if (pinnedItem != null)
-		{
-			return new PendingDecision(pinnedItemId, pinnedItem.getBuy(), pinnedItem.getSell(),
-				pinnedItem.getQty(), pinnedItem.getNetUnit(), pinnedSourceId);
-		}
-		return null;
 	}
 
 	/** See {@link #pendingDecision()}. Immutable snapshot -- safe to hold across the skip()/clearPin() call that follows resolving it. */
