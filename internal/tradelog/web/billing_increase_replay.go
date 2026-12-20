@@ -43,15 +43,22 @@ func (s *Server) replayIncrease(ctx context.Context, repo *journal.BillingReposi
 	if !found || inc.Status != "pending" || inc.InvoiceID != "" {
 		return nil
 	}
+	// A read error may be transient, so the intent stays pending for the next
+	// sweep. Only Stripe's report of a terminal Subscription settles it.
+	state, err := s.billing.ReadIncreaseState(ctx, inc.SubscriptionID)
+	if err != nil {
+		return err
+	}
+	if state.Ended {
+		return repo.FailUnsentIncrease(ctx, inc.ID)
+	}
+	// An ended Account has no interval, so the plan is parsed only after the
+	// Subscription is known to be live.
 	plan, err := billing.ParsePlan(inc.Characters, string(interval))
 	if err != nil {
 		return err
 	}
 	quantity := plan.Quantity()
-	state, err := s.billing.ReadIncreaseState(ctx, inc.SubscriptionID)
-	if err != nil {
-		return err
-	}
 	// The update may have reached Stripe before SetIncreaseInvoice committed.
 	if state.Quantity == quantity {
 		return nil
@@ -73,6 +80,9 @@ func (s *Server) replayIncrease(ctx context.Context, repo *journal.BillingReposi
 	state, readErr := s.billing.ReadIncreaseState(ctx, inc.SubscriptionID)
 	if readErr != nil {
 		return readErr
+	}
+	if state.Ended {
+		return repo.FailUnsentIncrease(ctx, inc.ID)
 	}
 	if state.Quantity == quantity {
 		return nil
