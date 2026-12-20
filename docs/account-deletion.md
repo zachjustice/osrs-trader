@@ -238,11 +238,16 @@ fix ([schema recovery](deployment-recovery.md#restore-after-a-schema-upgrade)).
    Restored copy written to /home/operator/flip-restore/journal.db. Promote it only with every journal writer stopped.
    ```
 
-   It refuses, and writes nothing to the destination, when the destination
-   already exists, `--identity` is missing or does not open the artifacts,
-   either artifact is corrupt or truncated, the receipts source is older than
-   the backup, or any stage fails. Fix the reported problem and run it again
-   with the same destination.
+   The command never replaces an existing destination. A missing or wrong
+   identity, a corrupt or truncated artifact, or an older receipts source
+   stops the restore before publication.
+
+   If the command fails after linking the checked copy into place, it tries
+   to remove that link and sync the directory again. If it confirms removal,
+   fix the reported problem and retry at the same path. If it reports
+   **publication uncertain**, the destination may still contain personal
+   data. Do not promote it. Inspect the path, resolve the filesystem error
+   and retry with a new destination. Promote only after the command succeeds.
 
 4. **Promote the checked copy** with every writer stopped. Copy it to the host
    with `scp ~/flip-restore/journal.db root@HOST:`. On the host, run
