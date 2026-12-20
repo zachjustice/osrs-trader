@@ -52,6 +52,23 @@ type wikiTSRow struct {
 	LowPriceVolume  *float64 `json:"lowPriceVolume"`
 }
 
+// replayMapping returns a checkpointed comparison's decoded input, or
+// fetches the current mapping for an ordinary DB replay.
+func replayMapping(ctx context.Context, cfg *config.Config, pinned []evaluate.MappingItem) ([]evaluate.MappingItem, error) {
+	if pinned != nil {
+		return pinned, nil
+	}
+	wc, err := wiki.NewClient(cfg.CacheDir, cfg.UserAgent, cfg.Concurrency)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := wc.Mapping(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return decodeMapping(raw)
+}
+
 func decodeMapping(raw json.RawMessage) ([]evaluate.MappingItem, error) {
 	var rows []wikiMappingRow
 	if err := json.Unmarshal(raw, &rows); err != nil {
@@ -172,7 +189,10 @@ func runAPI(ctx context.Context, cfg *config.Config, topN int, startTS, endTS, l
 		byID[u.ID] = u
 	}
 
-	raw := wc.FetchAllTimeseries(ctx, ids, []string{"5m", "1h"})
+	raw, err := wc.FetchAllTimeseries(ctx, ids, []string{"5m", "1h"})
+	if err != nil {
+		return nil, err
+	}
 
 	items := make([]itemSeries, 0, len(ids))
 	for _, id := range ids {

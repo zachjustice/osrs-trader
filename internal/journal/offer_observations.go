@@ -239,6 +239,12 @@ func (s *Offers) storeObservation(ctx context.Context, conn *sql.Conn, writer Pa
 	if isBuyState(obs.State) != bounds.IsBuy {
 		return rejected(fmt.Sprintf("state %s does not match the Parent's side", obs.State)), nil
 	}
+	// A departure records only that the Offer left its slot, never progress.
+	if obs.Kind != "departed" {
+		if err := ValidateOfferProgress(obs.State, obs.QtyFilled, bounds.QtyTotal); err != nil {
+			return rejected(err.Error()), nil
+		}
+	}
 
 	var reason string
 	var submitted *string

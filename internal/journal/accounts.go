@@ -241,37 +241,6 @@ func (a *Accounts) LookupCredentialByUserID(userID auth.UserID) (*Credential, er
 	return cred, nil
 }
 
-// EmailClaimed reports whether any Account already holds emailKey
-// (auth.NormalizeEmail's lookup form), including the caller's own.
-//
-// It answers a BOOLEAN deliberately, and no Account projection: its one
-// caller is the email-change request, which must behave identically
-// whether a proposed address is free, held by a stranger, or the caller's
-// own current one, because whether a proposed address is already
-// registered must never be exposed. A caller that could see WHOSE it is
-// would eventually be tempted to say so.
-//
-// This is not the authority on a contested address, and must not be used as
-// one: between this read and any later write the address can be claimed by
-// somebody else. users.email_key's UNIQUE constraint decides that race, in
-// the transaction that writes (see ReplaceEmailWithTarget). This check
-// exists to avoid mailing a proof-of-control link for an address that is
-// already taken, not to reserve it.
-func (a *Accounts) EmailClaimed(emailKey string) (bool, error) {
-	if emailKey == "" {
-		return false, nil
-	}
-	var one int
-	err := a.db.QueryRow(`SELECT 1 FROM users WHERE email_key = ?`, emailKey).Scan(&one)
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
-	}
-	if err != nil {
-		return false, fmt.Errorf("journal: lookup account email: %w", err)
-	}
-	return true, nil
-}
-
 // OutcomeSuccess is the security_events outcome the registration, lifecycle
 // and access-revocation events record. It is fixed vocabulary, never
 // caller-supplied text.

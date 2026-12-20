@@ -201,14 +201,21 @@ func reportBilling(ctx context.Context, out io.Writer, j *journal.Journal, c bil
 	}
 	if c != nil {
 		for _, o := range due {
-			if err := c.CancelCustomer(ctx, o.CustomerID, o.SubscriptionID); err != nil {
-				fmt.Fprintf(out, "Stripe cancellation attempt %d failed: %v\n", o.Attempts+1, err)
-				if err := j.DeferBillingCancellation(context.WithoutCancel(ctx), o.CustomerID, nowMillis()); err != nil {
+			a, ok, err := j.ClaimDueBillingCancellation(ctx, o, nowMillis())
+			if err != nil {
+				return err
+			}
+			if !ok {
+				continue
+			}
+			if err := c.CancelCustomer(ctx, a.CustomerID, a.SubscriptionID); err != nil {
+				fmt.Fprintf(out, "Stripe cancellation attempt %d failed: %v\n", a.Attempts, err)
+				if err := j.DeferBillingCancellation(context.WithoutCancel(ctx), a, nowMillis()); err != nil {
 					return err
 				}
 				continue
 			}
-			if _, err := j.ConfirmBillingCancellation(ctx, o.CustomerID, nowMillis()); err != nil {
+			if _, err := j.ConfirmBillingCancellation(ctx, a); err != nil {
 				return err
 			}
 		}
@@ -321,26 +328,34 @@ func newDeletionLedgerPruneCmd() *cobra.Command {
 }
 
 func newDeletionLedgerApplyCmd() *cobra.Command {
-	var configPath, ledgerPath, restoredPath string
+	var configPath, ledgerPath, restoredPath, currentPath string
 	cmd := &cobra.Command{
 		Use:   "apply",
 		Short: "Prepare a restored journal copy: reapply every deletion and end every restored credential",
 		Long: "Run against the restored copy, at its isolated path, while every server and journal writer " +
-			"is stopped. In one transaction it erases every ledger Account again and ends every Browser " +
-			"session, Plugin credential and pending Account action, then verifies both. A copy for which " +
-			"this fails must not be served.",
+			"is stopped. In one transaction it erases every ledger Account again and retires passwords, " +
+			"Browser sessions, Plugin credentials and pending Account actions. Only --current-journal " +
+			"can establish an address for a fresh reset. Do not serve the copy if this check fails.",
 		Args: cobra.NoArgs,
 	}
 	cmd.Flags().StringVarP(&configPath, "config", "c", "", "YAML config file (default: config.yaml if present)")
 	cmd.Flags().StringVar(&ledgerPath, "ledger", "", "Deletion receipt ledger file")
 	cmd.Flags().StringVar(&restoredPath, "journal", "", "the restored journal copy")
+	cmd.Flags().StringVar(&currentPath, "current-journal", "", currentJournalHelp)
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
 		cmd.SilenceUsage = true
 		if restoredPath == "" {
 			return errors.New("--journal naming the restored copy is required; nothing changed")
 		}
-		if _, err := os.Stat(restoredPath); err != nil {
+		restoredInfo, err := os.Stat(restoredPath)
+		if err != nil {
 			return fmt.Errorf("restored journal: %w; nothing changed", err)
+		}
+		if currentPath != "" {
+			currentInfo, err := os.Stat(currentPath)
+			if err != nil || os.SameFile(currentInfo, restoredInfo) {
+				return errors.New("--current-journal must name a separate journal; nothing changed")
+			}
 		}
 		cfg, err := resolveConfig(configPath, 0, false, 0, false, nil)
 		if err != nil {
@@ -350,14 +365,8 @@ func newDeletionLedgerApplyCmd() *cobra.Command {
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("serving journal: %w; nothing changed", err)
 		}
-		if liveInfo != nil {
-			restoredInfo, err := os.Stat(restoredPath)
-			if err != nil {
-				return fmt.Errorf("restored journal: %w; nothing changed", err)
-			}
-			if os.SameFile(liveInfo, restoredInfo) {
-				return errors.New("--journal is the serving journal, not an isolated restored copy; nothing changed")
-			}
+		if liveInfo != nil && os.SameFile(liveInfo, restoredInfo) {
+			return errors.New("--journal is the serving journal, not an isolated restored copy; nothing changed")
 		}
 		// The live journal's directory is where backups are written; the
 		// ledger must be outside it and outside the restored copy's too.
@@ -379,26 +388,14 @@ func newDeletionLedgerApplyCmd() *cobra.Command {
 		for _, r := range receipts {
 			ids = append(ids, r.AccountID)
 		}
-		customers, err := resolveRestoreCustomers(cmd.Context(), ids)
-		if err != nil {
-			return fmt.Errorf("cannot verify Stripe Customers for restore: %w; do not promote this copy", err)
-		}
-		j, err := journal.Open(restoredPath)
-		if err != nil {
-			return err
-		}
-		defer j.Close()
-		got, err := j.ReapplyDeletions(cmd.Context(), ids, customers, nowMillis())
+		got, pending, err := prepareRestoredCopy(cmd.Context(), io.Discard, restoredPath, 0, ids, currentPath, resolveRestoreCustomers, nowMillis())
 		if err != nil {
 			return fmt.Errorf("%w\nDo not serve this copy", err)
 		}
 		out := cmd.OutOrStdout()
 		fmt.Fprintf(out, "Reapplied %d receipt(s): %d Account(s) erased again, %d already absent.\n", len(ids), got.Erased, got.AlreadyAbsent)
 		fmt.Fprintf(out, "Ended every Browser session, Plugin credential and pending Account action of %d remaining Account(s).\n", got.Accounts)
-		pending, err := j.BillingCancellationsPending(cmd.Context())
-		if err != nil {
-			return err
-		}
+		reportRestoreAccess(out, got)
 		fmt.Fprintf(out, "Billing: %d Stripe cancellation(s) pending; flip web attempts them when it starts.\n", pending)
 		fmt.Fprintln(out, "Verified. This copy may be promoted.")
 		return nil

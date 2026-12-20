@@ -297,7 +297,7 @@ func TestLoginRequiresCSRF(t *testing.T) {
 	// No X-CSRF-Token, no CSRF cookie at all.
 	rr := c.do(http.MethodPost, "/api/auth/login", loginBody("csrf@example.com", authTestPassword), nil)
 	if rr.Code != http.StatusForbidden {
-		t.Fatalf("status = %d, want 403 (gorilla/csrf denial) without a CSRF token", rr.Code)
+		t.Fatalf("status = %d, want 403 (CSRF middleware denial) without a CSRF token", rr.Code)
 	}
 	if _, ok := c.sessionCookie(); ok {
 		t.Error("a CSRF-denied login must not set a browser session cookie")

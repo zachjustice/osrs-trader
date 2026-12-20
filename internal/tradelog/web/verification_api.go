@@ -1,54 +1,8 @@
 package web
 
-// verification_api.go is the two public ends of the verification
-// link: POST /api/auth/email/verification asks for one, and
-// POST /api/auth/email/verify redeems it. Registration
-// (registration_api.go) starts the same journey; these two finish it.
-//
-// The resend is for somebody whose registration link never arrived or has
-// since expired, and it inherits registration's three rules verbatim -- one
-// generic 202 for every accepted submission, no existing Account ever
-// changed, and no route at all before the deployment can deliver. Two things
-// are worth stating about that route specifically:
-//
-//   - The enumeration surface is WIDER here than at registration, because the
-//     body is an address and nothing else, so the request costs an attacker
-//     nothing to compose. The four states that write nothing -- nobody holds
-//     the address, and an active, deactivated or disabled Account holds it --
-//     are decided inside journal.Accounts.RequestVerification's transaction
-//     and collapse into the same "no message follows" this handler sees for
-//     all of them, and both send budgets are consumed before that call on
-//     every branch. The same residual latency difference registration
-//     documents applies unchanged, bounded by the same three-per-hour budget.
-//     A failed delivery answers that 202 too (see deliverActionLink).
-//
-//   - Nothing here is authenticated, and nothing here needs to be. The
-//     request names an address; the only thing it can cause is a message to
-//     the address a pending Account ALREADY holds, carrying a token that
-//     proves control of that mailbox. Submitting somebody else's address
-//     sends them the link they were already waiting on and tells the sender
-//     nothing.
-//
-// Redemption is the other end, and its rules are different enough to state
-// separately:
-//
-//   - It is the ONE route in this journey with no enumeration surface to
-//     defend, because its body names no address.
-//     What it must not disclose instead is WHY a token is unusable: unknown,
-//     malformed, expired, already consumed, superseded by a newer link,
-//     issued for another purpose, lost a race, or issued for an Account
-//     that has since stopped being pending or changed its address are one
-//     generic 422 invalid_action, decided inside
-//     journal.AccountActions.Redeem's transaction.
-//
-//   - It needs no mail transport, and deliberately does not check for one.
-//     A person holding a link that was delivered while the deployment could
-//     send must still be able to finish, and this route sends nothing: the
-//     503 registration and the resend answer with would refuse a redemption
-//     that has everything it needs.
-//
-//   - The mailbox owner sets the password for the active Account. Activation
-//     retires pending credentials and requires a fresh sign-in.
+// Resends share registration's budgets and generic reply. Redemption
+// needs no mail service. The mailbox owner sets the active password and
+// signs in afresh after activation retires the pending credentials.
 
 import (
 	"errors"
@@ -154,22 +108,9 @@ func (s *Server) handleRequestVerification(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusInternalServerError, "could not request a verification link")
 		return
 	}
-	if requested.Verification == nil {
-		// No pending Account holds this address -- nobody does, or the
-		// Account holding it is active, deactivated or disabled. Nothing was
-		// written, nothing is sent, and the answer is byte-identical to the
-		// branch below, where a message is sent.
-		writeJSON(w, http.StatusAccepted, messageResponse{Message: registrationAcceptedMessage})
-		return
+	if requested.Verification != nil {
+		s.queueMail(j, mailJob{issued: requested.Verification, to: requested.Address})
 	}
-
-	// Only now, with the action durably committed, may a message describing
-	// it leave the process. The link comes from the deployment's canonical
-	// origin, never a request header, and the recipient is the address the
-	// transaction returned. Whatever the transport answers, the reply is the
-	// same generic 202 as every other branch, and -- as at registration -- no
-	// session and no cookie.
-	s.deliverActionLink(r, j, *requested.Verification, requested.Address)
 	writeJSON(w, http.StatusAccepted, messageResponse{Message: registrationAcceptedMessage})
 }
 

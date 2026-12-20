@@ -12,6 +12,7 @@ import static org.junit.Assert.assertTrue;
 import com.flipcopilot.AdviceMode;
 import com.flipcopilot.LiveContext;
 import com.flipcopilot.PersonalQuotes;
+import com.flipcopilot.TradingLog;
 import com.flipcopilot.api.ActiveOffer;
 import com.flipcopilot.api.CharacterAccess;
 import com.flipcopilot.api.FlipApiClient;
@@ -692,6 +693,42 @@ public class PersonalQuotesTest
 		quotes.get(999, HORIZON, live(GOLD, SLOTS));
 		h.settle();
 		assertEquals(1, h.server.requests(path(999)).size());
+	}
+
+	@Test
+	public void refusedQuoteLogsTheCategoryWithoutTheServerEcho() throws Exception
+	{
+		h.server.script(path(835219), new Reply(404, "{\"code\":\"item_835219\",\"detail\":\"gold 725194638\"}"));
+		try (TradingLog log = new TradingLog())
+		{
+			quotes.get(835219, HORIZON, live(725194638L, SLOTS));
+			untilChanged(1);
+			assertEquals(PersonalQuotes.Failure.REFUSED, quotes.failure(835219, HORIZON));
+			assertTrue(log.text().contains("NOT_FOUND"));
+			log.assertOmits("835219", "725194638");
+		}
+	}
+
+	@Test
+	public void invalidQuotesLogOnlyTheReasonOncePerFailure()
+	{
+		checkInvalidQuote(-835219, 3271, 725194638L, 6, "INVALID_ITEM");
+		checkInvalidQuote(835219, -3271, 725194638L, 6, "INVALID_HORIZON");
+		checkInvalidQuote(835219, 3271, -725194638L, 6, "INVALID_GOLD");
+		checkInvalidQuote(835219, 3271, 725194638L, 1782, "INVALID_SLOTS");
+	}
+
+	private void checkInvalidQuote(int item, int horizon, long gold, int slots, String reason)
+	{
+		try (TradingLog log = new TradingLog())
+		{
+			LiveContext context = live(gold, slots);
+			assertNull(quotes.get(item, horizon, context));
+			assertNull(quotes.get(item, horizon, context));
+			assertEquals(PersonalQuotes.Failure.NOT_ASKABLE, quotes.failure(item, horizon));
+			log.assertOmits("835219", "3271", "725194638", Integer.toString(slots));
+			assertEquals(1, log.text().lines().filter(line -> line.contains("WARN") && line.contains(reason)).count());
+		}
 	}
 
 	@Test

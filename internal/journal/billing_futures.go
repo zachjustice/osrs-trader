@@ -72,10 +72,14 @@ func (b *BillingRepository) renewalState(ctx context.Context, afterAccount func(
 }
 
 func (b *BillingRepository) Future(ctx context.Context) (BillingFuture, error) {
+	return b.future(ctx, b.db)
+}
+
+func (b *BillingRepository) future(ctx context.Context, q rowQuerier) (BillingFuture, error) {
 	var f BillingFuture
 	var renew, reduction int
 	var keptJSON string
-	err := b.db.QueryRowContext(ctx, `SELECT f.subscription_id,f.quantity,f.interval,f.renew,f.effective_at_ms,a.future_revision,f.kept_character_ids,f.reduction FROM billing_futures f JOIN billing_accounts a ON a.user_id=f.user_id WHERE f.user_id=?`, b.userID).Scan(&f.SubscriptionID, &f.Quantity, &f.Interval, &renew, &f.EffectiveAtMs, &f.Revision, &keptJSON, &reduction)
+	err := q.QueryRowContext(ctx, `SELECT f.subscription_id,f.quantity,f.interval,f.renew,f.effective_at_ms,a.future_revision,f.kept_character_ids,f.reduction FROM billing_futures f JOIN billing_accounts a ON a.user_id=f.user_id WHERE f.user_id=?`, b.userID).Scan(&f.SubscriptionID, &f.Quantity, &f.Interval, &renew, &f.EffectiveAtMs, &f.Revision, &keptJSON, &reduction)
 	if errors.Is(err, sql.ErrNoRows) {
 		return f, nil
 	}
@@ -88,8 +92,12 @@ func (b *BillingRepository) Future(ctx context.Context) (BillingFuture, error) {
 }
 
 func (b *BillingRepository) FutureRevision(ctx context.Context) (int64, error) {
+	return b.futureRevision(ctx, b.db)
+}
+
+func (b *BillingRepository) futureRevision(ctx context.Context, q rowQuerier) (int64, error) {
 	var revision int64
-	err := b.db.QueryRowContext(ctx, `SELECT future_revision FROM billing_accounts WHERE user_id=?`, b.userID).Scan(&revision)
+	err := q.QueryRowContext(ctx, `SELECT future_revision FROM billing_accounts WHERE user_id=?`, b.userID).Scan(&revision)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, nil
 	}

@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { description, requireChecks, requireDescription, routinePaths } from "./ticket-publication.mjs";
+import { description, requireChecks, requireDescription, routinePaths, ticketPaths } from "./ticket-publication.mjs";
 
 test("actual candidate paths include sensitive sources of renames and deletions", t => {
   const dir = mkdtempSync(join(tmpdir(), "ticket-tree-"));
@@ -45,7 +45,11 @@ test("published descriptions cannot carry extra instructions or close other tick
 test("missing, duplicated and skipped applicable checks cannot authorize a merge", () => {
   const checks = ["go", "web", "runelite-plugin", "scripts"]
     .map(name => ({ name, conclusion: "skipped" }));
+  const skipped = [...checks];
+  assert.throws(() => requireChecks(["docs/model.md"], skipped));
+  checks.push({ name: "PR checks", conclusion: "success" });
   requireChecks(["docs/model.md"], checks);
+  assert.throws(() => requireChecks(["docs/model.md"], [...skipped, { name: "PR checks", conclusion: "skipped" }]));
   assert.throws(() => requireChecks(["internal/a.go"], checks));
   assert.throws(() => requireChecks(["docs/model.md"], checks.slice(1)));
   assert.throws(() => requireChecks(["docs/model.md"], [...checks, checks[0]]));
@@ -78,4 +82,35 @@ test("missing, duplicated and skipped applicable checks cannot authorize a merge
       assert.throws(() => requireChecks(paths, [...others, { ...suite, conclusion }]), suite.name);
     }
   }
+});
+
+test("ticket paths use the common ancestor and retain both sides of a sensitive rename", t => {
+  const dir = mkdtempSync(join(tmpdir(), "ticket-divergence-"));
+  const cwd = process.cwd();
+  t.after(() => {
+    process.chdir(cwd);
+    rmSync(dir, { recursive: true, force: true });
+  });
+  process.chdir(dir);
+  const git = (...args) => execFileSync("git", ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", ...args],
+    { encoding: "utf8" }).trim();
+  git("init", "-q", "-b", "main");
+  mkdirSync(".github");
+  mkdirSync("internal");
+  writeFileSync(".github/runner.txt", "original");
+  git("add", ".");
+  git("commit", "-qm", "base");
+  git("checkout", "-qb", "ticket/1");
+  writeFileSync("internal/change.go", "ticket");
+  git("add", ".");
+  git("commit", "-qm", "ticket");
+  git("checkout", "-q", "main");
+  writeFileSync(".github/runner.txt", "unrelated main edit");
+  git("add", ".");
+  git("commit", "-qm", "unrelated");
+  assert.deepEqual(ticketPaths("main", "ticket/1"), ["internal/change.go"]);
+  git("checkout", "-q", "ticket/1");
+  git("mv", ".github/runner.txt", "internal/runner.txt");
+  git("commit", "-qm", "sensitive rename");
+  assert.throws(() => ticketPaths("main", "ticket/1"), /sensitive/);
 });

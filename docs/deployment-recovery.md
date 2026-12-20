@@ -46,9 +46,9 @@ up the upgraded journal. Remove the repair binary after that succeeds.
 Prefer a fixed release. Restoring an older journal discards subsequent writes
 and must retire credentials even when no Account was deleted.
 
-Use the previous release's tools; newer tools would upgrade the restored schema.
-If its tools cannot read the backup or current ledger, build a compatible repair
-at the previous schema or deploy a forward fix. Preserve the current ledger.
+Use restore tools matching the previous schema. If they cannot read the
+backup or current ledger or lack password retirement, substitute a backported
+binary in step 3 or deploy a forward fix. Preserve the current ledger.
 
 1. As root in Bash, stop every service and timer before preparing the copy:
 
@@ -67,7 +67,9 @@ at the previous schema or deploy a forward fix. Preserve the current ledger.
    using the previous release's tools and the newest backup's receipts, then
    transfer the checked journal to the host. Replace `PREVIOUS` and `OLD_SCHEMA`
    below with the recorded predecessor and pre-deploy schema from the log.
-3. Prepare an isolated copy, reapply the current ledger and retire credentials:
+3. Prepare an isolated copy and reapply the current ledger. This closes all
+   Accounts. A newer journal cannot supply [identity evidence](account-deletion.md#restoring-a-journal-backup)
+   to the older binary. Prefer a forward fix when access must be recovered.
 
    ```bash
    (
@@ -91,9 +93,10 @@ at the previous schema or deploy a forward fix. Preserve the current ledger.
 
    Require successful cleanup and the expected schema before proceeding. If any
    command fails, keep services stopped and resolve it before promotion/restart.
-4. Run [manual release rollback](#manual-release-rollback). Once healthy,
-   remove the failed journal/sidecars, pre-upgrade copy and staged plaintext
-   copies on both machines. These may still contain deleted Accounts.
+4. Run [manual release rollback](#manual-release-rollback). Secure the failed
+   journal and sidecars until recovery or an explicit decision to discard them.
+   Remove the pre-upgrade and staged copies once healthy. These may still
+   contain deleted Accounts.
 
 ### Manual release rollback
 
@@ -151,8 +154,8 @@ curl -fsS --retry 35 --retry-all-errors --retry-delay 5 --retry-max-time 180 --m
 
 ## Replace a lost host
 
-Use the same release for the restore tool and replacement host. Every Account
-signs in again and every Plugin reconnects after credential cleanup.
+Use the same release for the restore tool and replacement host. Without
+the current journal, restored Accounts stay closed.
 
 1. Run [Host setup](deployment.md#host-setup) steps 1–5 on a fresh host with the
    same settings, keys and recipients file. Skip the new-installation

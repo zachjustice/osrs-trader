@@ -18,7 +18,6 @@ import (
 	"github.com/zachjustice/osrs-trader/internal/evaluate"
 	"github.com/zachjustice/osrs-trader/internal/store"
 	"github.com/zachjustice/osrs-trader/internal/taxes"
-	"github.com/zachjustice/osrs-trader/internal/wiki"
 )
 
 // Paired comparison from a pinned manifest.
@@ -858,7 +857,7 @@ func pinCheck(name string, pinned, computed any) error {
 // an error naming it; a replay the data cannot support is the
 // *InsufficientDataError Run gives.
 func Compare(ctx context.Context, cfg *config.Config, m Manifest) (*Comparison, error) {
-	c, _, err := compare(ctx, cfg, m, false)
+	c, _, err := compare(ctx, cfg, m, false, nil)
 	return c, err
 }
 
@@ -878,10 +877,10 @@ type ArmExport struct {
 // ExportConservation and Options.ExportDecisions set. Stress scenarios and
 // temporal blocks are not exported. The Comparison is Compare's.
 func CompareExporting(ctx context.Context, cfg *config.Config, m Manifest) (*Comparison, []ArmExport, error) {
-	return compare(ctx, cfg, m, true)
+	return compare(ctx, cfg, m, true, nil)
 }
 
-func compare(ctx context.Context, cfg *config.Config, m Manifest, export bool) (*Comparison, []ArmExport, error) {
+func compare(ctx context.Context, cfg *config.Config, m Manifest, export bool, checkpoint *comparisonCheckpoint) (*Comparison, []ArmExport, error) {
 	var exports []ArmExport
 	if err := m.validate(); err != nil {
 		return nil, nil, err
@@ -939,7 +938,7 @@ func compare(ctx context.Context, cfg *config.Config, m Manifest, export bool) (
 		}
 	}
 
-	pins, limits, err := pinInputs(ctx, cfg, ct.cutoff)
+	pins, mapping, err := pinInputs(ctx, cfg, ct.cutoff, checkpoint != nil)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -963,13 +962,46 @@ func compare(ctx context.Context, cfg *config.Config, m Manifest, export bool) (
 		}
 	}
 
+	// Every checkpointed arm must use the same mapping as its input pin,
+	// even if another process refreshes the Wiki cache during the run.
+	if checkpoint != nil {
+		for i := range arms {
+			arms[i].mapping = mapping
+		}
+	}
+
 	scenarios := []scenario{{name: "declared", personal: ct.personal}}
 	if m.Stress != nil {
+		limits := make(map[int64]int64, len(mapping))
+		for _, item := range mapping {
+			if item.Limit != nil {
+				limits[item.ID] = *item.Limit
+			}
+		}
 		stress, err := stressScenarios(*m.Stress, ct.decisions[0], limits)
 		if err != nil {
 			return nil, nil, err
 		}
 		scenarios = append(scenarios, stress...)
+	}
+
+	// The checkpoint identity is the resolved manifest before replay-derived
+	// admission pins are added. Requested admission pins are still checked
+	// against the replay evidence below.
+	pinned := m
+	pinned.Clock = ManifestClock{Decisions: ct.decisions, CutoffTS: ct.cutoff, SHA256: clockSHA256(ct.decisions, ct.cutoff)}
+	pinned.Personal = *ct.personal
+	pinned.Execution = ct.execution
+	pinned.Control, pinned.Variant = pinnedArm(arms[0].arm, arms[0].profile), pinnedArm(arms[1].arm, arms[1].profile)
+	pinned.Pins = pins
+	if m.Temporal != nil {
+		pinned.Temporal = &resolved
+	}
+	if checkpoint != nil {
+		defer checkpoint.close()
+		if err := checkpoint.open(pinned, export, mapping); err != nil {
+			return nil, nil, fmt.Errorf("checkpoint: %w", err)
+		}
 	}
 
 	out := &Comparison{Version: ComparisonVersion, Basis: DifferenceBasis}
@@ -989,15 +1021,13 @@ func compare(ctx context.Context, cfg *config.Config, m Manifest, export bool) (
 				}
 				terms.personal = sc.personal
 				exporting := export && !sc.stress
-				res, err := a.run(ctx, kind, terms, exporting)
+				role := compareArmRole(i)
+				unit := checkpointUnit{Replay: kind, Phase: "scenario", Name: sc.name, Arm: role}
+				res, err := checkpoint.run(ctx, unit, a, terms, exporting)
 				if err != nil {
 					return nil, nil, err
 				}
 				if exporting {
-					role := "control"
-					if i == 1 {
-						role = "variant"
-					}
 					exports = append(exports, ArmExport{Replay: kind, Role: role, Arm: a.arm.Name, Result: res})
 				}
 				if admitted[i] == "" {
@@ -1053,24 +1083,23 @@ func compare(ctx context.Context, cfg *config.Config, m Manifest, export bool) (
 			LabelSpans: spans, EmbargoSeconds: resolved.EmbargoSeconds, MinBlocks: MinResampleBlocks,
 			Method: ResampleMethod, Separation: SeparationNote}
 		for _, kind := range m.Replays {
-			tr, err := compareTemporal(ctx, m, resolved, blocks, arms, [2]armTerms{ct, vt}, kind)
+			tr, err := compareTemporal(ctx, m, resolved, blocks, arms, [2]armTerms{ct, vt}, kind, checkpoint)
 			if err != nil {
 				return nil, nil, err
 			}
 			tc.Replays = append(tc.Replays, tr)
 		}
 		out.Temporal = tc
-		m.Temporal = &resolved
 	}
-
-	pinned := m
-	pinned.Clock = ManifestClock{Decisions: ct.decisions, CutoffTS: ct.cutoff, SHA256: clockSHA256(ct.decisions, ct.cutoff)}
-	pinned.Personal = *ct.personal
-	pinned.Execution = ct.execution
-	pinned.Control, pinned.Variant = pinnedArm(arms[0].arm, arms[0].profile), pinnedArm(arms[1].arm, arms[1].profile)
-	pinned.Pins = pins
 	out.Manifest = pinned
 	return out, exports, nil
+}
+
+func compareArmRole(i int) string {
+	if i == 0 {
+		return "control"
+	}
+	return "variant"
 }
 
 // compareArm is one arm as Compare replays it: priced under its own tier
@@ -1081,6 +1110,7 @@ type compareArm struct {
 	exp     evaluate.Experiment
 	topN    int
 	profile Profile
+	mapping []evaluate.MappingItem
 }
 
 // run replays the arm on one DB replay under terms: its decisions, cutoff,
@@ -1097,7 +1127,7 @@ func (a compareArm) run(ctx context.Context, kind ReplayKind, terms armTerms, ex
 		Schedule:    terms.schedule(),
 		HoldingMark: terms.execution.HoldingMark, ReplayFillRate: terms.execution.ReplayFillRate,
 		Experiment: a.exp, Personal: terms.personal, RankByScore: true, ExcludeItemIDs: exclude,
-		ExportConservation: export, ExportDecisions: export,
+		ExportConservation: export, ExportDecisions: export, mapping: a.mapping,
 	})
 	if err != nil {
 		return nil, err
@@ -1121,9 +1151,9 @@ func pinnedArm(a ManifestArm, p Profile) ManifestArm {
 	return a
 }
 
-// pinInputs computes the run's input pins, and the mapping's Buy limits for
-// the stress scenarios.
-func pinInputs(ctx context.Context, cfg *config.Config, cutoffTS int64) (*Pins, map[int64]int64, error) {
+// pinInputs computes the run's input pins and returns the decoded mapping
+// used for stress scenarios and checkpointed replays.
+func pinInputs(ctx context.Context, cfg *config.Config, cutoffTS int64, checkpointing bool) (*Pins, []evaluate.MappingItem, error) {
 	st, err := store.Open(cfg.DBPath)
 	if err != nil {
 		return nil, nil, err
@@ -1134,30 +1164,31 @@ func pinInputs(ctx context.Context, cfg *config.Config, cutoffTS int64) (*Pins, 
 		return nil, nil, err
 	}
 	if digest.Rows == 0 {
+		if checkpointing {
+			return nil, nil, fmt.Errorf("checkpoint: no collected data in %s at or before accounting cutoff %d", cfg.DBPath, cutoffTS)
+		}
 		return nil, nil, &InsufficientDataError{fmt.Sprintf(
 			"No collected data in %s at or before the cutoff %d. Run `flip collect` first.", cfg.DBPath, cutoffTS)}
 	}
-	wc, err := wiki.NewClient(cfg.CacheDir, cfg.UserAgent, cfg.Concurrency)
-	if err != nil {
-		return nil, nil, err
+	// A missing cutoff bucket can be supported by a later collected row.
+	// The through-cutoff digest intentionally excludes that row, but a
+	// resumed replay must still satisfy controlledGrid's extent check.
+	if checkpointing && *digest.LastTS < cutoffTS {
+		_, last, err := st.CoveredWindowBounds(0)
+		if err != nil {
+			return nil, nil, err
+		}
+		if last == nil || *last < cutoffTS {
+			return nil, nil, fmt.Errorf("checkpoint: market history no longer reaches accounting cutoff %d", cutoffTS)
+		}
 	}
-	raw, err := wc.Mapping(ctx)
-	if err != nil {
-		return nil, nil, err
-	}
-	mapping, err := decodeMapping(raw)
+	mapping, err := replayMapping(ctx, cfg, nil)
 	if err != nil {
 		return nil, nil, err
 	}
 	ident, err := mappingIdentity(mapping)
 	if err != nil {
 		return nil, nil, err
-	}
-	limits := make(map[int64]int64, len(mapping))
-	for _, it := range mapping {
-		if it.Limit != nil {
-			limits[it.ID] = *it.Limit
-		}
 	}
 	rules := taxes.Rules()
 	return &Pins{
@@ -1168,5 +1199,5 @@ func pinInputs(ctx context.Context, cfg *config.Config, cutoffTS int64) (*Pins, 
 		Mapping:      &ident,
 		TaxRules:     &rules,
 		Prediction:   &PredictionAssumptions{BuyQueueShare: estimators.BuyQueueShare, SellQueueShare: estimators.SellQueueShare},
-	}, limits, nil
+	}, mapping, nil
 }

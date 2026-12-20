@@ -7,15 +7,20 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/zachjustice/osrs-trader/internal/auth"
 	"github.com/zachjustice/osrs-trader/internal/billing"
 )
 
+const billingContextExpiryIndex = `CREATE INDEX billing_contexts_expiry ON billing_contexts(expires_at_ms);`
+
 // Billing data belongs to the Account. A pending purchase and its fixed
 // Checkout parameters are durable before Stripe creation is attempted.
-// The partial index prevents a second payable Checkout for the same Account.
+// The partial indexes prevent a second pending purchase or increase;
+// reserveBillingMutation keeps the two from coexisting.
 const billingSchema = `
 CREATE TABLE billing_accounts (
  user_id TEXT PRIMARY KEY REFERENCES users(user_id) ON DELETE CASCADE,
@@ -67,6 +72,7 @@ CREATE TABLE billing_contexts (
  target_character_id TEXT,
  expires_at_ms INTEGER NOT NULL
 );
+` + billingContextExpiryIndex + `
 CREATE TABLE billing_increases (
  increase_id TEXT PRIMARY KEY,
  user_id TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
@@ -91,7 +97,7 @@ CREATE TABLE billing_interval_mutations (user_id TEXT NOT NULL REFERENCES users(
 
 var (
 	ErrBillingMutationConflict    = errors.New("journal: billing mutation key used with different input")
-	ErrBillingPurchasePending     = errors.New("journal: another purchase is pending")
+	ErrBillingPurchasePending     = errors.New("journal: another billing mutation is pending")
 	ErrBillingAlreadyPaid         = errors.New("journal: Account already has a subscription")
 	ErrBillingPurchaseUnavailable = errors.New("journal: purchase unavailable")
 	ErrBillingTargetAssigned      = errors.New("journal: increase target already assigned")
@@ -139,13 +145,6 @@ func (b *BillingRepository) StartPurchase(ctx context.Context, key string, plan 
 		} else if !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
-		var exists int
-		if err := conn.QueryRowContext(ctx, `SELECT count(*) FROM billing_purchases WHERE user_id=? AND status='pending'`, b.userID).Scan(&exists); err != nil {
-			return err
-		}
-		if exists > 0 {
-			return ErrBillingPurchasePending
-		}
 		var active bool
 		if err := conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM users WHERE user_id=? AND status='active')`, b.userID).Scan(&active); err != nil {
 			return err
@@ -162,6 +161,9 @@ func (b *BillingRepository) StartPurchase(ctx context.Context, key string, plan 
 		// would bill twice, and paying the overdue invoice restores the plan.
 		if overdue {
 			return ErrBillingPaymentOverdue
+		}
+		if err := reserveBillingMutation(ctx, conn, b.userID); err != nil {
+			return err
 		}
 		if capacity > 0 {
 			return ErrBillingAlreadyPaid
@@ -237,15 +239,19 @@ func (b *BillingRepository) AbandonExpiredUnstartedPurchase(ctx context.Context,
 }
 
 func (b *BillingRepository) Snapshot(ctx context.Context) (BillingAccount, error) {
+	return b.snapshot(ctx, b.db)
+}
+
+func (b *BillingRepository) snapshot(ctx context.Context, q rowQuerier) (BillingAccount, error) {
 	var a BillingAccount
-	err := b.db.QueryRowContext(ctx, `SELECT coalesce(customer_id,''),coalesce(subscription_id,''),coalesce(subscription_status,''),coalesce(interval,''),capacity,coalesce(period_end_ms,0),reconciliation_seq FROM billing_accounts WHERE user_id=?`, b.userID).Scan(&a.CustomerID, &a.SubscriptionID, &a.SubscriptionStatus, &a.Interval, &a.Capacity, &a.PeriodEndMs, &a.ReconciliationSeq)
+	err := q.QueryRowContext(ctx, `SELECT coalesce(customer_id,''),coalesce(subscription_id,''),coalesce(subscription_status,''),coalesce(interval,''),capacity,coalesce(period_end_ms,0),reconciliation_seq FROM billing_accounts WHERE user_id=?`, b.userID).Scan(&a.CustomerID, &a.SubscriptionID, &a.SubscriptionStatus, &a.Interval, &a.Capacity, &a.PeriodEndMs, &a.ReconciliationSeq)
 	if errors.Is(err, sql.ErrNoRows) {
 		return a, nil
 	}
 	if err != nil {
 		return a, err
 	}
-	rows, err := b.db.QueryContext(ctx, `SELECT purchase_id,mutation_key,characters,interval,coalesce(target_character_id,''),coalesce(session_id,''),coalesce(checkout_url,''),status,created_at_ms,checkout_origin,checkout_expires_at_ms,target_superseded FROM billing_purchases WHERE user_id=? ORDER BY created_at_ms,purchase_id`, b.userID)
+	rows, err := q.QueryContext(ctx, `SELECT purchase_id,mutation_key,characters,interval,coalesce(target_character_id,''),coalesce(session_id,''),coalesce(checkout_url,''),status,created_at_ms,checkout_origin,checkout_expires_at_ms,target_superseded FROM billing_purchases WHERE user_id=? ORDER BY created_at_ms,purchase_id`, b.userID)
 	if err != nil {
 		return a, err
 	}
@@ -365,28 +371,19 @@ func (b *BillingRepository) ApplyReconciliation(ctx context.Context, t Reconcili
 			}
 		}
 		var kept []string
-		var futureQuantity int64
-		var futureSub, keptJSON string
-		var futureEnd int64
-		var reduction int
-		futureErr := conn.QueryRowContext(ctx, `SELECT subscription_id,quantity,effective_at_ms,kept_character_ids,reduction FROM billing_futures WHERE user_id=?`, b.userID).Scan(&futureSub, &futureQuantity, &futureEnd, &keptJSON, &reduction)
+		var future billing.Future
+		var renew, reduction int
+		var keptJSON string
+		futureErr := conn.QueryRowContext(ctx, `SELECT subscription_id,renew,interval,quantity,effective_at_ms,kept_character_ids,reduction FROM billing_futures WHERE user_id=?`, b.userID).Scan(&future.SubscriptionID, &renew, &future.Interval, &future.Quantity, &future.EffectiveAtMs, &keptJSON, &reduction)
 		if futureErr != nil && !errors.Is(futureErr, sql.ErrNoRows) {
 			return futureErr
 		}
-		transitionFuture := next.Renews && futureSub == d.Current.SubscriptionID && p.PeriodEndMs > 0 && d.Current.CurrentPeriodEndMs > futureEnd && a.Capacity == billing.CapacityForQuantity(futureQuantity)
-		applySelection := transitionFuture && reduction != 0
+		future.Renew = renew != 0
+		future.Reduction = reduction != 0
+		settlement := billing.SettleFuture(future, *p, next, d, nowMs)
+		applySelection := (settlement == billing.FutureApplied || settlement == billing.FutureSelectionApplied) && future.Reduction
 		if applySelection {
 			if err := json.Unmarshal([]byte(keptJSON), &kept); err != nil {
-				return err
-			}
-		}
-		if a.Capacity == 0 && next.HeldCapacity > 0 && d.Current == nil {
-			if _, err := conn.ExecContext(ctx, `DELETE FROM billing_futures WHERE user_id=?`, b.userID); err != nil {
-				return err
-			}
-		}
-		if d.Paid && d.Current != nil && a.PeriodEndMs > p.PeriodEndMs {
-			if _, err := conn.ExecContext(ctx, `DELETE FROM billing_futures WHERE user_id=? AND subscription_id=? AND effective_at_ms<=? AND interval=? AND quantity=? AND renew=1`, b.userID, d.Current.SubscriptionID, nowMs, d.Current.Interval, d.Current.Quantity); err != nil {
 				return err
 			}
 		}
@@ -414,6 +411,14 @@ func (b *BillingRepository) ApplyReconciliation(ctx context.Context, t Reconcili
 		// quantity is enough to finish that intent and grant its capacity.
 		if d.Paid && d.Current != nil {
 			if _, err := conn.ExecContext(ctx, `UPDATE billing_increases SET status='completed' WHERE user_id=? AND subscription_id=? AND status='pending' AND invoice_id='' AND characters=?`, b.userID, d.Current.SubscriptionID, billing.CapacityForQuantity(d.Current.Quantity)); err != nil {
+				return err
+			}
+		}
+		// A retired Subscription cannot apply an invoiced pending update.
+		// Without an invoice, replay waits for a direct Subscription read
+		// before marking the increase failed_unsent.
+		if inc := prior.PendingIncrease; inc != nil && inc.InvoiceID != "" && slices.Contains(d.Ended, inc.SubscriptionID) {
+			if _, err := conn.ExecContext(ctx, `UPDATE billing_increases SET status='failed' WHERE user_id=? AND subscription_id=? AND status='pending'`, b.userID, inc.SubscriptionID); err != nil {
 				return err
 			}
 		}
@@ -451,8 +456,13 @@ func (b *BillingRepository) ApplyReconciliation(ctx context.Context, t Reconcili
 				return err
 			}
 		}
-		if transitionFuture {
+		switch settlement {
+		case billing.FutureApplied, billing.FutureCleared:
 			if _, err := conn.ExecContext(ctx, `DELETE FROM billing_futures WHERE user_id=?`, b.userID); err != nil {
+				return err
+			}
+		case billing.FutureRescheduled, billing.FutureSelectionApplied:
+			if _, err := conn.ExecContext(ctx, `UPDATE billing_futures SET effective_at_ms=? WHERE user_id=?`, a.PeriodEndMs, b.userID); err != nil {
 				return err
 			}
 		}
@@ -770,8 +780,10 @@ func retireIncreaseTargets(ctx context.Context, conn *sql.Conn, userID auth.User
 
 // BillingAccountsDue is the scheduler's only unscoped billing read. It
 // returns Account ids, then the caller opens an Account-scoped repository.
+// A pending increase keeps its Account due after the Subscription ends, so the
+// replay can settle it.
 func (j *Journal) BillingAccountsDue(ctx context.Context) ([]auth.UserID, error) {
-	rows, err := j.db.QueryContext(ctx, `SELECT a.user_id FROM billing_accounts a JOIN users u ON u.user_id=a.user_id WHERE u.status='active' AND (a.subscription_id IS NOT NULL OR EXISTS(SELECT 1 FROM billing_purchases p WHERE p.user_id=a.user_id AND p.status='pending'))`)
+	rows, err := j.db.QueryContext(ctx, `SELECT a.user_id FROM billing_accounts a JOIN users u ON u.user_id=a.user_id WHERE u.status='active' AND (a.subscription_id IS NOT NULL OR EXISTS(SELECT 1 FROM billing_purchases p WHERE p.user_id=a.user_id AND p.status='pending') OR EXISTS(SELECT 1 FROM billing_increases i WHERE i.user_id=a.user_id AND i.status='pending'))`)
 	if err != nil {
 		return nil, err
 	}
@@ -798,18 +810,61 @@ type BillingContext struct {
 	TargetCharacterID string
 }
 
+const (
+	maxBillingContexts         = 10_000
+	billingContextCleanupBatch = 64
+	billingContextLifetimeMs   = 30 * 60 * 1000
+)
+
+// BillingContextLimit reports when the next stored choice will make room.
+type BillingContextLimit struct {
+	RetryAfter time.Duration
+}
+
+func (*BillingContextLimit) Error() string { return "journal: billing context limit reached" }
+
 // CreateBillingContext stores a visitor's choice under an opaque handle.
 // It cannot select an Account; checkout resolves any target inside the
 // authenticated Account before making a purchase intent.
-func (j *Journal) CreateBillingContext(ctx context.Context, choice BillingContext, expiresAtMs int64) (string, error) {
+func (j *Journal) CreateBillingContext(ctx context.Context, choice BillingContext, nowMs int64) (string, error) {
 	id, err := uuid.NewRandom()
 	if err != nil {
 		return "", err
 	}
 	handle := id.String()
 	digest := sha256.Sum256([]byte(handle))
-	_, err = j.db.ExecContext(ctx, `INSERT INTO billing_contexts(handle_digest,characters,interval,target_character_id,expires_at_ms) VALUES(?,?,?,?,?)`, digest[:], choice.Plan.Characters, choice.Plan.Interval, nullable(choice.TargetCharacterID), expiresAtMs)
-	return handle, err
+	var full *BillingContextLimit
+	err = withImmediateTx(ctx, j.db, func(ctx context.Context, conn *sql.Conn) error {
+		if _, err := conn.ExecContext(ctx, `DELETE FROM billing_contexts WHERE rowid IN (
+			SELECT rowid FROM billing_contexts WHERE expires_at_ms <= ?
+			ORDER BY expires_at_ms LIMIT ?)`, nowMs, billingContextCleanupBatch); err != nil {
+			return err
+		}
+		// The 10,000th latest expiry determines when an oversized journal
+		// can admit another choice. The index bounds this scan at the cap.
+		var expiry int64
+		err := conn.QueryRowContext(ctx, `SELECT expires_at_ms FROM billing_contexts
+			ORDER BY expires_at_ms DESC LIMIT 1 OFFSET ?`, maxBillingContexts-1).Scan(&expiry)
+		if err == nil {
+			// Commit cleanup even when the batch did not free enough space.
+			full = &BillingContextLimit{RetryAfter: max(time.Second, time.Duration(expiry-nowMs)*time.Millisecond)}
+			return nil
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		_, err = conn.ExecContext(ctx, `INSERT INTO billing_contexts
+			(handle_digest,characters,interval,target_character_id,expires_at_ms) VALUES(?,?,?,?,?)`,
+			digest[:], choice.Plan.Characters, choice.Plan.Interval, nullable(choice.TargetCharacterID), nowMs+billingContextLifetimeMs)
+		return err
+	})
+	if err != nil {
+		return "", err
+	}
+	if full != nil {
+		return "", full
+	}
+	return handle, nil
 }
 
 func (j *Journal) ReadBillingContext(ctx context.Context, handle string, nowMs int64) (BillingContext, error) {
