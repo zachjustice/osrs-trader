@@ -6,6 +6,11 @@ on:
     # PR opened as a draft.
     types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
+    inputs:
+      cold_browser_setup:
+        description: Measure browser setup without restoring or seeding APT archives
+        type: boolean
+        default: false
   # deploy.yml runs the whole suite against each push to main, then deploys.
   workflow_call:
 
@@ -189,8 +194,8 @@ jobs:
         if: needs.changes.outputs.go_src != 'true'
         run: go test ./internal/... ./cmd/...
 
-  # Branch protection requires "go". A failed matrix must fail this check
-  # even when it still has partial results to publish.
+  # Keep the Go result and race artifact available independently. The matrix
+  # must fail this check even when it has partial results to publish.
   go:
     needs: [changes, go-tests]
     if: "!cancelled() && needs.changes.outputs.go == 'true'"
@@ -292,6 +297,7 @@ jobs:
         with:
           browsers: chromium
           seed: ${{ matrix.suite == 'journeys-phone' }}
+          cold: ${{ github.event.inputs.cold_browser_setup == 'true' }}
 
       - name: Build flip
         run: go build -o bin/flip ./cmd/flip
@@ -362,6 +368,7 @@ jobs:
         with:
           browsers: chromium firefox webkit
           seed: ${{ matrix.suite == '1/3' }}
+          cold: ${{ github.event.inputs.cold_browser_setup == 'true' }}
 
       - name: Browser tests
         if: matrix.suite != 'frontend'
@@ -474,3 +481,19 @@ jobs:
     steps:
       - name: Require both script suites
         run: test "${{ needs.script-tests.result }}" = success
+
+  required:
+    name: PR checks
+    # Every applicable matrix and its reporting job must succeed. A failed
+    # prerequisite must produce a failed required check instead of a skip.
+    if: always() && github.event.pull_request.draft != true
+    needs: [changes, go-tests, go, e2e, web-tests, web, runelite-plugin, script-tests, scripts]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Require every applicable CI job
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: node .github/scripts/require-pr-checks.mjs <<< "$NEEDS"

@@ -180,7 +180,7 @@ function execute() {
     }
     t.checks.push({ headSha, conclusion, run: t.run });
     return { databaseId: t.run, headSha, event: "pull_request", status: "completed", conclusion,
-      jobs: ["changes", "go", "web", "runelite-plugin", "scripts",
+      jobs: ["changes", "go", "web", "runelite-plugin", "scripts", "PR checks",
         ...raceJobs, ...e2eJobs, ...webJobs, ...scriptJobs]
         .map(name => ({ name, status: "completed", conclusion: name === "go" ? conclusion : "success" })) };
   }

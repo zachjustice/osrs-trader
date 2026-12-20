@@ -66,7 +66,7 @@ export function pinIssue(file, scope, source, comments) {
 // the returned run ID and SHA. Project only known job names into the prompt.
 export function ciFailures(state) {
   const jobs = new Set(["changes", "go", "web", "scripts", "runelite-plugin",
-    "PR CI", ...e2eJobs, ...plainJobs, ...raceJobs, ...webJobs, ...scriptJobs]);
+    "PR CI", "PR checks", ...e2eJobs, ...plainJobs, ...raceJobs, ...webJobs, ...scriptJobs]);
   const failed = state.checks.filter(({ conclusion }) =>
     ["failure", "cancelled", "timed_out", "action_required", "startup_failure"].includes(conclusion))
     .map(({ name, conclusion }) => ({ job: jobs.has(name) ? name : "other", conclusion }));
