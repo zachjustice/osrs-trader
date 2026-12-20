@@ -123,9 +123,12 @@ func (s *Server) handleQuote(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	decision, allowed := s.adviceDecision(w, r, j, pf)
+	decision, assignmentID, allowed := s.adviceDecision(w, r, j, pf)
 	if !allowed {
 		return
+	}
+	if s.adviceAfterPreflight != nil {
+		s.adviceAfterPreflight()
 	}
 	req, detail, ok := s.decodeQuoteRequest(r)
 	if !ok {
@@ -208,7 +211,7 @@ func (s *Server) handleQuote(w http.ResponseWriter, r *http.Request) {
 
 	var response quoteResponse
 	usage, err := pf.ServeAdvice(r.Context(), nowMS, func(gate journal.AdviceGate) ([]int64, error) {
-		served, err := gatedDecision(decision, gate)
+		served, err := gatedDecision(decision, assignmentID, gate)
 		if err != nil {
 			return nil, err
 		}
@@ -251,7 +254,7 @@ func (s *Server) handleQuote(w http.ResponseWriter, r *http.Request) {
 	}
 	// The Account may have released or reassigned this Character while the
 	// Quote waited for the journal.
-	current, ok := s.adviceDecision(w, r, j, pf)
+	current, _, ok := s.adviceDecision(w, r, j, pf)
 	if !ok {
 		return
 	}

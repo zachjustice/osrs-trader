@@ -168,9 +168,12 @@ func (s *Server) handleRecommendations(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	decision, allowed := s.adviceDecision(w, r, j, pf)
+	decision, assignmentID, allowed := s.adviceDecision(w, r, j, pf)
 	if !allowed {
 		return
+	}
+	if s.adviceAfterPreflight != nil {
+		s.adviceAfterPreflight()
 	}
 	if r.URL.RawQuery != "" {
 		writeError(w, http.StatusUnprocessableEntity, "POST /api/recommendations accepts no query parameters")
@@ -220,7 +223,7 @@ func (s *Server) handleRecommendations(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 	served, err := pf.ServeRecommendation(r.Context(), key, hash, nowMS, func(gate journal.AdviceGate) (journal.ServedRecommendationDraft, error) {
-		decision, err := gatedDecision(decision, gate)
+		decision, err := gatedDecision(decision, assignmentID, gate)
 		if err != nil {
 			return journal.ServedRecommendationDraft{}, err
 		}
@@ -357,7 +360,7 @@ func (s *Server) handleRecommendations(w http.ResponseWriter, r *http.Request) {
 	}
 	// The transaction and any cross-process replay may have waited while the
 	// Account released or reassigned this Character.
-	current, ok := s.adviceDecision(w, r, j, pf)
+	current, _, ok := s.adviceDecision(w, r, j, pf)
 	if !ok {
 		return
 	}
