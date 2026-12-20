@@ -548,16 +548,7 @@ func recordResearchPublication(lock *os.File, path string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := tmp.Write(raw[:len(raw)/2]); err != nil {
-		return err
-	}
-	if err := reachResearchExportStage(researchStagePublicationWrite); err != nil {
-		return err
-	}
-	if _, err := tmp.Write(raw[len(raw)/2:]); err != nil {
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
+	if err := writeAndSyncResearchFile(tmp, raw, researchStagePublicationWrite); err != nil {
 		return err
 	}
 	if err := os.Link(tmp.Name(), marker); err != nil {
@@ -1015,21 +1006,25 @@ func writeResearchManifest(path string, m ResearchManifest) error {
 	if err != nil {
 		return fmt.Errorf("journal: research export: manifest: %w", err)
 	}
-	half := len(body) / 2
-	_, err = f.Write(body[:half])
-	if err == nil {
-		err = reachResearchExportStage(researchStageManifestWrite)
-	}
-	if err == nil {
-		_, err = f.Write(body[half:])
-	}
-	if err == nil {
-		err = f.Sync()
-	}
+	err = writeAndSyncResearchFile(f, body, researchStageManifestWrite)
 	if err = errors.Join(err, f.Close()); err != nil {
 		return fmt.Errorf("journal: research export: manifest: %w", err)
 	}
 	return nil
+}
+
+func writeAndSyncResearchFile(f *os.File, body []byte, stage researchExportStage) error {
+	half := len(body) / 2
+	if _, err := f.Write(body[:half]); err != nil {
+		return err
+	}
+	if err := reachResearchExportStage(stage); err != nil {
+		return err
+	}
+	if _, err := f.Write(body[half:]); err != nil {
+		return err
+	}
+	return f.Sync()
 }
 
 func syncDir(dir string) error {
