@@ -288,6 +288,21 @@ public class FlipCopilotPluginTest
 	}
 
 	@Test
+	public void queuedShutdownFromPreviousSessionCannotDisconnectReplacementPanel() throws Exception
+	{
+		FlipCopilotPlugin plugin = new FlipCopilotPlugin();
+		setField(plugin, "panel", new FlipCopilotPanel(() -> { }, window -> { }, tier -> { }));
+		com.flipcopilot.auth.PluginSession.Listener previous = plugin.sessionListener();
+		setField(plugin, "panel", new FlipCopilotPanel(() -> { }, window -> { }, tier -> { }));
+		setField(plugin, "sessionPhase", SessionView.Phase.CONNECTED);
+		setField(plugin, "offerTracker", new com.flipcopilot.offers.OfferTracker(null, null));
+		setField(plugin, "shownFirstSessionView", true);
+
+		previous.onChange(SessionViews.of(SessionView.Phase.STOPPED, SessionView.Outcome.NONE));
+		assertEquals(SessionView.Phase.CONNECTED, getField(plugin, "sessionPhase"));
+	}
+
+	@Test
 	public void firstViewWithoutAnAccountReplacesTheStartupMessage() throws Exception
 	{
 		FlipCopilotPlugin plugin = new FlipCopilotPlugin();
