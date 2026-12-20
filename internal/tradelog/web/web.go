@@ -153,18 +153,14 @@ type Server struct {
 	logger       *log.Logger
 	taxRules     matching.TaxRules
 
-	// security/policies/csrf back SecureHandler() (policy.go, security.go,
-	// csrf.go): the deployment origin/keys/trusted-proxy configuration, the
-	// per-pattern policy table register() builds, and the constructed
-	// gorilla/csrf middleware. Unused by the raw Handler() this package's
-	// own behavioral tests exercise.
+	// SecureHandler checks the canonical origin and per-pattern policy.
 	security SecurityConfig
 	policies map[string]RoutePolicy
 	// pluginScopes is registerPluginScope's per-pattern record of the one
 	// canonical Plugin scope (journal.PluginScope*) a bearer request must
 	// carry to reach that route -- authorizePlugin's 403 check.
-	pluginScopes map[string]string
-	csrf         func(http.Handler) http.Handler
+	pluginScopes   map[string]string
+	csrfProtection csrfProtection
 	// mail is the lifecycle delivery boundary (Config.Mail). Its zero value
 	// is "not configured", which email_change_api.go answers with a uniform
 	// 503 rather than a half-performed operation whose proof cannot be
@@ -274,7 +270,7 @@ func NewServer(cfg Config) *Server {
 		security:                cfg.Security,
 		mail:                    cfg.Mail,
 		mailQueue:               newMailQueue(cfg.Mail.MaxConcurrentSends),
-		csrf:                    newCSRFMiddleware(cfg.Security.CSRFKey),
+		csrfProtection:          newCSRFProtection(cfg.Security.CSRFKey),
 		limits:                  newLimiters(cfg.Security.CookieHashKey),
 		errorReports:            cfg.ErrorReports,
 		billing:                 cfg.Billing,
@@ -432,7 +428,7 @@ func (s *Server) routes() {
 	// Public so an uptime monitor needs no credential; the handler itself
 	// decides whether the caller also gets administrator detail (health.go).
 	s.register("GET "+healthPath, PolicyPublic, s.handleHealth)
-	s.register("GET /api/auth/csrf", PolicyPublic, wrapHandlerFunc(s.csrf, s.handleCSRFToken))
+	s.register("GET /api/auth/csrf", PolicyPublic, s.handleCSRFToken)
 	s.register("POST /api/auth/login", PolicyPublic, wrapHandlerFunc(s.csrf, s.handleLogin))
 	// The loopback PKCE authorization entry point
 	// (authorize_api.go). PolicyPublic and unconditionally so -- it is
@@ -740,7 +736,7 @@ func (s *Server) handlePageShell(w http.ResponseWriter, r *http.Request) {
 // serveAuthorizeShell serves the page shell for /authorize under
 // Referrer-Policy: same-origin instead of no-referrer. Its Approve and Deny
 // buttons are plain form POSTs, and under no-referrer a browser sends such a
-// POST with "Origin: null" and no Referer, which gorilla/csrf rejects as a
+// POST with "Origin: null" and no Referer, which CSRF middleware rejects as a
 // foreign origin. same-origin keeps the real Origin on those POSTs and still
 // sends nothing to another origin; the decision's 303 to the loopback callback
 // sets its own no-referrer. The shell's meta tag overrides the header, so it
@@ -844,7 +840,7 @@ func defaultWebDist() string {
 }
 
 // wrapHandlerFunc composes an http.HandlerFunc through a
-// func(http.Handler) http.Handler middleware (gorilla/csrf's shape) and
+// func(http.Handler) http.Handler middleware and
 // returns the result as an http.HandlerFunc, so it can pass through
 // register() like every other route.
 func wrapHandlerFunc(mw func(http.Handler) http.Handler, h http.HandlerFunc) http.HandlerFunc {
