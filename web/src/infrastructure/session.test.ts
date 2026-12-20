@@ -553,6 +553,105 @@ describe('Account transport and lifetime', () => {
     expect(session.queryClient.getQueryCache().getAll()).toHaveLength(0)
   })
 
+  it('publishes every authenticated snapshot with its user', async () => {
+    const { session, identity } = server()
+    const snapshots: ReturnType<Session['getSnapshot']>[] = []
+    session.subscribe(() => snapshots.push(session.getSnapshot()))
+    identity('me_anonymous')
+    await session.resolveIdentity()
+    identity('me_pending')
+    await session.resolveIdentity()
+    identity('me')
+    await session.resolveIdentity()
+    identity('me_other')
+    await session.resolveIdentity()
+    await session.signIn({ email: 'a@example.com', password: 'secret' })
+    await session.signOut()
+    expect(snapshots.map((snapshot) => snapshot.status)).toEqual(
+      expect.arrayContaining([
+        'anonymous',
+        'pending',
+        'verified',
+        'signed-out',
+      ]),
+    )
+    for (const snapshot of snapshots)
+      expect(snapshot.user !== null).toBe(
+        snapshot.status === 'pending' || snapshot.status === 'verified',
+      )
+  })
+
+  it('keeps a retiring Account signed out through deferred identity replies and a failed logout', async () => {
+    const { session, fetcher } = server()
+    await session.resolveIdentity()
+    const deferred: ((value: Response) => void)[] = []
+    let logouts = 0
+    fetcher.mockImplementation((input) => {
+      if (input === '/api/auth/csrf') return Promise.resolve(fixture('csrf'))
+      if (input === '/api/me')
+        return new Promise<Response>((resolve) => deferred.push(resolve))
+      if (input === '/api/auth/logout')
+        return new Promise<Response>((resolve) => {
+          deferred.push(resolve)
+          logouts++
+        })
+      throw new Error('Unexpected request')
+    })
+    const stale = session.resolveIdentity()
+    const staleRefused = expect(stale).rejects.toMatchObject({
+      kind: 'cancelled',
+    })
+    await vi.waitFor(() => expect(deferred).toHaveLength(1))
+    const releaseStale = deferred[0]
+    const signingOut = session.signOut()
+    const failed = expect(signingOut).rejects.toMatchObject({ kind: 'server' })
+    expect(session.signOut()).toBe(signingOut)
+    expect(session.getSnapshot()).toMatchObject({
+      status: 'signing-out',
+      user: null,
+    })
+    expect(session.queryClient.getQueryCache().getAll()).toHaveLength(0)
+    await vi.waitFor(() => expect(logouts).toBe(1))
+    const releaseLogout = deferred[1]
+    expect(await session.resolveIdentity()).toBeNull()
+    releaseStale?.(fixture('me'))
+    await staleRefused
+    expect(session.getSnapshot().status).toBe('signing-out')
+    expect(session.identityIsStale()).toBe(false)
+
+    releaseLogout?.(
+      new Response(
+        JSON.stringify({ code: 'internal_error', detail: 'unavailable' }),
+        { status: 500 },
+      ),
+    )
+    await failed
+    expect(session.getSnapshot()).toMatchObject({
+      status: 'sign-out-failed',
+      user: null,
+    })
+    session.retire()
+    expect(await session.resolveIdentity()).toBeNull()
+    expect(session.getSnapshot()).toMatchObject({
+      status: 'sign-out-failed',
+      user: null,
+    })
+    // Only the initial read and the one refused after signing out began.
+    expect(
+      fetcher.mock.calls.filter(([path]) => path === '/api/me'),
+    ).toHaveLength(2)
+
+    const retry = session.signOut()
+    expect(session.getSnapshot().status).toBe('signing-out')
+    await vi.waitFor(() => expect(logouts).toBe(2))
+    deferred[2]?.(fixture('logout'))
+    await retry
+    expect(session.getSnapshot()).toMatchObject({
+      status: 'signed-out',
+      user: null,
+    })
+  })
+
   it('consumes a caller cancellation signal and rejects a late identity after retirement', async () => {
     const { session, fetcher } = server()
     let release: (value: Response) => void = () => {
