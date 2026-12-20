@@ -235,6 +235,19 @@ public class PersonalPortfolioTest
 	// --- accepted Offer evidence ---------------------------------------------
 
 	@Test
+	public void acceptedEvidenceQueuedBeforeRenewalRefreshesWithTheSuccessor() throws Exception
+	{
+		portfolio.setLastBuy(555, 100);
+		SessionAuthorization previous = h.session.authorization();
+		renewForAnotherRequest();
+		h.server.script(lastBuy(555), new Reply(200, lastBuyJson(555, "200")));
+		h.server.script(FLIPS, new Reply(200, flipsJson()));
+		portfolio.evidenceAccepted(previous);
+		awaitUi(() -> ledgers.get() == 1 && Long.valueOf(200).equals(portfolio.lastBuy(555)));
+		assertEquals("Bearer bearer-2", h.server.requests(lastBuy(555)).get(0).authorization);
+	}
+
+	@Test
 	public void acceptedEvidenceRefreshesTheLastBuyAndStatsUnderTheSameBinding() throws Exception
 	{
 		h.server.script(lastBuy(555), new Reply(200, lastBuyJson(555, "1234")));
@@ -253,7 +266,7 @@ public class PersonalPortfolioTest
 		h.server.script(lastBuy(556), new Reply(200, lastBuyJson(556, "40")));
 		h.server.script(FLIPS, new Reply(200, flipsJson(500)));
 
-		portfolio.evidenceAccepted();
+		portfolio.evidenceAccepted(h.session.authorization());
 
 		awaitUi(() -> ledgers.get() == 2);
 		assertEquals("Stats show the accepted trade", 650, portfolio.ledger().slice(0).profit);
@@ -279,7 +292,7 @@ public class PersonalPortfolioTest
 		held.lastBuy(555);
 		FlipApiClient.LastBuyPriceCallback early = reply.getAndSet(null);
 
-		held.evidenceAccepted();
+		held.evidenceAccepted(h.session.authorization());
 		early.onSuccess(lastBuyPrice(555, 100L));
 
 		assertEquals("better than nothing while stale", Long.valueOf(100), held.lastBuy(555));
@@ -298,7 +311,7 @@ public class PersonalPortfolioTest
 		held.lastBuy(555);
 		FlipApiClient.LastBuyPriceCallback early = reply.getAndSet(null);
 
-		held.evidenceAccepted();
+		held.evidenceAccepted(h.session.authorization());
 		held.setLastBuy(555, 300);
 		early.onSuccess(lastBuyPrice(555, 100L));
 
@@ -313,7 +326,7 @@ public class PersonalPortfolioTest
 		PersonalPortfolio held = heldLastBuys(reply);
 		held.lastBuy(555);
 		reply.getAndSet(null).onSuccess(lastBuyPrice(555, 100L));
-		held.evidenceAccepted();
+		held.evidenceAccepted(h.session.authorization());
 		held.lastBuy(555);
 
 		reply.getAndSet(null).onFailure(new IOException("down"));
@@ -341,7 +354,7 @@ public class PersonalPortfolioTest
 		portfolio.refreshFlips();
 		h.untilRequested(FLIPS, 1);
 
-		portfolio.evidenceAccepted();
+		portfolio.evidenceAccepted(h.session.authorization());
 		hold.countDown();
 
 		h.untilRequested(FLIPS, 2);

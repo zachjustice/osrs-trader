@@ -12,10 +12,8 @@ import java.io.IOException;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Set;
 import java.util.concurrent.Executor;
 import java.util.function.BooleanSupplier;
 import javax.annotation.Nullable;
@@ -113,11 +111,7 @@ public final class PersonalPortfolio
 	/** Bumped by accepted Offer evidence under the same binding; older entries are stale, not dropped. */
 	private long revision;
 
-	/** Absent: never asked. Present with a null price: asked, and the Account has no buy on record. */
 	private final Map<Integer, LastBuy> lastBuys = new HashMap<>();
-	private final Set<Integer> lastBuysInFlight = new HashSet<>();
-	private final Map<Integer, Long> lastBuyNotBefore = new HashMap<>();
-	private final Set<Integer> failedLastBuys = new HashSet<>();
 
 	private StatsLedger ledger = StatsLedger.empty();
 	private final FetchState flips = new FetchState();
@@ -157,19 +151,12 @@ public final class PersonalPortfolio
 		synchronized (lock)
 		{
 			bind(auth);
-			LastBuy known = lastBuys.get(itemId);
-			Long price = known == null ? null : known.price;
-			if (known != null && known.revision >= revision)
+			LastBuy entry = lastBuys.computeIfAbsent(itemId, ignored -> new LastBuy());
+			if (entry.needsRead(revision, clock.millis()))
 			{
-				return price;
+				sendLastBuy(auth, itemId);
 			}
-			long now = clock.millis();
-			if (lastBuysInFlight.contains(itemId) || now < lastBuyNotBefore.getOrDefault(itemId, 0L))
-			{
-				return price;
-			}
-			sendLastBuy(auth, itemId);
-			return price;
+			return entry.price;
 		}
 	}
 
@@ -186,10 +173,9 @@ public final class PersonalPortfolio
 		synchronized (lock)
 		{
 			bind(auth);
-			lastBuys.put(itemId, new LastBuy(price, revision));
-			// The price is known now, so nothing will ask again to clear a failure.
-			lastBuyNotBefore.remove(itemId);
-			recovered = failedLastBuys.remove(itemId);
+			LastBuy entry = lastBuys.computeIfAbsent(itemId, ignored -> new LastBuy());
+			recovered = entry.failed();
+			entry.record(price, revision);
 			current = epoch;
 		}
 		if (recovered)
@@ -230,15 +216,19 @@ public final class PersonalPortfolio
 	 * cached price and the ledger as the last good display, asks for each
 	 * price again on its next read and reads the Flips again now.
 	 */
-	public void evidenceAccepted()
+	public void evidenceAccepted(SessionAuthorization source)
 	{
 		SessionAuthorization auth = session.authorization();
-		if (auth == null)
+		if (auth == null || !bindingKey(auth).equals(bindingKey(source)))
 		{
 			return;
 		}
 		synchronized (lock)
 		{
+			if (!session.isCurrent(auth))
+			{
+				return;
+			}
 			bind(auth);
 			revision++;
 		}
@@ -264,7 +254,7 @@ public final class PersonalPortfolio
 		}
 		long sent = epoch;
 		long asOf = revision;
-		lastBuysInFlight.add(itemId);
+		lastBuys.get(itemId).begin();
 		try
 		{
 			api.fetchLastBuyPrice(auth.credential(), itemId, new FlipApiClient.LastBuyPriceCallback()
@@ -284,8 +274,7 @@ public final class PersonalPortfolio
 		}
 		catch (IllegalArgumentException e)
 		{
-			lastBuysInFlight.remove(itemId);
-			lastBuyNotBefore.put(itemId, Long.MAX_VALUE);
+			lastBuys.get(itemId).refuse(Long.MAX_VALUE);
 			log.warn("last buy not sent: invalid input");
 		}
 	}
@@ -303,9 +292,7 @@ public final class PersonalPortfolio
 				// A buy the client saw complete while this was in flight is newer.
 				return;
 			}
-			lastBuys.put(itemId, new LastBuy(price.getLastBuyPrice(), asOf));
-			lastBuyNotBefore.remove(itemId);
-			failedLastBuys.remove(itemId);
+			lastBuys.get(itemId).record(price.getLastBuyPrice(), asOf);
 		}
 		notifyAvailability(auth, sent);
 	}
@@ -328,19 +315,9 @@ public final class PersonalPortfolio
 			long now = clock.millis();
 			long until = holdUntil(now, failure);
 			unreachable = until != Long.MAX_VALUE;
-			if (unreachable)
+			if (unreachable || !isSessionStop(failure))
 			{
-				lastBuyNotBefore.put(itemId, until);
-				failedLastBuys.add(itemId);
-			}
-			else if (isSessionStop(failure))
-			{
-				// The session has stopped personal traffic; a later reconnect binds anew.
-				return;
-			}
-			else
-			{
-				lastBuyNotBefore.put(itemId, Long.MAX_VALUE);
+				lastBuys.get(itemId).refuse(until);
 			}
 		}
 		if (unreachable)
@@ -453,7 +430,7 @@ public final class PersonalPortfolio
 				{
 					return;
 				}
-				unavailable = flips.failed() || !failedLastBuys.isEmpty();
+				unavailable = flips.failed() || lastBuys.values().stream().anyMatch(LastBuy::failed);
 			}
 			if (unavailable)
 			{
@@ -484,7 +461,7 @@ public final class PersonalPortfolio
 		{
 			return false;
 		}
-		lastBuysInFlight.remove(itemId);
+		lastBuys.get(itemId).finish();
 		return session.isCurrent(auth);
 	}
 
@@ -573,9 +550,14 @@ public final class PersonalPortfolio
 	}
 
 	/** A new origin, Account or Linked device drops everything held for the old one. */
+	private static String bindingKey(SessionAuthorization auth)
+	{
+		return auth.origin().url() + "|" + auth.identity().userId() + "|" + auth.identity().deviceId();
+	}
+
 	private void bind(SessionAuthorization auth)
 	{
-		String now = auth.origin().url() + "|" + auth.identity().userId() + "|" + auth.identity().deviceId();
+		String now = bindingKey(auth);
 		if (Objects.equals(now, binding))
 		{
 			return;
@@ -588,9 +570,6 @@ public final class PersonalPortfolio
 	{
 		epoch++;
 		lastBuys.clear();
-		lastBuysInFlight.clear();
-		lastBuyNotBefore.clear();
-		failedLastBuys.clear();
 		ledger = StatsLedger.empty();
 		flips.reset();
 		if (flipsRetry != null)
@@ -600,17 +579,49 @@ public final class PersonalPortfolio
 		}
 	}
 
-	/** A price (null: no buy on record) and the evidence revision it was asked or seen under. */
+	/** A negative revision is unknown. A null price at a known revision means no buy. */
 	private static final class LastBuy
 	{
-		@Nullable
-		final Long price;
-		final long revision;
+		private enum State { IDLE, FETCHING, BACKOFF, RETRYING, REFUSED }
 
-		LastBuy(@Nullable Long price, long revision)
+		@Nullable
+		private Long price;
+		private long revision = -1;
+		private State state = State.IDLE;
+		private long notBefore;
+
+		boolean needsRead(long current, long now)
+		{
+			return revision < current && (state == State.IDLE || state == State.BACKOFF && now >= notBefore);
+		}
+
+		boolean failed()
+		{
+			return state == State.BACKOFF || state == State.RETRYING;
+		}
+
+		void begin()
+		{
+			state = failed() ? State.RETRYING : State.FETCHING;
+		}
+
+		void finish()
+		{
+			state = failed() ? State.BACKOFF : State.IDLE;
+		}
+
+		void refuse(long until)
+		{
+			state = until == Long.MAX_VALUE ? State.REFUSED : State.BACKOFF;
+			notBefore = until;
+		}
+
+		void record(@Nullable Long price, long revision)
 		{
 			this.price = price;
 			this.revision = revision;
+			// A local buy can settle a failure while a request is still outstanding.
+			state = state == State.FETCHING || state == State.RETRYING ? State.FETCHING : State.IDLE;
 		}
 	}
 }

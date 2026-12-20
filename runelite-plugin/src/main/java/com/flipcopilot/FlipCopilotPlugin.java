@@ -1054,13 +1054,13 @@ public class FlipCopilotPlugin extends Plugin
 				invalidatePersonalContext();
 				adviceRefreshPending.set(true);
 				onPersonalQuoteChanged();
-				// So may this Character's last buys and Flips; the last good ones show meanwhile.
-				PersonalPortfolio portfolio = personalPortfolio;
-				if (portfolio != null)
-				{
-					portfolio.evidenceAccepted();
-				}
 			}
+		}
+		// A bearer renewal can land while this notification waits on the EDT.
+		PersonalPortfolio portfolio = personalPortfolio;
+		if (portfolio != null && status.acceptedChanges() && status.authorization() != null)
+		{
+			portfolio.evidenceAccepted(status.authorization());
 		}
 	}
 
