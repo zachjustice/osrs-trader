@@ -6,10 +6,10 @@
 # merged PR -- implement, open PR, review, fix, resolve base conflicts, ready,
 # CI-fix, merge -- before moving to the next one.
 #
-# The PR is a draft for the whole review/fix loop, and pr-ci.yml runs nothing on
-# a draft, so the loop costs no CI minutes. Only a head the review passed is
-# marked ready, which starts its one CI run, and every push the driver makes
-# returns the PR to draft first.
+# The PR is a draft for the whole review/fix loop, so pr-ci.yml skips its test
+# jobs and only the required check fails until the head is ready. Only a head
+# the review passed is marked ready for testing, and every push the driver
+# makes returns the PR to draft first.
 #
 # Each iteration re-derives its phase from git, GitHub and the authenticated
 # review record in the operator checkout. See docs/agents/review-records.md.
@@ -1082,7 +1082,7 @@ run_open_pr() {
   push_branch "$wt" "$num" "could not push ticket/$num" || return $?
 
   publication check || return $?
-  # A draft, so neither this head nor the review/fix loop's pushes run CI.
+  # A draft, so this head and the review/fix pushes skip the test jobs.
   gh pr create --repo "$REPO" --base "$BASE_BRANCH" --head "ticket/$num" --draft \
     --title "$title" --body-file "$pr_body" 2>&1 | tee -a "$LOG"
   if [[ ${PIPESTATUS[0]} -eq 0 ]]; then

@@ -150,7 +150,7 @@ export function derivePhase({
     };
   }
 
-  // Review before CI is consulted at all: on a draft no CI runs, and a head that
+  // Review before CI is consulted at all: a draft has no test verdict, and a head that
   // review sends back to the fixer is replaced before any run could matter.
   if (state.reviewedShas?.at(-1) !== headSha) {
     const hold = humanHold(state);

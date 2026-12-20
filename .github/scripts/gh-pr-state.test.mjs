@@ -14,7 +14,7 @@ import { decideReview } from "./pr-automation.mjs";
 //
 // CI is read from the newest "PR CI" run on the head commit rather than from
 // the commit's check runs: when a draft is marked ready on the same commit,
-// the draft run's skipped checks are still there, and skipped reads as a pass.
+// the draft run's checks still describe an untested head.
 // ---------------------------------------------------------------------------
 
 // What every consumer of checks reads: decideReview's merge gate is the one
@@ -57,11 +57,20 @@ test("ciFromRun: no run is one pending entry, never an empty list", () => {
   assert.equal(mergesOn(checks), false);
 });
 
-test("ciFromRun: a run whose `changes` job skipped is a draft run with no verdict", () => {
-  const draftRun = run({ jobs: [job("changes", "skipped"), job("go", "skipped"), job("web", "skipped")] });
+test("ciFromRun: a draft with a failed aggregate and skipped tests has no test verdict", () => {
+  const draftRun = run({ conclusion: "failure", jobs: [
+    job("changes", "skipped"), job("go", "skipped"), job("web", "skipped"), job("PR checks", "failure"),
+  ] });
   const { checks, ciRun } = ciFromRun(draftRun);
   assert.equal(ciRun.draft, true);
   assert.deepEqual(checks.map((check) => check.conclusion), [null]);
+  assert.equal(mergesOn(checks), false);
+});
+
+test("ciFromRun: wait for change detection when a completed aggregate failure is only partially reported", () => {
+  const partial = run({ conclusion: "failure", jobs: [job("PR checks", "failure")] });
+  const { checks } = ciFromRun(partial);
+  assert.deepEqual(checks.map(check => check.conclusion), [null]);
   assert.equal(mergesOn(checks), false);
 });
 

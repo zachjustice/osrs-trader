@@ -26,8 +26,8 @@ concurrency:
 
 jobs:
   changes:
-    # Drafts skip CI while review and fixes are in progress, saving
-    # runner minutes. Marking the PR ready runs CI on its head.
+    # Drafts skip the test jobs while review and fixes are in progress,
+    # saving runner minutes. Marking the PR ready tests its head.
     # Runs with no PR (workflow_dispatch, a push to main) always run.
     if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
@@ -484,12 +484,17 @@ jobs:
 
   required:
     name: PR checks
-    # Every applicable matrix and its reporting job must succeed. A failed
-    # prerequisite must produce a failed required check instead of a skip.
-    if: always() && github.event.pull_request.draft != true
+    # GitHub counts a skipped required job as green. Run this job even on
+    # drafts and after failed prerequisites, so an untested head cannot pass.
+    if: always()
     needs: [changes, go-tests, go, e2e, web-tests, web, runelite-plugin, script-tests, scripts]
     runs-on: ubuntu-latest
     steps:
+      - name: Refuse untested drafts
+        if: github.event.pull_request.draft == true
+        run: |
+          echo "::error::Mark the PR ready to test this revision."
+          exit 1
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
