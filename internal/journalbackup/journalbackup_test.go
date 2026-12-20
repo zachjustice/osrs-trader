@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/cryptotest"
 
 	"filippo.io/age"
 
@@ -188,6 +189,8 @@ func TestWriteNeverReusesAName(t *testing.T) {
 	dir := t.TempDir()
 	recipients := []age.Recipient{newIdentity(t).Recipient()}
 	m := Manifest{SchemaVersion: 35, SnapshotAtMs: 1_790_000_000_000}
+	// Replay the same randomness so the second backup collides with the first.
+	cryptotest.SetGlobalRandom(t, 1)
 	first, err := Write(context.Background(), dir, m, nil, writeSnapshot(t, []byte("first")), recipients)
 	if err != nil {
 		t.Fatal(err)
@@ -196,6 +199,7 @@ func TestWriteNeverReusesAName(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	cryptotest.SetGlobalRandom(t, 1)
 	second, err := Write(context.Background(), dir, m, nil, writeSnapshot(t, []byte("second")), recipients)
 	if err != nil {
 		t.Fatal(err)
@@ -206,6 +210,39 @@ func TestWriteNeverReusesAName(t *testing.T) {
 	after, err := os.ReadFile(first.Path)
 	if err != nil || !bytes.Equal(before, after) {
 		t.Errorf("the first artifact changed: %v", err)
+	}
+}
+
+type interruptRecipient func()
+
+func (interrupt interruptRecipient) Wrap([]byte) ([]*age.Stanza, error) {
+	interrupt()
+	return nil, errors.New("interrupted encryption")
+}
+
+func TestWriteKeepsInterruptedEncryptionPrivate(t *testing.T) {
+	dir := t.TempDir()
+	// Inspect the directory before Write can clean up, as a crash would leave it.
+	interrupted := false
+	recipient := interruptRecipient(func() {
+		interrupted = true
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, entry := range entries {
+			if strings.HasSuffix(entry.Name(), ".age") {
+				t.Errorf("unfinished artifact already visible as %s", entry.Name())
+			}
+		}
+	})
+	_, err := Write(t.Context(), dir, Manifest{SchemaVersion: 35}, nil, writeSnapshot(t, []byte("journal")), []age.Recipient{recipient})
+	if !interrupted || err == nil {
+		t.Fatalf("expected encryption to be interrupted, got %v", err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("after interruption: %v, %v", entries, err)
 	}
 }
 
