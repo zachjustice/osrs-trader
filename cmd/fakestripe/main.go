@@ -6,7 +6,9 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"flag"
+	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 
@@ -28,6 +30,12 @@ func main() {
 		log.Fatal("invalid QA certificate")
 	}
 	client := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}}}
-	fake := stripefake.New(stripefake.Options{SecretKey: "sk_test_flip", WebhookSecret: "whsec_test_flip", WebhookURL: *webhook, WebhookClient: client, PublicURL: "http://" + *addr, ShortPeriodSeconds: *shortPeriod})
-	log.Fatal(http.ListenAndServe(*addr, fake.Handler()))
+	listener, err := net.Listen("tcp", *addr)
+	if err != nil {
+		log.Fatal(err)
+	}
+	fake := stripefake.New(stripefake.Options{SecretKey: "sk_test_flip", WebhookSecret: "whsec_test_flip", WebhookURL: *webhook, WebhookClient: client, PublicURL: "http://" + listener.Addr().String(), ShortPeriodSeconds: *shortPeriod})
+	handler := fake.Handler()
+	fmt.Printf("fake Stripe listening on %s\n", listener.Addr())
+	log.Fatal(http.Serve(listener, handler))
 }
