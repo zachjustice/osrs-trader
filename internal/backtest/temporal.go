@@ -476,18 +476,19 @@ type blockRun struct {
 // compareTemporal replays the pair on every block of one replay with
 // counted decisions, pools each validation role and draws its interval.
 func compareTemporal(ctx context.Context, m Manifest, t TemporalDeclaration, blocks []resolvedBlock,
-	arms []compareArm, terms [2]armTerms, kind ReplayKind) (TemporalReplay, error) {
+	arms []compareArm, terms [2]armTerms, kind ReplayKind, checkpoint *comparisonCheckpoint) (TemporalReplay, error) {
 	out := TemporalReplay{Replay: kind, Role: kind.Role(), Blocks: []BlockComparison{}, Summaries: []RoleSummary{}}
 	runBlock := func(b resolvedBlock, exclude int64) ([2]*Result, error) {
 		var results [2]*Result
 		for i, a := range arms {
 			bt := terms[i]
 			bt.decisions, bt.cutoff = b.decisions, b.EndTS
-			var excluded []int64
+			phase := "block"
 			if exclude != 0 {
-				excluded = []int64{exclude}
+				phase = "exclusion"
 			}
-			res, err := a.run(ctx, kind, bt, false, excluded...)
+			unit := checkpointUnit{Replay: kind, Phase: phase, Name: b.Name, Arm: compareArmRole(i), Exclude: exclude}
+			res, err := checkpoint.run(ctx, unit, a, bt, false)
 			if err != nil {
 				return results, fmt.Errorf("temporal block %s: %w", b.Name, err)
 			}
@@ -724,15 +725,17 @@ func topContribution(runs []blockRun) (itemContribution, bool) {
 		}
 	}
 	ids := make([]int64, 0, len(byItem))
-	total := 0.0
-	for id, c := range byItem {
+	for id := range byItem {
 		ids = append(ids, id)
-		total += math.Abs(c.contribution)
+	}
+	slices.Sort(ids)
+	total := 0.0
+	for _, id := range ids {
+		total += math.Abs(byItem[id].contribution)
 	}
 	if total == 0 {
 		return itemContribution{}, false
 	}
-	slices.Sort(ids)
 	top := *byItem[ids[0]]
 	for _, id := range ids[1:] {
 		if c := byItem[id]; math.Abs(c.contribution) > math.Abs(top.contribution) {

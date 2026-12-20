@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -22,6 +23,7 @@ func newBacktestCompareCmd() *cobra.Command {
 	var manifestPath string
 	var jsonOutput bool
 	var exportDir string
+	var checkpointDir string
 
 	cmd := &cobra.Command{
 		Use:   "compare",
@@ -40,6 +42,8 @@ func newBacktestCompareCmd() *cobra.Command {
 	cmd.Flags().StringVar(&manifestPath, "manifest", "", "Comparison manifest (JSON); required")
 	cmd.Flags().BoolVar(&jsonOutput, "json", false, "Print one JSON comparison, its pinned manifest included")
 	cmd.Flags().StringVar(&exportDir, "export-dir", "", "Also write manifest.json, comparison.json and <replay>/<control|variant>/{result,conservation,decisions}.json here (must be missing or empty)")
+
+	cmd.Flags().StringVar(&checkpointDir, "checkpoint-dir", "", "Save completed arm replays here and resume with the same manifest, inputs, binary and export mode")
 
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
 		if manifestPath == "" {
@@ -68,7 +72,15 @@ func newBacktestCompareCmd() *cobra.Command {
 		}
 		var c *backtest.Comparison
 		var exports []backtest.ArmExport
-		if exportDir == "" {
+		if checkpointDir != "" {
+			if exportDir != "" {
+				if err := requireSeparateCompareDirs(checkpointDir, exportDir); err != nil {
+					fmt.Fprintln(os.Stderr, err)
+					os.Exit(1)
+				}
+			}
+			c, exports, err = backtest.CompareCheckpointing(cmd.Context(), cfg, *m, exportDir != "", checkpointDir, os.Stderr)
+		} else if exportDir == "" {
 			c, err = backtest.Compare(context.Background(), cfg, *m)
 		} else {
 			c, exports, err = backtest.CompareExporting(context.Background(), cfg, *m)
@@ -83,7 +95,11 @@ func newBacktestCompareCmd() *cobra.Command {
 			os.Exit(1)
 		}
 		if exportDir != "" {
-			if err := writeComparisonExports(exportDir, c, exports); err != nil {
+			writeExports := writeComparisonExports
+			if checkpointDir != "" {
+				writeExports = publishComparisonExports
+			}
+			if err := writeExports(exportDir, c, exports); err != nil {
 				fmt.Fprintf(os.Stderr, "--export-dir: %v\n", err)
 				os.Exit(1)
 			}
@@ -96,6 +112,72 @@ func newBacktestCompareCmd() *cobra.Command {
 		return nil
 	}
 	return cmd
+}
+
+// Resolve existing symlinks, including parents of a destination that
+// has not been created yet.
+func canonicalComparePath(path string) (string, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return "", err
+	}
+	resolved, err := filepath.EvalSymlinks(abs)
+	if errors.Is(err, fs.ErrNotExist) {
+		parent, err := canonicalComparePath(filepath.Dir(abs))
+		if err != nil {
+			return "", err
+		}
+		return filepath.Join(parent, filepath.Base(abs)), nil
+	}
+	return resolved, err
+}
+
+func requireSeparateCompareDirs(checkpoint, export string) error {
+	paths := []string{checkpoint, export}
+	for i, path := range paths {
+		var err error
+		paths[i], err = canonicalComparePath(path)
+		if err != nil {
+			return err
+		}
+	}
+	overlap := fmt.Errorf("--checkpoint-dir and --export-dir must be separate directories")
+	for i, path := range paths {
+		rel, err := filepath.Rel(path, paths[1-i])
+		if err != nil {
+			return err
+		}
+		if rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))) {
+			return overlap
+		}
+	}
+	// Creating the checkpoint directory lets us also check identities on
+	// case-insensitive filesystems, even when neither path existed yet.
+	if err := os.MkdirAll(paths[0], 0o700); err != nil {
+		return err
+	}
+	for i, path := range paths {
+		info, err := os.Stat(path)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		for ancestor := paths[1-i]; ; ancestor = filepath.Dir(ancestor) {
+			other, err := os.Stat(ancestor)
+			if err == nil && os.SameFile(info, other) {
+				return overlap
+			}
+			if err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return err
+			}
+			if ancestor == filepath.Dir(ancestor) {
+				break
+			}
+		}
+	}
+	return nil
 }
 
 // requireEmptyExportDir refuses an export directory that already has entries,
@@ -111,6 +193,37 @@ func requireEmptyExportDir(dir string) error {
 	}
 	if len(entries) > 0 {
 		return fmt.Errorf("%s is not empty; use a new or empty directory", dir)
+	}
+	return nil
+}
+
+// publishComparisonExports stages a complete export beside its destination
+// so an interrupted checkpointed comparison can publish again on resume.
+func publishComparisonExports(dir string, c *backtest.Comparison, exports []backtest.ArmExport) error {
+	dir, err := canonicalComparePath(dir)
+	if err != nil {
+		return err
+	}
+	parent := filepath.Dir(dir)
+	if err := os.MkdirAll(parent, 0o755); err != nil {
+		return err
+	}
+	stage, err := os.MkdirTemp(parent, ".compare-export-*")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(stage)
+	if err := writeComparisonExports(stage, c, exports); err != nil {
+		return err
+	}
+	if err := requireEmptyExportDir(dir); err != nil {
+		return err
+	}
+	// Unix rename can atomically replace an empty directory. os.Rename
+	// refuses even an empty directory destination on Unix. The kernel
+	// refuses to replace a directory that gained entries in the meantime.
+	if err := syscall.Rename(stage, dir); err != nil {
+		return &os.LinkError{Op: "rename", Old: stage, New: dir, Err: err}
 	}
 	return nil
 }
