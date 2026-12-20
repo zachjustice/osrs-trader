@@ -673,8 +673,10 @@ BEGIN
 END;
 
 CREATE TRIGGER ge_offers_pairing_target_stays_counted
-    BEFORE UPDATE OF pairing ON ge_offers
-    WHEN OLD.pairing = 'none' AND NEW.pairing <> 'none'
+    BEFORE UPDATE OF pairing, user_id, character_id, uuid ON ge_offers
+    WHEN NEW.pairing <> 'none'
+     AND (OLD.pairing = 'none' OR NEW.user_id <> OLD.user_id
+          OR NEW.character_id <> OLD.character_id OR NEW.uuid <> OLD.uuid)
      AND EXISTS (SELECT 1 FROM ge_offers d
          WHERE d.user_id = NEW.user_id AND d.character_id = NEW.character_id AND d.duplicate_of = NEW.uuid)
 BEGIN

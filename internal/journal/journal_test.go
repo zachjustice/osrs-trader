@@ -877,6 +877,37 @@ func TestOfferPairingTargetIsADistinctCountedOffer(t *testing.T) {
 	}
 }
 
+func TestOfferKeyMoveIntoVacatedPairingTarget(t *testing.T) {
+	for _, tc := range []struct{ name, move string }{
+		{"self link", "uuid='b'"},
+		{"chain", "uuid='c'"},
+		{"ambiguous target from another character", "character_id='alice-second'"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			j := newTestJournal(t)
+			alice := newTestAccount(t, j, "alice")
+			characterPortfolio(t, alice, "alice-second")
+			for _, uuid := range []string{"a", "b", "c", "d"} {
+				seedOffer(t, j, "alice", uuid)
+			}
+			seedOfferFor(t, j, "alice", "alice-second", "a")
+			if _, err := j.db.Exec(`UPDATE ge_offers SET pairing='paired',
+				duplicate_of=CASE uuid WHEN 'b' THEN 'a' ELSE 'd' END WHERE uuid IN ('b','c');
+				UPDATE ge_offers SET pairing='ambiguous' WHERE character_id='alice-second'`); err != nil {
+				t.Fatal(err)
+			}
+
+			// Vacate the target first, then move a non-counted Offer into its key.
+			_, err := j.db.Exec(`UPDATE ge_offers SET character_id='alice-main',
+				uuid=CASE WHEN character_id='alice-main' AND uuid='a' THEN 'z' ELSE 'a' END
+				WHERE CASE WHEN character_id='alice-main' AND uuid='a' THEN 1 ELSE ` + tc.move + " END")
+			if err == nil || !strings.Contains(err.Error(), "stays counted") {
+				t.Fatalf("move into referenced key = %v, want pairing guard refusal", err)
+			}
+		})
+	}
+}
+
 // TestOfferKeyReplacementPreservesPairingFacts covers UPDATE OR REPLACE,
 // whose conflicting row is deleted without running the INSERT pairing guards.
 func TestOfferKeyReplacementPreservesPairingFacts(t *testing.T) {

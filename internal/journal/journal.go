@@ -881,8 +881,9 @@ END;
 // duplicate names stays counted. A missing target is left to the foreign
 // key. Research exports defer foreign keys and may insert a duplicate
 // before its target. Allow the first counted insert, never a replacement.
-// The update trigger also validates ownership moves of an already paired
-// Offer; ge_offers_pairing_set_once refuses later pairing changes. INSERT
+// Check references to the new key even if an earlier row in the same
+// UPDATE already vacated it. Ownership moves also recheck the destination
+// of an already paired Offer; ge_offers_pairing_set_once refuses later pairing changes. INSERT
 // triggers cover INSERT OR REPLACE, which does not run UPDATE triggers.
 // UPDATE OR REPLACE can also delete a colliding row when a key changes, so
 // that path guards established targets and pairs before SQLite replaces them.
@@ -930,8 +931,10 @@ BEGIN
 END;
 
 CREATE TRIGGER IF NOT EXISTS ge_offers_pairing_target_stays_counted
-    BEFORE UPDATE OF pairing ON ge_offers
-    WHEN OLD.pairing = 'none' AND NEW.pairing <> 'none'
+    BEFORE UPDATE OF pairing, user_id, character_id, uuid ON ge_offers
+    WHEN NEW.pairing <> 'none'
+     AND (OLD.pairing = 'none' OR NEW.user_id <> OLD.user_id
+          OR NEW.character_id <> OLD.character_id OR NEW.uuid <> OLD.uuid)
      AND EXISTS (SELECT 1 FROM ge_offers d
          WHERE d.user_id = NEW.user_id AND d.character_id = NEW.character_id AND d.duplicate_of = NEW.uuid)
 BEGIN
