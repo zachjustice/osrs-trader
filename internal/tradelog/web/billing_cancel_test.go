@@ -297,3 +297,149 @@ func TestDelayedPaymentAfterErasureIsCanceledNotGranted(t *testing.T) {
 		t.Fatalf("obligation outlived the checkout: %+v", retained)
 	}
 }
+
+// deletedDuringCheckout deletes a second Account whose Checkout is still
+// open, so its obligation is kept until that Checkout expires, and returns
+// the expiry.
+func deletedDuringCheckout(t *testing.T, f *graceFixture) int64 {
+	t.Helper()
+	const deleted auth.UserID = "checkout-open-owner"
+	seedAccount(t, f.s.journalPath, deleted)
+	j, err := openJournal(t, f.s.journalPath).ForUser(deleted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, _ := billing.ParsePlan(1, "monthly")
+	p, err := j.Billing().StartPurchase(t.Context(), "open-purchase", plan, "", "https://example.com", nowMS())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.s.ensureBillingCheckout(t.Context(), j, p); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.endAccessForDeletion(t.Context(), j); err != nil {
+		t.Fatal(err)
+	}
+	return p.CheckoutExpiresAtMs
+}
+
+// Stripe's clean answer describes when the attempt began. One that began
+// before the open Checkout expired keeps the obligation, even when it
+// finishes after, until a check begun after the expiry.
+func TestCancellationStraddlingCheckoutExpiryRetainsObligation(t *testing.T) {
+	f := newGraceFixture(t)
+	expiry := deletedDuringCheckout(t, f)
+
+	// A signed event brings an attempt forward to just before the expiry,
+	// and Stripe answers it after.
+	f.at(t, expiry-1)
+	f.intercept = func(*http.Request) { f.at(t, expiry+1) }
+	f.s.cancelRetainedForEvent(t.Context(), mustRawJournal(t, f.s), retainedCancellation(t, f.s)[0])
+	f.intercept = nil
+	if retained := retainedCancellation(t, f.s); len(retained) != 1 {
+		t.Fatalf("attempt begun before expiry settled the obligation: %+v", retained)
+	}
+
+	f.s.reconcileAllBilling(t.Context())
+	if retained := retainedCancellation(t, f.s); len(retained) != 0 {
+		t.Fatalf("check begun after expiry left the obligation: %+v", retained)
+	}
+}
+
+// Two sweeps can list the same due row before either claims it. The second
+// snapshot must neither call Stripe nor move the first attempt's retry.
+func TestStaleDueCancellationSnapshotLeavesRetryIntact(t *testing.T) {
+	f := newGraceFixture(t)
+	start := nowMS()
+	f.at(t, start)
+	f.fake.FailNext(cancelSubscription, 2)
+	if err := f.s.endAccessForDeletion(t.Context(), ownerOf(t, f.s.journalPath)); err != nil {
+		t.Fatal(err)
+	}
+	raw := mustRawJournal(t, f.s)
+	dueAt := start + journal.BillingCancellationRetryMs(1)
+	f.at(t, dueAt)
+	first, err := raw.BillingCancellationsDue(t.Context(), dueAt)
+	if err != nil || len(first) != 1 {
+		t.Fatalf("first due snapshot: %+v %v", first, err)
+	}
+	second, err := raw.BillingCancellationsDue(t.Context(), dueAt)
+	if err != nil || len(second) != 1 {
+		t.Fatalf("second due snapshot: %+v %v", second, err)
+	}
+	before := cancelRequests(f.fake)
+	f.s.cancelRetainedDue(t.Context(), raw, first[0])
+	if got := cancelRequests(f.fake); got != before+1 {
+		t.Fatalf("first snapshot sent %d cancellations, want one", got-before)
+	}
+	f.s.cancelRetainedDue(t.Context(), raw, second[0])
+	if got := cancelRequests(f.fake); got != before+1 {
+		t.Fatalf("stale snapshot sent %d cancellations, want one", got-before)
+	}
+	retryAt := dueAt + journal.BillingCancellationRetryMs(2)
+	if due, _ := raw.BillingCancellationsDue(t.Context(), retryAt-1); len(due) != 0 {
+		t.Fatalf("stale snapshot moved retry earlier: %+v", due)
+	}
+	if due, _ := raw.BillingCancellationsDue(t.Context(), retryAt); len(due) != 1 || due[0].Attempts != 2 {
+		t.Fatalf("first retry was replaced: %+v", due)
+	}
+}
+
+// Overlapping attempts share one obligation row: the older attempt's late
+// failure cannot replace the newer attempt's retry schedule.
+func TestOlderCancellationResultKeepsNewerRetrySchedule(t *testing.T) {
+	f := newGraceFixture(t)
+	start := nowMS()
+	f.at(t, start)
+	f.fake.FailNext(cancelSubscription, 1)
+	if err := f.s.endAccessForDeletion(t.Context(), ownerOf(t, f.s.journalPath)); err != nil {
+		t.Fatal(err)
+	}
+
+	raw := mustRawJournal(t, f.s)
+	obligation := retainedCancellation(t, f.s)[0]
+	retryAt := start + journal.BillingCancellationRetryMs(obligation.Attempts)
+	newerAt := retryAt + 10
+	// The retry is in flight when the signed-event path begins a newer
+	// attempt that fails; then Stripe fails the older attempt, later.
+	f.intercept = func(r *http.Request) {
+		if r.Method != http.MethodDelete {
+			return
+		}
+		f.intercept = nil
+		f.at(t, newerAt)
+		f.fake.FailNext(cancelSubscription, 2)
+		current, retained, err := raw.BillingCancellationFor(t.Context(), obligation.CustomerID)
+		if err != nil || !retained {
+			t.Fatalf("current obligation: retained=%v err=%v", retained, err)
+		}
+		f.s.cancelRetainedForEvent(t.Context(), raw, current)
+		f.at(t, newerAt+journal.BillingCancellationRetryMs(10))
+	}
+	f.at(t, retryAt)
+	f.s.cancelRetainedBilling(t.Context())
+
+	retained := retainedCancellation(t, f.s)
+	if len(retained) != 1 || retained[0].Attempts != obligation.Attempts+2 {
+		t.Fatalf("obligation after two overlapping failed attempts: %+v", retained)
+	}
+	next := newerAt + journal.BillingCancellationRetryMs(retained[0].Attempts)
+	if due, _ := raw.BillingCancellationsDue(t.Context(), next-1); len(due) != 0 {
+		t.Fatalf("older attempt's failure replaced the newer retry schedule: %+v", due)
+	}
+	if due, _ := raw.BillingCancellationsDue(t.Context(), next); len(due) != 1 {
+		t.Fatal("not due at the newer attempt's retry")
+	}
+	if got := subscriptionStatus(t, f.fake, f.subscription); got != "active" {
+		t.Fatalf("failed attempts left %s", got)
+	}
+}
+
+func mustRawJournal(t *testing.T, s *Server) *journal.Journal {
+	t.Helper()
+	raw, err := s.rawJournal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
