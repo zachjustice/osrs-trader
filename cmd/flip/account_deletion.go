@@ -201,14 +201,21 @@ func reportBilling(ctx context.Context, out io.Writer, j *journal.Journal, c bil
 	}
 	if c != nil {
 		for _, o := range due {
-			if err := c.CancelCustomer(ctx, o.CustomerID, o.SubscriptionID); err != nil {
-				fmt.Fprintf(out, "Stripe cancellation attempt %d failed: %v\n", o.Attempts+1, err)
-				if err := j.DeferBillingCancellation(context.WithoutCancel(ctx), o.CustomerID, nowMillis()); err != nil {
+			a, ok, err := j.BeginBillingCancellation(ctx, o.CustomerID, nowMillis())
+			if err != nil {
+				return err
+			}
+			if !ok {
+				continue
+			}
+			if err := c.CancelCustomer(ctx, a.CustomerID, a.SubscriptionID); err != nil {
+				fmt.Fprintf(out, "Stripe cancellation attempt %d failed: %v\n", a.Attempts, err)
+				if err := j.DeferBillingCancellation(context.WithoutCancel(ctx), a, nowMillis()); err != nil {
 					return err
 				}
 				continue
 			}
-			if _, err := j.ConfirmBillingCancellation(ctx, o.CustomerID, nowMillis()); err != nil {
+			if _, err := j.ConfirmBillingCancellation(ctx, a); err != nil {
 				return err
 			}
 		}

@@ -174,7 +174,8 @@ func TestCancellationObligationRetriesUntilConfirmedAfterOpenCheckoutsExpire(t *
 		t.Fatal(err)
 	}
 
-	if err := j.DeferBillingCancellation(t.Context(), "cus_pending", 2_000); err != nil {
+	first := beginCancellation(t, j, "cus_pending", 2_000)
+	if err := j.DeferBillingCancellation(t.Context(), first, 2_000); err != nil {
 		t.Fatal(err)
 	}
 	if due, _ := j.BillingCancellationsDue(t.Context(), 2_001); len(due) != 0 {
@@ -187,7 +188,8 @@ func TestCancellationObligationRetriesUntilConfirmedAfterOpenCheckoutsExpire(t *
 
 	// The Checkout Session made before deletion could still be paid until
 	// it expires, so a clean Stripe answer before then keeps the obligation.
-	if confirmed, err := j.ConfirmBillingCancellation(t.Context(), "cus_pending", 3_000); err != nil || confirmed {
+	early := beginCancellation(t, j, "cus_pending", 3_000)
+	if confirmed, err := j.ConfirmBillingCancellation(t.Context(), early); err != nil || confirmed {
 		t.Fatalf("confirmed=%v err=%v before the checkout expired", confirmed, err)
 	}
 	if due, _ := j.BillingCancellationsDue(t.Context(), p.CheckoutExpiresAtMs-1); len(due) != 0 {
@@ -196,7 +198,8 @@ func TestCancellationObligationRetriesUntilConfirmedAfterOpenCheckoutsExpire(t *
 	if due, _ := j.BillingCancellationsDue(t.Context(), p.CheckoutExpiresAtMs); len(due) != 1 {
 		t.Fatal("not rechecked once the checkout expired")
 	}
-	if confirmed, err := j.ConfirmBillingCancellation(t.Context(), "cus_pending", p.CheckoutExpiresAtMs); err != nil || !confirmed {
+	late := beginCancellation(t, j, "cus_pending", p.CheckoutExpiresAtMs)
+	if confirmed, err := j.ConfirmBillingCancellation(t.Context(), late); err != nil || !confirmed {
 		t.Fatalf("confirmed=%v err=%v after the checkout expired", confirmed, err)
 	}
 	if due, _ := j.BillingCancellationsDue(t.Context(), p.CheckoutExpiresAtMs+BillingCancellationRetryMs(10)); len(due) != 0 {
@@ -204,5 +207,90 @@ func TestCancellationObligationRetriesUntilConfirmedAfterOpenCheckoutsExpire(t *
 	}
 	if _, has, err := j.BillingCancellationFor(t.Context(), "cus_pending"); err != nil || has {
 		t.Fatalf("confirmed obligation retained=%v %v", has, err)
+	}
+}
+
+func beginCancellation(t *testing.T, j *Journal, customerID string, nowMs int64) BillingCancellationAttempt {
+	t.Helper()
+	a, ok, err := j.BeginBillingCancellation(t.Context(), customerID, nowMs)
+	if err != nil || !ok {
+		t.Fatalf("begin attempt: ok=%v %v", ok, err)
+	}
+	return a
+}
+
+// pendingCancellation retains an obligation for cus_pending whose open
+// Checkout keeps it until the returned expiry.
+func pendingCancellation(t *testing.T, j *Journal, deletedAtMs int64) int64 {
+	t.Helper()
+	account := newTestAccount(t, j, "pending")
+	repo := account.Billing()
+	plan, _ := billing.ParsePlan(1, "monthly")
+	p, err := repo.StartPurchase(t.Context(), "pending-purchase", plan, "", "https://example.com", deletedAtMs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.SetCustomer(t.Context(), "cus_pending"); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.SetCheckout(t.Context(), p.ID, "cs_pending", "https://checkout.example"); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.EndAccessForDeletion(t.Context(), deletedAtMs); err != nil {
+		t.Fatal(err)
+	}
+	return p.CheckoutExpiresAtMs
+}
+
+// Stripe's answer describes the moment the attempt began, so an attempt
+// that straddles the open Checkout's expiry cannot settle the obligation.
+func TestCancellationAttemptStraddlingTheCutoffWaitsForTheNextCheck(t *testing.T) {
+	j := newTestJournal(t)
+	keepUntil := pendingCancellation(t, j, 1_000)
+
+	straddling := beginCancellation(t, j, "cus_pending", keepUntil-1)
+	if confirmed, err := j.ConfirmBillingCancellation(t.Context(), straddling); err != nil || confirmed {
+		t.Fatalf("confirmed=%v err=%v from an attempt begun before the cutoff", confirmed, err)
+	}
+	if _, has, err := j.BillingCancellationFor(t.Context(), "cus_pending"); err != nil || !has {
+		t.Fatalf("obligation retained=%v %v", has, err)
+	}
+	if due, _ := j.BillingCancellationsDue(t.Context(), keepUntil); len(due) != 1 {
+		t.Fatalf("next check not due at the cutoff: %+v", due)
+	}
+	fresh := beginCancellation(t, j, "cus_pending", keepUntil)
+	if confirmed, err := j.ConfirmBillingCancellation(t.Context(), fresh); err != nil || !confirmed {
+		t.Fatalf("confirmed=%v err=%v from an attempt begun at the cutoff", confirmed, err)
+	}
+}
+
+func TestSupersededCancellationAttemptChangesNothing(t *testing.T) {
+	j := newTestJournal(t)
+	keepUntil := pendingCancellation(t, j, 1_000)
+
+	older := beginCancellation(t, j, "cus_pending", keepUntil)
+	newer := beginCancellation(t, j, "cus_pending", keepUntil+10)
+	if newer.Attempts != older.Attempts+1 {
+		t.Fatalf("attempt numbers %d then %d", older.Attempts, newer.Attempts)
+	}
+	if err := j.DeferBillingCancellation(t.Context(), newer, keepUntil+20); err != nil {
+		t.Fatal(err)
+	}
+	next := keepUntil + 20 + BillingCancellationRetryMs(newer.Attempts)
+
+	// The older attempt finishes last, first as a failure, then as Stripe's
+	// clean answer: neither replaces the newer attempt's retry schedule.
+	if err := j.DeferBillingCancellation(t.Context(), older, keepUntil+30); err != nil {
+		t.Fatal(err)
+	}
+	if confirmed, err := j.ConfirmBillingCancellation(t.Context(), older); err != nil || confirmed {
+		t.Fatalf("superseded attempt confirmed=%v err=%v", confirmed, err)
+	}
+	if due, _ := j.BillingCancellationsDue(t.Context(), next-1); len(due) != 0 {
+		t.Fatalf("older attempt moved the retry earlier: %+v", due)
+	}
+	due, err := j.BillingCancellationsDue(t.Context(), next)
+	if err != nil || len(due) != 1 || due[0].Attempts != newer.Attempts {
+		t.Fatalf("retry after the newer attempt's backoff: %+v %v", due, err)
 	}
 }

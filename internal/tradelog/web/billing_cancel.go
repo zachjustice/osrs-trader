@@ -44,14 +44,22 @@ func (s *Server) cancelRetainedBilling(ctx context.Context) {
 // cancelRetained runs outside any journal transaction. Only Stripe's
 // confirmation settles the obligation; every failure reschedules it.
 func (s *Server) cancelRetained(ctx context.Context, raw *journal.Journal, c journal.BillingCancellation) {
-	if err := s.billing.CancelCustomer(ctx, c.CustomerID, c.SubscriptionID); err != nil {
-		s.logger.Printf("flip web: billing cancellation attempt %d: %v", c.Attempts+1, err)
-		if err := raw.DeferBillingCancellation(context.WithoutCancel(ctx), c.CustomerID, nowMS()); err != nil {
+	a, ok, err := raw.BeginBillingCancellation(ctx, c.CustomerID, nowMS())
+	if err != nil {
+		s.logger.Printf("flip web: billing cancellation begin: %v", err)
+		return
+	}
+	if !ok {
+		return
+	}
+	if err := s.billing.CancelCustomer(ctx, a.CustomerID, a.SubscriptionID); err != nil {
+		s.logger.Printf("flip web: billing cancellation attempt %d: %v", a.Attempts, err)
+		if err := raw.DeferBillingCancellation(context.WithoutCancel(ctx), a, nowMS()); err != nil {
 			s.logger.Printf("flip web: billing cancellation defer: %v", err)
 		}
 		return
 	}
-	if _, err := raw.ConfirmBillingCancellation(ctx, c.CustomerID, nowMS()); err != nil {
+	if _, err := raw.ConfirmBillingCancellation(ctx, a); err != nil {
 		s.logger.Printf("flip web: billing cancellation confirm: %v", err)
 	}
 }
