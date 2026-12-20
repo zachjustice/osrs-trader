@@ -2,6 +2,7 @@
 // record supplies decisions, finding dispositions and retry budgets.
 import { readRecord } from "./review-records.mjs";
 import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -156,6 +157,7 @@ export function gatherState(prNumber, { owner, repo }) {
   const identity = { repository, pr: pr.number, id: pr.id, branch: pr.headRefName, base: pr.baseRefName };
   const record = readRecord(identity);
   const { checks, ciRun } = fetchCi(pr.headRefOid, identity);
+  const publication = process.env.TICKET_REVISION && JSON.parse(readFileSync(resolve(process.env.RUNNER_TEMP, "publication.json")));
   return {
     ...record,
     ...(process.env.TICKET_REVISION ? { title: pr.title, body: pr.body } : {}),
@@ -168,7 +170,7 @@ export function gatherState(prNumber, { owner, repo }) {
     ciRun,
     labels: pr.labels.map((label) => label.name),
     reviewedShas: record.review && !record.review.spent &&
-      (!process.env.TICKET_REVISION || record.review.revision === process.env.TICKET_REVISION) ? [record.review.sha] : [],
+      (!process.env.TICKET_REVISION || (record.review.revision === process.env.TICKET_REVISION && record.review.base === publication.base)) ? [record.review.sha] : [],
   };
 }
 

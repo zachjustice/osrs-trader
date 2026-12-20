@@ -598,12 +598,30 @@ public class FlipCopilotPluginTest
 	}
 
 	@Test
+	public void offerChangesAndPinnedBuysKeepTradingDetailsOutOfLogs() throws Exception
+	{
+		FakeClient client = new FakeClient();
+		FlipCopilotPlugin plugin = observingOffers(client);
+		RecommendationSession session = (RecommendationSession) getField(plugin, "session");
+		ShortlistItem candidate = new Gson().fromJson(
+			"{\"item_id\":786451,\"name\":\"Synthetic candidate\",\"buy\":100,\"sell\":110,\"qty\":10,\"net_unit\":8}",
+			ShortlistItem.class);
+		try (TradingLog log = new TradingLog())
+		{
+			session.applyResponse(Collections.singletonList(candidate));
+			deliver(plugin, client, 6, offer(GrandExchangeOfferState.SELLING, 835219));
+			assertEquals(786451, session.pinnedItemId());
+			deliver(plugin, client, 7, offer(GrandExchangeOfferState.BOUGHT, 786451));
+			assertEquals(RecommendationSession.NO_ITEM, session.pinnedItemId());
+			log.assertOmits("835219", "786451", "6", "7", "SELLING", "BOUGHT", "pinned", "Synthetic candidate");
+		}
+	}
+
+	@Test
 	public void offerAcceptAdvancesForAnyPinnedBuyStateAndIgnoresRepeats() throws Exception
 	{
-		FlipCopilotPlugin plugin = new FlipCopilotPlugin();
-		setField(plugin, "config", unsetOriginConfig());
 		FakeClient client = new FakeClient();
-		setField(plugin, "client", client.asClient());
+		FlipCopilotPlugin plugin = observingOffers(client);
 
 		RecommendationSession session = (RecommendationSession) getField(plugin, "session");
 		ShortlistItem pinned = new com.google.gson.Gson().fromJson(
@@ -628,6 +646,14 @@ public class FlipCopilotPluginTest
 		session.applyResponse(Collections.singletonList(pinned));
 		deliver(plugin, client, 0, offer(GrandExchangeOfferState.BOUGHT, 554));
 		assertEquals(RecommendationSession.NO_ITEM, session.pinnedItemId());
+	}
+
+	private static FlipCopilotPlugin observingOffers(FakeClient client) throws Exception
+	{
+		FlipCopilotPlugin plugin = new FlipCopilotPlugin();
+		setField(plugin, "config", unsetOriginConfig());
+		setField(plugin, "client", client.asClient());
+		return plugin;
 	}
 
 	// Keeps the fake client's own offers array in sync with what's being

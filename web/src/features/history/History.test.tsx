@@ -1,5 +1,5 @@
 import { QueryClientProvider } from '@tanstack/react-query'
-import { act, render, screen, within } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { expect, it, vi } from 'vitest'
 import { z } from 'zod'
@@ -9,6 +9,7 @@ import type { Session } from '../../infrastructure/session'
 import { historySchema } from '../../infrastructure/schemas'
 import {
   getFixture,
+  characterAssignmentFixtures,
   charactersFixtures,
   historySnapshotFixtures,
   response,
@@ -214,6 +215,286 @@ it('does not show the previous Character’s totals while the next Character loa
   await user.selectOptions(selector, 'character-alt')
   expect(await screen.findByText('Loading Analytics…')).toBeTruthy()
   expect(screen.queryByText(/completed Flip/)).toBeNull()
+})
+
+function withCharacters(
+  change: (characters: Record<string, unknown>[]) => Record<string, unknown>[],
+): Fixture {
+  const listed = getFixture(charactersFixtures, 'listed')
+  const body = z.record(z.string(), z.unknown()).parse(listed.body)
+  return {
+    ...listed,
+    body: {
+      ...body,
+      characters: change(
+        z.array(z.record(z.string(), z.unknown())).parse(body.characters),
+      ),
+    },
+  }
+}
+
+it('retires the investigation and earlier results when the Character is no longer found', async () => {
+  let lost = false
+  const { fetcher } = setup({}, (_, fixture) =>
+    lost ? getFixture(characterAssignmentFixtures, 'not-found') : fixture,
+  )
+  let release = () => {}
+  const released = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  // After the loss the fresh investigation's read waits, exposing anything
+  // cached from before it.
+  const proxied = vi.fn<typeof fetch>((input, init) =>
+    lost && input === base + 'completed_at&direction=desc'
+      ? released.then(() => fetcher(input, init))
+      : fetcher(input, init),
+  )
+  const session = createSession({ fetcher: proxied })
+  const { user, view } = await openFlips(session)
+  await user.click(screen.getByRole('button', { name: /^Profit/ }))
+  await screen.findByText('Sorted by Profit, descending')
+
+  lost = true
+  await user.click(screen.getByRole('button', { name: 'Refresh' }))
+  expect(await screen.findByText('Your first Flip starts here')).toBeTruthy()
+  expect(
+    screen.getByRole('tab', { name: 'Overview' }).getAttribute('aria-selected'),
+  ).toBe('true')
+  expect(screen.queryByText(/completed Flip/)).toBeNull()
+  expect(screen.queryByText(/Couldn’t refresh/)).toBeNull()
+
+  release()
+  expect(await screen.findByText('Your first Flip starts here')).toBeTruthy()
+  expect(screen.queryByText(/completed Flip/)).toBeNull()
+  expect(screen.queryByText(/Couldn’t refresh/)).toBeNull()
+  expect(screen.queryByRole('table', { name: /Completed Flips/ })).toBeNull()
+  view.unmount()
+  show(session)
+  expect(
+    screen.getByRole('tab', { name: 'Overview' }).getAttribute('aria-selected'),
+  ).toBe('true')
+  expect(screen.queryByText(/completed Flip/)).toBeNull()
+})
+
+it('recovers a retired Character after navigation and retires it again on a second loss', async () => {
+  let lost = false
+  const { fetcher } = setup({}, (_, fixture) =>
+    lost ? getFixture(characterAssignmentFixtures, 'not-found') : fixture,
+  )
+  const session = createSession({ fetcher })
+  await session.resolveIdentity()
+  const user = userEvent.setup()
+  let view = show(session)
+  await screen.findByText(/completed Flip/)
+
+  lost = true
+  await user.click(screen.getByRole('button', { name: 'Refresh' }))
+  expect(await screen.findByText('Your first Flip starts here')).toBeTruthy()
+
+  lost = false
+  await user.click(screen.getByRole('button', { name: 'Refresh' }))
+  expect(await screen.findByText(/completed Flip/)).toBeTruthy()
+
+  view.unmount()
+  view = show(session)
+  expect(await screen.findByText(/completed Flip/)).toBeTruthy()
+  await screen.findByRole('button', { name: 'Refresh' })
+
+  lost = true
+  await user.click(screen.getByRole('button', { name: 'Refresh' }))
+  expect(await screen.findByText('Your first Flip starts here')).toBeTruthy()
+  expect(screen.queryByText(/completed Flip/)).toBeNull()
+  view.unmount()
+})
+
+it('keeps a missing Character’s selections off the Primary it falls back to', async () => {
+  let listing = getFixture(charactersFixtures, 'listed')
+  const { session, fetcher } = setup(
+    {},
+    (_, fixture) => fixture,
+    () => listing,
+  )
+  const { user, view } = await openFlips(session)
+  await user.click(screen.getByRole('button', { name: /^Profit/ }))
+  await screen.findByText('Sorted by Profit, descending')
+
+  listing = withCharacters((characters) =>
+    characters
+      .filter((character) => character.character_id !== 'character-main')
+      .map((character) => ({ ...character, is_primary: true })),
+  )
+  await act(() =>
+    session.queryClient.invalidateQueries({
+      queryKey: session.charactersOptions().queryKey,
+    }),
+  )
+  await waitFor(() => {
+    expect(screen.queryByRole('option', { name: /Zezima/ })).toBeNull()
+  })
+  const selector = screen.getByLabelText('Character')
+  if (!(selector instanceof HTMLSelectElement))
+    throw new Error('Character selector is not a select')
+  expect(selector.value).toBe('character-alt')
+  expect(
+    screen.getByRole('tab', { name: 'Overview' }).getAttribute('aria-selected'),
+  ).toBe('true')
+  const altReads = fetcher.mock.calls
+    .map(([path]) => (typeof path === 'string' ? path : ''))
+    .filter((path) => path.includes('/character-alt/'))
+  expect(altReads).toContain(
+    base.replace('/character-main/', '/character-alt/') +
+      'completed_at&direction=desc',
+  )
+  await waitFor(() => {
+    expect(
+      session.queryClient.getQueryCache().findAll({
+        queryKey: [
+          'personal',
+          session.getSnapshot().generation,
+          'history',
+          'character-main',
+        ],
+      }),
+    ).toHaveLength(0)
+  })
+  view.unmount()
+  show(session)
+  expect(
+    screen.getByRole('tab', { name: 'Overview' }).getAttribute('aria-selected'),
+  ).toBe('true')
+  listing = getFixture(charactersFixtures, 'listed')
+  await act(() =>
+    session.queryClient.invalidateQueries({
+      queryKey: session.charactersOptions().queryKey,
+    }),
+  )
+  const selectorAfterRelink = await screen.findByLabelText('Character')
+  await user.selectOptions(selectorAfterRelink, 'character-main')
+  expect(screen.queryByText('Sorted by Profit, descending')).toBeNull()
+  await screen.findByText(/completed Flip/)
+  expect(
+    fetcher.mock.calls.filter(
+      ([path]) => path === base + 'completed_at&direction=desc',
+    ).length,
+  ).toBeGreaterThan(0)
+})
+
+it('retires a Character when Load more returns not_found', async () => {
+  let lostPage = false
+  const { session } = setup({}, (name, fixture) =>
+    lostPage && name === 'history_page_two'
+      ? getFixture(characterAssignmentFixtures, 'not-found')
+      : fixture,
+  )
+  const { user, view } = await openFlips(session)
+  lostPage = true
+  await user.click(screen.getByRole('button', { name: 'Load more Flips' }))
+  expect(await screen.findByText('Your first Flip starts here')).toBeTruthy()
+  expect(screen.queryByText(/completed Flip/)).toBeNull()
+  expect(screen.queryByRole('table', { name: /Completed Flips/ })).toBeNull()
+  await waitFor(() => {
+    expect(
+      session.queryClient
+        .getQueryCache()
+        .findAll({
+          queryKey: [
+            'personal',
+            session.getSnapshot().generation,
+            'history',
+            'character-main',
+          ],
+        })
+        .every((query) => query.state.data === undefined),
+    ).toBe(true)
+  })
+  view.unmount()
+  show(session)
+  expect(
+    screen.getByRole('tab', { name: 'Overview' }).getAttribute('aria-selected'),
+  ).toBe('true')
+  expect(screen.queryByRole('table', { name: /Completed Flips/ })).toBeNull()
+})
+
+it('keeps the same selection’s results, marked stale, after a temporary refresh failure', async () => {
+  const { fetcher } = setup()
+  let down = false
+  const proxied = vi.fn<typeof fetch>((input, init) =>
+    down && typeof input === 'string' && input.includes('/history?')
+      ? Promise.reject(new TypeError('Failed to fetch'))
+      : fetcher(input, init),
+  )
+  const flaky = createSession({ fetcher: proxied })
+  await flaky.resolveIdentity()
+  const user = userEvent.setup()
+  show(flaky)
+  await screen.findByText(/completed Flip/)
+
+  down = true
+  await user.click(screen.getByRole('button', { name: 'Refresh' }))
+  expect(
+    await screen.findByText(/Couldn’t refresh/, undefined, { timeout: 5000 }),
+  ).toBeTruthy()
+  expect(screen.getByText(/completed Flip/)).toBeTruthy()
+  expect(screen.queryByText('Your first Flip starts here')).toBeNull()
+})
+
+// The same rolling seven days read again after midnight: every day moves
+// one later and the oldest drops out.
+function rollOver(fixture: Fixture): Fixture {
+  const body = historySchema.parse(fixture.body)
+  const last = body.buckets.at(-1)
+  if (!last) throw new Error('History fixture has no buckets')
+  const day = last.end_ms - last.start_ms
+  return {
+    ...fixture,
+    body: {
+      ...body,
+      start_ms: (body.start_ms ?? 0) + day,
+      end_ms: body.end_ms + day,
+      buckets: [
+        ...body.buckets.slice(1),
+        {
+          start_ms: last.end_ms,
+          end_ms: last.end_ms + day,
+          profit: 0,
+          cumulative_profit: last.cumulative_profit,
+        },
+      ],
+    },
+  }
+}
+
+it('keeps the chart on the chosen day across a refresh after midnight', async () => {
+  let rolled = false
+  const { session } = setup({}, (name, fixture) =>
+    rolled && name === 'history' ? rollOver(fixture) : fixture,
+  )
+  await session.resolveIdentity()
+  const user = userEvent.setup()
+  show(session)
+  const chart = await screen.findByRole('slider', { name: 'Cumulative profit' })
+  const latest = chart.getAttribute('aria-valuenow')
+  chart.focus()
+  await user.keyboard('{Home}{ArrowRight}{ArrowRight}')
+  expect(chart.getAttribute('aria-valuenow')).toBe('2')
+  const chosen = chart.getAttribute('aria-valuetext')
+
+  rolled = true
+  await user.click(screen.getByRole('button', { name: 'Refresh' }))
+  await waitFor(() => {
+    expect(chart.getAttribute('aria-valuenow')).toBe('1')
+  })
+  expect(chart.getAttribute('aria-valuetext')).toBe(chosen)
+
+  // The opening point is the old range's start, which the new read lacks.
+  chart.focus()
+  await user.keyboard('{Home}')
+  rolled = false
+  await user.click(screen.getByRole('button', { name: 'Refresh' }))
+  expect(
+    await screen.findByText(/date you selected is no longer in this chart/),
+  ).toBeTruthy()
+  expect(chart.getAttribute('aria-valuenow')).toBe(latest)
 })
 
 function show(session: Session) {
@@ -444,4 +725,73 @@ it('discards the investigation and rows when the Account changes', async () => {
       .getByRole('button', { name: /^Details for Vial/ })
       .getAttribute('aria-expanded'),
   ).toBe('false')
+})
+
+it('moves focus only for the Load more that appended rows', async () => {
+  // A rejected cursor that does not restart the read stays beside Load more.
+  const { session, fixtures } = setup({}, (name, fixture) =>
+    name === 'cursor_mismatch'
+      ? {
+          ...fixture,
+          body: {
+            ...z.record(z.string(), z.unknown()).parse(fixture.body),
+            code: 'invalid_cursor',
+          },
+        }
+      : fixture,
+  )
+  const { user } = await openFlips(session)
+  const profit = screen.getByRole('button', { name: /^Profit/ })
+  await user.click(profit)
+  await screen.findByText('Sorted by Profit, descending')
+  await user.click(screen.getByRole('button', { name: 'Load more Flips' }))
+  await screen.findByText('Showing 22 of 22')
+  expect(document.activeElement).toBe(within(bodyRow(20)).getByRole('button'))
+
+  const completed = screen.getByRole('button', { name: /^Completed/ })
+  await user.click(completed)
+  await screen.findByText('Sorted by Completed, descending')
+  fixtures[pageTwo('completed_at&direction=desc', 'history')] =
+    'cursor_mismatch'
+  await user.click(screen.getByRole('button', { name: 'Load more Flips' }))
+  await screen.findByRole('alert')
+  // The cached Profit pages mount a row where the failed append would have.
+  await user.click(profit)
+  await screen.findByText('Showing 22 of 22')
+  expect(document.activeElement).toBe(profit)
+})
+
+it('drops the focus of a Load more retired by a new order', async () => {
+  const { session, fetcher } = setup()
+  const { user } = await openFlips(session)
+  const profit = screen.getByRole('button', { name: /^Profit/ })
+  await user.click(profit)
+  await screen.findByText('Sorted by Profit, descending')
+  await user.click(screen.getByRole('button', { name: 'Load more Flips' }))
+  await screen.findByText('Showing 22 of 22')
+  const completed = screen.getByRole('button', { name: /^Completed/ })
+  await user.click(completed)
+  await screen.findByText('Sorted by Completed, descending')
+
+  let release = () => {}
+  const held = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  const original = fetcher.getMockImplementation()
+  fetcher.mockImplementation(async (input, init) => {
+    if (typeof input === 'string' && input.includes('cursor=')) await held
+    if (!original) throw new Error('Missing fetcher')
+    return original(input, init)
+  })
+  await user.click(screen.getByRole('button', { name: 'Load more Flips' }))
+  await user.click(profit)
+  await screen.findByText('Showing 22 of 22')
+  expect(document.activeElement).toBe(profit)
+  await act(async () => {
+    release()
+    await held
+  })
+  await user.click(completed)
+  await screen.findByText('Sorted by Completed, descending')
+  expect(document.activeElement).toBe(completed)
 })

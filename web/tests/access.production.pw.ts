@@ -2,7 +2,7 @@ import AxeBuilder from '@axe-core/playwright'
 import { expect, test } from '@playwright/test'
 import type { Page } from '@playwright/test'
 import { z } from 'zod'
-import { mailedLink, pluginRequest } from './qa'
+import { activateAndSignIn, mailedLink, pluginRequest } from './qa'
 
 // One compiled deployment serves this whole file, and it allows each client
 // address three lifecycle emails per hour and five sign-ins per minute. The
@@ -10,6 +10,7 @@ import { mailedLink, pluginRequest } from './qa'
 // one registration, one reset and one email change.
 const email = 'access-production@example.com'
 const changed = 'access-production-new@example.com'
+const temporary = 'temporary registration password'
 const first = 'first production access password'
 const second = 'second production access password'
 const device = 'RuneLite (production access journey)'
@@ -159,7 +160,7 @@ test('a Plugin connection, recovery and return destinations survive the real Acc
       await expect(page.getByRole('alert')).toBeFocused()
       await page.getByLabel('Display name').fill('Access Journey')
       await page.getByLabel('Email address').fill(email)
-      await page.getByLabel('Password', { exact: true }).fill(first)
+      await page.getByLabel('Password', { exact: true }).fill(temporary)
       await page.getByRole('button', { name: 'Create Account' }).click()
       await expect(heading(page, 'Check your email')).toBeVisible()
       await page.getByRole('link', { name: 'Go to sign in' }).click()
@@ -170,7 +171,7 @@ test('a Plugin connection, recovery and return destinations survive the real Acc
     })
 
     await test.step('a pending Account resumes the request and keeps Account access', async () => {
-      await signIn(page, email, first)
+      await signIn(page, email, temporary)
       await expect(page).toHaveURL('/authorize?request_id=' + handle)
       await expect(heading(page, 'Verify your email')).toBeVisible()
       await expect(page.getByRole('main')).toContainText(email)
@@ -183,13 +184,7 @@ test('a Plugin connection, recovery and return destinations survive the real Acc
     await test.step('the emailed link verifies and returns to the request', async () => {
       const link = await mailedLink(email, 'Verify your email address')
       expect(new URL(link).origin).toBe(new URL(baseURL ?? '').origin)
-      await page.goto(link)
-      await expect(page).toHaveURL(/\/verify-email$/)
-      await page.getByRole('button', { name: 'Verify email' }).click()
-      await expect(heading(page, 'Email verified')).toBeVisible()
-      await page
-        .getByRole('link', { name: 'Continue to RuneLite connection' })
-        .click()
+      await activateAndSignIn(page, email, first, link)
       await expect(heading(page, 'Connect RuneLite')).toBeVisible()
       await expect(page.getByRole('main')).toContainText(device)
       expect(
@@ -267,15 +262,6 @@ test('a Plugin connection, recovery and return destinations survive the real Acc
       await signIn(page, email, second)
       await expect(page).toHaveURL(/\/history$/)
       await expect(heading(page, 'Analytics')).toBeVisible()
-      await signOut(page)
-    })
-
-    await test.step('an explicit return destination survives sign-in', async () => {
-      await page.goto('/account')
-      await expect(page).toHaveURL('/login?return_to=%2Faccount')
-      await signIn(page, email, second)
-      await expect(page).toHaveURL(/\/account$/)
-      await expect(heading(page, 'Account')).toBeVisible()
     })
 
     await test.step('an email-change link still confirms the new address', async () => {
@@ -300,8 +286,15 @@ test('a Plugin connection, recovery and return destinations survive the real Acc
         .getByRole('main')
         .getByRole('link', { name: 'Sign in' })
         .click()
+      await expect(heading(page, 'Sign in')).toBeVisible()
+    })
+
+    await test.step('an explicit return destination survives sign-in', async () => {
+      await page.goto('/account')
+      await expect(page).toHaveURL('/login?return_to=%2Faccount')
       await signIn(page, changed, second)
-      await expect(page).toHaveURL(/\/history$/)
+      await expect(page).toHaveURL(/\/account$/)
+      await expect(heading(page, 'Account')).toBeVisible()
     })
   } finally {
     await plugin.close()

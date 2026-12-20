@@ -220,7 +220,10 @@ func (s *Server) handleRecommendations(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 	served, err := pf.ServeRecommendation(r.Context(), key, hash, nowMS, func(gate journal.AdviceGate) (journal.ServedRecommendationDraft, error) {
-		decision := gatedDecision(decision, gate)
+		decision, err := gatedDecision(decision, gate)
+		if err != nil {
+			return journal.ServedRecommendationDraft{}, err
+		}
 		if s.recommendationAbsent != nil {
 			s.recommendationAbsent() // test seam after the unlocked gate read, before commit rechecks it
 		}

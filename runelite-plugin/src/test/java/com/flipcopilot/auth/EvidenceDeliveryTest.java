@@ -7,6 +7,7 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
+import com.flipcopilot.TradingLog;
 import com.flipcopilot.api.DetectedCharacter;
 import com.flipcopilot.api.FlipApiClient;
 import com.flipcopilot.auth.SessionHarness.Reply;
@@ -706,16 +707,22 @@ public class EvidenceDeliveryTest
 		recordOffers(1);
 		List<OfferObservationOutbox.PendingEvent> recorded = queued();
 		String rejected = recorded.get(1).observation.eventId;
+		String reason = "slot 7: SOLD item 835219";
 		h.server.respond(PATH, seen -> answer(seen, List.of(recorded.get(0).observation.eventId), Map.of(),
-			Map.of(rejected, "sequence_reused")));
+			Map.of(rejected, reason)));
 
-		assertEquals(Outcome.DELIVERED, pass().outcome());
+		try (TradingLog log = new TradingLog())
+		{
+			assertEquals(Outcome.DELIVERED, pass().outcome());
+			assertTrue(log.text().contains("permanently rejected"));
+			log.assertOmits(rejected, "slot 7", "SOLD", "835219");
+		}
 
 		assertTrue(queued().isEmpty());
 		List<String> letters = Files.readAllLines(partition().resolve("offer-observations.dead-letter.jsonl"));
 		assertEquals(1, letters.size());
 		JsonObject letter = gson.fromJson(letters.get(0), JsonObject.class);
-		assertEquals("sequence_reused", letter.get("reason").getAsString());
+		assertEquals(reason, letter.get("reason").getAsString());
 		assertEquals(h.clock.now, letter.get("dead_lettered_at_ms").getAsLong());
 		assertEquals(gson.fromJson(gson.toJson(recorded.get(1)), JsonObject.class), letter.getAsJsonObject("event"));
 	}
