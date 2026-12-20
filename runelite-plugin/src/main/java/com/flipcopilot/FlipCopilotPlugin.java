@@ -1056,6 +1056,12 @@ public class FlipCopilotPlugin extends Plugin
 				onPersonalQuoteChanged();
 			}
 		}
+		// A bearer renewal can land while this notification waits on the EDT.
+		PersonalPortfolio portfolio = personalPortfolio;
+		if (portfolio != null && status.acceptedChanges() && status.authorization() != null)
+		{
+			portfolio.evidenceAccepted(status.authorization());
+		}
 	}
 
 	@Subscribe
@@ -1561,8 +1567,8 @@ public class FlipCopilotPlugin extends Plugin
 
 	/**
 	 * Refetches the whole flip log over the Plugin session. Called at startup
-	 * and when a session becomes connected; the portfolio refreshes itself
-	 * when the server has accepted new evidence, so there is no poll.
+	 * and when a session becomes connected; accepted Offer evidence refreshes
+	 * it through {@link PersonalPortfolio#evidenceAccepted}, so there is no poll.
 	 */
 	private void fetchFlipStats()
 	{
