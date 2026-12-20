@@ -392,8 +392,8 @@ public class FlipCopilotPlugin extends Plugin
 	// deliberately not volatile.
 	private boolean repaintSearchSuggestionNextTick;
 	private final Object taxConfigLock = new Object();
-	private String taxConfigOrigin;
-	private long taxConfigGeneration;
+	// Guarded by taxConfigLock; taxConfigCache mirrors its rules.
+	private TaxRules taxRules = TaxRules.INITIAL;
 	private volatile StatsWindow statsWindow = StatsWindow.SESSION;
 
 	// The round trip every request is priced under, in minutes. Written on
@@ -2055,24 +2055,25 @@ public class FlipCopilotPlugin extends Plugin
 	/**
 	 * Reads the origin under taxConfigLock: a poll that read origin A outside
 	 * the lock and then lost the race to a switch to B would otherwise put A
-	 * back and let A's reply replace B's rules.
+	 * back and let A's reply replace B's rules. Each send is one
+	 * {@link TaxRules.Request}, so overlapping polls of one origin cannot roll
+	 * the rules back either.
 	 */
 	private void fetchTaxConfig(Supplier<String> originSource)
 	{
-		final String rawOrigin;
 		final String origin;
-		final long generation;
+		final TaxRules.Request request;
 		synchronized (taxConfigLock)
 		{
-			rawOrigin = originSource.get();
+			String rawOrigin = originSource.get();
 			origin = rawOrigin == null ? "" : rawOrigin.trim();
-			if (!Objects.equals(origin, taxConfigOrigin))
+			taxRules = taxRules.forOrigin(origin);
+			if (!origin.isEmpty())
 			{
-				taxConfigOrigin = origin;
-				taxConfigGeneration++;
-				taxConfigCache.set(null);
+				taxRules = taxRules.send();
 			}
-			generation = taxConfigGeneration;
+			request = taxRules.lastRequest();
+			taxConfigCache.set(taxRules.config());
 		}
 		FlipApiClient.TaxConfigCallback callback = new FlipApiClient.TaxConfigCallback()
 		{
@@ -2081,20 +2082,22 @@ public class FlipCopilotPlugin extends Plugin
 			{
 				synchronized (taxConfigLock)
 				{
-					if (generation == taxConfigGeneration)
-					{
-						taxConfigCache.set(taxConfig);
-					}
+					taxRules = taxRules.succeeded(request, taxConfig);
+					taxConfigCache.set(taxRules.config());
 				}
 			}
 
 			@Override
 			public void onFailure(IOException e)
 			{
-				// No panel feedback here -- the recommendations fetch (also
-				// started at startup) reports "server unreachable" on its
-				// own cadence, so a second copy of that message would just
-				// be redundant.
+				// Keeps the last good rules. No panel feedback here -- the
+				// recommendations fetch (also started at startup) reports
+				// "server unreachable" on its own cadence, so a second copy
+				// of that message would just be redundant.
+				synchronized (taxConfigLock)
+				{
+					taxRules = taxRules.failed(request);
+				}
 			}
 		};
 		if (origin.isEmpty())

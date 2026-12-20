@@ -98,6 +98,46 @@ public class FlipCopilotPluginTest
 	}
 
 	@Test
+	public void sameOriginTaxRepliesOutOfOrderNeverRollTheRulesBack() throws Exception
+	{
+		FlipCopilotPlugin plugin = new FlipCopilotPlugin();
+		TaxConfigCache cache = new TaxConfigCache();
+		TaxConfig older = new TaxConfig(0.01, 100, 1, Collections.emptyList());
+		TaxConfig newer = new TaxConfig(0.02, 200, 2, Collections.emptyList());
+		TaxConfig other = new TaxConfig(0.03, 300, 3, Collections.emptyList());
+		setField(plugin, "taxConfigCache", cache);
+		List<FlipApiClient.TaxConfigCallback> replies = new ArrayList<>();
+		setField(plugin, "apiClient", new FlipApiClient(null, new Gson())
+		{
+			@Override
+			public void fetchTaxConfig(HttpUrl origin, TaxConfigCallback callback)
+			{
+				replies.add(callback);
+			}
+		});
+		Method fetch = FlipCopilotPlugin.class.getDeclaredMethod("fetchTaxConfig", String.class);
+		fetch.setAccessible(true);
+
+		fetch.invoke(plugin, "http://127.0.0.1:1234");
+		fetch.invoke(plugin, "http://127.0.0.1:1234");
+		replies.get(1).onSuccess(newer);
+		replies.get(0).onSuccess(older);
+		assertEquals("the older poll's late answer is dropped", newer, cache.get());
+
+		fetch.invoke(plugin, "http://127.0.0.1:1234");
+		replies.get(2).onFailure(new java.io.IOException("offline"));
+		assertEquals("a failed refresh keeps the last good rules", newer, cache.get());
+
+		fetch.invoke(plugin, "http://127.0.0.1:1235");
+		assertNull("the old origin's rules are retired", cache.get());
+		replies.get(0).onSuccess(older);
+		replies.get(1).onSuccess(newer);
+		assertNull("replies sent to the old origin never apply", cache.get());
+		replies.get(3).onSuccess(other);
+		assertEquals(other, cache.get());
+	}
+
+	@Test
 	public void withNoServerAddressNoTaxConfigIsAskedForAndOldRulesAreDropped() throws Exception
 	{
 		FlipCopilotPlugin plugin = new FlipCopilotPlugin();
