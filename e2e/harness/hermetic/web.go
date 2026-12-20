@@ -122,21 +122,23 @@ func StartWeb(opts WebOptions) (*WebProcess, error) {
 	}()
 
 	deadline := time.Now().Add(timeout)
+	var lastProbeErr error
 	for time.Now().Before(deadline) {
-		if err := opts.Ready(); err == nil {
-			return p, nil
-		}
+		lastProbeErr = opts.Ready()
 		select {
 		case <-p.exited:
-			p.Stop()
-			return nil, fmt.Errorf("%s exited before it became reachable:\n%s",
-				opts.Argv[0], p.Output())
-		case <-time.After(25 * time.Millisecond):
+			return nil, fmt.Errorf("%s exited before it became reachable (%v); last readiness probe: %v\n%s",
+				opts.Argv[0], p.ExitErr(), lastProbeErr, p.Output())
+		default:
 		}
+		if lastProbeErr == nil {
+			return p, nil
+		}
+		time.Sleep(25 * time.Millisecond)
 	}
 	p.Stop()
-	return nil, fmt.Errorf("%s never became reachable within %s:\n%s",
-		opts.Argv[0], timeout, p.Output())
+	return nil, fmt.Errorf("%s never became reachable within %s (exit: %v); last readiness probe: %v\n%s",
+		opts.Argv[0], timeout, p.ExitErr(), lastProbeErr, p.Output())
 }
 
 // Stop terminates the process gracefully -- SIGINT, matching cmd/flip/web.go's

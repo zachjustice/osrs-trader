@@ -45,7 +45,11 @@ test("published descriptions cannot carry extra instructions or close other tick
 test("missing, duplicated and skipped applicable checks cannot authorize a merge", () => {
   const checks = ["go", "web", "runelite-plugin", "scripts"]
     .map(name => ({ name, conclusion: "skipped" }));
+  const skipped = [...checks];
+  assert.throws(() => requireChecks(["docs/model.md"], skipped));
+  checks.push({ name: "PR checks", conclusion: "success" });
   requireChecks(["docs/model.md"], checks);
+  assert.throws(() => requireChecks(["docs/model.md"], [...skipped, { name: "PR checks", conclusion: "skipped" }]));
   assert.throws(() => requireChecks(["internal/a.go"], checks));
   assert.throws(() => requireChecks(["docs/model.md"], checks.slice(1)));
   assert.throws(() => requireChecks(["docs/model.md"], [...checks, checks[0]]));
