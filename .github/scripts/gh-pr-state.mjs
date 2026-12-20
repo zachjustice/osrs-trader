@@ -25,10 +25,8 @@ function ghJson(args) {
 // another workflow's run on the same commit has no say in "is CI green".
 const CI_WORKFLOW_NAME = "PR CI";
 
-// pr-ci.yml gates this one job on the PR not being a draft, and every other job
-// needs it. A run whose `changes` job was skipped therefore ran while the PR was
-// a draft: all of its jobs skipped, which reads as a pass, and it tested
-// nothing.
+// pr-ci.yml gates this job on the PR not being a draft. A draft skips the
+// test jobs and deliberately fails the aggregate check. It has no test verdict.
 const DRAFT_GATED_JOB = "changes";
 
 /**
@@ -72,12 +70,16 @@ export function ciFromRun(run) {
   // run completes, GitHub can list only some of its jobs, `changes` among the
   // missing, and the skipped rest would read as a pass. A run in which
   // `changes` ran never concludes skipped.
-  const draft =
-    run.conclusion === "skipped" ||
-    jobs.some((job) => job.name === DRAFT_GATED_JOB && job.conclusion === "skipped");
+  const changes = jobs.find(job => job.name === DRAFT_GATED_JOB);
+  const draft = run.conclusion === "skipped" || changes?.conclusion === "skipped";
   const ciRun = { id: run.databaseId, status: run.status, draft };
-  if (run.conclusion === "neutral" || (run.conclusion === "success" &&
-      !jobs.some((job) => job.name === DRAFT_GATED_JOB && job.conclusion === "success"))) {
+  // A draft may list only its failed aggregate or skipped test jobs before
+  // its skipped changes job appears. Wait to distinguish a real test failure.
+  const possiblyDraft = !changes && jobs.length > 0 &&
+    jobs.every(job => job.name === "PR checks" || job.conclusion === "skipped");
+  if (possiblyDraft ||
+      run.conclusion === "neutral" ||
+      (run.conclusion === "success" && changes?.conclusion !== "success")) {
     return { checks: noVerdict, ciRun };
   }
   if (draft) return { checks: noVerdict, ciRun };

@@ -40,6 +40,8 @@ public final class SessionView
 		PAUSED,
 		/** This installation was linked before, but has no live credential: one Browser approval reconnects it. */
 		RECONNECT_REQUIRED,
+		/** The plugin shut down: terminal, with no binding; late callbacks and actions change nothing. */
+		STOPPED,
 	}
 
 	/** How the last attempt or session ended, shown beside the resting phase. */

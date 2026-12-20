@@ -762,6 +762,18 @@ public class FlipCopilotPlugin extends Plugin
 		}
 	}
 
+	/** A shutdown view may reach the EDT after the next startup installs a new Sidebar. */
+	PluginSession.Listener sessionListener()
+	{
+		FlipCopilotPanel owner = panel;
+		return view -> {
+			if (owner != null && panel == owner)
+			{
+				onSessionView(view);
+			}
+		};
+	}
+
 	/**
 	 * Builds the Plugin session on its own background thread and applies the
 	 * server-address setting. Browser, HTTP and hint-file work run on that
@@ -776,12 +788,7 @@ public class FlipCopilotPlugin extends Plugin
 		});
 		pluginSession = new PluginSession(okHttpClient, sessionExecutor, SwingUtilities::invokeLater,
 			new LinkedDeviceHints(LinkedDeviceHints.configStorage(configManager, FlipCopilotConfig.GROUP)),
-			savedConnectionsDirectory(), "RuneLite", view -> {
-				if (panel != null)
-				{
-					onSessionView(view);
-				}
-			});
+			savedConnectionsDirectory(), "RuneLite", sessionListener());
 		shownBinding = null;
 		shownFirstSessionView = false;
 		sessionWasConnected = false;
@@ -1054,6 +1061,12 @@ public class FlipCopilotPlugin extends Plugin
 				adviceRefreshPending.set(true);
 				onPersonalQuoteChanged();
 			}
+		}
+		// A bearer renewal can land while this notification waits on the EDT.
+		PersonalPortfolio portfolio = personalPortfolio;
+		if (portfolio != null && status.acceptedChanges() && status.authorization() != null)
+		{
+			portfolio.evidenceAccepted(status.authorization());
 		}
 	}
 
@@ -1560,8 +1573,8 @@ public class FlipCopilotPlugin extends Plugin
 
 	/**
 	 * Refetches the whole flip log over the Plugin session. Called at startup
-	 * and when a session becomes connected; the portfolio refreshes itself
-	 * when the server has accepted new evidence, so there is no poll.
+	 * and when a session becomes connected; accepted Offer evidence refreshes
+	 * it through {@link PersonalPortfolio#evidenceAccepted}, so there is no poll.
 	 */
 	private void fetchFlipStats()
 	{
