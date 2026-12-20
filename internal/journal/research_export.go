@@ -298,8 +298,8 @@ func reachResearchExportStage(s researchExportStage) error {
 // Both files are built, checked and synced in a private staging directory
 // beside outPath, then linked into place, which refuses to replace anything.
 // The manifest goes first and the database last, so the database's presence
-// marks a complete pair; VerifyResearchExport checks one. On failure nothing
-// is left at either path. A process killed between the two links leaves only
+// marks a complete pair; VerifyResearchExport checks one. After both links are synced,
+// marker cleanup is best effort. A crash between the two links leaves only
 // a manifest whose database is missing, which a retry removes only when the
 // lock sidecar identifies it as this export's interrupted publication.
 func ExportResearch(ctx context.Context, journalPath, outPath string, nowMs int64) (ResearchManifest, error) {
@@ -502,32 +502,12 @@ func recoverResearchExportLockLinks(lock *os.File) error {
 	if err := validateResearchExportLock(lock, false); err != nil {
 		return err
 	}
-	dir := filepath.Dir(lock.Name())
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return err
-	}
 	opened, err := lock.Stat()
 	if err != nil {
 		return err
 	}
-	for _, entry := range entries {
-		if !strings.HasPrefix(entry.Name(), ".research-lock-") {
-			continue
-		}
-		path := filepath.Join(dir, entry.Name())
-		info, err := os.Lstat(path)
-		if errors.Is(err, fs.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			return err
-		}
-		if info.Mode().IsRegular() && os.SameFile(opened, info) {
-			if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
-				return err
-			}
-		}
+	if err := removeResearchTemporaryLinks(lock.Name(), opened, ".research-lock-"); err != nil {
+		return err
 	}
 	return validateResearchExportLock(lock, true)
 }
@@ -601,14 +581,21 @@ func recoverResearchPublicationLinks(lock *os.File) error {
 	if !published.Mode().IsRegular() {
 		return nil
 	}
-	dir := filepath.Dir(marker)
+	return removeResearchTemporaryLinks(marker, published, ".research-publication-")
+}
+
+// CreateTemp appends a random suffix. Durable names always contain another
+// dot (.lock or .lock.publication), even when outPath starts with prefix.
+func removeResearchTemporaryLinks(path string, published os.FileInfo, prefix string) error {
+	dir := filepath.Dir(path)
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return err
 	}
 	removed := false
 	for _, entry := range entries {
-		if !strings.HasPrefix(entry.Name(), ".research-publication-") {
+		suffix, ok := strings.CutPrefix(entry.Name(), prefix)
+		if !ok || suffix == "" || strings.Contains(suffix, ".") {
 			continue
 		}
 		path := filepath.Join(dir, entry.Name())
@@ -701,9 +688,8 @@ func publishResearchExport(lock *os.File, stagedOut, outPath string) error {
 	if err != nil {
 		return errors.Join(fmt.Errorf("journal: research export: publish: %w", err), os.Remove(manifestPath))
 	}
-	if err := clearResearchPublication(lock); err != nil {
-		return fmt.Errorf("journal: research export: clear publication: %w", err)
-	}
+	// The pair is durable. A later attempt can retire a stale marker.
+	_ = clearResearchPublication(lock)
 	return nil
 }
 

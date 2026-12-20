@@ -751,7 +751,7 @@ func TestResearchExportPreservesIndependentManifest(t *testing.T) {
 
 func TestResearchExportRecoversTemporaryLockLink(t *testing.T) {
 	source := researchFixture(t)
-	out := filepath.Join(t.TempDir(), "research.db")
+	out := filepath.Join(t.TempDir(), ".research-lock-x")
 	lock, err := openResearchExportLock(out + ".lock")
 	if err != nil {
 		t.Fatal(err)
@@ -930,17 +930,25 @@ func TestResearchExportClearsMarkerBeforeManifestLink(t *testing.T) {
 func TestResearchExportClearsMarkerAfterCompletedPair(t *testing.T) {
 	source := researchFixture(t)
 	out := filepath.Join(t.TempDir(), "research.db")
+	// An extra lock link prevents marker cleanup after the pair is synced.
+	link := out + ".extra"
+	researchExportStageHook = func(stage researchExportStage) error {
+		if stage == researchStageManifestPublished {
+			return os.Link(out+".lock", link)
+		}
+		return nil
+	}
+	t.Cleanup(func() { researchExportStageHook = nil })
 	if _, err := ExportResearch(context.Background(), source, out, 1); err != nil {
 		t.Fatal(err)
 	}
-	lock, err := openResearchExportLock(out + ".lock")
-	if err != nil {
+	researchExportStageHook = nil
+	if _, err := os.Stat(out + ".lock.publication"); err != nil {
 		t.Fatal(err)
 	}
-	if err := recordResearchPublication(lock, ResearchManifestPath(out)); err != nil {
+	if err := os.Remove(link); err != nil {
 		t.Fatal(err)
 	}
-	lock.Close()
 	if _, err := ExportResearch(context.Background(), source, out, 2); err == nil {
 		t.Fatal("overwrote completed pair")
 	}
@@ -956,7 +964,7 @@ func TestResearchExportClearsMarkerAfterCompletedPair(t *testing.T) {
 // manifest and durable pending marker for retry.
 func TestResearchExportRetriesInterruptedPublication(t *testing.T) {
 	source := researchFixture(t)
-	out := filepath.Join(t.TempDir(), "research.db")
+	out := filepath.Join(t.TempDir(), ".research-publication-x")
 	researchExportStageHook = func(s researchExportStage) error {
 		if s == researchStageManifestPublished {
 			panic("simulated process death")
