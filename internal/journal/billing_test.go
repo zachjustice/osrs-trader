@@ -379,3 +379,61 @@ func TestSnapshotReadBeforeIncreaseCannotExpireIt(t *testing.T) {
 		t.Fatalf("increase after stale snapshot: %+v %v", increases, err)
 	}
 }
+
+func TestReductionEndsAssignmentsBeforeRetiringTheirSlots(t *testing.T) {
+	j := newTestJournal(t)
+	account := newTestAccount(t, j, "buyer")
+	repo := account.Billing()
+	paid := func(capacity int) billing.Decision {
+		return billing.Decision{Marker: billing.Marker{PeriodEndMs: 1000000, InvoiceCreatedUnix: int64(10 - capacity), Stage: 2}, Current: &billing.Current{SubscriptionID: "sub_paid", Status: "active", Interval: billing.Monthly, CurrentPeriodEndMs: 1000000}, Paid: true, Capacity: capacity}
+	}
+	plan, _ := billing.ParsePlan(3, "monthly")
+	if _, err := repo.StartPurchase(t.Context(), "purchase-key", plan, "", "https://example.com", 100); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.SetCustomer(t.Context(), "cus_test_buyer"); err != nil {
+		t.Fatal(err)
+	}
+	for i, capacity := range []int{3, 1} {
+		if capacity == 1 {
+			rows, err := j.db.Query(`SELECT slot_id FROM character_slots WHERE user_id='buyer' AND kind='purchased' AND retired_at_ms IS NULL`)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var slots []string
+			for rows.Next() {
+				var id string
+				if err := rows.Scan(&id); err != nil {
+					t.Fatal(err)
+				}
+				slots = append(slots, id)
+			}
+			rows.Close()
+			for n, slot := range slots {
+				character := string(rune('a' + n))
+				seedCharacter(t, j, "buyer", character)
+				if _, err := j.db.Exec(`INSERT INTO character_assignments(assignment_id,user_id,slot_id,character_id,assigned_at_ms) VALUES(?,'buyer',?,?,300)`, character, slot, character); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		ticket, err := repo.BeginReconciliation(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if applied, err := repo.ApplyReconciliation(t.Context(), ticket, paid(capacity), "", int64(200+200*i)); err != nil || !applied {
+			t.Fatalf("capacity %d: %v, applied %v", capacity, err, applied)
+		}
+	}
+	var retired, open, openOnRetired int
+	if err := j.db.QueryRow(`SELECT
+			(SELECT count(*) FROM character_slots WHERE user_id='buyer' AND retired_at_ms IS NOT NULL),
+			(SELECT count(*) FROM character_assignments WHERE user_id='buyer' AND ended_at_ms IS NULL),
+			(SELECT count(*) FROM character_assignments a JOIN character_slots s ON s.user_id=a.user_id AND s.slot_id=a.slot_id
+				WHERE a.user_id='buyer' AND a.ended_at_ms IS NULL AND s.retired_at_ms IS NOT NULL)`).Scan(&retired, &open, &openOnRetired); err != nil {
+		t.Fatal(err)
+	}
+	if retired != 2 || open != 1 || openOnRetired != 0 {
+		t.Fatalf("retired %d, open %d, open on retired %d; want 2, 1, 0", retired, open, openOnRetired)
+	}
+}

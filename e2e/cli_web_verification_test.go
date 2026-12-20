@@ -45,7 +45,7 @@ func requestVerificationAt(t *testing.T, client *http.Client, baseURL, email str
 // deployment, ask again, and receive a fresh link that kills the first.
 //
 // "Kills" is observed at the redemption endpoint, not merely inferred from
-// the superseded action's collapsed expiry: the pre-restart token is
+// the superseded action's row: the pre-restart token is
 // submitted to POST /api/auth/email/verify and refused, and only the newest
 // link activates the Account.
 func TestWebVerificationResendSupersedesAcrossARestart(t *testing.T) {
@@ -115,9 +115,9 @@ func TestWebVerificationResendSupersedesAcrossARestart(t *testing.T) {
 	if superseded.consumedAtMs != nil || fresh.consumedAtMs != nil {
 		t.Errorf("an action is consumed before anybody verified: %+v %+v", superseded, fresh)
 	}
-	if superseded.expiresAtMs > fresh.createdAtMs {
-		t.Errorf("the pre-restart action still expires at %d, after the resend was issued at %d",
-			superseded.expiresAtMs, fresh.createdAtMs)
+	if !superseded.superseded || fresh.superseded {
+		t.Errorf("supersession = %v (pre-restart) and %v (resend), want only the pre-restart action superseded",
+			superseded.superseded, fresh.superseded)
 	}
 	const dayMs = int64(24 * 60 * 60 * 1000)
 	if fresh.expiresAtMs-fresh.createdAtMs != dayMs {
@@ -162,6 +162,13 @@ func TestWebVerificationResendSupersedesAcrossARestart(t *testing.T) {
 	liveStatus, liveBody := verifyAt(t, independentWebClient(t), proc.BaseURL, freshToken)
 	if liveStatus != http.StatusOK {
 		t.Fatalf("redeeming the resent link = %d, want 200: %s", liveStatus, liveBody)
+	}
+	if resp, body := e2eGetJSON(t, signedIn, proc.BaseURL, "/api/me"); resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("pending session survived activation = %d: %s", resp.StatusCode, body)
+	}
+	loginResp = e2eLoginClient(t, signedIn, proc.BaseURL, newAddress, verifiedPassword)
+	if body := readAndClose(t, loginResp); loginResp.StatusCode != http.StatusOK {
+		t.Fatalf("login after verification = %d: %s", loginResp.StatusCode, body)
 	}
 	_, verifiedRaw := e2eGetJSON(t, signedIn, proc.BaseURL, "/api/me")
 	if !contains(verifiedRaw, `"status":"active"`) || !contains(verifiedRaw, `"email_verified":true`) {
@@ -288,10 +295,9 @@ func TestWebVerificationIsUnavailableWithoutMailConfiguration(t *testing.T) {
 
 // -- redemption: POST /api/auth/email/verify --------------------------------
 
-func verifyRequestBody(token string) []byte {
-	b, _ := json.Marshal(map[string]string{"token": token})
-	return b
-}
+const verifiedPassword = "the mailbox owner chose this password"
+
+func verifyRequestBody(token string) []byte { return resetBody(token, verifiedPassword) }
 
 // verifyAt redeems one token through client and returns the status and body.
 func verifyAt(t *testing.T, client *http.Client, baseURL, token string) (int, string) {
@@ -300,29 +306,26 @@ func verifyAt(t *testing.T, client *http.Client, baseURL, token string) (int, st
 	return resp.StatusCode, readAndClose(t, resp)
 }
 
-// TestWebVerifyActivatesThePendingAccountItsLinkNamed is the whole journey a
-// new person finishes: register, sign in while still pending and be refused
-// the verified surface, restart the deployment, open the link from the
-// message the compiled process actually sent, and find the SAME session
-// through -- with an explicit login still required for anybody who has not
-// got one.
-//
-// internal/tradelog/web/verification_api_test.go already covers the handler's
-// branches. What only a compiled-process test can pin is that the pending
-// Account, its action, and its Browser session all survive a restart, that
-// the token travelled in a real message's link fragment, and that redemption
-// works with the same wiring the rest of the deployment has.
-func TestWebVerifyActivatesThePendingAccountItsLinkNamed(t *testing.T) {
+// A pending sign-in may belong to a different person than the mailbox.
+// Repeat registration in the mailbox owner's browser, restart the process
+// and prove only the password chosen with the emailed proof grants access.
+func TestWebVerifyGivesOnlyTheMailboxOwnerAccess(t *testing.T) {
 	t.Parallel()
 	w := seedRegistrationWorkdir(t)
 	proc, smtp := startWebWithMail(t, w)
 
 	const newAddress = "Verify.Registrant@example.com"
-	client := independentWebClient(t)
-	if status, body := registerAt(t, client, proc.BaseURL, newAddress, registerPassword, "Verify Registrant"); status != http.StatusAccepted {
+	pending := independentWebClient(t)
+	if status, body := registerAt(t, pending, proc.BaseURL, newAddress, registerPassword, "Verify Registrant"); status != http.StatusAccepted {
 		t.Fatalf("POST /api/auth/register = %d, want 202: %s", status, body)
 	}
-	links := smtp.WaitForMessages(1)[0].Links()
+	smtp.WaitForMessages(1)
+	opener := independentWebClient(t)
+	const repeated = "password submitted on registration retry"
+	if status, body := registerAt(t, opener, proc.BaseURL, strings.ToUpper(newAddress), repeated, "Mailbox Owner"); status != http.StatusAccepted {
+		t.Fatalf("repeated registration = %d: %s", status, body)
+	}
+	links := smtp.WaitForMessages(2)[1].Links()
 	if len(links) != 1 || !strings.HasPrefix(links[0], mailOrigin+"/verify-email#") {
 		t.Fatalf("verification link = %v, want one at the configured origin's verify page", links)
 	}
@@ -330,34 +333,33 @@ func TestWebVerifyActivatesThePendingAccountItsLinkNamed(t *testing.T) {
 	// what keeps it out of the request line of any GET.
 	token := tokenFromLink(t, links[0])
 
-	// Signed in while pending: allowed, but refused the verified surface.
-	pending := independentWebClient(t)
-	if resp := e2eLoginClient(t, pending, proc.BaseURL, newAddress, registerPassword); resp.StatusCode != http.StatusOK {
-		t.Fatalf("login while pending = %d, want 200", resp.StatusCode)
-	}
-	var sessionBefore string
-	for _, c := range pending.Jar.Cookies(mustParseURL(t, proc.BaseURL)) {
-		if c.Name == "__Host-flip_session" {
-			sessionBefore = c.Value
+	login := func(browser *http.Client, password string, want int) {
+		t.Helper()
+		resp := e2eLoginClient(t, browser, proc.BaseURL, newAddress, password)
+		if body := readAndClose(t, resp); resp.StatusCode != want {
+			t.Fatalf("login = %d, want %d: %s", resp.StatusCode, want, body)
 		}
 	}
-	if sessionBefore == "" {
-		t.Fatal("no session cookie after logging in while pending")
-	}
+	login(opener, repeated, http.StatusUnauthorized)
+	login(pending, registerPassword, http.StatusOK)
 	if resp, body := e2eGetJSON(t, pending, proc.BaseURL, "/api/offers"); resp.StatusCode != http.StatusForbidden ||
 		!contains(body, `"code":"email_verification_required"`) {
 		t.Fatalf("a pending session's GET /api/offers = %d %s, want email_verification_required",
 			resp.StatusCode, body)
 	}
 
-	// Restart: the Account, its action, and the session all live in
-	// journal.db rather than in the process.
+	reset := e2ePostJSON(t, pending, proc.BaseURL, "/api/auth/password/reset-request", resetRequestBody(newAddress))
+	if body := readAndClose(t, reset); reset.StatusCode != http.StatusAccepted {
+		t.Fatalf("requesting a pending reset = %d: %s", reset.StatusCode, body)
+	}
+	resetToken := tokenFromLink(t, smtp.WaitForMessages(3)[2].Links()[0])
+
 	proc.Stop()
 	proc = w.StartWeb(t, smtp.MailEnv(mailOrigin))
+	if resp, body := e2eGetJSON(t, pending, proc.BaseURL, "/api/me"); resp.StatusCode != http.StatusOK || !contains(body, `"status":"pending"`) {
+		t.Fatalf("original session after restart = %d: %s", resp.StatusCode, body)
+	}
 
-	// A fresh, unauthenticated client redeems -- as a mail client's default
-	// browser routinely is.
-	opener := independentWebClient(t)
 	status, body := verifyAt(t, opener, proc.BaseURL, token)
 	if status != http.StatusOK {
 		t.Fatalf("POST /api/auth/email/verify = %d, want 200: %s", status, body)
@@ -375,7 +377,7 @@ func TestWebVerifyActivatesThePendingAccountItsLinkNamed(t *testing.T) {
 		}
 	}
 	// And it sends nothing.
-	smtp.AssertNoMoreMessages(1)
+	smtp.AssertNoMoreMessages(3)
 
 	// The durable record: active, verification time stamped, link burned.
 	db := harness.OpenJournalDB(t, w.JournalPath())
@@ -390,42 +392,33 @@ func TestWebVerifyActivatesThePendingAccountItsLinkNamed(t *testing.T) {
 		t.Errorf("Account = status %q role %q verified_at %v, want an active, verified user", status2, role, verifiedAtMs)
 	}
 	_, actions := verifyActionsFor(t, w, newAddress)
-	if len(actions) != 1 || actions[0].consumedAtMs == nil {
-		t.Errorf("verify_email actions = %+v, want the one link consumed exactly once", actions)
+	if len(actions) != 2 || actions[0].consumedAtMs != nil || actions[1].consumedAtMs == nil {
+		t.Errorf("verify_email actions = %+v, want only the latest link consumed", actions)
 	}
 
-	// The session opened while pending was neither rotated nor revoked, and
-	// now reaches the verified surface.
-	var sessionAfter string
-	for _, c := range pending.Jar.Cookies(mustParseURL(t, proc.BaseURL)) {
-		if c.Name == "__Host-flip_session" {
-			sessionAfter = c.Value
+	for _, browser := range []*http.Client{pending, opener} {
+		if resp, body := e2eGetJSON(t, browser, proc.BaseURL, "/api/me"); resp.StatusCode != http.StatusUnauthorized {
+			t.Errorf("before fresh sign-in = %d, want 401: %s", resp.StatusCode, body)
 		}
 	}
-	if sessionAfter != sessionBefore {
-		t.Errorf("the pending session's cookie changed: %q -> %q", sessionBefore, sessionAfter)
+	for path, stale := range map[string]string{
+		"/api/auth/email/verify":   token,
+		"/api/auth/password/reset": resetToken,
+	} {
+		resp := e2ePostJSON(t, pending, proc.BaseURL, path, resetBody(stale, registerPassword))
+		if body := readAndClose(t, resp); resp.StatusCode != http.StatusUnprocessableEntity || !contains(body, `"code":"invalid_action"`) {
+			t.Errorf("%s with an earlier link = %d %s, want 422 invalid_action", path, resp.StatusCode, body)
+		}
 	}
-	if resp, body := e2eGetJSON(t, pending, proc.BaseURL, "/api/offers"); resp.StatusCode != http.StatusNotFound {
-		t.Errorf("the same session's GET /api/offers before connecting a Character = %d, want 404: %s", resp.StatusCode, body)
+	login(pending, registerPassword, http.StatusUnauthorized)
+	login(opener, repeated, http.StatusUnauthorized)
+	login(opener, verifiedPassword, http.StatusOK)
+	if resp, body := e2eGetJSON(t, opener, proc.BaseURL, "/api/offers"); resp.StatusCode != http.StatusNotFound {
+		t.Errorf("GET /api/offers before connecting a Character = %d, want 404: %s", resp.StatusCode, body)
 	}
-
-	// Anybody without one still signs in explicitly -- verification handed
-	// out no session of its own.
-	signedIn := independentWebClient(t)
-	loginResp := e2eLoginClient(t, signedIn, proc.BaseURL, newAddress, registerPassword)
-	if loginBody := readAndClose(t, loginResp); loginResp.StatusCode != http.StatusOK {
-		t.Fatalf("explicit login after verifying = %d, want 200: %s", loginResp.StatusCode, loginBody)
-	}
-	_, meRaw := e2eGetJSON(t, signedIn, proc.BaseURL, "/api/me")
+	_, meRaw := e2eGetJSON(t, opener, proc.BaseURL, "/api/me")
 	if !contains(meRaw, `"status":"active"`) || !contains(meRaw, `"email_verified":true`) {
 		t.Errorf("/api/me = %s, want an active, verified Account", meRaw)
-	}
-
-	// The link is single use, and a replay is the same generic refusal an
-	// unknown token gets.
-	replayStatus, replayBody := verifyAt(t, opener, proc.BaseURL, token)
-	if replayStatus != http.StatusUnprocessableEntity || !contains(replayBody, `"code":"invalid_action"`) {
-		t.Errorf("replaying the link = %d %s, want 422 invalid_action", replayStatus, replayBody)
 	}
 }
 
@@ -478,7 +471,10 @@ func TestWebVerifyRefusesEveryUnusableTokenIdentically(t *testing.T) {
 		{"the token as a query parameter", "/api/auth/email/verify?token=" + token,
 			nil, http.StatusUnprocessableEntity},
 		{"an unknown member", "/api/auth/email/verify",
-			[]byte(`{"token":"` + token + `","user_id":"` + registerExistingUser + `"}`),
+			[]byte(`{"token":"` + token + `","new_password":"` + verifiedPassword + `","user_id":"` + registerExistingUser + `"}`),
+			http.StatusUnprocessableEntity},
+		{"the former token-only request", "/api/auth/email/verify",
+			[]byte(`{"token":"` + token + `"}`),
 			http.StatusUnprocessableEntity},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

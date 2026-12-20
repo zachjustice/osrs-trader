@@ -761,6 +761,83 @@ it('refreshes an expired increase quote and retries with its new date and mutati
   expect(previews).toBe(2)
 })
 
+it('retries an uncertain increase with the key, date and amount it showed while a new attempt shows its own quote', async () => {
+  const requests: { mutation_key: string; proration_date: number }[] = []
+  let previews = 0
+  const refreshed = getFixture(
+    billingIncreaseFixtures,
+    'increase_preview_refreshed',
+  )
+  const session = paidIncreaseSession({
+    preview: () => {
+      previews++
+      return previews === 1
+        ? response(getFixture(billingIncreaseFixtures, 'increase_preview'))
+        : response({
+            ...refreshed,
+            body: {
+              ...z.record(z.string(), z.unknown()).parse(refreshed.body),
+              amount_cents: 250,
+            },
+          })
+    },
+    increase: (body) => {
+      requests.push(
+        z
+          .object({ mutation_key: z.string(), proration_date: z.number() })
+          .parse(JSON.parse(body)),
+      )
+      if (requests.length === 1)
+        return Promise.reject(new Error('connection lost'))
+      return Promise.resolve(
+        response(getFixture(billingIncreaseFixtures, 'increase_failed')),
+      )
+    },
+  })
+  await session.resolveIdentity()
+  renderPaidIncrease(session)
+  await openTask('Character capacity')
+  const button = await screen.findByRole('button', {
+    name: 'Review increase',
+  })
+  await screen.findByText(
+    'Prorated increase after credits: $1.00 for the rest of this monthly period.',
+  )
+  await submitIncrease(button)
+  const user = userEvent.setup()
+  const lost = screen.getByRole('dialog', { name: 'Review increase' })
+  expect(await within(lost).findByRole('alert')).toBeTruthy()
+  await user.click(
+    within(lost).getByRole('button', { name: 'Back to settings' }),
+  )
+  await act(async () => {
+    await session.queryClient.invalidateQueries({
+      predicate: (query) => query.queryKey.includes('increase-preview'),
+    })
+  })
+  await screen.findByText(
+    'Prorated increase after credits: $2.50 for the rest of this monthly period.',
+  )
+  await user.click(button)
+  const retry = screen.getByRole('dialog', { name: 'Review increase' })
+  expect(within(retry).getByText(/\$1\.00 due now after credits/)).toBeTruthy()
+  await user.click(
+    within(retry).getByRole('button', { name: /Pay \$1\.00 and enable/ }),
+  )
+  await screen.findByText(/Payment failed/)
+  await user.click(button)
+  const fresh = screen.getByRole('dialog', { name: 'Review increase' })
+  expect(within(fresh).getByText(/\$2\.50 due now after credits/)).toBeTruthy()
+  await user.click(
+    within(fresh).getByRole('button', { name: /Pay \$2\.50 and enable/ }),
+  )
+  expect(requests).toHaveLength(3)
+  expect(requests[1]).toEqual(requests[0])
+  expect(requests[0]?.proration_date).toBe(1790000000)
+  expect(requests[2]?.proration_date).toBe(1790000601)
+  expect(requests[2]?.mutation_key).not.toBe(requests[0]?.mutation_key)
+})
+
 it('shows a same-input quote as stale and blocks payment after refresh failure until Retry succeeds', async () => {
   let previews = 0
   const session = paidIncreaseSession({
@@ -1049,6 +1126,79 @@ it('discards a reduction preview when the selected Characters change during the 
     screen.queryByRole('button', { name: 'Schedule reduction' }),
   ).toBeNull()
   expect(screen.queryByText(/On .*: 1 Character slots/)).toBeNull()
+})
+
+it('clears the over-capacity error once the kept Characters fit and schedules the reviewed revision', async () => {
+  const paid = getFixture(billingFixtures, 'paid_unopened')
+  const scheduled: unknown[] = []
+  const fetcher = vi.fn<typeof fetch>((path, init) => {
+    if (path === '/api/me')
+      return Promise.resolve(response(getFixture(sessionFixtures, 'me')))
+    if (path === '/api/auth/csrf')
+      return Promise.resolve(response(getFixture(sessionFixtures, 'csrf')))
+    if (path === '/api/billing')
+      return Promise.resolve(
+        response({
+          ...paid,
+          body: {
+            ...z.record(z.string(), z.unknown()).parse(paid.body),
+            capacity: 3,
+            interval: 'monthly',
+            amount_cents: 200,
+          },
+        }),
+      )
+    if (path === '/api/characters')
+      return Promise.resolve(response(getFixture(charactersFixtures, 'listed')))
+    if (path === '/api/billing/reductions/preview')
+      return Promise.resolve(
+        response(getFixture(billingReductionFixtures, 'reduction_preview')),
+      )
+    if (path === '/api/billing/reductions') {
+      scheduled.push(
+        JSON.parse(typeof init?.body === 'string' ? init.body : ''),
+      )
+      return Promise.resolve(
+        response(getFixture(billingReductionFixtures, 'reduction_preview')),
+      )
+    }
+    throw new Error('Unexpected request')
+  })
+  const session = createSession({ fetcher })
+  await session.resolveIdentity()
+  render(
+    <QueryClientProvider client={session.queryClient}>
+      <Billing
+        session={session}
+        status="verified"
+        context={null}
+        purchase={null}
+        onContext={() => {}}
+        onCheckout={() => {}}
+      />
+    </QueryClientProvider>,
+  )
+  await openTask('Character capacity')
+  const user = userEvent.setup()
+  await user.click(screen.getByText('Reduce at renewal', { exact: true }))
+  await user.click(await screen.findByRole('checkbox', { name: 'Zezima' }))
+  await user.click(screen.getByRole('checkbox', { name: 'Unnamed character' }))
+  await user.click(screen.getByRole('button', { name: 'Review reduction' }))
+  expect(screen.getByText('Choose at most 1 Characters to keep.')).toBeTruthy()
+  await user.click(screen.getByRole('checkbox', { name: 'Unnamed character' }))
+  expect(screen.queryByText('Choose at most 1 Characters to keep.')).toBeNull()
+  await user.click(screen.getByRole('button', { name: 'Review reduction' }))
+  await user.click(
+    await screen.findByRole('button', { name: 'Schedule reduction' }),
+  )
+  expect(await screen.findByText('Capacity reduction scheduled.')).toBeTruthy()
+  expect(scheduled).toEqual([
+    expect.objectContaining({
+      characters: 1,
+      kept_character_ids: ['character-main'],
+      revision: 1,
+    }),
+  ])
 })
 
 function renderGraceState(name: string, onCheckout: (url: string) => void) {

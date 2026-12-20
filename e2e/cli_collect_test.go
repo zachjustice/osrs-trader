@@ -298,3 +298,33 @@ func TestCollectLatestFetchFails(t *testing.T) {
 func itoa64(n int64) string {
 	return strconv.FormatInt(n, 10)
 }
+
+func TestCollectKeepsPreviousWindowOnOversizedRefresh(t *testing.T) {
+	t.Parallel()
+	w := harness.NewWorkdir(t)
+	w.WriteConfig(t, harness.Config{})
+	fw := harness.NewFakeWiki(t, "testdata/wiki")
+	const now = 1787273002.0
+	const latest = int64(now)/300*300 - 300
+	args := []string{"collect", "--backfill-hours", "0"}
+	w.MustRun(t, fw.BaseURL(), now-300, args...)
+	check := func(want int64) {
+		t.Helper()
+		res := w.MustRun(t, "", now, "collect", "--status", "--json")
+		var got statusJSON
+		if err := json.Unmarshal([]byte(res.Stdout), &got); err != nil || got.LastTS == nil || *got.LastTS != want {
+			t.Fatalf("want latest timestamp %d: %v, %s", want, err, res.Stdout)
+		}
+	}
+	check(latest - 300)
+	payload := `{"timestamp":` + itoa64(latest) + `,"data":{"1079":{"avgHighPrice":38159,"avgLowPrice":37863,"highPriceVolume":19,"lowPriceVolume":322}}}`
+	payload += strings.Repeat(" ", (2<<20)-len(payload))
+	fw.SetDegraded5m(itoa64(latest), []byte(payload+" "))
+	if r := w.Run(t, fw.BaseURL(), now, args...); r.ExitCode != 1 || !strings.Contains(r.Stdout, "size limit") {
+		t.Fatalf("oversized collect exited %d: %s %s", r.ExitCode, r.Stdout, r.Stderr)
+	}
+	check(latest - 300)
+	fw.SetDegraded5m(itoa64(latest), []byte(payload))
+	w.MustRun(t, fw.BaseURL(), now, args...)
+	check(latest)
+}

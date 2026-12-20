@@ -1,6 +1,7 @@
 package journal
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -66,15 +67,14 @@ func TestRequestKeysAreIndependentAcrossAccounts(t *testing.T) {
 	alice := newTestAccount(t, j, "alice")
 	bob := newTestAccount(t, j, "bob")
 
-	rec := mkRun(1_000)
-	rec.RequestKey, rec.RequestHash = sp("shared-key"), sp("hash")
-	mustRecordRecommendation(t, alice, rec)
-	mustRecordRecommendation(t, bob, rec)
-
-	if _, err := portfolioOf(t, alice).RecordRecommendation(rec, nil); err == nil {
-		t.Fatal("expected a repeated request key within one account to be refused")
-	} else if !strings.Contains(strings.ToUpper(err.Error()), "UNIQUE") {
-		t.Errorf("expected a UNIQUE constraint error, got: %v", err)
+	ctx := context.Background()
+	for _, u := range []*UserJournal{alice, bob} {
+		if _, err := portfolioOf(t, u).RecordServedRecommendation(ctx, mkServedKeyed(1_000, "shared-key", "hash"), nil, renderID); err != nil {
+			t.Fatalf("%s RecordServedRecommendation: %v", u.UserID(), err)
+		}
+	}
+	if _, err := portfolioOf(t, alice).RecordServedRecommendation(ctx, mkServedKeyed(1_000, "shared-key", "other"), nil, renderID); !errors.Is(err, ErrRequestKeyConflict) {
+		t.Fatalf("a repeated request key within one account = %v, want ErrRequestKeyConflict", err)
 	}
 
 	// NULL request keys are not values and must never collide.

@@ -17,7 +17,6 @@ package web
 // endpoint that reads one back.
 
 import (
-	"bytes"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -39,22 +38,6 @@ const (
 	// credential.
 	registerOtherPassword = "attacker horse battery staple 42"
 )
-
-// registrationServer is a secure test server whose mail boundary is
-// hermetic: the Sink records every message, the LinkBuilder renders against
-// the same canonical origin authClient's requests carry, and the limiters
-// are the real three-per-hour ones.
-func registrationServer(t *testing.T) (*Server, *mail.Sink) {
-	t.Helper()
-	s := secureTestServer(t)
-	sink := &mail.Sink{}
-	links, err := mail.NewLinkBuilder("https://example.com")
-	if err != nil {
-		t.Fatalf("NewLinkBuilder: %v", err)
-	}
-	s.mail = mail.Service{Transport: sink, Links: links, Limits: mail.NewLimiters(bytes.Repeat([]byte{0x77}, 32))}
-	return s, sink
-}
 
 func registerBody(email, password, displayName string) []byte {
 	b, _ := json.Marshal(registerRequest{Email: email, Password: password, DisplayName: displayName})
@@ -111,7 +94,7 @@ func readUser(t *testing.T, s *Server, emailKey string) registeredUser {
 		t.Fatalf("read registered Account %q: %v", emailKey, err)
 	}
 	if err := db.QueryRow(`SELECT count(*) FROM account_actions
-		WHERE user_id = ? AND purpose = 'verify_email' AND consumed_at_ms IS NULL AND expires_at_ms > ?`,
+		WHERE user_id = ? AND purpose = 'verify_email' AND consumed_at_ms IS NULL AND superseded_by_action_id IS NULL AND expires_at_ms > ?`,
 		got.userID, time.Now().UnixMilli()).Scan(&got.liveActions); err != nil {
 		t.Fatalf("count live verifications: %v", err)
 	}
@@ -148,7 +131,7 @@ func countUsers(t *testing.T, s *Server) int {
 // happy path: what is written, what is mailed, and -- just as much a part of
 // the contract -- what is not.
 func TestRegisterCreatesAPendingAccountAndMailsItAVerification(t *testing.T) {
-	s, sink := registrationServer(t)
+	s, sink := mailServer(t)
 	c := newAuthClient(t, s)
 
 	rr := c.postJSONCSRF("/api/auth/register", registerBody(registerNewAddress, registerPassword, "  New Person  "))
@@ -221,7 +204,7 @@ func TestRegisterCreatesAPendingAccountAndMailsItAVerification(t *testing.T) {
 // submission differing only in case is a retry for the same Account, not a
 // second Account.
 func TestRegisterMatchesTheAddressCaseInsensitively(t *testing.T) {
-	s, sink := registrationServer(t)
+	s, sink := mailServer(t)
 
 	if rr := register(t, s, "Case.Person@Example.com", registerPassword, "First"); rr.Code != http.StatusAccepted {
 		t.Fatalf("first registration = %d: %s", rr.Code, rr.Body.String())
@@ -252,7 +235,7 @@ func TestRegisterMatchesTheAddressCaseInsensitively(t *testing.T) {
 // take over a pending Account: the retry sends a different password and a
 // different label, and neither lands.
 func TestRegisterRetryResendsForAPendingAccountWithoutChangingIt(t *testing.T) {
-	s, sink := registrationServer(t)
+	s, sink := mailServer(t)
 
 	if rr := register(t, s, registerNewAddress, registerPassword, "New Person"); rr.Code != http.StatusAccepted {
 		t.Fatalf("first registration = %d: %s", rr.Code, rr.Body.String())
@@ -304,7 +287,7 @@ func TestRegisterRetryResendsForAPendingAccountWithoutChangingIt(t *testing.T) {
 // answer identically -- same status, same bytes -- and the three Accounts
 // that were not pending are untouched.
 func TestRegisterRevealsNothingAboutAnyExistingAccount(t *testing.T) {
-	s, sink := registrationServer(t)
+	s, sink := mailServer(t)
 
 	existing := []struct {
 		status string
@@ -411,7 +394,7 @@ func TestRegisterConsumesTheSameBudgetOnEveryBranch(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s, _ := registrationServer(t)
+			s, _ := mailServer(t)
 			email := tc.setup(t, s)
 			// One client, so the per-address budget of three is what runs out.
 			c := newAuthClient(t, s)
@@ -455,26 +438,24 @@ func TestRegisterIsUnavailableWithoutMailAndCreatesNothing(t *testing.T) {
 	}
 }
 
-// TestRegisterReportsADeliveryFailureAndTheAccountRecoversByRetrying is the
-// honest half of the same rule: once the Account is committed, a transport
-// that then fails is reported rather than hidden behind a 202 promising a
-// message nobody will receive -- and a retry is how the person recovers.
-func TestRegisterReportsADeliveryFailureAndTheAccountRecoversByRetrying(t *testing.T) {
-	s, sink := registrationServer(t)
+// TestRegisterRecoversFromAFailedFirstDelivery covers a refused first
+// message: the answer is the same generic 202, the Account stays pending
+// with no usable link, and registering again is how the person recovers.
+func TestRegisterRecoversFromAFailedFirstDelivery(t *testing.T) {
+	s, sink := mailServer(t)
 	sink.Err = mail.ErrMailUnavailable
 
 	rr := register(t, s, registerNewAddress, registerPassword, "New Person")
-	if rr.Code != http.StatusServiceUnavailable {
-		t.Fatalf("a failed delivery = %d, want 503: %s", rr.Code, rr.Body.String())
+	if rr.Code != http.StatusAccepted {
+		t.Fatalf("a failed delivery = %d, want 202: %s", rr.Code, rr.Body.String())
 	}
-	if got := decode[errorBody](t, rr.Body.Bytes()); got.Code != "unavailable" {
-		t.Errorf("503 code = %q, want unavailable", got.Code)
+	if got := decode[messageResponse](t, rr.Body.Bytes()); got.Message != registrationAcceptedMessage {
+		t.Errorf("202 message = %q, want the one generic message", got.Message)
 	}
-	// The Account and its action stay committed: the action authorizes
-	// nothing until somebody presents a token nobody has.
+	s.mailQueue.workers.Wait()
 	committed := readUser(t, s, strings.ToLower(registerNewAddress))
-	if committed.status != string(auth.StatusPending) || committed.liveActions != 1 {
-		t.Errorf("after a failed delivery: status %q, %d live actions; want pending with 1",
+	if committed.status != string(auth.StatusPending) || committed.liveActions != 0 {
+		t.Errorf("after a refused delivery: status %q, %d live actions; want pending with 0",
 			committed.status, committed.liveActions)
 	}
 	if len(sink.Messages()) != 0 {
@@ -486,8 +467,12 @@ func TestRegisterReportsADeliveryFailureAndTheAccountRecoversByRetrying(t *testi
 	if retry.Code != http.StatusAccepted {
 		t.Fatalf("the retry once the transport recovered = %d, want 202: %s", retry.Code, retry.Body.String())
 	}
-	if msgs := sink.Messages(); len(msgs) != 1 || msgs[0].To != registerNewAddress {
-		t.Errorf("messages after the retry = %+v, want one to the registered address", msgs)
+	msgs := sink.Messages()
+	if len(msgs) != 1 || msgs[0].To != registerNewAddress {
+		t.Fatalf("messages after the retry = %+v, want one to the registered address", msgs)
+	}
+	if got := verifyEmail(t, s, tokenFrom(t, msgs[0].Link)).Code; got != http.StatusOK {
+		t.Errorf("the retry's link = %d, want 200", got)
 	}
 }
 
@@ -498,7 +483,7 @@ func TestRegisterReportsADeliveryFailureAndTheAccountRecoversByRetrying(t *testi
 // send budget and before any write, which is why one client can run all of
 // them: a refusal that consumed budget would be its own denial of service.
 func TestRegisterRefusesEverythingOutsideItsGrammar(t *testing.T) {
-	s, sink := registrationServer(t)
+	s, sink := mailServer(t)
 	before := countUsers(t, s)
 	c := newAuthClient(t, s)
 

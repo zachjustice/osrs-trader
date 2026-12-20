@@ -87,6 +87,13 @@ public class TransportException extends IOException
 		this.character = null;
 	}
 
+	/** Log the failure category alone. Messages and server codes can contain request data. */
+	public static String category(IOException failure)
+	{
+		return failure instanceof TransportException
+			? ((TransportException) failure).kind().name() : failure.getClass().getSimpleName();
+	}
+
 	public Kind kind()
 	{
 		return kind;

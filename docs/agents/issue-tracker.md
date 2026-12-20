@@ -53,7 +53,8 @@ gh api --method PATCH "repos/$repo/issues/$parent/sub_issues/priority" \
   -F sub_issue_id="$(num_id $child)" -F after_id="$(num_id $previous)"
 ```
 
-`main` requires status checks, not approvals (every PR has one author).
+`main` requires status checks and an up-to-date PR branch, with no required
+approvals (every PR has one author).
 
 ## Wayfinding (`/wayfinder`)
 
@@ -83,77 +84,13 @@ work against the revised instructions before requeueing. PR discussion is
 filtered per entry. Private review receipts authenticate findings. CI repair
 gets the selected run ID, head and failed checks.
 
-The supervised optimizer still uses manual digests. Preview candidate inputs
-from the driver checkout, appending the PR number for PR discussion.
-
-```sh
-mkdir -p .scratch
-node .github/scripts/agent-inputs.mjs preview zachjustice/osrs-trader 771 \
-  .scratch/approved-agent-inputs .scratch/input-preview.json
-```
-
-Inspect each source and revision before adding its digest on a separate line
-to `.scratch/approved-agent-inputs`. Edits require new approval. The optimizer
-also requires a separate batch approval.
-
-## Approve CI optimizer batches
-
-`./ci-optimize.sh 771 --plan` saves a local JSON preview of the issue inputs,
-timings, and actions. Inspect the preview, then run
-`./ci-optimize.sh 771 --apply PREVIEW DIGEST` with the printed digest. Creating
-and enrolling a trial and dispatching a ready trial are separate batches.
-A dispatch batch covers one child, since its merge can move the base. The
-optimizer confirms closure directly and waits briefly for GitHub to close a
-merged trial. An open child is shown by issue number. Run `--plan` again when
-ready for the next batch.
-
-If issue enrollment is interrupted, rerun the same `--apply PREVIEW DIGEST`
-from the same checkout. The optimizer looks for the issue from the approved
-preview and resumes at the pending link or label. An unconfirmed creation or
-a change to the reviewed inputs leaves the pending step visible for
-maintainer review. After resolving an enrollment manually or confirming
-that GitHub never created the issue, retire the interrupted preview with
-`touch .scratch/ci-optimize/applied-DIGEST`, using the pending preview's
-digest in place of `DIGEST`. Then generate a fresh preview.
-
-To include public research, use the `agent-inputs.mjs preview` command above
-to find its digest. Pass `--research FILE` to the planner. Each line of the
-file is `ISSUE PR|- DIGEST`, using `-` for issue discussion.
-
-The driver scopes each trial to the approved child issue and runs the usual
-code review and PR CI. A separate timing reviewer examines the trial once CI
-passes. The timing workers use [supervised exchange](#supervised-exchange).
-Stage sanitized Actions run and job metadata for both revisions in
-`.scratch/agent-data/ticket-N/` in the driver checkout. Review the timing
-research JSON and the timing verdict in the output previews. After approving
-each pending worker output or adding a supervised exchange proposal, plan
-and approve a fresh dispatch batch for the same child.
-
-The timing evidence includes the head SHA, methods, gaps and cohorts with
-GitHub Actions run links for each before-and-after pair. The target cohort
-comes first. Distinct first-attempt runs measure the full queue wait.
-
-If historical PR runs lack the required pairs, collect fresh runs at both
-revisions. For a check set that runs the entire workflow, the maintainer can
-dispatch PR CI on disposable refs pointing to the baseline and candidate
-commits. Compare those dispatches with each other and document how they
-represent the PR check set. Filtered check sets require comparable PR runs
-that exercise the relevant filters.
-
-The driver measures each pair from GitHub and posts the evidence and timing
-review on the PR. When evidence falls short, the driver leaves the PR and
-worktree open with the reason. After addressing the handoff, use the driver's
-usual requeue command and approve a fresh optimizer batch for the child.
-
-
 ## Supervised exchange
 
-For the separate optimizer and manual proposal workflow, choose a reviewed
+For manual proposals, choose a reviewed
 offline Linux image with Git, Bash, Python 3, tar and coreutils, usable by
 UID 10001. Keep credentials out of it. Set `AGENT_IMAGE` to the full local
 image ID from `docker image inspect --format '{{.Id}}' IMAGE`. Set
-`AGENT_EXCHANGE=1` for manual proposals. The optimizer can also use an
-offline image with compatible provider executables.
+`AGENT_EXCHANGE=1` for manual proposals.
 
 Inspect `job.json` under `.scratch/agent-output-previews/ticket-N/exchange/`.
 Work only in an isolated environment. The bundle includes reachable history.

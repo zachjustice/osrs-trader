@@ -10,9 +10,8 @@
 //     or passphrase, so the host that writes an artifact can never read it
 //     back; Read takes identities the operator supplies on a trusted
 //     machine, and its errors never quote them either.
-//   - An artifact is created exclusively under a fresh unique name and is
-//     removed if writing it fails, so it never replaces an earlier one and a
-//     partial file never looks like a backup.
+//   - Only a synced, closed artifact gets a final name. Publication is
+//     exclusive, so a backup never replaces an earlier one.
 //   - The payload, once decrypted with the standard age CLI, is a gzipped tar
 //     holding manifest.json, deletion-ledger.json and then journal.db. The
 //     manifest carries the snapshot time and schema version, so renaming the
@@ -169,7 +168,7 @@ type Artifact struct {
 
 // Write encrypts the journal snapshot and the Deletion receipts to recipients
 // and writes them to a new file in dir, named for the snapshot time with a
-// random suffix. On any failure the new file is removed.
+// random suffix.
 func Write(ctx context.Context, dir string, m Manifest, receipts []deletionledger.Receipt, journal *os.File, recipients []age.Recipient) (Artifact, error) {
 	if err := ctx.Err(); err != nil {
 		return Artifact{}, err
@@ -186,44 +185,44 @@ func Write(ctx context.Context, dir string, m Manifest, receipts []deletionledge
 	if err != nil {
 		return Artifact{}, err
 	}
-	f, path, err := create(dir, time.UnixMilli(m.SnapshotAtMs))
+	f, err := os.CreateTemp(dir, ".journal-backup-*")
 	if err != nil {
-		return Artifact{}, err
+		return Artifact{}, fmt.Errorf("journalbackup: stage artifact: %w", err)
 	}
-	size, err := writePayload(ctx, f, manifest, ledger, time.UnixMilli(m.SnapshotAtMs), journal, recipients)
-	err = errors.Join(err, f.Close())
-	if err == nil {
-		err = ctx.Err()
+	at := time.UnixMilli(m.SnapshotAtMs)
+	size, err := writePayload(ctx, f, manifest, ledger, at, journal, recipients)
+	if err = errors.Join(err, f.Close(), ctx.Err()); err != nil {
+		return Artifact{}, fmt.Errorf("journalbackup: write artifact: %w", errors.Join(err, os.Remove(f.Name())))
 	}
-	if err == nil {
-		err = syncDir(dir)
-	}
-	if err != nil {
-		_ = os.Remove(path)
-		return Artifact{}, fmt.Errorf("journalbackup: write %s: %w", filepath.Base(path), err)
+	path, err := publish(dir, f.Name(), at)
+	if err = errors.Join(err, os.Remove(f.Name()), syncDir(dir)); err != nil {
+		if path != "" {
+			err = errors.Join(err, os.Remove(path))
+		}
+		return Artifact{}, fmt.Errorf("journalbackup: publish artifact: %w", err)
 	}
 	return Artifact{Path: path, Size: size}, nil
 }
 
-// create claims a new file in dir. The time orders artifacts by name and the
-// random suffix separates two taken in the same second.
-func create(dir string, at time.Time) (*os.File, string, error) {
+// Link publishes the staged file atomically and, unlike rename, refuses
+// to replace an existing artifact even if two random suffixes collide.
+func publish(dir, staged string, at time.Time) (string, error) {
 	for range 10 {
 		var suffix [6]byte
 		if _, err := rand.Read(suffix[:]); err != nil {
-			return nil, "", err
+			return "", err
 		}
 		name := fmt.Sprintf("flip-journal-%s-%s.tar.gz.age", at.UTC().Format("20060102T150405Z"), hex.EncodeToString(suffix[:]))
 		path := filepath.Join(dir, name)
-		f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		err := os.Link(staged, path)
 		if err == nil {
-			return f, path, nil
+			return path, nil
 		}
 		if !errors.Is(err, fs.ErrExist) {
-			return nil, "", fmt.Errorf("journalbackup: create artifact: %w", err)
+			return "", err
 		}
 	}
-	return nil, "", errors.New("journalbackup: no free artifact name")
+	return "", errors.New("no free artifact name")
 }
 
 func writePayload(ctx context.Context, f *os.File, manifest, ledger []byte, at time.Time, journal *os.File, recipients []age.Recipient) (int64, error) {

@@ -12,7 +12,7 @@
 // simple TTL'd cache on disk avoids re-fetching data that is still fresh
 // without needing a running daemon or an in-memory cache that dies with the
 // process. Cache freshness is judged by the cache file's mtime against a
-// per-endpoint-kind TTL (see the ttl map), not by any value in the response
+// per-endpoint-kind TTL (see endpoints), not by any value in the response
 // body.
 //
 // The /5m aggregate window endpoint is the one exception: Client.FiveMinute
@@ -41,11 +41,8 @@
 //
 // # Retry behavior
 //
-// Every network call retries up to 3 attempts with a 1.5*(attempt+1) second
-// sleep between them (1.5s, then 3s). A failure on the 3rd attempt is
-// returned as an error. In FetchAllTimeseries, a per-item failure (after
-// all retries) drops just that item from the result; it does not fail the
-// whole batch.
+// Transient failures get up to three attempts, after 1.5s and 3s.
+// Repeating an oversized response would waste the Wiki's bandwidth.
 package wiki
 
 import (
@@ -53,6 +50,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -69,22 +67,30 @@ import (
 // without hitting the real network.
 const defaultBase = "https://prices.runescape.wiki/api/v1/osrs"
 
-// Endpoint kinds, used as ttl map keys and to size the per-kind cache TTL.
+// Endpoint kinds select the response limit and cache policy.
 const (
 	KindMapping      = "mapping"
 	KindLatest       = "latest"
 	KindOneHour      = "1h"
+	KindFiveMinute   = "5m"
 	KindTimeseries5m = "timeseries_5m"
 	KindTimeseries1h = "timeseries_1h"
 )
 
-// ttl holds the cache freshness window, in seconds, per endpoint kind.
-var ttl = map[string]time.Duration{
-	KindMapping:      3 * 24 * time.Hour,
-	KindLatest:       60 * time.Second,
-	KindOneHour:      5 * time.Minute,
-	KindTimeseries5m: 5 * time.Minute,
-	KindTimeseries1h: 30 * time.Minute,
+var ErrResponseTooLarge = errors.New("wiki: response exceeds size limit")
+
+type endpoint struct {
+	ttl      time.Duration // zero bypasses the cache
+	maxBytes int64
+}
+
+var endpoints = map[string]endpoint{
+	KindMapping:      {3 * 24 * time.Hour, 4 << 20},
+	KindLatest:       {time.Minute, 2 << 20},
+	KindOneHour:      {5 * time.Minute, 2 << 20},
+	KindFiveMinute:   {0, 2 << 20},
+	KindTimeseries5m: {5 * time.Minute, 128 << 10},
+	KindTimeseries1h: {30 * time.Minute, 128 << 10},
 }
 
 const (
@@ -155,26 +161,38 @@ func (c *Client) cachePath(reqURL string) string {
 	return filepath.Join(c.cacheDir, hex.EncodeToString(sum[:])[:24]+".json")
 }
 
-// readCache returns the cached body for reqURL if a cache file exists and is
-// fresher than kind's TTL, else nil. A cache file that fails to parse as
-// JSON is treated as a miss.
-func (c *Client) readCache(reqURL, kind string) json.RawMessage {
-	p := c.cachePath(reqURL)
-	info, err := os.Stat(p)
+// A rejected entry is a miss. If the network refresh also fails,
+// the scorer needs to know an oversized update was refused.
+func (c *Client) readCache(reqURL string, ep endpoint) (json.RawMessage, error) {
+	f, err := os.Open(c.cachePath(reqURL))
 	if err != nil {
-		return nil
+		return nil, nil
 	}
-	if time.Since(info.ModTime()) >= ttl[kind] {
-		return nil
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() || time.Since(info.ModTime()) >= ep.ttl {
+		return nil, nil
 	}
-	b, err := os.ReadFile(p)
+	return ep.readJSON(f, info.Size())
+}
+
+// Length is only an early rejection. A file can grow after Stat and
+// net/http may expose a decompressed body of unknown length.
+func (ep endpoint) readJSON(r io.Reader, length int64) ([]byte, error) {
+	if length > ep.maxBytes {
+		return nil, ErrResponseTooLarge
+	}
+	body, err := io.ReadAll(io.LimitReader(r, ep.maxBytes+1))
+	if int64(len(body)) > ep.maxBytes {
+		return nil, ErrResponseTooLarge
+	}
 	if err != nil {
-		return nil
+		return nil, err
 	}
-	if !json.Valid(b) {
-		return nil
+	if !json.Valid(body) {
+		return nil, fmt.Errorf("invalid JSON response")
 	}
-	return json.RawMessage(b)
+	return body, nil
 }
 
 func (c *Client) writeCache(reqURL string, body []byte) {
@@ -184,12 +202,15 @@ func (c *Client) writeCache(reqURL string, body []byte) {
 	_ = os.WriteFile(c.cachePath(reqURL), body, 0o644)
 }
 
-// get performs a cached, retried GET against reqURL, returning the raw JSON
-// response body. kind selects the cache TTL. Retries 3 times with
-// 1.5*(attempt+1)s sleeps between attempts.
 func (c *Client) get(ctx context.Context, reqURL, kind string) (json.RawMessage, error) {
-	if cached := c.readCache(reqURL, kind); cached != nil {
-		return cached, nil
+	ep := endpoints[kind]
+	var cacheErr error
+	if ep.ttl > 0 {
+		var cached json.RawMessage
+		cached, cacheErr = c.readCache(reqURL, ep)
+		if cached != nil {
+			return cached, nil
+		}
 	}
 
 	c.sem <- struct{}{}
@@ -197,10 +218,15 @@ func (c *Client) get(ctx context.Context, reqURL, kind string) (json.RawMessage,
 
 	var lastErr error
 	for attempt := 0; attempt < maxAttempts; attempt++ {
-		body, err := c.doGET(ctx, reqURL)
+		body, err := c.doGET(ctx, reqURL, ep)
 		if err == nil {
-			c.writeCache(reqURL, body)
-			return json.RawMessage(body), nil
+			if ep.ttl > 0 {
+				c.writeCache(reqURL, body)
+			}
+			return body, nil
+		}
+		if errors.Is(err, ErrResponseTooLarge) {
+			return nil, fmt.Errorf("%s: %w", kind, err)
 		}
 		lastErr = err
 		if attempt == maxAttempts-1 {
@@ -210,13 +236,19 @@ func (c *Client) get(ctx context.Context, reqURL, kind string) (json.RawMessage,
 			return nil, err
 		}
 	}
+	if errors.Is(cacheErr, ErrResponseTooLarge) {
+		lastErr = fmt.Errorf("cache %w, refresh %w", cacheErr, lastErr)
+	}
+	if kind == KindFiveMinute {
+		return nil, fmt.Errorf("wiki: 5m window fetch failed after %d attempts: %w", maxAttempts, lastErr)
+	}
 	return nil, fmt.Errorf("wiki: GET %s failed after %d attempts: %w", reqURL, maxAttempts, lastErr)
 }
 
 // doGET issues one HTTP GET and returns the raw response body, or an error
 // if the request fails, the status is non-2xx, or the body is not valid
 // JSON.
-func (c *Client) doGET(ctx context.Context, reqURL string) ([]byte, error) {
+func (c *Client) doGET(ctx context.Context, reqURL string, ep endpoint) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
 	if err != nil {
 		return nil, err
@@ -229,25 +261,18 @@ func (c *Client) doGET(ctx context.Context, reqURL string) ([]byte, error) {
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, err
-	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, trimBody(body))
+		const preview = 200
+		b, err := io.ReadAll(io.LimitReader(resp.Body, preview+1))
+		if len(b) > preview {
+			return nil, fmt.Errorf("%w: HTTP %d: %s...", ErrResponseTooLarge, resp.StatusCode, b[:preview])
+		}
+		if err != nil {
+			return nil, fmt.Errorf("HTTP %d: %w", resp.StatusCode, err)
+		}
+		return nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, b)
 	}
-	if !json.Valid(body) {
-		return nil, fmt.Errorf("invalid JSON response")
-	}
-	return body, nil
-}
-
-func trimBody(b []byte) string {
-	const max = 200
-	if len(b) > max {
-		return string(b[:max]) + "..."
-	}
-	return string(b)
+	return ep.readJSON(resp.Body, resp.ContentLength)
 }
 
 // envelope is the {"data": ...} wrapper shape used by /latest, /1h, and
@@ -287,7 +312,7 @@ func (c *Client) OneHour(ctx context.Context) (json.RawMessage, error) {
 func (c *Client) Timeseries(ctx context.Context, itemID int, timestep string) (json.RawMessage, error) {
 	reqURL := fmt.Sprintf("%s/timeseries?timestep=%s&id=%d", c.base, url.QueryEscape(timestep), itemID)
 	kind := "timeseries_" + timestep
-	if _, ok := ttl[kind]; !ok {
+	if _, ok := endpoints[kind]; !ok {
 		return nil, fmt.Errorf("wiki: unknown timestep %q", timestep)
 	}
 	raw, err := c.get(ctx, reqURL, kind)
@@ -323,24 +348,7 @@ func (c *Client) FiveMinute(ctx context.Context, timestamp *int64) (json.RawMess
 		reqURL += "?timestamp=" + strconv.FormatInt(*timestamp, 10)
 	}
 
-	c.sem <- struct{}{}
-	defer func() { <-c.sem }()
-
-	var lastErr error
-	for attempt := 0; attempt < maxAttempts; attempt++ {
-		body, err := c.doGET(ctx, reqURL)
-		if err == nil {
-			return json.RawMessage(body), nil
-		}
-		lastErr = err
-		if attempt == maxAttempts-1 {
-			break
-		}
-		if err := c.wait(ctx, retryBaseDelay*time.Duration(attempt+1)); err != nil {
-			return nil, err
-		}
-	}
-	return nil, fmt.Errorf("wiki: 5m window fetch failed after %d attempts: %w", maxAttempts, lastErr)
+	return c.get(ctx, reqURL, KindFiveMinute)
 }
 
 // TimeseriesResult is one item's fetched timeseries data, one entry per
@@ -351,8 +359,8 @@ type TimeseriesResult map[string]json.RawMessage
 // FetchAllTimeseries fetches timeseries for many items concurrently, bounded
 // by the client's configured concurrency. Items that error (after retries)
 // on any of their requested timesteps are dropped from the result entirely
-// -- a per-item failure, not a per-timestep drop.
-func (c *Client) FetchAllTimeseries(ctx context.Context, itemIDs []int, timesteps []string) map[int]TimeseriesResult {
+// unless a payload exceeds its limit, which rejects the whole update.
+func (c *Client) FetchAllTimeseries(ctx context.Context, itemIDs []int, timesteps []string) (map[int]TimeseriesResult, error) {
 	if timesteps == nil {
 		timesteps = []string{"5m", "1h"}
 	}
@@ -360,6 +368,7 @@ func (c *Client) FetchAllTimeseries(ctx context.Context, itemIDs []int, timestep
 	type result struct {
 		id     int
 		series TimeseriesResult
+		err    error
 	}
 
 	jobs := make(chan int)
@@ -375,21 +384,17 @@ func (c *Client) FetchAllTimeseries(ctx context.Context, itemIDs []int, timestep
 
 	worker := func() {
 		for id := range jobs {
-			series := make(TimeseriesResult, len(timesteps))
-			ok := true
+			r := result{id: id, series: make(TimeseriesResult, len(timesteps))}
 			for _, ts := range timesteps {
 				data, err := c.Timeseries(ctx, id, ts)
 				if err != nil {
-					ok = false
+					r.series = nil
+					r.err = err
 					break
 				}
-				series[ts] = data
+				r.series[ts] = data
 			}
-			if ok {
-				results <- result{id: id, series: series}
-			} else {
-				results <- result{id: id, series: nil}
-			}
+			results <- r
 		}
 	}
 
@@ -404,13 +409,20 @@ func (c *Client) FetchAllTimeseries(ctx context.Context, itemIDs []int, timestep
 	}()
 
 	out := make(map[int]TimeseriesResult, len(itemIDs))
+	var rejected error
 	for range itemIDs {
 		r := <-results
+		if errors.Is(r.err, ErrResponseTooLarge) {
+			rejected = r.err
+		}
 		if r.series != nil {
 			out[r.id] = r.series
 		}
 	}
-	return out
+	if rejected != nil {
+		return nil, rejected
+	}
+	return out, nil
 }
 
 func unwrapData(raw json.RawMessage) (json.RawMessage, error) {

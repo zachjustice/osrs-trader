@@ -27,6 +27,7 @@ import (
 	"testing"
 
 	"github.com/zachjustice/osrs-trader/e2e/harness"
+	"github.com/zachjustice/osrs-trader/e2e/harness/hermetic"
 )
 
 const (
@@ -203,6 +204,81 @@ func TestWebPasswordResetProvenByMailReplacesTheCredential(t *testing.T) {
 	}
 }
 
+// TestWebPasswordResetKeepsAUsableLinkWhenDeliveryFails drives the real
+// SMTP transport into both failure outcomes. A relay that refuses the
+// recipient definitely did not take the replacement, so the link already in
+// the inbox must still work; a relay that hangs up after receiving the whole
+// message may have delivered it, so the replacement is the live link. Either
+// way the eligible address answers exactly as an absent one does. Three send
+// requests stay inside the per-client-address budget.
+func TestWebPasswordResetKeepsAUsableLinkWhenDeliveryFails(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name            string
+		failure         hermetic.Failure
+		replacementLive bool
+	}{
+		{"definite", hermetic.RefuseRecipients, false},
+		{"uncertain", hermetic.DropAfterData, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w := seedPasswordResetWorkdir(t)
+			proc, smtp := startWebWithMail(t, w)
+
+			first := e2ePostJSON(t, independentWebClient(t), proc.BaseURL, "/api/auth/password/reset-request", resetRequestBody(resetMailA))
+			if body := readAndClose(t, first); first.StatusCode != http.StatusAccepted {
+				t.Fatalf("first request = %d, want 202: %s", first.StatusCode, body)
+			}
+			earlier := tokenFromLink(t, smtp.WaitForMessages(1)[0].Links()[0])
+
+			smtp.InjectFailure(tc.failure)
+			eligible := e2ePostJSON(t, independentWebClient(t), proc.BaseURL, "/api/auth/password/reset-request", resetRequestBody(resetMailA))
+			eligibleBody := readAndClose(t, eligible)
+			absent := e2ePostJSON(t, independentWebClient(t), proc.BaseURL, "/api/auth/password/reset-request", resetRequestBody("reset-absent@example.com"))
+			absentBody := readAndClose(t, absent)
+			if eligible.StatusCode != http.StatusAccepted || absent.StatusCode != http.StatusAccepted {
+				t.Fatalf("statuses = %d (eligible) and %d (absent), want 202 for both: %s",
+					eligible.StatusCode, absent.StatusCode, eligibleBody)
+			}
+			if eligibleBody != absentBody {
+				t.Errorf("responses differ:\neligible %s\nabsent   %s", eligibleBody, absentBody)
+			}
+			for _, h := range []string{"Content-Type", "Cache-Control"} {
+				if eligible.Header.Get(h) != absent.Header.Get(h) {
+					t.Errorf("%s differs: %q and %q", h, eligible.Header.Get(h), absent.Header.Get(h))
+				}
+			}
+			live, dead := earlier, ""
+			if tc.replacementLive {
+				msgs := smtp.WaitForMessages(2)
+				live, dead = tokenFromLink(t, msgs[1].Links()[0]), earlier
+			} else {
+				waitForRefusedMail(t, w)
+				if got := len(smtp.Messages()); got != 1 {
+					t.Fatalf("delivered %d reset messages, want only the earlier one", got)
+				}
+			}
+			redeem := func(token string) int {
+				resp := e2ePostJSON(t, independentWebClient(t), proc.BaseURL, "/api/auth/password/reset", resetBody(token, "a replacement password long enough"))
+				readAndClose(t, resp)
+				return resp.StatusCode
+			}
+			if dead != "" {
+				if got := redeem(dead); got != http.StatusUnprocessableEntity {
+					t.Errorf("the superseded link = %d, want 422", got)
+				}
+			}
+			if got := redeem(live); got != http.StatusNoContent {
+				t.Fatalf("the usable link = %d, want 204", got)
+			}
+			if got := redeem(live); got != http.StatusUnprocessableEntity {
+				t.Errorf("the usable link a second time = %d, want 422", got)
+			}
+		})
+	}
+}
+
 // TestWebPasswordResetRevealsNothingAboutAccountExistenceOrStatus pins the
 // enumeration contract at the process boundary: an absent address and every
 // Account status answer identically, and only a pending/active Account is
@@ -335,9 +411,10 @@ func TestWebPasswordResetRequestIsRateLimitedByClientAddress(t *testing.T) {
 	proc, smtp := startWebWithMail(t, w)
 
 	var last *http.Response
-	for range 4 {
+	for i := range 4 {
 		if last != nil {
 			last.Body.Close()
+			smtp.WaitForMessages(i)
 		}
 		last = e2ePostJSON(t, independentWebClient(t), proc.BaseURL, "/api/auth/password/reset-request",
 			resetRequestBody(resetMailA))
@@ -349,7 +426,6 @@ func TestWebPasswordResetRequestIsRateLimitedByClientAddress(t *testing.T) {
 	if last.Header.Get("Retry-After") == "" {
 		t.Error("429 response missing Retry-After")
 	}
-	smtp.WaitForMessages(3)
 	smtp.AssertNoMoreMessages(3)
 }
 
@@ -417,8 +493,8 @@ func TestWebPasswordResetRequestIsRateLimitedByEmailAcrossClientAddresses(t *tes
 		if body := readAndClose(t, resp); resp.StatusCode != http.StatusAccepted {
 			t.Fatalf("request %d from %s%d = %d, want 202: %s", i, claimant, i, resp.StatusCode, body)
 		}
+		smtp.WaitForMessages(i)
 	}
-	smtp.WaitForMessages(3)
 
 	// A fourth client address, never seen before, asking for the same
 	// address: its own budget is untouched, the email's is spent.

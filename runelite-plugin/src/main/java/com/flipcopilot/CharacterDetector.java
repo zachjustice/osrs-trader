@@ -51,6 +51,14 @@ import org.slf4j.LoggerFactory;
  * {@link #MAX_ATTEMPTS} sends per observation. Any other refusal is not
  * retried: the same observation would be refused again.
  *
+ * <b>Send state.</b> One {@link Send} value owns the current flight and the
+ * retry deadline: ready (nothing out, waiting for a bearer), sending,
+ * backoff until its timer, or settled until a reset. A renewal of the same
+ * binding sends only from ready, so it never cuts a backoff short. Each
+ * transition replaces the value, and a reply or timer acts only while the
+ * value it was issued for is current, so a late one never settles a later
+ * flight.
+ *
  * <b>Threads.</b> Safe from any thread. Every {@link Listener} call is queued
  * on {@code ui} while the lock is held, so the card sees answers and clears in
  * the order they were decided.
@@ -75,24 +83,42 @@ public final class CharacterDetector
 	private final Scheduler scheduler;
 	private final Listener listener;
 
+	private enum Phase
+	{
+		/** Nothing out; sends once a bearer allows. Also where a 401 or 403 leaves it for the next connected view. */
+		READY,
+		SENDING,
+		/** Waits for its retry timer; nothing else sends. */
+		BACKOFF,
+		/** Answered, refused for good or out of attempts, until the next reset. */
+		SETTLED
+	}
+
+	/** Where the observation's send stands; compared by identity, so a late reply or timer matches no successor. */
+	private static final class Send
+	{
+		final Phase phase;
+		/** The timer that ends a {@link Phase#BACKOFF}. */
+		@Nullable
+		Scheduler.Cancellable retry;
+
+		Send(Phase phase)
+		{
+			this.phase = phase;
+		}
+	}
+
 	private final Object lock = new Object();
 	@Nullable
 	private CharacterDetectionRequest observed;
 	/** The binding the observation was last sent under; another one sends it again. */
 	@Nullable
 	private String binding;
-	/**
-	 * Reset by every new observation, logout and binding; a reply sent before
-	 * then is dropped. An answer, or a refusal a retry cannot change, holds it
-	 * until the next reset. Nothing here reads a clock: the only hold is for
-	 * good, so {@link #send} checks it at time 0.
-	 */
-	private final FetchState detection = new FetchState();
+	/** Replaced by every transition; every new observation, logout, binding and refresh resets it to ready. */
+	private Send state = new Send(Phase.READY);
 	private int attempts;
 	@Nullable
 	private Runnable refreshSuccess;
-	@Nullable
-	private Scheduler.Cancellable retry;
 
 	public CharacterDetector(FlipApiClient api, PluginSession session, Executor ui, Scheduler scheduler,
 		Listener listener)
@@ -194,12 +220,13 @@ public final class CharacterDetector
 			return;
 		}
 		rebind(auth);
-		if (observed == null || !detection.ready(0) || attempts >= MAX_ATTEMPTS)
+		if (observed == null || state.phase != Phase.READY || attempts >= MAX_ATTEMPTS)
 		{
 			return;
 		}
 		CharacterDetectionRequest request = observed;
-		FetchState.Ticket sent = detection.begin();
+		Send sent = new Send(Phase.SENDING);
+		state = sent;
 		attempts++;
 		try
 		{
@@ -220,17 +247,16 @@ public final class CharacterDetector
 		}
 		catch (IllegalArgumentException e)
 		{
-			detection.settle(sent);
-			detection.hold(Long.MAX_VALUE);
+			state = new Send(Phase.SETTLED);
 			log.warn("character detection not sent: {}", e.getMessage());
 		}
 	}
 
-	private void received(SessionAuthorization auth, FetchState.Ticket sent, CharacterDetection answer)
+	private void received(SessionAuthorization auth, Send sent, CharacterDetection answer)
 	{
 		synchronized (lock)
 		{
-			if (!detection.settle(sent))
+			if (state != sent)
 			{
 				return;
 			}
@@ -238,10 +264,11 @@ public final class CharacterDetector
 			{
 				// A renewal replaced the bearer; ask again under the successor.
 				attempts--;
+				state = new Send(Phase.READY);
 				send();
 				return;
 			}
-			detection.hold(Long.MAX_VALUE);
+			state = new Send(Phase.SETTLED);
 			if (answer.character() != null)
 			{
 				api.setDetectedCharacter(new DetectedCharacter(answer.character().characterId(), observed.recordingKey()));
@@ -260,12 +287,12 @@ public final class CharacterDetector
 		}
 	}
 
-	private void refused(SessionAuthorization auth, FetchState.Ticket sent, IOException failure)
+	private void refused(SessionAuthorization auth, Send sent, IOException failure)
 	{
 		report(auth, failure);
 		synchronized (lock)
 		{
-			if (!detection.settle(sent))
+			if (state != sent)
 			{
 				return;
 			}
@@ -273,27 +300,31 @@ public final class CharacterDetector
 			{
 				// The session renews or pauses; its next connected view asks again.
 				attempts--;
+				state = new Send(Phase.READY);
 				return;
 			}
 			long delay = retryDelayMs(failure);
 			if (delay < 0)
 			{
-				detection.hold(Long.MAX_VALUE);
+				state = new Send(Phase.SETTLED);
 				log.warn("character detection refused: {}", failure.getClass().getSimpleName());
 				return;
 			}
 			if (attempts >= MAX_ATTEMPTS)
 			{
+				state = new Send(Phase.SETTLED);
 				return;
 			}
-			retry = scheduler.schedule(() -> {
+			Send backoff = new Send(Phase.BACKOFF);
+			state = backoff;
+			backoff.retry = scheduler.schedule(() -> {
 				synchronized (lock)
 				{
-					if (detection.stale(sent))
+					if (state != backoff)
 					{
 						return;
 					}
-					retry = null;
+					state = new Send(Phase.READY);
 					send();
 				}
 			}, Duration.ofMillis(delay));
@@ -356,14 +387,13 @@ public final class CharacterDetector
 	/** Forgets every send for the observation; a reply sent before this is dropped. */
 	private void reset()
 	{
-		detection.reset();
+		if (state.retry != null)
+		{
+			state.retry.cancel();
+		}
+		state = new Send(Phase.READY);
 		refreshSuccess = null;
 		attempts = 0;
-		if (retry != null)
-		{
-			retry.cancel();
-			retry = null;
-		}
 	}
 
 	private void show(@Nullable CharacterDetection detection)

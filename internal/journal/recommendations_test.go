@@ -168,9 +168,6 @@ func TestRecordRecommendationRoundTripsEveryRunField(t *testing.T) {
 		GitSHA:             "abc123",
 		Semantics:          12,
 		Config:             map[string]any{"gold": 1000000.0},
-		RequestKey:         sp("req-1"),
-		RequestHash:        sp("hash-1"),
-		ResponseJSON:       sp(`{"items":[]}`),
 	}
 	runID := mustRecordRecommendation(t, u, rec)
 
@@ -190,10 +187,8 @@ func TestRecordRecommendationRoundTripsEveryRunField(t *testing.T) {
 	if run.Config["gold"] != 1000000.0 {
 		t.Errorf("config = %+v, want gold=1000000", run.Config)
 	}
-	if run.RequestKey == nil || *run.RequestKey != "req-1" ||
-		run.RequestHash == nil || *run.RequestHash != "hash-1" ||
-		run.ResponseJSON == nil || *run.ResponseJSON != `{"items":[]}` {
-		t.Errorf("reserved request fields did not round-trip: %+v", run)
+	if run.RequestKey != nil || run.RequestHash != nil || run.ResponseJSON != nil {
+		t.Errorf("an offline recommendation stored replay fields: %+v", run)
 	}
 }
 
@@ -307,6 +302,70 @@ func TestRecordRecommendationRejectsInvalidRunFacts(t *testing.T) {
 			}
 			if len(recommendations) != 0 {
 				t.Errorf("a refused RecordRecommendation wrote %d run rows", len(recommendations))
+			}
+		})
+	}
+}
+
+// An offline Recommendation never carries replay fields: a key without a
+// committed response, or a response on a row no request created, would
+// read as a served answer it is not.
+func TestRecordRecommendationRefusesReplayFields(t *testing.T) {
+	j := newTestJournal(t)
+	u := newTestAccount(t, j, "u1")
+	for name, set := range map[string]func(*RecommendationRecord){
+		"key and hash": func(r *RecommendationRecord) { r.RequestKey, r.RequestHash = sp("k"), sp("h") },
+		"response":     func(r *RecommendationRecord) { r.ResponseJSON = sp(`{}`) },
+		"response on a cli row": func(r *RecommendationRecord) {
+			r.RequestKey, r.RequestHash, r.ResponseJSON = sp("k"), sp("h"), sp(`{}`)
+		},
+		"complete served answer": func(r *RecommendationRecord) { *r = mkServed(1_000); r.ResponseJSON = sp(`{}`) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			rec := mkRun(1_000)
+			set(&rec)
+			if _, err := portfolioOf(t, u).RecordRecommendation(rec, []Suggestion{mkSuggestion(1, "A")}); !errors.Is(err, ErrReplayFieldsOffline) {
+				t.Fatalf("RecordRecommendation = %v, want ErrReplayFieldsOffline", err)
+			}
+			assertNoRunsOrSuggestions(t, j, u)
+		})
+	}
+	// Research artifacts, served stratum included, still record offline.
+	rec := mkServed(1_000)
+	rec.RequestKey, rec.RequestHash = nil, nil
+	mustRecordRecommendation(t, u, rec, mkSuggestion(1, "A"))
+	mustRecordRecommendation(t, u, mkRun(1_000), mkSuggestion(1, "A"))
+}
+
+// A keyed row that is not a complete served answer is an integrity error
+// to the replay reader, never a replay or a miss, and a request under its
+// key writes nothing.
+func TestServedReplayRefusesAMixedRow(t *testing.T) {
+	for name, column := range map[string]string{
+		"cli source":          `source = 'cli'`,
+		"scheduled semantics": `semantics = 14`,
+		"no response":         `response_json = NULL`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			j := newTestJournal(t)
+			u := newTestAccount(t, j, "u1")
+			pf := portfolioOf(t, u)
+			ctx := context.Background()
+			first, err := pf.RecordServedRecommendation(ctx, mkServedKeyed(1_000, "k1", "h1"), nil, renderID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := j.db.Exec(`UPDATE recommendations SET `+column+` WHERE recommendation_id = ?`, first.RecommendationID); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := pf.ServedRecommendationForKey(ctx, "k1"); err == nil {
+				t.Fatalf("ServedRecommendationForKey = %+v, want an integrity error", got)
+			}
+			if got, err := pf.RecordServedRecommendation(ctx, mkServedKeyed(2_000, "k1", "h1"), nil, renderID); err == nil {
+				t.Fatalf("replay of a mixed row = %+v, want an integrity error", got)
+			}
+			if all, err := pf.AllRecommendations(); err != nil || len(all) != 1 {
+				t.Fatalf("Recommendations = %d, %v; want only the first", len(all), err)
 			}
 		})
 	}
@@ -469,7 +528,7 @@ func mkServedKeyed(createdAtMs int64, key, hash string) RecommendationRecord {
 	scoreMs := createdAtMs - 1
 	return RecommendationRecord{
 		CreatedAtMs: createdAtMs, ScoreGeneratedAtMs: &scoreMs, Source: SourceRecommendation,
-		GitSHA: "sha", Semantics: 14, Config: map[string]any{"horizon_hours": 4.0},
+		GitSHA: "sha", Semantics: SemanticsServedRecommendation, Config: map[string]any{"horizon_hours": 4.0},
 		RequestKey: &key, RequestHash: &hash,
 	}
 }
@@ -556,6 +615,15 @@ func TestRecordServedRecommendationRollsBackEveryStage(t *testing.T) {
 		{name: "an invalid source", rec: func(r *RecommendationRecord) { r.Source = "scheduler" }},
 		{name: "no request key", rec: func(r *RecommendationRecord) { r.RequestKey = nil }},
 		{name: "no request hash", rec: func(r *RecommendationRecord) { r.RequestHash = nil }},
+		{name: "a cli source", rec: func(r *RecommendationRecord) { r.Source = SourceCLI }},
+		{name: "an import source", rec: func(r *RecommendationRecord) { r.Source = SourceImport }},
+		{name: "scheduled semantics", rec: func(r *RecommendationRecord) { r.Semantics = SemanticsScheduledRecommendation }},
+		// The in-transaction draft is read back as a replay would read it:
+		// a row that no longer replays what was rendered never commits.
+		{name: "a draft that stops replaying", trigger: `CREATE TRIGGER fail AFTER UPDATE OF response_json ON recommendations
+			BEGIN UPDATE recommendations SET semantics = 14 WHERE recommendation_id = NEW.recommendation_id; END`},
+		{name: "a draft whose response changes", trigger: `CREATE TRIGGER fail AFTER UPDATE OF response_json ON recommendations
+			BEGIN UPDATE recommendations SET response_json = '{}' WHERE recommendation_id = NEW.recommendation_id; END`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "journal.db")

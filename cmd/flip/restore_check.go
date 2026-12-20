@@ -16,7 +16,6 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/zachjustice/osrs-trader/internal/auth"
-	"github.com/zachjustice/osrs-trader/internal/config"
 	"github.com/zachjustice/osrs-trader/internal/journal"
 	"github.com/zachjustice/osrs-trader/internal/journalbackup"
 )
@@ -41,7 +40,7 @@ func newAccountsRestoreCheckCmd() *cobra.Command {
 		Short: "Restore a backup into a new path with every deletion reapplied and every credential retired",
 		Long: "Decrypts --backup with --identity in a private directory beside --destination, reapplies " +
 			"the Deletion receipts carried by --receipts-from (default: the backup itself), retires every " +
-			"Browser session, Plugin credential, authorization code and pending Account action, opens the " +
+			"password, Browser session, Plugin credential, authorization code and pending Account action, opens the " +
 			"copy through the normal journal open path and checks it, then moves it to --destination, " +
 			"which must not exist. Pass the newest backup as --receipts-from. See docs/account-deletion.md.",
 		Args: cobra.NoArgs,
@@ -51,13 +50,12 @@ func newAccountsRestoreCheckCmd() *cobra.Command {
 	cmd.Flags().StringVar(&opts.receiptsPath, "receipts-from", "", "a backup at least as new whose Deletion receipts are reapplied (default: --backup)")
 	cmd.Flags().StringVar(&opts.identityPath, "identity", "", "the age identity file that decrypts the backups")
 	cmd.Flags().StringVar(&opts.destination, "destination", "", "new path for the checked journal; must not exist")
+	cmd.Flags().StringVar(&opts.currentPath, "current-journal", "", currentJournalHelp)
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
 		cmd.SilenceUsage = true
-		cfg, err := resolveConfig(configPath, 0, false, 0, false, nil)
-		if err != nil {
+		if _, err := resolveConfig(configPath, 0, false, 0, false, nil); err != nil {
 			return err
 		}
-		opts.cfg = cfg
 		// A signal ends the run through the context, so the private
 		// directory and its plaintext are still removed.
 		ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
@@ -69,11 +67,17 @@ func newAccountsRestoreCheckCmd() *cobra.Command {
 
 type restoreCheckOptions struct {
 	backupPath, receiptsPath, identityPath, destination string
-	cfg                                                 *config.Config
+	currentPath                                         string
 	lookupCustomers                                     func(context.Context, []auth.UserID) (map[auth.UserID]string, error)
 }
 
 const restoreNotWritten = "nothing was written to --destination"
+const currentJournalHelp = "independently confirmed current journal for verified password resets (default: keep all restored Accounts closed)"
+
+func reportRestoreAccess(out io.Writer, cleanup journal.RestoreCleanup) {
+	fmt.Fprintf(out, "Access: all passwords retired. %d Account(s) eligible for a fresh password reset, %d closed.\n",
+		cleanup.Recoverable, cleanup.Accounts-cleanup.Recoverable)
+}
 
 func runRestoreCheck(ctx context.Context, out io.Writer, opts restoreCheckOptions, nowMs int64) error {
 	if opts.backupPath == "" {
@@ -138,7 +142,7 @@ func runRestoreCheck(ctx context.Context, out io.Writer, opts restoreCheckOption
 	if lookup == nil {
 		lookup = resolveRestoreCustomers
 	}
-	cleanup, pending, err := prepareRestoredCopy(ctx, out, staged, backup.Manifest.SchemaVersion, deleted, opts.cfg, lookup, nowMs)
+	cleanup, pending, err := prepareRestoredCopy(ctx, out, staged, backup.Manifest.SchemaVersion, deleted, opts.currentPath, lookup, nowMs)
 	if err != nil {
 		return fmt.Errorf("%s; %s", redactAccounts(err, deleted), restoreNotWritten)
 	}
@@ -148,9 +152,10 @@ func runRestoreCheck(ctx context.Context, out io.Writer, opts restoreCheckOption
 	fmt.Fprintf(out, "Retired credentials: %d Browser session(s), %d Plugin session(s) with their access and refresh tokens, "+
 		"%d refresh recovery result(s), %d approved authorization code(s), %d pending Plugin request(s), %d Account action(s).\n",
 		r.BrowserSessions, r.PluginSessions, r.RefreshRecoveries, r.PluginAuthorizationCodes, r.PluginRequests, r.AccountActions)
+	reportRestoreAccess(out, cleanup)
 	fmt.Fprintf(out, "Checks passed: integrity, foreign keys, schema version %d.\n", journal.SchemaVersion)
 
-	if err := promoteStaged(staged, opts.destination, parent); err != nil {
+	if err := promoteStaged(staged, opts.destination, syncDir, os.Remove); err != nil {
 		return err
 	}
 	fmt.Fprintf(out, "Billing: %d Stripe cancellation(s) pending; flip web attempts them when it starts.\n", pending)
@@ -237,7 +242,11 @@ func extractBackup(ctx context.Context, artifact string, identities []age.Identi
 // normal open path (which upgrades an older schema and refuses a newer one),
 // the receipts and credential retirement in one transaction, and the final
 // checks. The journal is closed before it returns, leaving one file.
-func prepareRestoredCopy(ctx context.Context, out io.Writer, staged string, snapshotVersion int, deleted []auth.UserID, cfg *config.Config, lookup func(context.Context, []auth.UserID) (map[auth.UserID]string, error), nowMs int64) (journal.RestoreCleanup, int, error) {
+func prepareRestoredCopy(ctx context.Context, out io.Writer, staged string, snapshotVersion int, deleted []auth.UserID, currentPath string, lookup func(context.Context, []auth.UserID) (map[auth.UserID]string, error), nowMs int64) (journal.RestoreCleanup, int, error) {
+	customers, err := lookup(ctx, deleted)
+	if err != nil {
+		return journal.RestoreCleanup{}, 0, fmt.Errorf("cannot verify Stripe Customers for restore: %w", err)
+	}
 	j, err := journal.Open(staged)
 	if err != nil {
 		return journal.RestoreCleanup{}, 0, fmt.Errorf("open the restored copy: %w", err)
@@ -248,11 +257,7 @@ func prepareRestoredCopy(ctx context.Context, out io.Writer, staged string, snap
 	} else {
 		fmt.Fprintf(out, "Opened: schema version %d.\n", journal.SchemaVersion)
 	}
-	customers, err := lookup(ctx, deleted)
-	if err != nil {
-		return journal.RestoreCleanup{}, 0, fmt.Errorf("cannot verify Stripe Customers for restore: %w", err)
-	}
-	cleanup, err := j.ReapplyDeletions(ctx, deleted, customers, nowMs)
+	cleanup, err := j.ReapplyDeletions(ctx, deleted, customers, currentPath, nowMs)
 	if err != nil {
 		return journal.RestoreCleanup{}, 0, fmt.Errorf("reapply Deletion receipts and retire credentials: %w", err)
 	}
@@ -274,16 +279,42 @@ func prepareRestoredCopy(ctx context.Context, out io.Writer, staged string, snap
 
 // promoteStaged links the checked copy to the destination. A link, unlike a
 // rename, refuses to replace a path that appeared while the check ran.
-func promoteStaged(staged, destination, parent string) error {
+func promoteStaged(staged, destination string, syncParent, remove func(string) error) error {
 	if err := os.Link(staged, destination); err != nil {
 		if errors.Is(err, fs.ErrExist) {
 			return fmt.Errorf("--destination appeared while the check ran; %s", restoreNotWritten)
 		}
 		return fmt.Errorf("--destination: %w; %s", withoutLinkPath(err), restoreNotWritten)
 	}
-	if err := syncDir(parent); err != nil {
-		_ = os.Remove(destination)
-		return fmt.Errorf("--destination: sync its directory: %w; %s", withoutPath(err), restoreNotWritten)
+	parent := filepath.Dir(destination)
+	if err := syncParent(parent); err != nil {
+		if rollbackErr := rollbackRestore(staged, destination, syncParent, remove); rollbackErr != nil {
+			return fmt.Errorf("--destination: sync its directory: %w; rollback: %w; publication uncertain, do not promote this path; retry with a new destination", withoutPath(err), rollbackErr)
+		}
+		return fmt.Errorf("--destination: sync its directory: %w; restored copy removed", withoutPath(err))
+	}
+	return nil
+}
+
+// Avoid removing a different file if the destination changed during sync.
+// The unlink itself also needs a directory sync to survive a crash.
+func rollbackRestore(staged, destination string, syncParent, remove func(string) error) error {
+	source, err := os.Lstat(staged)
+	if err != nil {
+		return withoutPath(err)
+	}
+	target, err := os.Lstat(destination)
+	if err != nil {
+		return withoutPath(err)
+	}
+	if !os.SameFile(source, target) {
+		return errors.New("destination changed")
+	}
+	if err := remove(destination); err != nil {
+		return fmt.Errorf("remove restored copy: %w", withoutPath(err))
+	}
+	if err := syncParent(filepath.Dir(destination)); err != nil {
+		return fmt.Errorf("sync removal: %w", withoutPath(err))
 	}
 	return nil
 }

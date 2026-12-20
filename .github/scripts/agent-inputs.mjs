@@ -1,5 +1,5 @@
-// The driver renders prompts from the same snapshot it checks. Optimizer
-// batches and manual previews keep their separate digest approval path.
+// The driver renders prompts from the same snapshot it checks. Manual
+// previews keep their separate digest approval path.
 import { OWNER, edits, RENAMES, trustedRevision, pinIssue, ciFailures } from "./ticket-trust.mjs";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -51,19 +51,19 @@ function nodes(page, fetchNext) {
   }
 }
 
-function fetchDiscussion(repository, type, number, discussion = true) {
+function fetchDiscussion(repository, type, number) {
   const connection = (field, fields, after = "") =>
     `${field}(first: 100${after}) { pageInfo { hasNextPage endCursor } nodes { ${fields} } }`;
   const comments = connection("comments", COMMENT);
   const reviews = connection("reviews", COMMENT);
   const threads = connection("reviewThreads", `id ${comments}`);
   const extra = type === "pullRequest"
-    ? `headRefName headRefOid ${discussion ? `${reviews} ${threads}` : ""}` : "";
+    ? `headRefName headRefOid ${reviews} ${threads}` : "";
   const data = graphql(repository, `
     query AgentInputSnapshot($owner: String!, $name: String!, $number: Int!) {
       repository(owner: $owner, name: $name) {
         id ${pin ? OWNER : ""}
-        ${type}(number: $number) { ${HEADER} ${discussion ? comments : ""} ${extra} }
+        ${type}(number: $number) { ${HEADER} ${comments} ${extra} }
       }
     }`, { number }).repository;
   const source = data?.[type];
@@ -87,9 +87,9 @@ function fetchDiscussion(repository, type, number, discussion = true) {
   return {
     ...source,
     repositoryId, ownerId: data.owner?.id,
-    comments: discussion ? nodes(source.comments, (cursor) => next(source.id, onType, "comments", COMMENT, cursor)) : [],
-    reviews: pr && discussion ? nodes(source.reviews, (cursor) => next(source.id, onType, "reviews", COMMENT, cursor)) : [],
-    threads: pr && discussion ? nodes(source.reviewThreads, (cursor) =>
+    comments: nodes(source.comments, (cursor) => next(source.id, onType, "comments", COMMENT, cursor)),
+    reviews: pr ? nodes(source.reviews, (cursor) => next(source.id, onType, "reviews", COMMENT, cursor)) : [],
+    threads: pr ? nodes(source.reviewThreads, (cursor) =>
       next(source.id, onType, "reviewThreads", `id ${comments}`, cursor)).filter((thread) => isID(thread?.id))
       .map((thread) => ({
         id: thread.id,
@@ -197,7 +197,8 @@ function prInput(source, inputs, state, round) {
     }
   }
   const previousSha = state.review?.sha;
-  const canReviewDelta = (!process.env.TICKET_REVISION || state.review?.revision === process.env.TICKET_REVISION)
+  const publication = process.env.TICKET_REVISION && JSON.parse(readFileSync(resolve(process.env.RUNNER_TEMP, "publication.json")));
+  const canReviewDelta = (!publication || (state.review?.revision === publication.revision && state.review?.base === publication.base))
     && SHA.test(previousSha) && previousSha !== state.headSha
     && inputs.comments.some((comment) => comment.id === state.review.id && comment.body === state.review.body)
     && findings.every((thread) => approvedFinding(thread.id, thread.body));
@@ -218,16 +219,6 @@ function prInput(source, inputs, state, round) {
       reviewThreadsText(inputs.threads),
     ].filter(Boolean).join("\n\n"),
   };
-}
-
-// Optimizer previews reuse the same source identity and digest as ticket prompts.
-export function agentInputCandidates(repository, issue, pr, { discussion = false } = {}) {
-  const source = fetchDiscussion(repository, pr ? "pullRequest" : "issue", pr ?? issue, discussion);
-  if (pr && source.headRefName !== `ticket/${issue}`) {
-    throw new Error("GitHub PR input does not match the trial branch");
-  }
-  const inputs = collectInputs(inputScope(repository, issue, pr, source), source, new Set());
-  return inputs.candidates.map(({ approved, ...candidate }) => candidate);
 }
 
 function inputScope(repository, issue, pr, source) {
@@ -259,11 +250,8 @@ function main() {
   if (mode === "ci" && !/^[1-9][0-9]*$/.test(runId)) throw new Error("Missing CI run identity");
   const log = mode === "ci" && !pin
     ? { runId, body: readFileSync(extraFile, "utf8") } : null;
-  const trialDigest = mode === "issue" ? process.env.CI_TRIAL_ISSUE_DIGEST : "";
   const approvals = pin ? new Set() : approvedDigests(approvalFile);
-  if (trialDigest) approvals.add(trialDigest);
   const inputs = collectInputs(scope, source, approvals, log, state);
-  if (trialDigest && inputs.candidates[0]?.digest !== trialDigest) inputs.header = false;
   writeFileSync(previewFile, `${JSON.stringify(inputs.candidates, null, 2)}\n`, { mode: 0o600 });
   if (mode === "preview") return;
   const value = mode === "issue" ? issueInput(source, inputs)

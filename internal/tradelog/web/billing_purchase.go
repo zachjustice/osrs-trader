@@ -295,12 +295,15 @@ type purchaseContextResponse struct {
 }
 
 // @Summary Preserve a visitor's purchase choice across signup
-// @Description Public with CSRF. The opaque handle expires after 30 minutes. A target Character is checked against the verified Account before it can be assigned.
+// @Description Public with CSRF. The opaque handle expires after 30 minutes. A target Character is checked against the verified Account before it can be assigned. Each client address gets 10 requests per minute with a burst of 10.
 // @Tags billing
 // @Accept json
 // @Produce json
 // @Param body body purchaseContextRequest true "Purchase choice"
 // @Success 200 {object} purchaseContextResponse
+// @Failure 400 {object} errorBody "Invalid forwarding information"
+// @Failure 429 {object} errorBody "Client or storage limit reached"
+// @Header 429 {integer} Retry-After "Seconds before retrying"
 // @Router /api/billing/contexts [post]
 func (s *Server) handleCreateBillingContext(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
@@ -321,12 +324,22 @@ func (s *Server) handleCreateBillingContext(w http.ResponseWriter, r *http.Reque
 		writeError(w, http.StatusUnprocessableEntity, "choose Character capacity and interval")
 		return
 	}
+	clientAddr, ok := s.security.resolveClientAddr(r.RemoteAddr, r.Header.Get("X-Forwarded-For"))
+	if !ok {
+		writeErrorCode(w, http.StatusBadRequest, "invalid_forwarding", "Request forwarding information is malformed.")
+		return
+	}
+	now := nowMS()
+	if res := s.limits.billingContext.Take(clientAddr.String(), time.UnixMilli(now)); !res.Allowed {
+		writeRetryAfter(w, res.RetryAfter)
+		return
+	}
 	raw, err := s.rawJournal()
 	if err != nil {
 		s.writeBillingFailure(w, err)
 		return
 	}
-	handle, err := raw.CreateBillingContext(r.Context(), journal.BillingContext{Plan: plan, TargetCharacterID: req.TargetCharacterID}, nowMS()+30*60*1000)
+	handle, err := raw.CreateBillingContext(r.Context(), journal.BillingContext{Plan: plan, TargetCharacterID: req.TargetCharacterID}, now)
 	if err != nil {
 		s.writeBillingFailure(w, err)
 		return
@@ -387,6 +400,11 @@ func (s *Server) handleGetBillingContext(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *Server) writeBillingFailure(w http.ResponseWriter, err error) {
+	var full *journal.BillingContextLimit
+	if errors.As(err, &full) {
+		writeRetryAfter(w, full.RetryAfter)
+		return
+	}
 	s.logger.Printf("flip web: billing: %v", err)
 	writeError(w, http.StatusServiceUnavailable, "billing is temporarily unavailable")
 }

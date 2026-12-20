@@ -64,7 +64,9 @@ What a run authorizes
   The driver pins issue revisions and filters discussion. Each provider
   works through an offline Docker shell with cached Go and npm dependencies.
   Only the driver publishes. It requires independent review and passing
-  applicable CI on the same head. After both providers hit quota it waits
+  applicable CI on the same head. Main must require branches to be up to
+  date before merging, so GitHub enforces the base check at merge time.
+  After both providers hit quota it waits
   and retries. Runner, workflow, approval, deployment and unfamiliar changes
   require a maintainer. Independent routine tickets continue after a hold.
 
@@ -106,7 +108,7 @@ Supervised operations
   in .scratch/agent-data/ticket-N/. Inspect the exact result and publication
   target in .scratch/agent-output-previews/ticket-N/ before appending its
   digest to .scratch/approved-agent-outputs and rerunning. For supervised
-  exchange and CI optimizer trials see docs/agents/issue-tracker.md.
+  exchange see docs/agents/issue-tracker.md.
 
 EOF
 }
@@ -139,10 +141,6 @@ NO_MERGE=0
 DRY_RUN=0
 CHECK_SETUP=0
 REQUEUE=""
-CI_TRIAL=""
-CI_TRIAL_ISSUE_DIGEST=""
-TRIAL_PREVIEW=""
-TRIAL_APPROVAL=""
 POSITIONAL=()
 
 # The review phase is pinned so that a model default changing elsewhere never
@@ -184,7 +182,18 @@ EXIT_REVIEW_ABORTED=76
 # Required inputs await operator approval. Leave the ticket ready to resume.
 EXIT_INPUT_APPROVAL=77
 EXIT_INPUT_HOLD=78
+# From run-agent.sh: a provider is signed out. Every later ticket would fail the
+# same way, so the run stops with this ticket resumable instead of handing back.
+EXIT_SIGNED_OUT=79
+# A verified forward move of main requires a fresh phase observation.
+EXIT_BASE_ADVANCED=80
+EXIT_BASE_CONFLICT=81
 APPROVAL_FILE="$ROOT_DIR/.scratch/approved-agent-inputs"
+
+# Statuses that end the ticket's phase loop without a hand-back.
+stops_run() {
+  [[ $1 -eq $EXIT_INPUT_APPROVAL || $1 -eq $EXIT_INPUT_HOLD || $1 -eq $EXIT_SIGNED_OUT ]]
+}
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -216,9 +225,6 @@ while [[ $# -gt 0 ]]; do
     --no-merge)   NO_MERGE=1; shift ;;
     --dry-run)    DRY_RUN=1; shift ;;
     --check)      CHECK_SETUP=1; shift ;;
-    --ci-trial)
-      [[ $# -ge 4 && "$2" =~ ^[1-9][0-9]*$ ]] || { echo "Error: invalid optimizer trial arguments." >&2; exit 1; }
-      CI_TRIAL="$2"; TRIAL_PREVIEW="$3"; TRIAL_APPROVAL="$4"; shift 4 ;;
     --requeue)
       [[ $# -ge 2 ]] || { echo "Error: --requeue requires an issue number." >&2; exit 1; }
       REQUEUE="$2"; shift 2 ;;
@@ -248,18 +254,8 @@ done
   echo "Error: --requeue must be an issue number." >&2
   exit 1
 }
-if [[ -n "$CI_TRIAL" ]]; then
-  [[ "$BASE_BRANCH" == "main" && $DRY_RUN -eq 0 && -z "$REQUEUE" ]] || {
-    echo "Error: optimizer trials run one approved child against main." >&2
-    exit 1
-  }
-  trial_inputs="$(node "$SCRIPTS_DIR/ci-optimizer.mjs" --dispatch \
-    "$EPIC" "$CI_TRIAL" "$TRIAL_PREVIEW" "$TRIAL_APPROVAL")"
-  CI_TRIAL_ISSUE_DIGEST="$(jq -er '.issueDigest | select(test("^[a-f0-9]{64}$"))' <<< "$trial_inputs")"
-  trial_base_sha="$(jq -er '.base | select(test("^[a-f0-9]{40}$"))' <<< "$trial_inputs")"
-  MAX_TICKETS=1
-elif [[ "$EPIC" == 771 && $DRY_RUN -eq 0 && -z "$REQUEUE" ]]; then
-  echo 'CI optimizer trials require an approved batch from ci-optimize.sh.' >&2
+if [[ "$EPIC" == 771 && $DRY_RUN -eq 0 && -z "$REQUEUE" ]]; then
+  echo 'Handle CI experiments under #771 manually.' >&2
   exit 1
 fi
 
@@ -277,8 +273,8 @@ for cmd in gh git node jq tar; do
     exit 1
   }
 done
-if [[ $CHECK_SETUP -eq 1 && ( $DRY_RUN -eq 1 || -n "$REQUEUE" || -n "$CI_TRIAL" ) ]]; then
-  echo "Run --check separately from dry runs, requeues and optimizer trials." >&2
+if [[ $CHECK_SETUP -eq 1 && ( $DRY_RUN -eq 1 || -n "$REQUEUE" ) ]]; then
+  echo "Run --check separately from dry runs and requeues." >&2
   exit 1
 fi
 
@@ -396,7 +392,7 @@ fi
 # Read-only permission checks cannot guarantee a future token write. The
 # publication path still verifies identity and fails closed on rejected writes.
 if [[ -z "$REQUEUE" && $DRY_RUN -eq 0 ]]; then
-  if [[ -z "$CI_TRIAL" && "${AGENT_EXCHANGE:-}" != 1 && "$BASE_BRANCH" == main ]]; then
+  if [[ "${AGENT_EXCHANGE:-}" != 1 && "$BASE_BRANCH" == main ]]; then
     if ! node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 22 ? 0 : 1)'; then
       echo "Install Node.js 22 or newer, then rerun --check." >&2
       exit 1
@@ -416,8 +412,8 @@ if [[ -z "$REQUEUE" && $DRY_RUN -eq 0 ]]; then
       exit 1
     fi
   fi
-  AGENT_IMAGE="$(bash "$SCRIPTS_DIR/agent-setup.sh" "$CI_TRIAL")"
-  export AGENT_IMAGE CI_TRIAL
+  AGENT_IMAGE="$(bash "$SCRIPTS_DIR/agent-setup.sh")"
+  export AGENT_IMAGE
   if [[ $CHECK_SETUP -eq 1 ]]; then
     if [[ "${AGENT_EXCHANGE:-}" == 1 || "$BASE_BRANCH" != main ]]; then
       say "Supervised worker setup passed. For unattended checks unset AGENT_EXCHANGE and use main."
@@ -436,16 +432,16 @@ fi
 # first so a killed run can resume its claimed work.
 # ---------------------------------------------------------------------------
 frontier_candidates() {
-  local pages
+  local pages epic="${1:-$EPIC}" include_held="${2:-false}"
   if ! pages="$(gh_retry api --paginate --slurp \
-      "repos/$REPO/issues/$EPIC/sub_issues?per_page=100")"; then
+      "repos/$REPO/issues/$epic/sub_issues?per_page=100")"; then
     return 1
   fi
-  jq -r --arg repo "https://api.github.com/repos/$REPO" --arg login "$GH_LOGIN" --arg trial "$CI_TRIAL" '
+  jq -r --arg repo "https://api.github.com/repos/$REPO" --arg login "$GH_LOGIN" --argjson includeHeld "$include_held" '
     [ .[][] |
-      select($trial == "" or (.number | tostring) == $trial) |
       select(.repository_url == $repo and .state == "open") |
-      select(any(.labels[]; .name == "ready-for-agent")) |
+      select(any(.labels[]; .name == "ready-for-agent" or ($includeHeld and .name == "ready-for-human"))) |
+      select(($includeHeld | not) or all(.labels[]; .name != "research")) |
       {number, mine: any(.assignees[]; .login == $login),
        free: (.assignees | length == 0)} |
       select(.mine or .free)
@@ -588,9 +584,25 @@ ticket_effort() {
 # implement run or is already three phases in. Only a genuine collision -- a
 # path that exists but is not this ticket's branch -- is fatal.
 # ---------------------------------------------------------------------------
+# Custom-path clones keep the driver's existing per-ticket directory contract.
+# Linux and unmanaged checkouts continue to use ordinary Git worktrees.
+use_clove_worktrees() {
+  [[ "$(uname -s)" == Darwin ]] && command -v clove >/dev/null 2>&1 &&
+    clove -C "$ROOT_DIR" status --json 2>/dev/null | jq -e '.golden != null' >/dev/null
+}
+
 ensure_worktree() {
   local num="$1" wt="$2" on
   local branch="ticket/$num"
+
+  if [[ -d "$wt" ]] && ! git -C "$wt" rev-parse --is-inside-work-tree >/dev/null 2>&1 &&
+     use_clove_worktrees; then
+    # Remount a registered clone after an interrupted run or a reboot.
+    if clove -C "$ROOT_DIR" ls --json | jq -e --arg path "$(cd "$wt" && pwd -P)" \
+      --arg branch "$branch" 'any(.[]; .path == $path and .branch == $branch)' >/dev/null; then
+      clove -C "$ROOT_DIR" mount "$wt" >/dev/null
+    fi
+  fi
 
   if [[ -e "$wt" ]]; then
     if ! on="$(git -C "$wt" rev-parse --abbrev-ref HEAD 2>/dev/null)"; then
@@ -602,6 +614,12 @@ ensure_worktree() {
       exit 1
     fi
     log_say "  reusing worktree $wt (on $branch)"
+    return 0
+  fi
+
+  if use_clove_worktrees; then
+    clove -C "$ROOT_DIR" new "$branch" --base "origin/$BASE_BRANCH" --path "$wt" --no-fetch --json >/dev/null || exit 1
+    log_say "  clove worktree $wt on $branch"
     return 0
   fi
 
@@ -623,7 +641,17 @@ ensure_worktree() {
 # web/dist, node_modules) that `git worktree remove` refuses to discard.
 drop_worktree() {
   local num="$1" wt="$2"
-  [[ -e "$wt" ]] && git -C "$ROOT_DIR" worktree remove --force "$wt" >/dev/null 2>&1 || true
+  if [[ -e "$wt" ]]; then
+    if use_clove_worktrees; then
+      # Clove owns the mounted image and also supports removing plain worktrees.
+      if ! clove -C "$ROOT_DIR" remove --force --keep-branch "$wt" >/dev/null; then
+        log_say "  could not remove $wt; branch kept"
+        return 0
+      fi
+    else
+      git -C "$ROOT_DIR" worktree remove --force "$wt" >/dev/null 2>&1 || true
+    fi
+  fi
   git -C "$ROOT_DIR" branch -D "ticket/$num" >/dev/null 2>&1 || true
 }
 
@@ -726,21 +754,25 @@ observe_ticket() {
     --argjson pr "$pr_json" \
     --argjson state "$state_json" \
     --argjson ciFixCap "$CI_FIX_CAP" \
-    --arg trialBase "${CI_TRIAL:+$BASE_BRANCH}" \
     '{hasBranch: $hasBranch, hasWorktree: $hasWorktree, hasCommits: $hasCommits,
       mergeInProgress: $mergeInProgress,
       headSha: $headSha, pr: $pr, state: $state,
-      ciFixCap: $ciFixCap, trialBase: $trialBase}')"
+      ciFixCap: $ciFixCap}')"
 }
 
 # Sets PHASE, PHASE_REASON, PR_NUMBER and STATE_FILE from observe_ticket.
 derive_phase() {
-  local num="$1" wt="$2" line
+  local num="$1" wt="$2"
   PHASE=""
   PHASE_REASON=""
   local persist=true
   if [[ $DRY_RUN -eq 1 ]]; then persist=false; fi
   observe_ticket "$num" "$wt" normal "$persist" || return 1
+  decide_phase
+}
+
+decide_phase() {
+  local line
   if ! line="$(printf '%s' "$OBSERVED" | node "$SCRIPTS_DIR/derive-phase.mjs")"; then
     echo "Error: could not derive a phase for #$num." >&2
     exit 1
@@ -816,24 +848,27 @@ wait_for_limit() {
 # boundaries. The private record follows this ticket across interrupted runs.
 publication() {
   [[ -n "${TICKET_REVISION:-}" ]] || return 0
-  local action="$1" candidates reason
-  if [[ "$action" != check || "$PHASE" != wait-ci ]]; then
-    verify_ticket_inputs "$NUM" || return $?
-    if ! candidates="$(frontier_candidates)" || ! grep -qx "$NUM" <<< "$candidates" ||
-        ! open_blockers "$NUM" || [[ "$OPEN_BLOCKERS" != 0 ]]; then
-      PHASE_FAILURE="ticket eligibility or dependencies changed"
-      return "$EXIT_INPUT_HOLD"
-    fi
-    ticket_labels_now "$NUM"
-    if [[ $TICKET_READY_NOW -ne 1 || $TICKET_HUMAN_NOW -eq 1 || $TICKET_RESEARCH_NOW -eq 1 ]]; then
-      PHASE_FAILURE="ticket eligibility changed"
-      return "$EXIT_INPUT_HOLD"
-    fi
-  fi
-  if ! reason="$(cd "$WT" && node "$SCRIPTS_DIR/ticket-publication.mjs" "$action" "$REPO" "$NUM" "$PR_NUMBER" "$PHASE" 2>&1)"; then
-    PHASE_FAILURE="${reason:-could not verify ticket publication}"
+  local action="$1" candidates reason status
+  verify_ticket_inputs "$NUM" || return $?
+  if ! candidates="$(frontier_candidates)" || ! grep -qx "$NUM" <<< "$candidates" ||
+      ! open_blockers "$NUM" || [[ "$OPEN_BLOCKERS" != 0 ]]; then
+    PHASE_FAILURE="ticket eligibility or dependencies changed"
     return "$EXIT_INPUT_HOLD"
   fi
+  ticket_labels_now "$NUM"
+  if [[ $TICKET_READY_NOW -ne 1 || $TICKET_HUMAN_NOW -eq 1 || $TICKET_RESEARCH_NOW -eq 1 ]]; then
+    PHASE_FAILURE="ticket eligibility changed"
+    return "$EXIT_INPUT_HOLD"
+  fi
+  reason="$(cd "$WT" && node "$SCRIPTS_DIR/ticket-publication.mjs" "$action" "$REPO" "$NUM" "$PR_NUMBER" "$PHASE" 2>&1)" || {
+    status=$?
+    PHASE_FAILURE="${reason:-could not verify ticket publication}"
+    if [[ $status -eq $EXIT_BASE_ADVANCED || $status -eq $EXIT_BASE_CONFLICT ]]; then
+      log_say "  $PHASE_FAILURE"
+      return "$status"
+    fi
+    return "$EXIT_INPUT_HOLD"
+  }
 }
 
 approve_branch() {
@@ -847,7 +882,7 @@ run_phase_agent() {
   local wt="$1" mode="$2" model="$3" effort="$4"
   local prompt_file="$5" out_file="$6" engine="$7"
 
-  local approved_prompt="$RUNNER_TEMP/agent-prompt.md" history="${8:-}" purpose="${9:-}"
+  local approved_prompt="$RUNNER_TEMP/agent-prompt.md" history="${8:-}"
   {
     cat "$prompt_file" || return 1
     cat <<'EOF'
@@ -867,7 +902,6 @@ EOF
   local phase="$PHASE" status
   local publisher=(node "$SCRIPTS_DIR/agent-publisher.mjs" "$phase" "$REPO" "$NUM" "${pr:-}" "$BASE_BRANCH"
     "$mode" "$model" "$effort" "$approved_prompt" "$out_file" "$engine")
-  if [[ -n "$purpose" ]]; then publisher+=("$purpose"); fi
   if [[ "$mode" == "implement" ]]; then
     ( cd "$wt" && "${publisher[@]}" ) 2>&1 >> "$LOG" | tee -a "$LOG"
     status="${PIPESTATUS[0]}"
@@ -876,6 +910,8 @@ EOF
     status=$?
     if [[ "$status" == "$EXIT_INPUT_APPROVAL" ]]; then
       say "  Agent paused. Inspect $LOG for the pending input or publication request."
+    elif [[ "$status" == "$EXIT_SIGNED_OUT" ]]; then
+      say "  A provider is signed out. See $LOG for which one."
     fi
   fi
   verify_ticket_inputs "$NUM" || return $?
@@ -893,11 +929,10 @@ EOF
 # Keep candidates in the driver checkout. The agent receives only the rendered
 # prompt. Status 77 differs from a failed GitHub read: retrying cannot approve it.
 agent_inputs() {
-  local mode="$1" num="$2" attempt status pin=""
-  if [[ -z "$CI_TRIAL" ]]; then pin="$INPUT_DIR/revision"; fi
+  local mode="$1" num="$2" attempt status
   shift 2
   for ((attempt=1; attempt<=GH_RETRIES; attempt++)); do
-    if TICKET_INPUT_PIN="$pin" CI_TRIAL_ISSUE_DIGEST="$CI_TRIAL_ISSUE_DIGEST" node "$SCRIPTS_DIR/agent-inputs.mjs" "$mode" "$REPO" "$num" \
+    if TICKET_INPUT_PIN="$INPUT_DIR/revision" node "$SCRIPTS_DIR/agent-inputs.mjs" "$mode" "$REPO" "$num" \
         "$APPROVAL_FILE" "$INPUT_DIR/$mode-inputs.json" "$@"; then
       return 0
     else
@@ -911,7 +946,6 @@ agent_inputs() {
 
 verify_ticket_inputs() {
   local current
-  [[ -z "$CI_TRIAL" ]] || return 0
   current="$(agent_inputs issue "$1")" || return "$EXIT_INPUT_HOLD"
   [[ "$(jq -er '.digest' <<< "$current")" == "$(jq -er '.digest' <<< "$APPROVED_ISSUE")" ]] || return "$EXIT_INPUT_HOLD"
 }
@@ -927,8 +961,9 @@ typechecking and individual test files as you go, and the full suite once at the
 end: \`go vet ./...\`, \`go build -o bin/flip ./cmd/flip\`,
 \`go test ./internal/... ./cmd/...\`, and
 \`cd e2e && FLIP_BIN=/tmp/work/bin/flip go test ./...\`. Build the frontend first
-with \`cd web && npm ci --offline && npm run build\` so the page-shell e2e tests can
-find web/dist beside that binary. When the ticket touches \`web/\`, also run
+with \`cd web && agent-web-install && npm run build\` so the page-shell e2e tests can
+find web/dist beside that binary. If the supervised image lacks agent-web-install,
+use npm ci --offline instead. When the ticket touches \`web/\`, also run
 \`cd web && npm run check && npm run test:browser\`. Use only the offline
 tools and caches in the image. When browsers or Java are unavailable, run the local
 subset with \`cd e2e && FLIP_BIN=/tmp/work/bin/flip go test -skip '^Test(ProductionBrowserJourneysUseQAHTTPSDeployment|CompiledWebPluginSessionTransport|RuneLiteOkHttpKeyExchange)$' ./...\`
@@ -985,16 +1020,13 @@ run_implement() {
 
   banner "$num" "implement" "$TOOL ${model:-<default>} / ${effort:-<default>}"
   implement_prompt "$num" ".scratch/pr-body.md" > "$prompt_file"
-  if [[ -n "$CI_TRIAL" ]]; then
-    cat "$PROMPTS_DIR/ci-trial-worker.md" >> "$prompt_file"
-  fi
   # A body left by an earlier attempt describes work this run may not keep.
   rm -f "$out_file" "$body_file"
   mkdir -p "$(dirname "$body_file")"
 
   run_phase_agent "$wt" implement "$model" "$effort" "$prompt_file" "$out_file" "$TOOL"
   status=$?
-  if [[ $status -eq $EXIT_USAGE_LIMIT || $status -eq $EXIT_INPUT_APPROVAL || $status -eq $EXIT_INPUT_HOLD ]]; then return "$status"; fi
+  if [[ $status -eq $EXIT_USAGE_LIMIT ]] || stops_run "$status"; then return "$status"; fi
 
   [[ -n "$(git -C "$wt" log --oneline "origin/$BASE_BRANCH..HEAD")" ]] && has_commits=true
   [[ -n "$(git -C "$wt" status --porcelain)" ]] && clean=false
@@ -1083,7 +1115,7 @@ run_push() {
 
 run_conflict() {
   local num="$1" wt="$2" pr="$3" status prompt_file="$RUNNER_TEMP/conflict-prompt.md"
-  local out_file="$RUNNER_TEMP/conflict-out.txt" prs mergeable waited=0
+  local out_file="$RUNNER_TEMP/conflict-out.txt" prs mergeable waited=0 base="origin/$BASE_BRANCH"
   banner "$num" "conflict" "PR #${pr:-unknown} against $BASE_BRANCH"
 
   # Identify an interrupted legacy merge before handing it to the operator.
@@ -1104,14 +1136,19 @@ run_conflict() {
       PHASE_FAILURE="ticket/$num has uncommitted changes; cannot merge $BASE_BRANCH"
       return 1
     fi
-    git -C "$wt" fetch origin "$BASE_BRANCH" --quiet 2>&1 | tee -a "$LOG"
-    if [[ ${PIPESTATUS[0]} -ne 0 ]]; then
-      PHASE_FAILURE="could not fetch $BASE_BRANCH for PR #$pr"
-      return 1
+    if [[ -n "${TICKET_REVISION:-}" ]]; then
+      base="$(jq -er '.base' "$RUNNER_TEMP/publication.json")" || return "$EXIT_INPUT_HOLD"
+    else
+      git -C "$wt" fetch origin "$BASE_BRANCH" --quiet 2>&1 | tee -a "$LOG"
+      if [[ ${PIPESTATUS[0]} -ne 0 ]]; then
+        PHASE_FAILURE="could not fetch $BASE_BRANCH for PR #$pr"
+        return 1
+      fi
     fi
-    if git -C "$wt" merge-base --is-ancestor "origin/$BASE_BRANCH" HEAD; then
+    if git -C "$wt" merge-base --is-ancestor "$base" HEAD; then
       log_say "  PR #$pr still reports a conflict after its branch absorbed $BASE_BRANCH; waiting for GitHub to recalculate"
       while [[ $waited -lt $CONFLICT_WAIT_LIMIT ]]; do
+        publication check || return $?
         if ! mergeable="$(gh_retry pr view "$pr" --repo "$REPO" --json mergeable --jq '.mergeable')"; then
           PHASE_FAILURE="could not check PR #$pr's mergeability after resolving its conflict"
           return 1
@@ -1136,7 +1173,7 @@ run_conflict() {
   run_phase_agent "$wt" fix "$REVIEW_MODEL" "$REVIEW_EFFORT" \
     "$prompt_file" "$out_file" "$REVIEW_ENGINE"
   status=$?
-  if [[ $status -eq $EXIT_USAGE_LIMIT || $status -eq $EXIT_INPUT_APPROVAL || $status -eq $EXIT_INPUT_HOLD ]]; then return "$status"; fi
+  if [[ $status -eq $EXIT_USAGE_LIMIT ]] || stops_run "$status"; then return "$status"; fi
   if [[ $status -ne 0 ]]; then
     PHASE_FAILURE="conflict resolution agent failed (status $status); merge and worktree kept"
     return 1
@@ -1144,10 +1181,11 @@ run_conflict() {
   if git -C "$wt" rev-parse -q --verify MERGE_HEAD >/dev/null 2>&1 \
       || [[ -n "$(git -C "$wt" ls-files -u)" ]] \
       || [[ -n "$(git -C "$wt" status --porcelain)" ]] \
-      || ! git -C "$wt" merge-base --is-ancestor "origin/$BASE_BRANCH" HEAD; then
+      || ! git -C "$wt" merge-base --is-ancestor "$base" HEAD; then
     PHASE_FAILURE="conflict resolution did not leave a clean merge commit containing $BASE_BRANCH; merge and worktree kept"
     return 1
   fi
+  publication accept || return $?
   push_to_draft "$wt" "$num" "$pr" "could not push the resolved merge to ticket/$num"
 }
 
@@ -1204,7 +1242,7 @@ EOF
   run_phase_agent "$wt" review "$REVIEW_MODEL" "$REVIEW_EFFORT" \
     "$prompt_file" "$findings" "$REVIEW_ENGINE" "$history"
   status=$?
-  if [[ $status -eq $EXIT_USAGE_LIMIT || $status -eq $EXIT_INPUT_APPROVAL || $status -eq $EXIT_INPUT_HOLD ]]; then return "$status"; fi
+  if [[ $status -eq $EXIT_USAGE_LIMIT ]] || stops_run "$status"; then return "$status"; fi
   # run-agent.sh already retried on the other engine. Nothing reaches the PR, so
   # its head still reads as unreviewed once the engines recover.
   if [[ $status -eq $EXIT_REVIEW_ABORTED ]]; then
@@ -1289,7 +1327,7 @@ run_fix() {
   run_phase_agent "$wt" fix "$model" "$effort" \
     "$prompt_file" "$out_file" "$REVIEW_ENGINE"
   status=$?
-  if [[ $status -eq $EXIT_USAGE_LIMIT || $status -eq $EXIT_INPUT_APPROVAL || $status -eq $EXIT_INPUT_HOLD ]]; then return "$status"; fi
+  if [[ $status -eq $EXIT_USAGE_LIMIT ]] || stops_run "$status"; then return "$status"; fi
 
   # Only a successful worker with approved output can publish a fix.
   if [[ $status -ne 0 ]]; then
@@ -1327,6 +1365,7 @@ run_ci_fix() {
   local prompt_file="$RUNNER_TEMP/ci-fix-prompt.md"
   local out_file="$RUNNER_TEMP/ci-fix-out.txt"
   local ci_log="$INPUT_DIR/ci-failed.log"
+  : > "$ci_log" || return 1
 
   local round=$((CI_FIX_ROUNDS + 1))
   banner "$num" "ci-fix" "PR #$pr, round $round/$CI_FIX_CAP at $CI_FIX_MODEL/$CI_FIX_EFFORT"
@@ -1338,10 +1377,6 @@ run_ci_fix() {
   if [[ -z "$run_id" ]]; then
     PHASE_FAILURE="CI is red but PR #$pr's state names no PR CI run"
     return 1
-  fi
-  # Only the supervised optimizer supports manual approval of raw logs.
-  if [[ -n "$CI_TRIAL" ]] && ! gh run view "$run_id" --repo "$REPO" --log-failed 2>/dev/null | tail -300 > "$ci_log"; then
-    : > "$ci_log"
   fi
   head_sha="$(git -C "$wt" rev-parse HEAD)" || return 1
   context="$(agent_inputs ci "$num" "$pr" "$head_sha" "$STATE_FILE" "$ci_log")" || return $?
@@ -1358,7 +1393,8 @@ cause, and verify with the same commands \`.github/workflows/pr-ci.yml\` runs:
 \`gofmt -l .\`, \`go vet ./...\`, \`go build -o bin/flip ./cmd/flip\`,
 \`go test ./internal/... ./cmd/...\`, and
 \`cd e2e && FLIP_BIN=/tmp/work/bin/flip go test ./...\` (the frontend must be built
-first: \`cd web && npm ci --offline && npm run build\`). For a web failure, also
+first: \`cd web && agent-web-install && npm run build\`). If the supervised image lacks
+agent-web-install, use npm ci --offline instead. For a web failure, also
 \`cd web && npm run check && npm run test:browser\`.
 
 Fix the failure, not the test that exposed it, unless the test is itself wrong
@@ -1378,7 +1414,7 @@ EOF
   run_phase_agent "$wt" fix "$CI_FIX_MODEL" "$CI_FIX_EFFORT" \
     "$prompt_file" "$out_file" "$REVIEW_ENGINE"
   status=$?
-  if [[ $status -eq $EXIT_USAGE_LIMIT || $status -eq $EXIT_INPUT_APPROVAL || $status -eq $EXIT_INPUT_HOLD ]]; then return "$status"; fi
+  if [[ $status -eq $EXIT_USAGE_LIMIT ]] || stops_run "$status"; then return "$status"; fi
 
   if [[ $status -ne 0 || -z "$(git -C "$wt" log --oneline "origin/ticket/$num..HEAD")" ]]; then
     PHASE_FAILURE="ci-fix round produced no commit; CI is still red"
@@ -1414,6 +1450,7 @@ run_wait_ci() {
   local num="$1" pr="$2" waited=0 state_json line status reason
   banner "$num" "wait-ci" "PR #$pr, up to ${CI_WAIT_LIMIT}s"
   while :; do
+    publication check || return $?
     if ! state_json="$(node "$SCRIPTS_DIR/gh-pr-state.mjs" "$pr" "$REPO")"; then
       status=unavailable
       reason="could not read PR #$pr's CI state"
@@ -1457,112 +1494,28 @@ run_wait_ci() {
   done
 }
 
-run_trial_review() {
-  local wt="$1" pr="$2" head="$3" model="$4" effort="$5" base status result verdict
-  local evidence="$RUNNER_TEMP/research-comment.md"
-  local prompt="$RUNNER_TEMP/trial-prompt.md" output="$RUNNER_TEMP/trial-worker.txt"
-  local report="$RUNNER_TEMP/trial-evidence.md" findings="$RUNNER_TEMP/trial-review.json"
-  local evidence_tool="$SCRIPTS_DIR/ci-trial-evidence.mjs"
-
-  if ! base="$(git -C "$wt" merge-base "origin/$BASE_BRANCH" "$head")"; then
-    PHASE_FAILURE="could not resolve the baseline revision for timing review"
-    return 1
-  fi
-  banner "$CI_TRIAL" "timing research" "PR #$pr @ ${head:0:12}"
-  {
-    cat "$PROMPTS_DIR/ci-trial-evidence.md"
-    printf '\nThe candidate is PR #%s at %s and its baseline is %s.\n' "$pr" "$head" "$base"
-  } > "$prompt" || return 1
-  rm -f "$evidence"
-  local PHASE=research
-  run_phase_agent "$wt" implement "$model" "$effort" "$prompt" "$output" "$TOOL" "" ci-trial
-  status=$?
-  if [[ $status -eq $EXIT_USAGE_LIMIT || $status -eq $EXIT_INPUT_APPROVAL || $status -eq $EXIT_INPUT_HOLD ]]; then return "$status"; fi
-  if [[ $status -ne 0 ]]; then
-    PHASE_FAILURE="the trial worker could not collect timing evidence (status $status)"
-    return 1
-  fi
-
-  if [[ "$(git -C "$wt" rev-parse HEAD)" != "$head" || -n "$(git -C "$wt" status --porcelain)" ]]; then
-    PHASE_FAILURE="trial research left changes in the reviewed worktree for PR #$pr"
-    return 1
-  fi
-  if ! result="$(node "$evidence_tool" "$evidence" "$head" "$base" 2>&1)"; then
-    PHASE_FAILURE="PR #$pr timing evidence: $result"
-    if node "$evidence_tool" "$evidence" "$head" "$base" worker-report > "$report"; then
-      printf '\n%s\n' "$PHASE_FAILURE" >> "$report"
-      gh_retry pr comment "$pr" --repo "$REPO" --body-file "$report" >> "$LOG" 2>&1
-    fi
-    return 1
-  fi
-  printf '%s\n' "$result" > "$report" || return 1
-  banner "$CI_TRIAL" "timing review" "PR #$pr @ ${head:0:12}"
-  {
-    cat "$PROMPTS_DIR/pr-review.md"
-    printf '\n'
-    cat "$PROMPTS_DIR/ci-trial-review.md"
-    printf '\nReview PR #%s at %s against origin/%s.\n\n' "$pr" "$head" "$BASE_BRANCH"
-    cat "$report"
-  } > "$prompt" || return 1
-  rm -f "$findings"
-  PHASE=review
-  run_phase_agent "$wt" review "$REVIEW_MODEL" "$REVIEW_EFFORT" "$prompt" "$findings" "$REVIEW_ENGINE" "" ci-trial
-  status=$?
-  if [[ $status -eq $EXIT_USAGE_LIMIT || $status -eq $EXIT_INPUT_APPROVAL || $status -eq $EXIT_INPUT_HOLD ]]; then return "$status"; fi
-  if [[ $status -ne 0 ]]; then
-    PHASE_FAILURE="timing reviewer could not verify the evidence for PR #$pr (status $status)"
-    return 1
-  fi
-  verdict="$(jq -r '.ciAssessment | gsub("<!--"; "&lt;!--")' "$findings")" || return 1
-  if ! jq -e '.abortReason == null and (.findings | length == 0) and
-      (.ciAssessment | test("^Timing evidence verified: [^[:space:]]"))' "$findings" >/dev/null; then
-    PHASE_FAILURE="PR #$pr timing review did not verify the evidence: $verdict"
-    log_say "$(jq -r '.findings[].summary' "$findings")"
-    printf '\n%s\n' "$verdict" >> "$report" || return 1
-    gh_retry pr comment "$pr" --repo "$REPO" --body-file "$report" >> "$LOG" 2>&1
-    return 1
-  fi
-  printf '\nTiming review of `%s`\n\n%s\n' "$head" "$verdict" >> "$report" || return 1
-  if ! gh_retry pr comment "$pr" --repo "$REPO" --body-file "$report" >> "$LOG" 2>&1; then
-    PHASE_FAILURE="could not publish the timing review for PR #$pr"
-    return 1
-  fi
-}
-
 run_merge() {
-  local num="$1" wt="$2" pr="$3" model="$4" effort="$5" head status state phase
-  local head_sha merge_mode=merge
+  local num="$1" wt="$2" pr="$3" head
+  local head_sha
   if [[ $NO_MERGE -eq 1 ]]; then
     banner "$num" "merge" "PR #$pr is mergeable; --no-merge, stopping here"
     return 2
   fi
   head="$(jq -er '.headSha' "$STATE_FILE")" || return 1
-  if [[ -n "$CI_TRIAL" ]]; then
-    merge_mode=merge-trial
-    run_trial_review "$wt" "$pr" "$head" "$model" "$effort"
-    status=$?
-    if [[ $status -ne 0 ]]; then return "$status"; fi
-    if ! state="$(node "$SCRIPTS_DIR/gh-pr-state.mjs" "$pr" "$REPO")" \
-      || ! jq -e --arg head "$head" --arg base "$BASE_BRANCH" '.headSha == $head and .identity.base == $base' <<< "$state" >/dev/null \
-      || [[ "$(git -C "$wt" rev-parse HEAD)" != "$head" ]]; then
-      PHASE_FAILURE="PR #$pr head or base changed during timing review"
-      return 1
-    fi
-    phase="$(jq --argjson state "$state" '.state = $state' <<< "$OBSERVED" | node "$SCRIPTS_DIR/derive-phase.mjs")" || return 1
-    if [[ "$phase" != merge$'\t'* ]]; then
-      PHASE_FAILURE="PR #$pr is held after timing review: ${phase#*$'\t'}"
-      return 1
-    fi
-  fi
   banner "$num" "merge" "PR #$pr"
   head_sha="$(git -C "$wt" rev-parse HEAD)" || return 1
   if [[ "$head_sha" != "$head" ]]; then
     PHASE_FAILURE="PR #$pr worktree changed before merge"
     return 1
   fi
-  node "$SCRIPTS_DIR/apply-pr-decision.mjs" "$pr" "$merge_mode" "$REPO" "ticket/$num" "$BASE_BRANCH" "$head_sha" \
+  (cd "$wt" && node "$SCRIPTS_DIR/apply-pr-decision.mjs" "$pr" merge "$REPO" "ticket/$num" "$BASE_BRANCH" "$head_sha") \
     2>&1 | tee -a "$LOG"
   local merge_status="${PIPESTATUS[0]}"
+  if [[ $merge_status -eq $EXIT_BASE_ADVANCED ]]; then return "$merge_status"; fi
+  if [[ $merge_status -eq $EXIT_INPUT_HOLD ]]; then
+    PHASE_FAILURE="merge authorization could not be verified; see the private log"
+    return "$merge_status"
+  fi
 
   # Ask GitHub whether it actually merged, rather than trusting the exit status
   # of a pipeline. This is the only irreversible step the driver takes -- the
@@ -1590,7 +1543,7 @@ run_merge() {
 # Private progress survives an interrupted driver. These notes never authorize
 # work or replace a live GitHub observation.
 record_outcome() {
-  [[ -z "$CI_TRIAL" && "${AGENT_EXCHANGE:-}" != 1 && "$BASE_BRANCH" == main ]] || return 0
+  [[ "${AGENT_EXCHANGE:-}" != 1 && "$BASE_BRANCH" == main ]] || return 0
   local path="$RUNNER_TEMP/outcome-$EPIC"
   printf '#%s %s\n' "$NUM" "$(printf '%s' "$1" | tr -d '[:cntrl:]' | cut -c1-300)" > "$path.tmp"
   mv "$path.tmp" "$path"
@@ -1658,9 +1611,41 @@ hand_back() {
 # ticket and what a requeue may clear; this only gathers, prints and, unless
 # --dry-run, executes and re-derives.
 # ---------------------------------------------------------------------------
+inspect_publication() {
+  local num="$1" wt="$2" path="$ROOT_DIR" checkout="branch" scope="${3:-}"
+  local temp pin="$ROOT_DIR/.scratch/agent-input-previews/ticket-$num/revision" status=0 epic candidates base_status
+  [[ "${AGENT_EXCHANGE:-}" != 1 && "$BASE_BRANCH" == main ]] || return 0
+  if [[ -d "$wt" ]]; then path="$wt"; checkout="worktree"; fi
+  base_status="$(cd "$path" && RUNNER_TEMP="$LOG_DIR/ticket-$num" node "$SCRIPTS_DIR/ticket-publication.mjs" inspect "$REPO" "$num" "$PR_NUMBER" "$checkout" "$NO_MERGE")" || return $?
+  if ! open_blockers "$num" || [[ "$OPEN_BLOCKERS" != 0 ]]; then
+    echo "ticket has open or unverifiable dependencies" >&2
+    return 1
+  fi
+  if [[ -f "$LOG_DIR/ticket-$num/publication.json" ]]; then
+    epic="$(jq -er '.epic' "$LOG_DIR/ticket-$num/publication.json")" || return 1
+    if ! candidates="$(frontier_candidates "$epic" true)" || ! grep -qx "$num" <<< "$candidates"; then
+      echo "ticket is no longer eligible in its authorized epic" >&2
+      return 1
+    fi
+  fi
+  # A requeue explicitly reselects inputs. A selection preview instead checks
+  # the current pin, when present. Neither operation writes a real preview.
+  temp="$(mktemp -d)" || return 1
+  if [[ "$scope" != requeue && -f "$pin" ]]; then
+    cp "$pin" "$temp/revision" || status=$?
+  fi
+  if [[ $status -eq 0 ]]; then
+    TICKET_INPUT_PIN="$temp/revision" node "$SCRIPTS_DIR/agent-inputs.mjs" issue "$REPO" "$num" \
+      "$APPROVAL_FILE" "$temp/issue-inputs.json" >/dev/null || status=$?
+  fi
+  rm -rf "$temp"
+  if [[ $status -eq 0 && -n "$base_status" ]]; then printf '%s\n' "$base_status"; fi
+  return "$status"
+}
+
 requeue_ticket() {
   local num="$1" wt="$WORKTREE_PARENT/osrs-ticket-$1" labels flag="" persist_state=true
-  local plan
+  local plan publication_hold="" publication_status=""
   if [[ $DRY_RUN -eq 1 ]]; then flag="--dry-run"; persist_state=false; fi
 
   if ! labels="$(gh_retry issue view "$num" --repo "$REPO" --json labels --jq '[.labels[].name]')"; then
@@ -1668,25 +1653,42 @@ requeue_ticket() {
     return 1
   fi
   observe_ticket "$num" "$wt" any-open-pr "$persist_state" || return 1
+  if ! jq -e 'index("research")' <<< "$labels" >/dev/null; then
+    if ! publication_status="$(inspect_publication "$num" "$wt" requeue 2>&1)"; then
+      publication_hold="${publication_status:-could not verify ticket publication}"
+      publication_status=""
+    fi
+  fi
   # The planner prints the report on stderr and the plan on stdout.
-  if ! plan="$(jq -n --argjson issueLabels "$labels" --argjson observed "$OBSERVED" \
-      '{issueLabels: $issueLabels, observed: $observed}' \
+  if ! plan="$(jq -n --argjson issueLabels "$labels" --argjson observed "$OBSERVED" --arg publicationHold "$publication_hold" --arg publicationStatus "$publication_status" \
+      '{issueLabels: $issueLabels, observed: $observed, publicationHold: $publicationHold, publicationStatus: $publicationStatus}' \
       | node "$SCRIPTS_DIR/requeue.mjs" plan "$num" $flag)"; then
     echo "Error: could not plan a requeue for #$num." >&2
     return 1
   fi
 
+  if [[ -n "$publication_hold" ]]; then return 1; fi
   if [[ "$(printf '%s' "$plan" | jq -r '.handedBack')" != "true" ]]; then return 0; fi
   if [[ "$(printf '%s' "$plan" | jq -r '.ready')" != "true" ]]; then return 1; fi
   if [[ $DRY_RUN -eq 1 ]]; then return 0; fi
 
+  local pin="$ROOT_DIR/.scratch/agent-input-previews/ticket-$num/revision"
+  if [[ -f "$pin" ]]; then
+    # If a previous requeue selected new inputs but stopped before accepting
+    # them, keep the release that still matches the branch's authorization.
+    local authorized_revision=""
+    if [[ -f "$LOG_DIR/ticket-$num/publication.json" ]]; then
+      authorized_revision="$(jq -er '.revision' "$LOG_DIR/ticket-$num/publication.json")" || return 1
+    fi
+    if [[ -f "$pin.requeued" && "$(cat "$pin.requeued")" == "$authorized_revision" ]]; then
+      mv "$pin" "$pin.reselected" || return 1
+    else
+      mv "$pin" "$pin.requeued" || return 1
+    fi
+  fi
   if ! printf '%s' "$plan" | node "$SCRIPTS_DIR/requeue.mjs" apply "$num" "$REPO" "$STATE_FILE"; then
     echo "Error: the requeue of #$num stopped partway; rerun it to finish." >&2
     return 1
-  fi
-  local pin="$ROOT_DIR/.scratch/agent-input-previews/ticket-$num/revision"
-  if [[ -f "$pin" ]]; then
-    mv "$pin" "$pin.requeued" || return 1
   fi
   derive_phase "$num" "$wt"
   say ""
@@ -1694,7 +1696,11 @@ requeue_ticket() {
     say "Requeued #$num, but the next run would still hand it back: $PHASE_REASON"
     return 1
   fi
-  say "Requeued #$num. Next run starts in: $PHASE ($PHASE_REASON)"
+  if [[ -n "$publication_status" ]]; then
+    say "Requeued #$num. $publication_status."
+  else
+    say "Requeued #$num. Next run starts in: $PHASE ($PHASE_REASON)"
+  fi
   return 0
 }
 
@@ -1750,7 +1756,7 @@ run_research() {
     wait_for_limit "$num" research
   done
 
-  if [[ $status -eq $EXIT_INPUT_APPROVAL || $status -eq $EXIT_INPUT_HOLD ]]; then return "$status"; fi
+  if stops_run "$status"; then return "$status"; fi
   report="$(tail -20 "$out_file" 2>/dev/null || true)"
   if grep -q '^BLOCKER: ' <<< "$report"; then
     hand_back "$num" "$(grep '^BLOCKER: ' <<< "$report" | tail -1 | cut -c10-)" "$LOG"
@@ -1781,7 +1787,7 @@ work_ticket() {
   local num="$1" title="$2" model="$3" effort="$4" wt="$5" pass=0 status
 
   ensure_worktree "$num" "$wt"
-  if [[ -z "$CI_TRIAL" && "${AGENT_EXCHANGE:-}" != 1 && "$BASE_BRANCH" == main ]]; then
+  if [[ "${AGENT_EXCHANGE:-}" != 1 && "$BASE_BRANCH" == main ]]; then
     TICKET_REVISION="$(jq -er '.digest | select(test("^[a-f0-9]{64}$"))' <<< "$APPROVED_ISSUE")" || return "$EXIT_INPUT_HOLD"
     export TICKET_REVISION TICKET_EPIC="$EPIC"
   fi
@@ -1804,7 +1810,15 @@ work_ticket() {
       verify_ticket_inputs "$num" || return $?
     fi
     if [[ "$PHASE" != done && "$PHASE" != skip ]]; then
-      publication check || return $?
+      publication check
+      status=$?
+      if [[ $status -eq $EXIT_BASE_ADVANCED ]]; then continue; fi
+      if [[ $status -eq $EXIT_BASE_CONFLICT ]]; then
+        OBSERVED="$(jq -c '.state.mergeable = "CONFLICTING"' <<< "$OBSERVED")" || return "$EXIT_INPUT_HOLD"
+        decide_phase || return "$EXIT_INPUT_HOLD"
+      elif [[ $status -ne 0 ]]; then
+        return "$status"
+      fi
     fi
     case "$PHASE" in
       implement) run_implement "$num" "$wt" "$model" "$effort" ;;
@@ -1816,7 +1830,7 @@ work_ticket() {
       ready)     run_ready "$num" "$PR_NUMBER" ;;
       ci-fix)    run_ci_fix "$num" "$wt" "$PR_NUMBER" ;;
       wait-ci)   run_wait_ci "$num" "$PR_NUMBER" ;;
-      merge)     run_merge "$num" "$wt" "$PR_NUMBER" "$model" "$effort" ;;
+      merge)     run_merge "$num" "$wt" "$PR_NUMBER" ;;
       done)      say "  #$num is already merged; nothing to do"; return 0 ;;
       skip)
         hand_back "$num" "$PHASE_REASON" "$LOG"
@@ -1832,6 +1846,7 @@ work_ticket() {
       if [[ $status -eq 2 ]]; then return 2; fi
     fi
 
+    if [[ $status -eq $EXIT_BASE_ADVANCED || $status -eq $EXIT_BASE_CONFLICT ]]; then continue; fi
     if [[ $status -eq $EXIT_USAGE_LIMIT ]]; then
       wait_for_limit "$num" "$PHASE"
       # Not counted against PHASE_CAP: waiting is not progress, but it is not a
@@ -1839,7 +1854,7 @@ work_ticket() {
       pass=$((pass - 1))
       continue
     fi
-    if [[ $status -eq $EXIT_INPUT_APPROVAL || $status -eq $EXIT_INPUT_HOLD ]]; then return "$status"; fi
+    if stops_run "$status"; then return "$status"; fi
     if [[ $status -ne 0 ]]; then
       hand_back "$num" "${PHASE_FAILURE:-$PHASE phase failed with status $status}" "$LOG"
       return 1
@@ -1876,10 +1891,6 @@ trap unlock_ticket EXIT
 if [[ $DRY_RUN -ne 1 ]]; then
   git -C "$ROOT_DIR" fetch origin "$BASE_BRANCH" --quiet
 fi
-if [[ -n "$CI_TRIAL" && "$(git -C "$ROOT_DIR" rev-parse "origin/$BASE_BRANCH")" != "$trial_base_sha" ]]; then
-  echo "Optimizer base changed. Review a fresh preview before dispatching trial #$CI_TRIAL." >&2
-  exit 1
-fi
 
 if [[ -n "$REQUEUE" ]]; then
   lock_ticket "$REQUEUE"
@@ -1896,7 +1907,7 @@ OTHER_TOOL="claude"; [[ "$TOOL" == "claude" ]] && OTHER_TOOL="codex"
 say "Implement: $TOOL (swaps to $OTHER_TOOL on a usage limit)."
 say "Review:    $REVIEW_ENGINE $REVIEW_MODEL at $REVIEW_EFFORT effort."
 
-if [[ -z "$CI_TRIAL" && "${AGENT_EXCHANGE:-}" != 1 && "$BASE_BRANCH" == main ]]; then
+if [[ "${AGENT_EXCHANGE:-}" != 1 && "$BASE_BRANCH" == main ]]; then
   say "Permissions: offline Docker workers. Automatic publication for routine tickets on main."
   if [[ $DRY_RUN -eq 0 ]]; then trap summarize_run EXIT; fi
 else
@@ -1918,7 +1929,7 @@ while [[ -z "$MAX_TICKETS" || $i -lt $MAX_TICKETS ]]; do
   # Routine work locks each ticket and verifies its branch and publication
   # record. A PR in another epic cannot reserve this epic's frontier.
   if [[ $PARALLEL -eq 0 && $DRY_RUN -eq 0 &&
-        ( -n "$CI_TRIAL" || "${AGENT_EXCHANGE:-}" == 1 || "$BASE_BRANCH" != main ) ]]; then
+        ( "${AGENT_EXCHANGE:-}" == 1 || "$BASE_BRANCH" != main ) ]]; then
     if ! inflight="$(inflight_tickets)"; then
       echo "Error: could not list open PRs from GitHub." >&2
       exit 1
@@ -1967,15 +1978,11 @@ while [[ -z "$MAX_TICKETS" || $i -lt $MAX_TICKETS ]]; do
   NUM="$NEXT_TICKET"
   TAKEN="$TAKEN$NUM "
   lock_ticket "$NUM"
-  if [[ $DRY_RUN -eq 0 && -z "$CI_TRIAL" && $i -gt 1 ]]; then
+  if [[ $DRY_RUN -eq 0 && $i -gt 1 ]]; then
     git -C "$ROOT_DIR" fetch origin "$BASE_BRANCH" --quiet
   fi
 
   LABELS="$(ticket_field "$NUM" labels)"
-  if [[ -n "$CI_TRIAL" ]] && jq -e 'any(.[]; .name == "research")' <<< "$LABELS" >/dev/null; then
-    echo "Trial #$NUM changed to a research-only ticket. Preview the work again." >&2
-    exit 1
-  fi
   WT="$WORKTREE_PARENT/osrs-ticket-$NUM"
   LOG="$LOG_DIR/ticket-$NUM.log"
   # run-agent.sh's scratch space is scoped to one ticket.
@@ -2017,7 +2024,17 @@ while [[ -z "$MAX_TICKETS" || $i -lt $MAX_TICKETS ]]; do
     # Derivation is read-only -- git refs, `gh pr list`, gh-pr-state.mjs -- so a
     # dry run can honestly report the phase the loop would enter next.
     CI_FIX_ROUNDS=0
-    derive_phase "$NUM" "$WT"
+    if [[ "${AGENT_EXCHANGE:-}" != 1 && "$BASE_BRANCH" == main ]] && ! jq -e 'any(.[]; .name == "research")' <<< "$LABELS" >/dev/null; then
+      observe_ticket "$NUM" "$WT" any-open-pr false
+      decide_phase
+      if ! publication_status="$(inspect_publication "$NUM" "$WT" 2>&1)"; then
+        say "  hold:     $publication_status"
+      elif [[ -n "$publication_status" ]]; then
+        say "  $publication_status"
+      fi
+    else
+      derive_phase "$NUM" "$WT"
+    fi
     say "  phase:    $PHASE ($PHASE_REASON)"
     say "  (dry run: no claim, no worktree, no agent, no PR, no merge)"
     continue
@@ -2039,11 +2056,17 @@ while [[ -z "$MAX_TICKETS" || $i -lt $MAX_TICKETS ]]; do
   fi
   ticket_status=$?
   set -e
-  if [[ $ticket_status -eq $EXIT_INPUT_APPROVAL && -z "$CI_TRIAL" && "${AGENT_EXCHANGE:-}" != 1 ]]; then
+  if [[ $ticket_status -eq $EXIT_INPUT_APPROVAL && "${AGENT_EXCHANGE:-}" != 1 ]]; then
     record_outcome "paused — check supervised output approval or worker setup in $LOG"
     say "  #$NUM paused for supervised approval or worker setup. See $LOG."
     unlock_ticket
     continue
+  fi
+  if [[ $ticket_status -eq $EXIT_SIGNED_OUT ]]; then
+    record_outcome "stopped — a provider is signed out; sign in again and resume"
+    say "  #$NUM stopped: a provider is signed out. Sign in again, then resume with the same options."
+    unlock_ticket
+    exit 1
   fi
   if [[ $ticket_status -eq $EXIT_INPUT_HOLD ]]; then
     hand_back "$NUM" "${PHASE_FAILURE:-untrusted, incomplete or changed ticket inputs}" "$LOG"

@@ -1,6 +1,7 @@
 package web
 
 import (
+	"database/sql"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -60,10 +61,7 @@ func TestBrowserApprovalRequiresPOSTAndCSRFAndRedirectsAfterCommit(t *testing.T)
 func TestBrowserDenialUsesNativeFormAndNeverCreatesDevice(t *testing.T) {
 	s, client := previewServer(t)
 	created := previewCreateAuthorization(t, s, "Untrusted label", "")
-	token := client.csrfToken()
-	form := url.Values{"request_id": {created.RequestID}, "gorilla.csrf.Token": {token}}
-	rr := client.do(http.MethodPost, "/api/auth/authorize/deny", []byte(form.Encode()),
-		map[string]string{"Content-Type": "application/x-www-form-urlencoded"})
+	rr := nativeDecision(client, "deny", created.RequestID, reviewOf(t, client, created.RequestID))
 	if rr.Code != http.StatusSeeOther {
 		t.Fatalf("denial = %d: %s", rr.Code, rr.Body.String())
 	}
@@ -82,6 +80,102 @@ func TestBrowserDenialUsesNativeFormAndNeverCreatesDevice(t *testing.T) {
 	if err := db.QueryRow(`SELECT count(*) FROM plugin_devices WHERE user_id = ?`, string(previewOwner)).Scan(&devices); err != nil || devices != 0 {
 		t.Fatalf("devices = %d, %v", devices, err)
 	}
+}
+
+// TestNativeDecisionsRequireReviewByCurrentSession previews in one Browser
+// session, then establishes another in the same browser (same Account, then
+// a different Account). The earlier review decides nothing -- approval,
+// denial, or a reauthorization that would restore a device -- until the
+// current session previews again.
+func TestNativeDecisionsRequireReviewByCurrentSession(t *testing.T) {
+	s, client := previewServer(t)
+	const otherOwner = auth.UserID("93939393-9393-4939-8939-939393939393")
+	seedCredential(t, s.journalPath, otherOwner, "review-other@example.com", authTestPassword, "active", true)
+	const device = "dddddddd-4444-4444-8444-444444444444"
+	db := openJournalFile(t, s.journalPath)
+	if _, err := db.Exec(`INSERT INTO plugin_devices (device_id, user_id, name, created_at_ms, revoked_at_ms)
+		VALUES (?, ?, 'old install', 1, 2)`, device, string(previewOwner)); err != nil {
+		t.Fatal(err)
+	}
+	fresh := previewCreateAuthorization(t, s, "RuneLite", "")
+	reauth := previewCreateAuthorization(t, s, "RuneLite", device)
+	staleFresh := reviewOf(t, client, fresh.RequestID)
+	staleReauth := reviewOf(t, client, reauth.RequestID)
+
+	for _, email := range []string{"preview-owner@example.com", "review-other@example.com"} {
+		if rr := client.postCSRF("/api/auth/login", loginBody(email, authTestPassword)); rr.Code != http.StatusOK {
+			t.Fatalf("login %s = %d: %s", email, rr.Code, rr.Body.String())
+		}
+		for _, attempt := range []struct{ decision, requestID, review string }{
+			{"approve", fresh.RequestID, staleFresh},
+			{"deny", fresh.RequestID, staleFresh},
+			{"approve", reauth.RequestID, staleReauth},
+			{"approve", fresh.RequestID, staleReauth},
+		} {
+			rr := nativeDecision(client, attempt.decision, attempt.requestID, attempt.review)
+			if rr.Code != http.StatusConflict || rr.Header().Get("Location") != "" ||
+				!strings.Contains(rr.Body.String(), `"code":"authorization_review_required"`) {
+				t.Fatalf("%s: stale %s = %d, Location %q: %s", email, attempt.decision, rr.Code, rr.Header().Get("Location"), rr.Body.String())
+			}
+		}
+		for _, requestID := range []string{fresh.RequestID, reauth.RequestID} {
+			if got := pendingAuthorizationRow(t, s, requestID); got.Status != "pending" {
+				t.Fatalf("%s: status after stale decisions = %s", email, got.Status)
+			}
+		}
+		var revoked sql.NullInt64
+		if err := db.QueryRow(`SELECT revoked_at_ms FROM plugin_devices WHERE device_id = ?`, device).Scan(&revoked); err != nil || !revoked.Valid {
+			t.Fatalf("%s: device changed by a stale review: %v, %v", email, revoked, err)
+		}
+	}
+
+	rr := nativeDecision(client, "approve", fresh.RequestID, reviewOf(t, client, fresh.RequestID))
+	if rr.Code != http.StatusSeeOther {
+		t.Fatalf("approval after fresh review = %d: %s", rr.Code, rr.Body.String())
+	}
+	rr = nativeDecision(client, "deny", reauth.RequestID, reviewOf(t, client, reauth.RequestID))
+	if rr.Code != http.StatusSeeOther {
+		t.Fatalf("denial after fresh review = %d: %s", rr.Code, rr.Body.String())
+	}
+}
+
+func TestNativeDecisionsRequireExactlyOneReview(t *testing.T) {
+	s, client := previewServer(t)
+	created := previewCreateAuthorization(t, s, "RuneLite", "")
+	review := reviewOf(t, client, created.RequestID)
+	for name, form := range map[string]url.Values{
+		"missing":   {"request_id": {created.RequestID}},
+		"duplicate": {"request_id": {created.RequestID}, "review": {review, review}},
+	} {
+		form.Set("gorilla.csrf.Token", client.csrfToken())
+		rr := client.do(http.MethodPost, "/api/auth/authorize/approve", []byte(form.Encode()),
+			map[string]string{"Content-Type": "application/x-www-form-urlencoded"})
+		if rr.Code != http.StatusUnprocessableEntity {
+			t.Fatalf("%s review = %d: %s", name, rr.Code, rr.Body.String())
+		}
+	}
+	if got := pendingAuthorizationRow(t, s, created.RequestID); got.Status != "pending" {
+		t.Fatalf("status = %s", got.Status)
+	}
+}
+
+func reviewOf(t *testing.T, client *authClient, requestID string) string {
+	t.Helper()
+	rr := previewAt(client, requestID)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("preview = %d: %s", rr.Code, rr.Body.String())
+	}
+	review := decode[authorizePreviewResponse](t, rr.Body.Bytes()).Review
+	if review == "" {
+		t.Fatal("preview carried no review")
+	}
+	return review
+}
+
+func nativeDecision(client *authClient, decision, requestID, review string) *httptest.ResponseRecorder {
+	form := url.Values{"request_id": {requestID}, "review": {review}, "gorilla.csrf.Token": {client.csrfToken()}}
+	return client.do(http.MethodPost, "/api/auth/authorize/"+decision, []byte(form.Encode()),
+		map[string]string{"Content-Type": "application/x-www-form-urlencoded"})
 }
 
 func decisionPOST(client *authClient, path, requestID string) *httptest.ResponseRecorder {
