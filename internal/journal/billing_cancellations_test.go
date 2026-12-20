@@ -212,7 +212,7 @@ func TestCancellationObligationRetriesUntilConfirmedAfterOpenCheckoutsExpire(t *
 
 func beginCancellation(t *testing.T, j *Journal, customerID string, nowMs int64) BillingCancellationAttempt {
 	t.Helper()
-	a, ok, err := j.BeginBillingCancellation(t.Context(), customerID, nowMs)
+	a, ok, err := j.ClaimEventBillingCancellation(t.Context(), BillingCancellation{CustomerID: customerID, Attempts: cancellationAttempts(t, j, customerID)}, nowMs)
 	if err != nil || !ok {
 		t.Fatalf("begin attempt: ok=%v %v", ok, err)
 	}
@@ -293,4 +293,13 @@ func TestSupersededCancellationAttemptChangesNothing(t *testing.T) {
 	if err != nil || len(due) != 1 || due[0].Attempts != newer.Attempts {
 		t.Fatalf("retry after the newer attempt's backoff: %+v %v", due, err)
 	}
+}
+
+func cancellationAttempts(t *testing.T, j *Journal, customerID string) int {
+	t.Helper()
+	c, ok, err := j.BillingCancellationFor(t.Context(), customerID)
+	if err != nil || !ok {
+		t.Fatalf("obligation: ok=%v err=%v", ok, err)
+	}
+	return c.Attempts
 }

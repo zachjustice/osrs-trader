@@ -140,26 +140,44 @@ func (j *Journal) BillingCancellationFor(ctx context.Context, customerID string)
 	return c, err == nil, err
 }
 
-// BeginBillingCancellation claims the next attempt at nowMs, before the
-// Stripe call it guards. Each claim takes a new attempt number, which is the
-// attempt's identity: an overlapping older attempt can no longer settle or
-// reschedule the obligation. The claim also leases the attempt by holding
-// the next one off for its backoff, so a crash mid-attempt only delays the
-// retry. It reports false once the obligation is settled.
-func (j *Journal) BeginBillingCancellation(ctx context.Context, customerID string, nowMs int64) (BillingCancellationAttempt, bool, error) {
-	a := BillingCancellationAttempt{BillingCancellation: BillingCancellation{CustomerID: customerID}, StartedAtMs: nowMs}
+// ClaimDueBillingCancellation claims a due snapshot before calling Stripe.
+// A stale listing cannot replace another attempt's lease or retry schedule.
+func (j *Journal) ClaimDueBillingCancellation(ctx context.Context, observed BillingCancellation, nowMs int64) (BillingCancellationAttempt, bool, error) {
+	return j.claimBillingCancellation(ctx, observed, nowMs, true)
+}
+
+// ClaimEventBillingCancellation lets a signed event bring a retry forward.
+// It still requires the event handler's observed attempt to be current.
+func (j *Journal) ClaimEventBillingCancellation(ctx context.Context, observed BillingCancellation, nowMs int64) (BillingCancellationAttempt, bool, error) {
+	return j.claimBillingCancellation(ctx, observed, nowMs, false)
+}
+
+func (j *Journal) claimBillingCancellation(ctx context.Context, observed BillingCancellation, nowMs int64, requireDue bool) (BillingCancellationAttempt, bool, error) {
+	a := BillingCancellationAttempt{BillingCancellation: observed, StartedAtMs: nowMs}
+	claimed := false
 	err := withImmediateTx(ctx, j.db, func(ctx context.Context, conn *sql.Conn) error {
-		if err := conn.QueryRowContext(ctx, `SELECT coalesce(subscription_id,''),attempts FROM billing_cancellations WHERE customer_id=?`, customerID).Scan(&a.SubscriptionID, &a.Attempts); err != nil {
+		query := `UPDATE billing_cancellations SET attempts=attempts+1,next_attempt_at_ms=? WHERE customer_id=? AND attempts=?`
+		args := []any{nowMs + BillingCancellationRetryMs(observed.Attempts+1), observed.CustomerID, observed.Attempts}
+		if requireDue {
+			query += ` AND next_attempt_at_ms<=?`
+			args = append(args, nowMs)
+		}
+		res, err := conn.ExecContext(ctx, query, args...)
+		if err != nil {
 			return err
 		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return nil
+		}
+		claimed = true
 		a.Attempts++
-		_, err := conn.ExecContext(ctx, `UPDATE billing_cancellations SET attempts=?,next_attempt_at_ms=? WHERE customer_id=?`, a.Attempts, nowMs+BillingCancellationRetryMs(a.Attempts), customerID)
-		return err
+		return conn.QueryRowContext(ctx, `SELECT coalesce(subscription_id,'') FROM billing_cancellations WHERE customer_id=?`, observed.CustomerID).Scan(&a.SubscriptionID)
 	})
-	if errors.Is(err, sql.ErrNoRows) {
-		return a, false, nil
-	}
-	return a, err == nil, err
+	return a, claimed && err == nil, err
 }
 
 // DeferBillingCancellation records that attempt a failed at nowMs and

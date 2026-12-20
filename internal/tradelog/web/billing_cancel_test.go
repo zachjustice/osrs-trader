@@ -334,7 +334,7 @@ func TestCancellationStraddlingCheckoutExpiryRetainsObligation(t *testing.T) {
 	// and Stripe answers it after.
 	f.at(t, expiry-1)
 	f.intercept = func(*http.Request) { f.at(t, expiry+1) }
-	f.s.cancelRetained(t.Context(), mustRawJournal(t, f.s), retainedCancellation(t, f.s)[0])
+	f.s.cancelRetainedForEvent(t.Context(), mustRawJournal(t, f.s), retainedCancellation(t, f.s)[0])
 	f.intercept = nil
 	if retained := retainedCancellation(t, f.s); len(retained) != 1 {
 		t.Fatalf("attempt begun before expiry settled the obligation: %+v", retained)
@@ -343,6 +343,45 @@ func TestCancellationStraddlingCheckoutExpiryRetainsObligation(t *testing.T) {
 	f.s.reconcileAllBilling(t.Context())
 	if retained := retainedCancellation(t, f.s); len(retained) != 0 {
 		t.Fatalf("check begun after expiry left the obligation: %+v", retained)
+	}
+}
+
+// Two sweeps can list the same due row before either claims it. The second
+// snapshot must neither call Stripe nor move the first attempt's retry.
+func TestStaleDueCancellationSnapshotLeavesRetryIntact(t *testing.T) {
+	f := newGraceFixture(t)
+	start := nowMS()
+	f.at(t, start)
+	f.fake.FailNext(cancelSubscription, 2)
+	if err := f.s.endAccessForDeletion(t.Context(), ownerOf(t, f.s.journalPath)); err != nil {
+		t.Fatal(err)
+	}
+	raw := mustRawJournal(t, f.s)
+	dueAt := start + journal.BillingCancellationRetryMs(1)
+	f.at(t, dueAt)
+	first, err := raw.BillingCancellationsDue(t.Context(), dueAt)
+	if err != nil || len(first) != 1 {
+		t.Fatalf("first due snapshot: %+v %v", first, err)
+	}
+	second, err := raw.BillingCancellationsDue(t.Context(), dueAt)
+	if err != nil || len(second) != 1 {
+		t.Fatalf("second due snapshot: %+v %v", second, err)
+	}
+	before := cancelRequests(f.fake)
+	f.s.cancelRetainedDue(t.Context(), raw, first[0])
+	if got := cancelRequests(f.fake); got != before+1 {
+		t.Fatalf("first snapshot sent %d cancellations, want one", got-before)
+	}
+	f.s.cancelRetainedDue(t.Context(), raw, second[0])
+	if got := cancelRequests(f.fake); got != before+1 {
+		t.Fatalf("stale snapshot sent %d cancellations, want one", got-before)
+	}
+	retryAt := dueAt + journal.BillingCancellationRetryMs(2)
+	if due, _ := raw.BillingCancellationsDue(t.Context(), retryAt-1); len(due) != 0 {
+		t.Fatalf("stale snapshot moved retry earlier: %+v", due)
+	}
+	if due, _ := raw.BillingCancellationsDue(t.Context(), retryAt); len(due) != 1 || due[0].Attempts != 2 {
+		t.Fatalf("first retry was replaced: %+v", due)
 	}
 }
 
@@ -370,7 +409,11 @@ func TestOlderCancellationResultKeepsNewerRetrySchedule(t *testing.T) {
 		f.intercept = nil
 		f.at(t, newerAt)
 		f.fake.FailNext(cancelSubscription, 2)
-		f.s.cancelRetained(t.Context(), raw, obligation)
+		current, retained, err := raw.BillingCancellationFor(t.Context(), obligation.CustomerID)
+		if err != nil || !retained {
+			t.Fatalf("current obligation: retained=%v err=%v", retained, err)
+		}
+		f.s.cancelRetainedForEvent(t.Context(), raw, current)
 		f.at(t, newerAt+journal.BillingCancellationRetryMs(10))
 	}
 	f.at(t, retryAt)

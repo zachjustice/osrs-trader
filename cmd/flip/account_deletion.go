@@ -201,7 +201,7 @@ func reportBilling(ctx context.Context, out io.Writer, j *journal.Journal, c bil
 	}
 	if c != nil {
 		for _, o := range due {
-			a, ok, err := j.BeginBillingCancellation(ctx, o.CustomerID, nowMillis())
+			a, ok, err := j.ClaimDueBillingCancellation(ctx, o, nowMillis())
 			if err != nil {
 				return err
 			}
