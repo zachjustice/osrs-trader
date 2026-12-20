@@ -1,15 +1,55 @@
 package journal
 
-// email_change.go is the journal half of the confirmed email
-// change: one call that redeems a change_email token and commits
-// everything that change implies, so no caller has to assemble the pieces
-// (and no caller can assemble them wrongly).
-
 import (
 	"context"
+	"database/sql"
+	"fmt"
 
 	"github.com/zachjustice/osrs-trader/internal/auth"
 )
+
+// EmailProposal names the authenticated Browser and the address to prove.
+type EmailProposal struct {
+	UserID             auth.UserID
+	BrowserSessionHash string
+	Target             auth.NormalizedEmail
+	NowMs              int64
+}
+
+// RequestEmailChange rechecks the Browser under the same lock for every
+// target. A claimed address issues nothing but still ends earlier proposals.
+// Otherwise a surviving link would reveal that the address was taken.
+func (a *AccountActions) RequestEmailChange(ctx context.Context, req EmailProposal) (*IssuedAction, error) {
+	target := req.Target // The queued action must not retain the session hash.
+	issued, err := mintAction(NewAction{
+		UserID: req.UserID, Purpose: auth.ActionChangeEmail, Target: &target, NowMs: req.NowMs,
+	})
+	if err != nil {
+		return nil, err
+	}
+	var delivery *IssuedAction
+	err = withImmediateTx(ctx, a.db, func(ctx context.Context, conn *sql.Conn) error {
+		if err := requireLiveBrowserSession(ctx, conn, req.UserID, req.BrowserSessionHash, req.NowMs); err != nil {
+			return err
+		}
+		if err := retireActions(ctx, conn, req.UserID, &issued.Purpose); err != nil {
+			return err
+		}
+		var claimed bool
+		if err := conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM users WHERE email_key = ?)`, target.Key).Scan(&claimed); err != nil {
+			return fmt.Errorf("journal: check proposed address: %w", err)
+		}
+		if claimed {
+			return nil
+		}
+		delivery = &issued
+		return insertIssuedAction(ctx, conn, issued)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return delivery, nil
+}
 
 // EmailChange is what a confirmed change actually did: whose Account moved,
 // and between which two addresses.

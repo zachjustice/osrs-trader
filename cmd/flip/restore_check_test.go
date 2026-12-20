@@ -14,7 +14,6 @@ import (
 	"filippo.io/age"
 
 	"github.com/zachjustice/osrs-trader/internal/auth"
-	"github.com/zachjustice/osrs-trader/internal/config"
 	"github.com/zachjustice/osrs-trader/internal/deletionledger"
 	"github.com/zachjustice/osrs-trader/internal/journal"
 	"github.com/zachjustice/osrs-trader/internal/journalbackup"
@@ -141,8 +140,7 @@ func newRestoreFixture(t *testing.T) restoreFixture {
 }
 
 func (f restoreFixture) options() restoreCheckOptions {
-	cfg := config.Default()
-	return restoreCheckOptions{backupPath: f.oldArtifact, receiptsPath: f.newArtifact, identityPath: f.identityPath, destination: f.destination, cfg: &cfg,
+	return restoreCheckOptions{backupPath: f.oldArtifact, receiptsPath: f.newArtifact, identityPath: f.identityPath, destination: f.destination,
 		lookupCustomers: func(context.Context, []auth.UserID) (map[auth.UserID]string, error) { return nil, nil }}
 }
 
@@ -279,8 +277,7 @@ func TestRestoreCheckReplaysAFormerLastAdministrator(t *testing.T) {
 		t.Fatal(err)
 	}
 	destination := filepath.Join(t.TempDir(), "journal.db")
-	cfg := config.Default()
-	opts := restoreCheckOptions{backupPath: before, receiptsPath: after, identityPath: identityPath, destination: destination, cfg: &cfg,
+	opts := restoreCheckOptions{backupPath: before, receiptsPath: after, identityPath: identityPath, destination: destination,
 		lookupCustomers: func(context.Context, []auth.UserID) (map[auth.UserID]string, error) { return nil, nil }}
 	var out bytes.Buffer
 	if err := runRestoreCheck(t.Context(), &out, opts, restoreNowMs); err != nil {
@@ -385,6 +382,8 @@ func TestRestoreCheckRefusalsLeaveNothingAtTheDestination(t *testing.T) {
 		{"corrupt backup", func(o *restoreCheckOptions) { o.backupPath = truncated }, "--backup: not a complete, readable backup artifact"},
 		{"unreadable receipts source", func(o *restoreCheckOptions) { o.receiptsPath = corruptReceipts }, "--receipts-from: not a complete, readable backup artifact"},
 		{"missing receipts source", func(o *restoreCheckOptions) { o.receiptsPath = filepath.Join(dir, "missing.age") }, "--receipts-from: no such file"},
+		{"missing current identities", func(o *restoreCheckOptions) { o.currentPath = filepath.Join(dir, "missing.db") }, "--current-journal"},
+		{"receipt artifact as identity evidence", func(o *restoreCheckOptions) { o.currentPath = f.newArtifact }, "--current-journal"},
 		{"older receipts source", func(o *restoreCheckOptions) { o.backupPath, o.receiptsPath = f.newArtifact, f.oldArtifact }, "--receipts-from was taken at"},
 		{"no destination", func(o *restoreCheckOptions) { o.destination = "" }, "--destination is required"},
 		{"destination directory missing", func(o *restoreCheckOptions) { o.destination = filepath.Join(dir, "missing", "journal.db") }, "--destination: its directory"},
@@ -462,5 +461,90 @@ func TestRestoreCheckUpgradesAnOlderSchemaThroughTheNormalOpenPath(t *testing.T)
 	}
 	if left, _ := filepath.Glob(filepath.Join(filepath.Dir(f.destination), "*")); len(left) != 1 {
 		t.Errorf("destination directory holds %v, want the journal alone", left)
+	}
+}
+
+func TestPromoteStagedSyncFailure(t *testing.T) {
+	const (
+		rolledBack   = "rolled back"
+		removeFailed = "unlink failed"
+		resyncFailed = "rollback sync failed"
+		replaced     = "destination replaced"
+	)
+	for _, tc := range []struct {
+		fault           string
+		want, remaining string
+	}{
+		{fault: rolledBack, want: "restored copy removed"},
+		{fault: removeFailed, want: "remove restored copy: permission denied", remaining: "checked"},
+		{fault: resyncFailed, want: "sync removal: permission denied"},
+		{fault: replaced, want: "destination changed", remaining: "replacement"},
+	} {
+		t.Run(tc.fault, func(t *testing.T) {
+			dir := t.TempDir()
+			staged, dest := filepath.Join(dir, "staged"), filepath.Join(dir, "journal.db")
+			if err := os.WriteFile(staged, []byte("checked"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			syncs := 0
+			syncParent := func(parent string) error {
+				if parent != dir {
+					t.Fatalf("syncing wrong directory %q", parent)
+				}
+				syncs++
+				if syncs == 1 {
+					if tc.fault == replaced {
+						if err := os.Remove(dest); err != nil {
+							t.Fatal(err)
+						}
+						if err := os.WriteFile(dest, []byte("replacement"), 0o600); err != nil {
+							t.Fatal(err)
+						}
+					}
+					return &os.PathError{Op: "sync", Path: parent, Err: io.ErrUnexpectedEOF}
+				}
+				if tc.fault == resyncFailed {
+					return os.ErrPermission
+				}
+				return nil
+			}
+			remove := os.Remove
+			if tc.fault == removeFailed {
+				remove = func(path string) error { return &os.PathError{Op: "remove", Path: path, Err: os.ErrPermission} }
+			}
+			err := promoteStaged(staged, dest, syncParent, remove)
+			if err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), "unexpected EOF") {
+				t.Fatalf("got %v, want sync error and %q", err, tc.want)
+			}
+			msg := err.Error()
+			if strings.Contains(msg, dir) || strings.Contains(msg, restoreNotWritten) || strings.Contains(msg, "publication uncertain") != (tc.fault != rolledBack) {
+				t.Fatalf("misleading or unredacted error: %v", err)
+			}
+			if tc.remaining == "" {
+				if _, err := os.Lstat(dest); !os.IsNotExist(err) {
+					t.Fatalf("destination after rollback: %v", err)
+				}
+			} else if got := string(fileBytes(t, dest)); got != tc.remaining {
+				t.Errorf("destination = %q, want %q", got, tc.remaining)
+			}
+		})
+	}
+}
+
+func TestPromoteStagedRefusesLateDestination(t *testing.T) {
+	dir := t.TempDir()
+	staged, dest := filepath.Join(dir, "staged"), filepath.Join(dir, "journal.db")
+	if err := os.WriteFile(staged, []byte("checked"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := requireNewDestination(dest); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dest, []byte("existing"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err := promoteStaged(staged, dest, syncDir, os.Remove)
+	if err == nil || !strings.Contains(err.Error(), restoreNotWritten) || string(fileBytes(t, dest)) != "existing" {
+		t.Fatalf("late destination was not preserved and reported: %v", err)
 	}
 }

@@ -541,7 +541,7 @@ const docTemplate = `{
         },
         "/api/auth/email/verify": {
             "post": {
-                "description": "Public, requires X-CSRF-Token. No query parameters. Body exactly {\"token\": string}, the value from the verification link's fragment. On success the pending Account whose authoritative address the link was sent to becomes active with its verification time recorded, and the link is consumed. No session is created, rotated or revoked, and no cookie is set or cleared: an existing Browser session simply observes the active Account on its next request. Malformed, unknown, expired, consumed, superseded, wrong-purpose and no-longer-eligible tokens are indistinguishable 422 invalid_action responses.",
+                "description": "Public, requires X-CSRF-Token. No query parameters. Body exactly {\"token\": string, \"new_password\": string}. The verification link fragment proves control of the pending Account's current email address. Set the password for the active Account (15-128 Unicode characters, including spaces), consume the link and revoke existing sessions and actions together. Success expires any presented Browser cookie and requires a fresh sign-in. Unusable tokens return 422 invalid_action.",
                 "consumes": [
                     "application/json"
                 ],
@@ -561,7 +561,7 @@ const docTemplate = `{
                         "required": true
                     },
                     {
-                        "description": "token from the verification link",
+                        "description": "token from the verification link and new_password",
                         "name": "body",
                         "in": "body",
                         "required": true,
@@ -1254,7 +1254,7 @@ const docTemplate = `{
         },
         "/api/billing/contexts": {
             "post": {
-                "description": "Public with CSRF. The opaque handle expires after 30 minutes. A target Character is checked against the verified Account before it can be assigned.",
+                "description": "Public with CSRF. The opaque handle expires after 30 minutes. A target Character is checked against the verified Account before it can be assigned. Each client address gets 10 requests per minute with a burst of 10.",
                 "consumes": [
                     "application/json"
                 ],
@@ -1281,6 +1281,24 @@ const docTemplate = `{
                         "description": "OK",
                         "schema": {
                             "$ref": "#/definitions/web.purchaseContextResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Invalid forwarding information",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "429": {
+                        "description": "Client or storage limit reached",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        },
+                        "headers": {
+                            "Retry-After": {
+                                "type": "integer",
+                                "description": "Seconds before retrying"
+                            }
                         }
                     }
                 }
@@ -2247,9 +2265,15 @@ const docTemplate = `{
                         }
                     },
                     "429": {
-                        "description": "Too Many Requests",
+                        "description": "Account or storage limit reached",
                         "schema": {
                             "$ref": "#/definitions/web.errorBody"
+                        },
+                        "headers": {
+                            "Retry-After": {
+                                "type": "integer",
+                                "description": "Seconds before retrying"
+                            }
                         }
                     },
                     "503": {
@@ -4330,7 +4354,7 @@ const docTemplate = `{
         },
         "/health": {
             "get": {
-                "description": "Public and read-only. Anyone receives http and db; admin appears only for a verified, active Browser session whose Account currently holds the administrator role, reread on every probe. A pending or non-administrator Browser, an anonymous caller, and any request carrying an Authorization header (even beside an administrator cookie) receive the public body. db is ok only when the server's already-open journal answers a read at this build's schema version within one second; a journal the server has not opened, or one that is locked, slow or unusable, is unavailable. The status is 503 when the journal is unavailable, when the scheduler is unhealthy (no market generation from the scorer has been installed within two Market Snapshot intervals, the newest installed generation is a failed cycle, or none has loaded since startup; an unreadable generation installs nothing), or when any configured tier's Market Snapshot is unusable by the same rule Recommendations apply; the public body does not say which. Unconfigured mail never changes the status. The probe never fetches the market, scores, writes or opens a database or generation file. Times are Unix milliseconds, null when unknown; tick_started_at_ms and tick_completed_at_ms use the scorer's wall time to measure the cycle that produced the newest installed generation, including a cache-served one. Any query parameter or body is 422. Every response is Cache-Control: no-store.",
+                "description": "Public and read-only. Anyone receives http and db; admin appears only for a verified, active Browser session whose Account currently holds the administrator role, reread on every probe. A pending or non-administrator Browser, an anonymous caller, and any request carrying an Authorization header (even beside an administrator cookie) receive the public body. db is ok only when the server's already-open journal answers a read at this build's schema version within one second; a journal the server has not opened, or one that is locked, slow or unusable, is unavailable. The status is 503 when the journal is unavailable, when the scheduler is unhealthy (no market generation from the scorer has been installed within two Market Snapshot intervals, the newest installed generation is a failed or partial cycle, or none has loaded since startup; an unreadable generation installs nothing), or when any configured tier's Market Snapshot is unusable by the same rule Recommendations apply; the public body does not say which. Unconfigured mail never changes the status. The probe never fetches the market, scores, writes or opens a database or generation file. Times are Unix milliseconds, null when unknown; last_scored_at_ms and latest_market_at_ms come from the newest installed generation whose Market Snapshots were served (a complete cycle) and are not advanced by a partial or failed one; tick_started_at_ms and tick_completed_at_ms use the scorer's wall time to measure the cycle that produced the newest installed generation, including a cache-served one. Any query parameter or body is 422. Every response is Cache-Control: no-store.",
                 "produces": [
                     "application/json"
                 ],
@@ -4714,6 +4738,7 @@ const docTemplate = `{
                         "disabled",
                         "starting",
                         "failing",
+                        "partial",
                         "stalled"
                     ]
                 },
@@ -7417,9 +7442,13 @@ const docTemplate = `{
         "web.verifyEmailRequest": {
             "type": "object",
             "required": [
+                "new_password",
                 "token"
             ],
             "properties": {
+                "new_password": {
+                    "type": "string"
+                },
                 "token": {
                     "type": "string"
                 }

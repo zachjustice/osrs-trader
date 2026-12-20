@@ -141,7 +141,7 @@ func revokeAccountAccess(ctx context.Context, conn *sql.Conn, userID auth.UserID
 		}
 		revoked = append(revoked, revoker.family())
 	}
-	if err := expireLiveActions(ctx, conn, userID, nil, nowMs); err != nil {
+	if err := retireActions(ctx, conn, userID, nil); err != nil {
 		return nil, err
 	}
 	return revoked, nil
@@ -160,9 +160,7 @@ func revokeAccountAccess(ctx context.Context, conn *sql.Conn, userID auth.UserID
 // declared alongside the two redemption events rather than using an ad-hoc
 // audit path.
 //
-// Email verification is deliberately absent for a different reason.
-// Activating a pending Account establishes no new credential and
-// invalidates none, so it records its own event without coming through here.
+// Activation includes the revoked families in its registration event.
 type LifecycleEventType string
 
 const (

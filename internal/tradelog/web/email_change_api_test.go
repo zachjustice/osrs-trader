@@ -17,6 +17,7 @@ import (
 	"log"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -37,15 +38,9 @@ const (
 // emailChangeServer is a secure test server with a hermetic mail boundary:
 // the Sink records every message, the LinkBuilder renders against the same
 // canonical origin the request fixtures use, and the limiters are real.
-func emailChangeServer(t *testing.T) (*Server, *mail.Sink) {
+func emailChangeServer(t *testing.T) (*Server, *testMailbox) {
 	t.Helper()
-	s := secureTestServer(t)
-	sink := &mail.Sink{}
-	links, err := mail.NewLinkBuilder("https://example.com")
-	if err != nil {
-		t.Fatalf("NewLinkBuilder: %v", err)
-	}
-	s.mail = mail.Service{Transport: sink, Links: links, Limits: mail.NewLimiters(bytes.Repeat([]byte{0x33}, 32))}
+	s, sink := mailServer(t)
 	seedCredential(t, s.journalPath, emailChangeOwnerID, emailChangeOwner, authTestPassword, "active", true)
 	seedCredential(t, s.journalPath, emailChangeForeignID, emailChangeForeign, authTestPassword, "active", true)
 	return s, sink
@@ -84,7 +79,7 @@ func tokenFrom(t *testing.T, link string) string {
 
 // requestChange performs a successful email-change request and returns the
 // token from the message the Sink recorded.
-func requestChange(t *testing.T, s *Server, sink *mail.Sink, c *authClient, target string) string {
+func requestChange(t *testing.T, s *Server, sink *testMailbox, c *authClient, target string) string {
 	t.Helper()
 	before := len(sink.Messages())
 	rr := c.postJSONCSRF("/api/me/email", emailChangeBody(target, authTestPassword))
@@ -401,17 +396,73 @@ func TestEmailChangeRequestIsUnavailableWithoutAConfiguredTransport(t *testing.T
 	}
 }
 
-func TestEmailChangeRequestReportsADeliveryFailure(t *testing.T) {
-	s, sink := emailChangeServer(t)
-	sink.Err = mail.ErrMailUnavailable
-	c := loggedIn(t, s, emailChangeOwner)
-
-	rr := c.postJSONCSRF("/api/me/email", emailChangeBody(emailChangeTarget, authTestPassword))
-	if rr.Code != http.StatusServiceUnavailable {
-		t.Fatalf("status = %d, want 503: %s", rr.Code, rr.Body.String())
+func TestEmailChangeAfterLogoutCannotProbeTargetsOrCancelANewerProposal(t *testing.T) {
+	stale := func(target string) *httptest.ResponseRecorder {
+		t.Helper()
+		s, sink := emailChangeServer(t)
+		old := loggedIn(t, s, emailChangeOwner)
+		req := httptest.NewRequest(http.MethodPost, "https://example.com/api/me/email",
+			bytes.NewReader(emailChangeBody(target, authTestPassword)))
+		req.AddCookie(mustSessionCookie(t, old))
+		req.Header.Set("Content-Type", "application/json")
+		var newer string
+		rr := httptest.NewRecorder()
+		s.sessionLoadMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			principal, err := s.authenticateBrowser(r.Context())
+			if err != nil || principal == nil {
+				t.Fatalf("authentication: %v", err)
+			}
+			// Another tab logs out and signs in again after policy admission.
+			if got := old.postCSRF("/api/auth/logout", nil).Code; got != http.StatusNoContent {
+				t.Fatalf("logout = %d", got)
+			}
+			newer = requestChange(t, s, sink, loggedIn(t, s, emailChangeOwner), emailChangeTarget)
+			s.handleRequestEmailChange(w, r.WithContext(withPrincipal(r.Context(), principal)))
+		})).ServeHTTP(rr, req)
+		if rr.Code != http.StatusUnauthorized {
+			t.Errorf("stale proposal for %s = %d, want 401", target, rr.Code)
+		}
+		assertSessionCookieExpired(t, rr)
+		if len(sink.Messages()) != 1 {
+			t.Error("revoked session triggered a delivery")
+		}
+		if got := newAuthClient(t, s).postJSONCSRF("/api/auth/email/change-confirm", confirmBody(newer)).Code; got != http.StatusNoContent {
+			t.Errorf("newer proposal invalidated by stale request: %d", got)
+		}
+		return rr
 	}
-	if len(sink.Messages()) != 0 {
-		t.Errorf("a failed send recorded %d messages", len(sink.Messages()))
+	free, claimed := stale("free@example.com"), stale(emailChangeForeign)
+	if free.Code != claimed.Code || free.Body.String() != claimed.Body.String() ||
+		!reflect.DeepEqual(free.Result().Header, claimed.Result().Header) {
+		t.Error("stale request disclosed whether the proposed address was taken")
+	}
+}
+
+func TestEmailChangeNeverRestoresAnEarlierProposal(t *testing.T) {
+	for _, tc := range replacementFailures {
+		t.Run(tc.name, func(t *testing.T) {
+			s, sink := emailChangeServer(t)
+			c := loggedIn(t, s, emailChangeOwner)
+			control := c.postJSONCSRF("/api/me/email", emailChangeBody(emailChangeForeign, authTestPassword))
+			earlier := requestChange(t, s, sink, c, "typo@example.com")
+			refused := failNextSend(t, sink, tc.err)
+			rr := c.postJSONCSRF("/api/me/email", emailChangeBody(emailChangeTarget, authTestPassword))
+			assertSamePublicReply(t, control, rr)
+			s.mailQueue.workers.Wait()
+			if len(*refused) != 1 {
+				t.Fatal("missing attempted delivery")
+			}
+			if got := c.postJSONCSRF("/api/auth/email/change-confirm", confirmBody(earlier)); got.Code != http.StatusUnprocessableEntity {
+				t.Fatalf("earlier proposal = %d, want 422", got.Code)
+			}
+			want := http.StatusUnprocessableEntity
+			if tc.replacementLive {
+				want = http.StatusNoContent
+			}
+			if got := c.postJSONCSRF("/api/auth/email/change-confirm", confirmBody(tokenFrom(t, (*refused)[0]))); got.Code != want {
+				t.Fatalf("replacement proposal = %d, want %d", got.Code, want)
+			}
+		})
 	}
 }
 
@@ -428,6 +479,7 @@ func TestEmailChangeRequestSendsOnlyAfterTheActionCommits(t *testing.T) {
 	if rr := c.postJSONCSRF("/api/me/email", emailChangeBody(emailChangeTarget, authTestPassword)); rr.Code != http.StatusAccepted {
 		t.Fatalf("POST /api/me/email = %d, want 202: %s", rr.Code, rr.Body.String())
 	}
+	s.mailQueue.workers.Wait()
 	if committed != 1 {
 		t.Errorf("%d committed actions at the moment of Send, want 1", committed)
 	}
@@ -492,15 +544,17 @@ func TestConfirmationExpiresAPresentedSessionCookie(t *testing.T) {
 	if rr.Code != http.StatusNoContent {
 		t.Fatalf("confirmation = %d, want 204: %s", rr.Code, rr.Body.String())
 	}
-	var expired bool
+	assertSessionCookieExpired(t, rr)
+}
+
+func assertSessionCookieExpired(t *testing.T, rr *httptest.ResponseRecorder) {
+	t.Helper()
 	for _, ck := range rr.Result().Cookies() {
-		if ck.Name == browserSessionCookieName && (ck.MaxAge < 0 || ck.Value == "") {
-			expired = true
+		if ck.Name == browserSessionCookieName && ck.MaxAge < 0 && ck.Value == "" {
+			return
 		}
 	}
-	if !expired {
-		t.Errorf("the response did not expire the presented session cookie: %v", rr.Result().Cookies())
-	}
+	t.Error("response did not expire the Browser session cookie")
 }
 
 // TestConfirmationNotifiesTheFormerAddressWithoutALink pins the advisory:
@@ -744,6 +798,7 @@ func TestEmailChangeLogsCarryNoSecretOrAddress(t *testing.T) {
 		t.Fatalf("confirmation = %d, want 204: %s", rr.Code, rr.Body.String())
 	}
 
+	s.mailQueue.workers.Wait()
 	for _, secret := range []string{token, authTestPassword, emailChangeOwner, emailChangeTarget} {
 		if strings.Contains(logs.String(), secret) {
 			t.Errorf("logs leak %q:\n%s", secret, logs.String())
@@ -755,7 +810,7 @@ func TestEmailChangeLogsCarryNoSecretOrAddress(t *testing.T) {
 
 // requestChangeForForeign gives a test a second, independently confirmable
 // token belonging to the OTHER Account.
-func requestChangeForForeign(t *testing.T, s *Server, sink *mail.Sink) string {
+func requestChangeForForeign(t *testing.T, s *Server, sink *testMailbox) string {
 	t.Helper()
 	c := loggedIn(t, s, emailChangeForeign)
 	return requestChange(t, s, sink, c, "foreign-target@example.com")

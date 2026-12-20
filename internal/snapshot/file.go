@@ -70,16 +70,23 @@ var fileMagic = [8]byte{'f', 'l', 'i', 'p', 'g', 'e', 'n', 0}
 
 const headerSize = len(fileMagic) + 4 + sha256.Size + 8
 
-const checksumSize = 4
+const (
+	checksumSize       = 4
+	maxGenerationBytes = 64 << 20
+	maxDecodedBytes    = 128 << 20
+	maxPayloadBytes    = maxGenerationBytes - headerSize - checksumSize
+	maxPublishedBytes  = 21 // uint64 in decimal plus newline
+)
 
 var castagnoli = crc32.MakeTable(crc32.Castagnoli)
 
 // Reasons LoadGeneration refuses a file.
 var (
-	ErrUnknownFormat = errors.New("generation file has an unknown format version")
-	ErrTruncated     = errors.New("generation file is truncated")
-	ErrTrailingBytes = errors.New("generation file has trailing bytes")
-	ErrCorrupt       = errors.New("generation file is corrupt")
+	ErrGenerationTooLarge = errors.New("generation exceeds size limit")
+	ErrUnknownFormat      = errors.New("generation file has an unknown format version")
+	ErrTruncated          = errors.New("generation file is truncated")
+	ErrTrailingBytes      = errors.New("generation file has trailing bytes")
+	ErrCorrupt            = errors.New("generation file is corrupt")
 )
 
 // wireGeneration is a Generation as the file holds it.
@@ -127,13 +134,17 @@ func PublishGeneration(dir string, g Generation) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
+	raw, err := encodeGeneration(g)
+	if err != nil {
+		return err
+	}
 	if err := replaceFile(dir, publishedFileName, func(w io.Writer) error {
 		_, err := fmt.Fprintf(w, "%d\n", g.Number)
 		return err
 	}); err != nil {
 		return fmt.Errorf("record published generation %d: %w", g.Number, err)
 	}
-	if err := replaceFile(dir, generationFileName, func(w io.Writer) error { return encodeGeneration(w, g) }); err != nil {
+	if err := replaceFile(dir, generationFileName, func(w io.Writer) error { _, err := w.Write(raw); return err }); err != nil {
 		return fmt.Errorf("write generation %d: %w", g.Number, err)
 	}
 	return nil
@@ -143,12 +154,20 @@ func PublishGeneration(dir string, g Generation) error {
 // when none has been. A number that cannot be read is an error, not zero,
 // because guessing low would reuse one.
 func LastPublished(dir string) (uint64, error) {
-	raw, err := os.ReadFile(filepath.Join(dir, publishedFileName))
+	f, err := os.Open(filepath.Join(dir, publishedFileName))
 	if errors.Is(err, os.ErrNotExist) {
 		return 0, nil
 	}
 	if err != nil {
 		return 0, err
+	}
+	defer f.Close()
+	raw, err := io.ReadAll(io.LimitReader(f, maxPublishedBytes+1))
+	if err != nil {
+		return 0, err
+	}
+	if len(raw) > maxPublishedBytes {
+		return 0, fmt.Errorf("published generation number exceeds %d bytes", maxPublishedBytes)
 	}
 	n, err := strconv.ParseUint(strings.TrimSpace(string(raw)), 10, 64)
 	if err != nil {
@@ -159,7 +178,8 @@ func LastPublished(dir string) (uint64, error) {
 
 // LoadGeneration reads dir's current generation. A missing file is an
 // error satisfying errors.Is(err, os.ErrNotExist); an unreadable one wraps
-// ErrUnknownFormat, ErrTruncated, ErrTrailingBytes or ErrCorrupt.
+// ErrGenerationTooLarge, ErrUnknownFormat, ErrTruncated, ErrTrailingBytes
+// or ErrCorrupt.
 //
 // The returned Generation's Snapshots and Listed are freshly decoded and
 // owned by the caller; tiers that shared their measurements in the cycle
@@ -184,11 +204,18 @@ func GenerationPath(dir string) string { return filepath.Join(dir, generationFil
 // judge, from the file it holds, whether it has read that generation
 // before.
 func ReadGeneration(r io.Reader) (Generation, error) {
-	raw, err := io.ReadAll(r)
-	if err != nil {
-		return Generation{}, err
+	var size int64 = -1
+	if file, ok := r.(*os.File); ok {
+		info, err := file.Stat()
+		if err != nil {
+			return Generation{}, err
+		}
+		size = info.Size()
+		if size > maxGenerationBytes {
+			return Generation{}, ErrGenerationTooLarge
+		}
 	}
-	return decodeGeneration(raw)
+	return decodeGeneration(r, size)
 }
 
 // replaceFile atomically replaces dir/name with what write produces. The
@@ -237,7 +264,11 @@ func replaceFile(dir, name string, write func(io.Writer) error) (err error) {
 	return d.Sync()
 }
 
-func encodeGeneration(w io.Writer, g Generation) error {
+func encodeGeneration(g Generation) ([]byte, error) {
+	e := &encoder{b: make([]byte, headerSize)}
+	if !e.budget.reserve(len(g.Snapshots), reflect.TypeFor[*Snapshot]().Size()) {
+		return nil, ErrGenerationTooLarge
+	}
 	wg := wireGeneration{Number: g.Number, StartedAtMs: g.StartedAtMs, CompletedAtMs: g.CompletedAtMs, Listed: g.Listed}
 	if g.Err != nil {
 		msg := g.Err.Error()
@@ -249,6 +280,9 @@ func encodeGeneration(w io.Writer, g Generation) error {
 	for i, s := range g.Snapshots {
 		if s == nil {
 			continue
+		}
+		if !e.budget.snapshot(len(s.measurements), len(s.evaluations)) {
+			return nil, ErrGenerationTooLarge
 		}
 		ws := &wireSnapshot{
 			Tier: int64(s.tier), GeneratedAtMs: s.generatedAtMs, LatestObservedAtMs: s.latestObservedAtMs,
@@ -267,27 +301,28 @@ func encodeGeneration(w io.Writer, g Generation) error {
 	}
 
 	c := wireCodec()
-	e := &encoder{}
 	c.enc(e, reflect.ValueOf(&wg).Elem())
+	if e.tooLarge() {
+		return nil, ErrGenerationTooLarge
+	}
 
-	var header [headerSize]byte
-	n := copy(header[:], fileMagic[:])
+	header, payload := e.b[:headerSize], e.b[headerSize:]
+	n := copy(header, fileMagic[:])
 	binary.LittleEndian.PutUint32(header[n:], formatRevision)
 	n += 4
 	n += copy(header[n:], c.layout[:])
-	binary.LittleEndian.PutUint64(header[n:], uint64(len(e.b)))
-	var sum [checksumSize]byte
-	binary.LittleEndian.PutUint32(sum[:], crc32.Checksum(e.b, castagnoli))
-	for _, part := range [][]byte{header[:], e.b, sum[:]} {
-		if _, err := w.Write(part); err != nil {
-			return err
-		}
-	}
-	return nil
+	binary.LittleEndian.PutUint64(header[n:], uint64(len(payload)))
+	return binary.LittleEndian.AppendUint32(e.b, crc32.Checksum(payload, castagnoli)), nil
 }
 
-func decodeGeneration(raw []byte) (Generation, error) {
+func decodeGeneration(r io.Reader, size int64) (Generation, error) {
 	c := wireCodec()
+	var header [headerSize]byte
+	read, err := io.ReadFull(r, header[:])
+	if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
+		return Generation{}, err
+	}
+	raw := header[:read]
 	if len(raw) < len(fileMagic) {
 		return Generation{}, fmt.Errorf("%w: %d bytes", ErrTruncated, len(raw))
 	}
@@ -307,15 +342,27 @@ func decodeGeneration(raw []byte) (Generation, error) {
 			ErrUnknownFormat, revision, layout[:8], formatRevision, c.layout[:8])
 	}
 	length := binary.LittleEndian.Uint64(raw[n:])
-	n += 8
-	rest := uint64(len(raw) - n)
-	if want := length + checksumSize; length > math.MaxInt64-checksumSize || rest < want {
-		return Generation{}, fmt.Errorf("%w: %d bytes after the header, want %d", ErrTruncated, rest, length+checksumSize)
-	} else if rest > want {
-		return Generation{}, fmt.Errorf("%w: %d bytes after the checksum", ErrTrailingBytes, rest-want)
+	if length > uint64(maxPayloadBytes) {
+		return Generation{}, ErrGenerationTooLarge
 	}
-	payload := raw[n : n+int(length)]
-	if crc32.Checksum(payload, castagnoli) != binary.LittleEndian.Uint32(raw[n+int(length):]) {
+	want := int(length) + checksumSize
+	if size >= 0 && size < int64(headerSize+want) {
+		return Generation{}, ErrTruncated
+	}
+	// One extra byte detects trailing data even if the file grew after Stat.
+	body := make([]byte, want+1)
+	read, err = io.ReadFull(r, body)
+	if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
+		return Generation{}, err
+	}
+	if read < want {
+		return Generation{}, fmt.Errorf("%w: %d bytes after the header, want %d", ErrTruncated, read, want)
+	}
+	if read > want {
+		return Generation{}, ErrTrailingBytes
+	}
+	payload := body[:length]
+	if crc32.Checksum(payload, castagnoli) != binary.LittleEndian.Uint32(body[length:]) {
 		return Generation{}, fmt.Errorf("%w: checksum mismatch", ErrCorrupt)
 	}
 
@@ -333,6 +380,9 @@ func decodeGeneration(raw []byte) (Generation, error) {
 		g.Err = errors.New(*wg.Err)
 	}
 	if wg.Snapshots != nil {
+		if !d.budget.reserve(len(wg.Snapshots), reflect.TypeFor[*Snapshot]().Size()) {
+			return Generation{}, ErrGenerationTooLarge
+		}
 		g.Snapshots = make([]*Snapshot, len(wg.Snapshots))
 	}
 	for i, ws := range wg.Snapshots {
@@ -349,6 +399,9 @@ func decodeGeneration(raw []byte) (Generation, error) {
 		}
 		if ws.Tier < math.MinInt32 || ws.Tier > math.MaxInt32 {
 			return Generation{}, fmt.Errorf("%w: tier %d", ErrCorrupt, ws.Tier)
+		}
+		if !d.budget.snapshot(len(measurements), len(ws.Evaluations)) {
+			return Generation{}, ErrGenerationTooLarge
 		}
 		s := own(int(ws.Tier), ws.GeneratedAtMs, measurements, ws.Evaluations)
 		s.latestObservedAtMs = ws.LatestObservedAtMs
@@ -475,7 +528,9 @@ func compile(t reflect.Type) *typeCodec {
 		return &typeCodec{
 			enc: func(e *encoder, v reflect.Value) {
 				e.b = binary.AppendUvarint(e.b, uint64(v.Len()))
-				e.b = append(e.b, v.String()...)
+				if e.reserve(v.Len(), 1) {
+					e.b = append(e.b, v.String()...)
+				}
 			},
 			dec: func(d *decoder, v reflect.Value) error {
 				n, err := d.length()
@@ -485,6 +540,9 @@ func compile(t reflect.Type) *typeCodec {
 				b, err := d.take(n)
 				if err != nil {
 					return err
+				}
+				if !d.budget.reserve(n, 1) {
+					return ErrGenerationTooLarge
 				}
 				v.SetString(string(b))
 				return nil
@@ -498,8 +556,10 @@ func compile(t reflect.Type) *typeCodec {
 					e.b = append(e.b, 0)
 					return
 				}
-				e.b = append(e.b, 1)
-				elem.enc(e, v.Elem())
+				if e.reserve(1, t.Elem().Size()) {
+					e.b = append(e.b, 1)
+					elem.enc(e, v.Elem())
+				}
 			},
 			dec: func(d *decoder, v reflect.Value) error {
 				b, err := d.byte()
@@ -508,6 +568,9 @@ func compile(t reflect.Type) *typeCodec {
 				}
 				if b == 0 {
 					return nil
+				}
+				if !d.budget.reserve(1, t.Elem().Size()) {
+					return ErrGenerationTooLarge
 				}
 				p := reflect.New(t.Elem())
 				if err := elem.dec(d, p.Elem()); err != nil {
@@ -526,9 +589,15 @@ func compile(t reflect.Type) *typeCodec {
 					e.b = append(e.b, 0)
 					return
 				}
+				if !e.reserve(v.Len(), t.Elem().Size()) {
+					return
+				}
 				e.b = binary.AppendUvarint(e.b, uint64(v.Len())+1)
 				for i := 0; i < v.Len(); i++ {
 					elem.enc(e, v.Index(i))
+					if e.tooLarge() {
+						return
+					}
 				}
 			},
 			dec: func(d *decoder, v reflect.Value) error {
@@ -540,6 +609,9 @@ func compile(t reflect.Type) *typeCodec {
 					return nil
 				}
 				n--
+				if !d.budget.reserve(n, t.Elem().Size()) {
+					return ErrGenerationTooLarge
+				}
 				s := reflect.MakeSlice(t, n, n)
 				for i := 0; i < n; i++ {
 					if err := elem.dec(d, s.Index(i)); err != nil {
@@ -572,6 +644,9 @@ func compile(t reflect.Type) *typeCodec {
 			enc: func(e *encoder, v reflect.Value) {
 				for i, f := range fields {
 					f.enc(e, v.Field(i))
+					if e.tooLarge() {
+						return
+					}
 				}
 			},
 			dec: func(d *decoder, v reflect.Value) error {
@@ -590,11 +665,41 @@ func compile(t reflect.Type) *typeCodec {
 // notCarried reports a field tagged `snapshot:"-"`; see the file doc.
 func notCarried(f reflect.StructField) bool { return f.Tag.Get("snapshot") == "-" }
 
-type encoder struct{ b []byte }
+// A short length prefix can request a large backing array. Charge the
+// decoded data on both sides so the scorer publishes only readable files.
+type decodeBudget struct{ used uint64 }
+
+func (b *decodeBudget) reserve(count int, width uintptr) bool {
+	if width > 0 && uint64(count) > (maxDecodedBytes-b.used)/uint64(width) {
+		return false
+	}
+	b.used += uint64(count) * uint64(width)
+	return true
+}
+
+// Each tier builds its own indexes even when it shares measurements.
+func (b *decodeBudget) snapshot(measurements, evaluations int) bool {
+	return b.reserve(1, reflect.TypeFor[Snapshot]().Size()) &&
+		b.reserve(measurements+evaluations, reflect.TypeFor[int64]().Size()+reflect.TypeFor[int]().Size())
+}
+
+type encoder struct {
+	budget   decodeBudget
+	b        []byte
+	overflow bool
+}
+
+func (e *encoder) reserve(count int, width uintptr) bool {
+	e.overflow = e.overflow || count > maxGenerationBytes-checksumSize-len(e.b) || !e.budget.reserve(count, width)
+	return !e.overflow
+}
+
+func (e *encoder) tooLarge() bool { return e.overflow || len(e.b) > maxGenerationBytes-checksumSize }
 
 type decoder struct {
-	b   []byte
-	off int
+	budget decodeBudget
+	b      []byte
+	off    int
 }
 
 func (d *decoder) corrupt(what string) error {

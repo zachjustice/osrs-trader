@@ -577,6 +577,8 @@ CREATE INDEX usage_ideas_by_item
 
 CREATE UNIQUE INDEX billing_one_pending_purchase ON billing_purchases(user_id) WHERE status='pending';
 
+CREATE INDEX billing_contexts_expiry ON billing_contexts(expires_at_ms);
+
 CREATE UNIQUE INDEX billing_one_pending_increase ON billing_increases(user_id) WHERE status='pending';
 
 CREATE TRIGGER users_active_insert_verified
@@ -629,36 +631,6 @@ BEGIN
     SELECT RAISE(ABORT, 'ge_offers.pairing is set once');
 END;
 
-CREATE TRIGGER ge_offers_insert_pairing_target
-    BEFORE INSERT ON ge_offers
-    WHEN NEW.duplicate_of IS NOT NULL
-     AND (NEW.duplicate_of = NEW.uuid OR EXISTS (SELECT 1 FROM ge_offers t
-         WHERE t.user_id = NEW.user_id AND t.character_id = NEW.character_id
-           AND t.uuid = NEW.duplicate_of AND t.pairing <> 'none'))
-BEGIN
-    SELECT RAISE(ABORT, 'ge_offers.duplicate_of needs a distinct counted Offer');
-END;
-
-CREATE TRIGGER ge_offers_update_pairing_target
-    BEFORE UPDATE OF pairing, duplicate_of, user_id, character_id ON ge_offers
-    WHEN NEW.duplicate_of IS NOT NULL
-     AND (OLD.pairing = 'none' OR NEW.user_id <> OLD.user_id OR NEW.character_id <> OLD.character_id)
-     AND (NEW.duplicate_of = NEW.uuid OR EXISTS (SELECT 1 FROM ge_offers t
-         WHERE t.user_id = NEW.user_id AND t.character_id = NEW.character_id
-           AND t.uuid = NEW.duplicate_of AND t.pairing <> 'none'))
-BEGIN
-    SELECT RAISE(ABORT, 'ge_offers.duplicate_of needs a distinct counted Offer');
-END;
-
-CREATE TRIGGER ge_offers_pairing_target_stays_counted
-    BEFORE UPDATE OF pairing ON ge_offers
-    WHEN OLD.pairing = 'none' AND NEW.pairing <> 'none'
-     AND EXISTS (SELECT 1 FROM ge_offers d
-         WHERE d.user_id = NEW.user_id AND d.character_id = NEW.character_id AND d.duplicate_of = NEW.uuid)
-BEGIN
-    SELECT RAISE(ABORT, 'ge_offers.pairing target stays counted');
-END;
-
 CREATE TRIGGER ge_offers_first_progress_set_once
     BEFORE UPDATE OF first_state, first_qty_filled ON ge_offers
     WHEN NEW.first_state IS NOT OLD.first_state OR NEW.first_qty_filled IS NOT OLD.first_qty_filled
@@ -686,6 +658,20 @@ CREATE TRIGGER ge_offer_observations_immutable
     BEFORE UPDATE ON ge_offer_observations
 BEGIN
     SELECT RAISE(ABORT, 'ge_offer_observations rows are immutable');
+END;
+
+CREATE TRIGGER decisions_insert_offer_needs_accept
+    BEFORE INSERT ON decisions
+    WHEN NEW.offer_uuid IS NOT NULL AND NEW.action <> 'accept'
+BEGIN
+    SELECT RAISE(ABORT, 'only an accepted decision can link an offer');
+END;
+
+CREATE TRIGGER decisions_update_offer_needs_accept
+    BEFORE UPDATE OF action, offer_uuid ON decisions
+    WHEN NEW.offer_uuid IS NOT NULL AND NEW.action <> 'accept'
+BEGIN
+    SELECT RAISE(ABORT, 'only an accepted decision can link an offer');
 END;
 
 CREATE TRIGGER recommendations_insert_request_key_hash

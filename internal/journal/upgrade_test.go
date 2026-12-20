@@ -492,10 +492,18 @@ var upgradeFixtures = map[int]func(t *testing.T, db *sql.DB){
 	50: seedV38Rows,
 	51: seedV38Rows,
 	52: seedV38Rows,
-	53: seedV38Rows,
-	54: seedV38Rows,
-	55: seedV38Rows,
-	56: seedV38Rows,
+	53: seedV53Rows,
+	54: seedV53Rows,
+	55: seedV53Rows,
+}
+
+func seedV53Rows(t *testing.T, db *sql.DB) {
+	t.Helper()
+	seedV38Rows(t, db)
+	if _, err := db.Exec(`INSERT INTO billing_contexts(handle_digest,characters,interval,expires_at_ms)
+		VALUES(zeroblob(32),3,'annual',1800000)`); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // seedV13Rows is the base rows plus an adopted Offer, which v13 could store
@@ -2047,8 +2055,8 @@ func TestUpgradeToV52KeepsRecoveriesInsideTheirSession(t *testing.T) {
 	}
 }
 
-func TestUpgradeToV53RequiresADistinctCountedPairingTarget(t *testing.T) {
-	seed := func(t *testing.T, rows string) string {
+func TestUpgradeToV53RefusesASkipLinkedToAnOffer(t *testing.T) {
+	seed := func(t *testing.T, action string) string {
 		t.Helper()
 		path := filepath.Join(t.TempDir(), "journal.db")
 		db, err := sql.Open("sqlite", path)
@@ -2058,6 +2066,59 @@ func TestUpgradeToV53RequiresADistinctCountedPairingTarget(t *testing.T) {
 		for _, stmt := range []string{
 			string(readFile(t, goldenPath(52))),
 			`PRAGMA user_version=52`,
+			`INSERT INTO users(user_id,email,email_key,display_name,status,role,email_verified_at_ms,created_at_ms,updated_at_ms) VALUES
+				('u1','u1@example.com','u1@example.com','U1','active','user',1,1,1)`,
+			`INSERT INTO characters (character_id, user_id, account_hash, membership, linked_at_ms) VALUES ('c1', 'u1', 7, 'unknown', 1)`,
+			`INSERT INTO recommendations (user_id, character_id, created_at_ms, source, git_sha, semantics, config_json, request_key, request_hash, response_json)
+				VALUES ('u1', 'c1', 10, 'recommendation', 'abc', 6, '{}', 'key-1', 'hash-1', '{"items":[]}')`,
+			`INSERT INTO ge_offers (user_id, character_id, uuid, item_id, item_name, is_buy, price, qty_filled, qty_total, state, imported_at_ms)
+				VALUES ('u1', 'c1', 'offer-1', 561, 'Nature rune', 1, 100, 0, 10, 'BUYING', 1)`,
+			`INSERT INTO decisions (user_id, character_id, decided_at_ms, recommendation_id, item_id, action, buy, sell, qty, net_unit, offer_uuid, decision_id)
+				VALUES ('u1', 'c1', 21, 1, 561, '` + action + `', 100, 120, 10, 18.5, 'offer-1', 'dec-1')`,
+		} {
+			if _, err := db.Exec(stmt); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := db.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+
+	t.Run("a linked accept", func(t *testing.T) {
+		j, err := Open(seed(t, "accept"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer j.Close()
+		if _, err := j.db.Exec(`UPDATE decisions SET action = 'skip' WHERE decision_id = 'dec-1'`); err == nil {
+			t.Fatal("upgraded journal let a linked accept become a skip")
+		}
+	})
+	t.Run("a linked skip", func(t *testing.T) {
+		path := seed(t, "skip")
+		if j, err := Open(path); err == nil {
+			j.Close()
+			t.Fatal("upgrade kept a skip linked to an Offer")
+		}
+		if got := userVersion(t, path); got != 52 {
+			t.Fatalf("user_version = %d, want 52", got)
+		}
+	})
+}
+
+func TestUpgradeToV55RequiresADistinctCountedPairingTarget(t *testing.T) {
+	seed := func(t *testing.T, rows string) string {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), "journal.db")
+		db, err := sql.Open("sqlite", path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, stmt := range []string{
+			string(readFile(t, goldenPath(54))),
+			`PRAGMA user_version=54`,
 			`INSERT INTO users(user_id,email,email_key,display_name,status,role,email_verified_at_ms,created_at_ms,updated_at_ms) VALUES
 				('u1','u1@example.com','u1@example.com','U1','active','user',1,1,1)`,
 			`INSERT INTO characters(user_id,character_id,account_hash,membership,linked_at_ms) VALUES ('u1','c1',1,'unknown',1)`,
@@ -2108,7 +2169,7 @@ func TestUpgradeToV53RequiresADistinctCountedPairingTarget(t *testing.T) {
 	}
 }
 
-// A v54 UPDATE trigger cannot see an INSERT OR REPLACE of a counted target.
+// Simulate a legacy journal after an INSERT OR REPLACE of a counted target.
 func TestUpgradeToV55RejectsReplacedPairingTarget(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "journal.db")
 	db, err := sql.Open("sqlite", path)
@@ -2145,15 +2206,15 @@ func TestUpgradeToV55RejectsReplacedPairingTarget(t *testing.T) {
 	}
 }
 
-func TestUpgradeToV56RejectsOfferKeyReplacement(t *testing.T) {
+func TestUpgradeToV55RejectsOfferKeyReplacement(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "journal.db")
 	db, err := sql.Open("sqlite", path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, stmt := range []string{
-		string(readFile(t, goldenPath(55))),
-		`PRAGMA user_version=55`,
+		string(readFile(t, goldenPath(54))),
+		`PRAGMA user_version=54`,
 		`INSERT INTO users(user_id,email,email_key,display_name,status,role,email_verified_at_ms,created_at_ms,updated_at_ms) VALUES ('u1','u1@example.com','u1@example.com','U1','active','user',1,1,1)`,
 		`INSERT INTO characters(user_id,character_id,account_hash,membership,linked_at_ms) VALUES ('u1','c1',1,'unknown',1)`,
 		`INSERT INTO ge_offers(user_id,character_id,uuid,item_id,item_name,is_buy,price,qty_filled,qty_total,state,imported_at_ms) VALUES

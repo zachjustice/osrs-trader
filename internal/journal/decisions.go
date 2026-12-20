@@ -16,12 +16,89 @@ import (
 // no Recommendation with the decision's recommendation_id.
 var ErrRecommendationNotFound = errors.New("journal: recommendation_id not found for decision")
 
+// ErrSkipWithOffer is InsertDecision's refusal of a skip naming an Offer: a
+// linked Offer is evidence for an accepted Decision only.
+var ErrSkipWithOffer = errors.New("journal: only an accepted decision can link an offer")
+
 // -- decisions ---------------------------------------------------------------
+
+// DecisionState is the choice and its evidence. The linked Offer exists only
+// in AcceptedWithOffer; the other variants cannot carry an Offer.
+type DecisionState interface {
+	decisionState()
+}
+
+type SkippedDecision struct{}
+type AcceptedAwaitingOffer struct{}
+type AcceptedWithOffer struct{ OfferUUID string }
+
+func (SkippedDecision) decisionState()       {}
+func (AcceptedAwaitingOffer) decisionState() {}
+func (AcceptedWithOffer) decisionState()     {}
+
+// linkAcceptedOffer is the only transition from an accepted click to an
+// attributed Offer. Repeated uploads cannot replace the first link.
+func linkAcceptedOffer(state DecisionState, offerUUID string) (DecisionState, bool) {
+	if _, ok := state.(AcceptedAwaitingOffer); !ok || offerUUID == "" {
+		return state, false
+	}
+	return AcceptedWithOffer{OfferUUID: offerUUID}, true
+}
+
+func stateFromColumns(action string, offerUUID *string) (DecisionState, error) {
+	switch {
+	case action == "skip" && offerUUID == nil:
+		return SkippedDecision{}, nil
+	case action == "accept" && offerUUID == nil:
+		return AcceptedAwaitingOffer{}, nil
+	case action == "accept" && offerUUID != nil && *offerUUID != "":
+		return AcceptedWithOffer{OfferUUID: *offerUUID}, nil
+	case action == "skip" && offerUUID != nil:
+		return nil, ErrSkipWithOffer
+	default:
+		return nil, fmt.Errorf("journal: invalid decision action or offer")
+	}
+}
+
+func decisionColumnsForState(state DecisionState) (string, *string, error) {
+	switch s := state.(type) {
+	case SkippedDecision:
+		return "skip", nil, nil
+	case AcceptedAwaitingOffer:
+		return "accept", nil, nil
+	case AcceptedWithOffer:
+		if s.OfferUUID == "" {
+			return "", nil, fmt.Errorf("journal: linked offer uuid is empty")
+		}
+		return "accept", &s.OfferUUID, nil
+	default:
+		return "", nil, fmt.Errorf("journal: decision state is required")
+	}
+}
+
+// resolvedState accepts the old row fields at legacy call sites. State is the
+// canonical choice for new callers; storage always writes its projection.
+func (d Decision) resolvedState() (DecisionState, error) {
+	if d.State != nil {
+		action, offerUUID, err := decisionColumnsForState(d.State)
+		if err != nil {
+			return nil, err
+		}
+		if d.Action != "" && d.Action != action {
+			return nil, fmt.Errorf("journal: decision state conflicts with action")
+		}
+		if d.OfferUUID != nil && (offerUUID == nil || *d.OfferUUID != *offerUUID) {
+			return nil, ErrSkipWithOffer
+		}
+		return d.State, nil
+	}
+	return stateFromColumns(d.Action, d.OfferUUID)
+}
 
 // Decision is one `decisions` row: this Account's accept/skip choice for one
 // item shown on one of its recommendations, with the numbers that were actually on
 // screen at that moment. OfferUUID is filled in later by
-// backfillDecisionOffer.
+// backfillDecisionOffer, and only ever on an accept (storage enforces it).
 //
 // DecisionID is nil for a client that has no identity of its own to send
 // (the pre-decision-id plugin builds). The column itself is NOT NULL and
@@ -34,7 +111,8 @@ type Decision struct {
 	DecidedAtMs      int64
 	RecommendationID int64
 	ItemID           int64
-	Action           string // "accept" or "skip"
+	State            DecisionState // choice and optional Offer evidence
+	Action           string        // legacy row projection
 	Buy              int64
 	Sell             int64
 	Qty              int64
@@ -51,8 +129,8 @@ type Decision struct {
 // differ from the Suggestion. Fixtures seed decisions with it; the HTTP path
 // is RecordDecision.
 //
-// The Recommendation must already exist within this Account, otherwise
-// ErrRecommendationNotFound. A client-supplied decision id this Account
+// A skip naming an Offer is ErrSkipWithOffer. The Recommendation must
+// already exist within this Account, otherwise ErrRecommendationNotFound. A client-supplied decision id this Account
 // already holds writes nothing. A nil DecisionID gets a minted UUID (see
 // Decision).
 func (u *Portfolio) InsertDecision(d Decision) error {
@@ -62,6 +140,9 @@ func (u *Portfolio) InsertDecision(d Decision) error {
 		if len(b) == 0 || len(b) > 128 || !utf8.Valid(b) || strings.TrimSpace(*d.DecisionID) == "" {
 			return fmt.Errorf("journal: decision_id must be 1..128 UTF-8 bytes")
 		}
+	}
+	if _, err := d.resolvedState(); err != nil {
+		return err
 	}
 	var one int
 	err := u.j.db.QueryRowContext(ctx,
@@ -102,12 +183,20 @@ func (u *Portfolio) InsertDecision(d Decision) error {
 }
 
 func (u *Portfolio) execInsertDecision(ctx context.Context, exec execer, d Decision, decisionID string) error {
-	_, err := exec.ExecContext(ctx,
+	state, err := d.resolvedState()
+	if err != nil {
+		return err
+	}
+	action, offerUUID, err := decisionColumnsForState(state)
+	if err != nil {
+		return err
+	}
+	_, err = exec.ExecContext(ctx,
 		`INSERT INTO decisions (user_id, character_id, device_id, decided_at_ms, recommendation_id, item_id, action,
 		                        buy, sell, qty, net_unit, offer_uuid, decision_id)
 		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		string(u.userID), u.characterID, d.DeviceID, d.DecidedAtMs, d.RecommendationID, d.ItemID, d.Action,
-		d.Buy, d.Sell, d.Qty, d.NetUnit, d.OfferUUID, decisionID,
+		string(u.userID), u.characterID, d.DeviceID, d.DecidedAtMs, d.RecommendationID, d.ItemID, action,
+		d.Buy, d.Sell, d.Qty, d.NetUnit, offerUUID, decisionID,
 	)
 	if err != nil {
 		return fmt.Errorf("journal: insert decision (recommendation_id=%d item_id=%d): %w", d.RecommendationID, d.ItemID, err)
@@ -143,6 +232,10 @@ func (u *Portfolio) AllDecisions() ([]Decision, error) {
 			&d.Qty, &d.NetUnit, &d.OfferUUID, &d.DecisionID, &d.DeviceID,
 		); err != nil {
 			return nil, fmt.Errorf("journal: scan decision row: %w", err)
+		}
+		d.State, err = stateFromColumns(d.Action, d.OfferUUID)
+		if err != nil {
+			return nil, fmt.Errorf("journal: decode decision row: %w", err)
 		}
 		out = append(out, d)
 	}
@@ -209,16 +302,36 @@ func (s *Offers) backfillDecisionOffer(ctx context.Context, conn *sql.Conn, item
 	if !errors.Is(err, sql.ErrNoRows) {
 		return false, fmt.Errorf("journal: check offer uuid: %w", err)
 	}
+	// Decode the selected row and apply the named transition before its
+	// guarded SQL update. The write transaction keeps this choice stable.
+	var rowID int64
+	var action string
+	err = conn.QueryRowContext(ctx, `SELECT row_id, action FROM decisions
+		WHERE user_id = ? AND character_id = ? AND item_id = ? AND action = 'accept' AND offer_uuid IS NULL
+		ORDER BY decided_at_ms DESC, row_id DESC LIMIT 1`, s.owner, s.character, itemID).Scan(&rowID, &action)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("journal: select decision to link: %w", err)
+	}
+	state, err := stateFromColumns(action, nil)
+	if err != nil {
+		return false, err
+	}
+	linkedState, ok := linkAcceptedOffer(state, offerUUID)
+	if !ok {
+		return false, nil
+	}
+	_, linkedUUID, err := decisionColumnsForState(linkedState)
+	if err != nil {
+		return false, err
+	}
 	res, err := conn.ExecContext(ctx,
 		`UPDATE decisions
 		 SET offer_uuid = ?
-		 WHERE user_id = ? AND character_id = ? AND row_id = (
-		     SELECT row_id FROM decisions
-		     WHERE user_id = ? AND character_id = ? AND item_id = ? AND action = 'accept' AND offer_uuid IS NULL
-		     ORDER BY decided_at_ms DESC, row_id DESC
-		     LIMIT 1
-		 )`,
-		offerUUID, s.owner, s.character, s.owner, s.character, itemID,
+		 WHERE user_id = ? AND character_id = ? AND row_id = ? AND action = 'accept' AND offer_uuid IS NULL`,
+		linkedUUID, s.owner, s.character, rowID,
 	)
 	if err != nil {
 		return false, fmt.Errorf("journal: backfill decision offer_uuid item_id=%d: %w", itemID, err)
@@ -316,15 +429,24 @@ func (u *Portfolio) RecordDecision(ctx context.Context, d Decision) (bool, error
 	if id := *d.DecisionID; len(id) == 0 || len(id) > 128 || !utf8.ValidString(id) || strings.TrimSpace(id) == "" {
 		return false, fmt.Errorf("journal: decision_id must be 1..128 UTF-8 bytes")
 	}
-	if d.Action != "accept" && d.Action != "skip" {
-		return false, fmt.Errorf("journal: decision action must be accept or skip")
+	state, err := d.resolvedState()
+	if err != nil {
+		return false, err
+	}
+	if _, ok := state.(AcceptedWithOffer); ok {
+		return false, fmt.Errorf("journal: record decision cannot supply an offer")
+	}
+	action, _, err := decisionColumnsForState(state)
+	if err != nil {
+		return false, err
 	}
 	if d.Buy < 0 || d.Sell < 0 || d.Qty < 0 || math.IsNaN(d.NetUnit) || math.IsInf(d.NetUnit, 0) {
 		return false, fmt.Errorf("journal: decision values must be nonnegative and finite")
 	}
 
+	d.State = state
 	recorded := false
-	err := u.withImmediateTx(ctx, func(ctx context.Context, conn *sql.Conn) error {
+	err = u.withImmediateTx(ctx, func(ctx context.Context, conn *sql.Conn) error {
 		var sug Suggestion
 		err := conn.QueryRowContext(ctx,
 			`SELECT buy_price, sell_price, qty, net_unit FROM suggestions
@@ -349,7 +471,7 @@ func (u *Portfolio) RecordDecision(ctx context.Context, d Decision) (bool, error
 		).Scan(&prior.RecommendationID, &prior.ItemID, &prior.Action, &prior.Buy, &prior.Sell, &prior.Qty, &prior.NetUnit)
 		switch {
 		case err == nil:
-			if prior.RecommendationID != d.RecommendationID || prior.ItemID != d.ItemID || prior.Action != d.Action ||
+			if prior.RecommendationID != d.RecommendationID || prior.ItemID != d.ItemID || prior.Action != action ||
 				prior.Buy != d.Buy || prior.Sell != d.Sell || prior.Qty != d.Qty || prior.NetUnit != d.NetUnit {
 				return ErrDecisionIDConflict
 			}

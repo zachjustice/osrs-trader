@@ -36,6 +36,7 @@ const (
 	schedulerDisabled = "disabled" // no generation directory or configuration: nothing is ever installed
 	schedulerStarting = "starting" // no generation has loaded since startup
 	schedulerFailing  = "failing"  // the newest generation is a failed cycle
+	schedulerPartial  = "partial"  // the newest generation is a partial cycle
 	schedulerStalled  = "stalled"  // no generation installed within two intervals
 )
 
@@ -58,45 +59,45 @@ type healthAdmin struct {
 	MailConfigured    bool   `json:"mail_configured"`
 }
 
-// generationRecord is the newest installed generation. The score times
-// survive a later failed generation, so an administrator still sees when the
-// market was last scored.
+// generationRecord is the newest installed generation, as the Store
+// installed it. The usable score times survive a later partial or failed
+// generation, so an administrator still sees when the market was last
+// scored into Snapshots the Store would serve.
 type generationRecord struct {
 	gen           uint64
 	doneAtMs      int64
 	startedAtMs   int64
 	completedAtMs int64
-	failed        bool
+	outcome       snapshot.Outcome
 	scoredAtMs    int64
 	observedAtMs  int64
 }
 
-// recordGeneration notes installed generation g's outcome, and when it was
-// installed, unless a newer generation's install already did.
-func (s *Server) recordGeneration(g snapshot.Generation) {
+// recordGeneration notes the outcome of v's generation, which the caller has
+// just installed, and when it was installed, unless a newer generation's
+// install already did.
+func (s *Server) recordGeneration(v snapshot.View) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if g.Number <= s.lastGeneration.gen {
+	s.recordGenerationLocked(v)
+}
+
+// recordGenerationLocked updates the record while installation holds s.mu.
+func (s *Server) recordGenerationLocked(v snapshot.View) {
+	if v.Generation() <= s.lastGeneration.gen {
 		return
 	}
 	rec := s.lastGeneration
-	rec.gen, rec.doneAtMs, rec.failed = g.Number, snapshotClockMs(), g.Err != nil
-	rec.startedAtMs, rec.completedAtMs = g.StartedAtMs, g.CompletedAtMs
-	if g.Err == nil {
-		rec.observedAtMs = 0
-		for _, snap := range g.Snapshots {
-			if snap == nil {
-				continue
-			}
-			rec.scoredAtMs = max(rec.scoredAtMs, snap.GeneratedAtMs())
-			rec.observedAtMs = max(rec.observedAtMs, snap.LatestObservedAtMs())
-		}
+	rec.gen, rec.doneAtMs, rec.outcome = v.Generation(), snapshotClockMs(), v.Outcome()
+	rec.startedAtMs, rec.completedAtMs = v.CycleTimes()
+	if rec.outcome == snapshot.OutcomeScored {
+		rec.scoredAtMs, rec.observedAtMs = v.ScoredAtMs(), v.LatestObservedAtMs()
 	}
 	s.lastGeneration = rec
 }
 
 // @Summary      Report server health
-// @Description  Public and read-only. Anyone receives http and db; admin appears only for a verified, active Browser session whose Account currently holds the administrator role, reread on every probe. A pending or non-administrator Browser, an anonymous caller, and any request carrying an Authorization header (even beside an administrator cookie) receive the public body. db is ok only when the server's already-open journal answers a read at this build's schema version within one second; a journal the server has not opened, or one that is locked, slow or unusable, is unavailable. The status is 503 when the journal is unavailable, when the scheduler is unhealthy (no market generation from the scorer has been installed within two Market Snapshot intervals, the newest installed generation is a failed cycle, or none has loaded since startup; an unreadable generation installs nothing), or when any configured tier's Market Snapshot is unusable by the same rule Recommendations apply; the public body does not say which. Unconfigured mail never changes the status. The probe never fetches the market, scores, writes or opens a database or generation file. Times are Unix milliseconds, null when unknown; tick_started_at_ms and tick_completed_at_ms use the scorer's wall time to measure the cycle that produced the newest installed generation, including a cache-served one. Any query parameter or body is 422. Every response is Cache-Control: no-store.
+// @Description  Public and read-only. Anyone receives http and db; admin appears only for a verified, active Browser session whose Account currently holds the administrator role, reread on every probe. A pending or non-administrator Browser, an anonymous caller, and any request carrying an Authorization header (even beside an administrator cookie) receive the public body. db is ok only when the server's already-open journal answers a read at this build's schema version within one second; a journal the server has not opened, or one that is locked, slow or unusable, is unavailable. The status is 503 when the journal is unavailable, when the scheduler is unhealthy (no market generation from the scorer has been installed within two Market Snapshot intervals, the newest installed generation is a failed or partial cycle, or none has loaded since startup; an unreadable generation installs nothing), or when any configured tier's Market Snapshot is unusable by the same rule Recommendations apply; the public body does not say which. Unconfigured mail never changes the status. The probe never fetches the market, scores, writes or opens a database or generation file. Times are Unix milliseconds, null when unknown; last_scored_at_ms and latest_market_at_ms come from the newest installed generation whose Market Snapshots were served (a complete cycle) and are not advanced by a partial or failed one; tick_started_at_ms and tick_completed_at_ms use the scorer's wall time to measure the cycle that produced the newest installed generation, including a cache-served one. Any query parameter or body is 422. Every response is Cache-Control: no-store.
 // @Tags         health
 // @Produce      json
 // @Success      200  {object}  HealthDoc
@@ -110,12 +111,10 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), healthJournalTimeout)
 	defer cancel()
 	resp := healthResponse{HTTP: healthOK, DB: s.journalHealth(ctx)}
-	scheduler, market := s.schedulerHealth(), s.marketHealth()
+	rec, view := s.healthGeneration()
+	scheduler, market := s.schedulerHealthFor(rec), s.marketHealthFor(view)
 	ready := resp.DB == healthOK && scheduler == schedulerOK && market == healthOK
 	if s.healthAdministrator(ctx, r) {
-		s.mu.Lock()
-		rec := s.lastGeneration
-		s.mu.Unlock()
 		resp.Admin = &healthAdmin{
 			Scheduler:         scheduler,
 			Market:            market,
@@ -181,18 +180,28 @@ func (s *Server) journalHealth(ctx context.Context) string {
 	}
 }
 
+func (s *Server) healthGeneration() (generationRecord, snapshot.View) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.lastGeneration, s.snapshots.View()
+}
+
 func (s *Server) schedulerHealth() string {
+	rec, _ := s.healthGeneration()
+	return s.schedulerHealthFor(rec)
+}
+
+func (s *Server) schedulerHealthFor(rec generationRecord) string {
 	if s.generations == nil || s.cfg == nil {
 		return schedulerDisabled
 	}
-	s.mu.Lock()
-	rec := s.lastGeneration
-	s.mu.Unlock()
 	switch {
 	case rec.gen == 0:
 		return schedulerStarting
-	case rec.failed:
+	case rec.outcome == snapshot.OutcomeFailed:
 		return schedulerFailing
+	case rec.outcome == snapshot.OutcomePartial:
+		return schedulerPartial
 	case snapshotClockMs()-rec.doneAtMs > snapshot.MaxAgeIntervals*s.interval.Milliseconds():
 		return schedulerStalled
 	}
@@ -202,11 +211,10 @@ func (s *Server) schedulerHealth() string {
 // marketHealth is ok only when every configured tier's Snapshot is usable
 // now, read through one View exactly as Recommendations read it; otherwise
 // it names the first tier's snapshot.Reason.
-func (s *Server) marketHealth() string {
+func (s *Server) marketHealthFor(view snapshot.View) string {
 	if s.cfg == nil || len(s.cfg.TradeHorizonMinutes) == 0 {
 		return marketDisabled
 	}
-	view := s.snapshots.View()
 	for _, tier := range s.cfg.TradeHorizonMinutes {
 		if _, err := view.Lookup(tier); err != nil {
 			var unavailable *snapshot.UnavailableError
@@ -247,7 +255,7 @@ func (s *Server) healthAdministrator(ctx context.Context, r *http.Request) bool 
 	if id == "" {
 		return false
 	}
-	u, err := j.Accounts().LookupUserContext(ctx, auth.UserID(id))
+	u, err := j.Sessions().LookupBrowserUser(ctx, auth.UserID(id), sessionTokenHash(sessions.Token(loaded)), nowMS())
 	return err == nil && u != nil && isVerifiedActive(u) && u.Role == auth.RoleAdmin
 }
 

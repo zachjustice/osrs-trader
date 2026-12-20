@@ -577,6 +577,8 @@ CREATE INDEX usage_ideas_by_item
 
 CREATE UNIQUE INDEX billing_one_pending_purchase ON billing_purchases(user_id) WHERE status='pending';
 
+CREATE INDEX billing_contexts_expiry ON billing_contexts(expires_at_ms);
+
 CREATE UNIQUE INDEX billing_one_pending_increase ON billing_increases(user_id) WHERE status='pending';
 
 CREATE TRIGGER users_active_insert_verified
@@ -677,6 +679,18 @@ BEGIN
     SELECT RAISE(ABORT, 'ge_offers.pairing target stays counted');
 END;
 
+CREATE TRIGGER ge_offers_update_replace_pairing_guard
+    BEFORE UPDATE OF user_id, character_id, uuid ON ge_offers
+    WHEN (NEW.user_id IS NOT OLD.user_id OR NEW.character_id IS NOT OLD.character_id OR NEW.uuid IS NOT OLD.uuid)
+     AND EXISTS (SELECT 1 FROM ge_offers target
+         WHERE target.user_id = NEW.user_id AND target.character_id = NEW.character_id AND target.uuid = NEW.uuid
+           AND (target.pairing <> 'none' OR EXISTS (SELECT 1 FROM ge_offers d
+               WHERE d.user_id = target.user_id AND d.character_id = target.character_id
+                 AND d.duplicate_of = target.uuid)))
+BEGIN
+    SELECT RAISE(ABORT, 'ge_offers.pairing target or established pair cannot be replaced');
+END;
+
 CREATE TRIGGER ge_offers_first_progress_set_once
     BEFORE UPDATE OF first_state, first_qty_filled ON ge_offers
     WHEN NEW.first_state IS NOT OLD.first_state OR NEW.first_qty_filled IS NOT OLD.first_qty_filled
@@ -704,6 +718,20 @@ CREATE TRIGGER ge_offer_observations_immutable
     BEFORE UPDATE ON ge_offer_observations
 BEGIN
     SELECT RAISE(ABORT, 'ge_offer_observations rows are immutable');
+END;
+
+CREATE TRIGGER decisions_insert_offer_needs_accept
+    BEFORE INSERT ON decisions
+    WHEN NEW.offer_uuid IS NOT NULL AND NEW.action <> 'accept'
+BEGIN
+    SELECT RAISE(ABORT, 'only an accepted decision can link an offer');
+END;
+
+CREATE TRIGGER decisions_update_offer_needs_accept
+    BEFORE UPDATE OF action, offer_uuid ON decisions
+    WHEN NEW.offer_uuid IS NOT NULL AND NEW.action <> 'accept'
+BEGIN
+    SELECT RAISE(ABORT, 'only an accepted decision can link an offer');
 END;
 
 CREATE TRIGGER recommendations_insert_request_key_hash

@@ -9,11 +9,7 @@
 // table: it composes no SQL and takes no *sql.DB, the same isolation
 // internal/auth keeps (see that package's doc comment). A Message names a
 // recipient, a Kind, and -- for the kinds that carry one -- an
-// already-rendered link; it does
-// not carry a plaintext auth.ActionToken as a durable field, because the
-// only place a token may exist in memory is the brief composition of the
-// outgoing message body (see internal/auth's ActionToken doc comment on
-// why the type itself refuses to be logged or serialized).
+// already-rendered link. The caller keeps the token in memory until send.
 //
 // The lifecycle feature that calls this package owns the ordering
 // contract this package cannot enforce by itself: the referenced action's

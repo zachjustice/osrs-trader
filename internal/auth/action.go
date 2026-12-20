@@ -115,9 +115,8 @@ const ActionTokenBytes = 32
 // raw (unpadded) base64url: ceil(32 * 4 / 3).
 const actionTokenLength = 43
 
-// ActionToken is the PLAINTEXT single-use token that reaches exactly one
-// place -- the in-memory composition of the message that carries it -- and
-// is never written anywhere. What the journal stores is Hash().
+// ActionToken stays in memory through queued delivery. The journal stores
+// only Hash().
 //
 // It is a distinct type rather than a string so the ordinary accidents that
 // leak a secret cannot happen quietly: String and GoString redact it, so no

@@ -93,9 +93,14 @@ version and how many Deletion receipts it carries.
   directory beside the journal and removed on success, on failure and on
   Ctrl-C or SIGTERM. Only `kill -9` or a host crash mid-run can leave one; if
   you find such a directory while no backup is running, delete it.
-- Each artifact gets a new name and is created exclusively, so a backup never
-  replaces an earlier one. The snapshot time and schema version live inside the
-  encrypted payload; trust those, not the file name.
+- Encryption writes to a private `.journal-backup-*` file in the output
+  directory. Only after encryption finishes and the file is synced and
+  closed does the command link it under a new `flip-journal-*.tar.gz.age`
+  name. The filesystem must support hard links. Existing backups stay intact.
+  A crash can leave a staging file behind. After confirming no backup is
+  running, delete the staging file. Never restore from it.
+- Use the snapshot time and schema version inside the encrypted payload
+  when choosing a backup. The file name alone cannot verify either value.
 
 Without `--out`, `--publish` (section 5) stages the encrypted artifact in a
 private `.journal-artifact-*` directory beside the journal and removes it
