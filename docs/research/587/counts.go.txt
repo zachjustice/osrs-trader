@@ -85,7 +85,7 @@ func WriteCounts(w io.Writer, path, user string) error {
 			}
 			if r.Linked {
 				label = fmt.Sprintf("%d %d", r.Semantics, r.TierMinutes)
-				if r.TierMinutes == 480 {
+				if r.TierMinutes == filter.TierMinutes {
 					p.linked480++
 					if full {
 						p.linkedFull++

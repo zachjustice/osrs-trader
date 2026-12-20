@@ -41,3 +41,30 @@ through a pipe so only block coverage is saved from it.
   side across Characters. Use the linked Exposure time for UTC item-days
   and seven-day blocks anchored at the Unix epoch. These counts precede
   outcome exclusions. Only market coverage gates #589.
+
+## Cutoff results
+
+All eight blocks pass. Independent counts from the local market copy
+agreed with data-summary. The 09:40 UTC timestamp on November 24 splits
+the missing interval in t05.
+
+| Block | Collected of 1,728 | Coverage | Longest gap (minutes) | Result |
+|---|---:|---:|---:|---|
+| t01 | 1,727 | 99.942% | 5 | Pass |
+| t02 | 1,728 | 100% | 0 | Pass |
+| t03 | 1,720 | 99.537% | 25 | Pass |
+| t04 | 1,728 | 100% | 0 | Pass |
+| t05 | 1,692 | 97.917% | 95 | Pass |
+| t06 | 1,728 | 100% | 0 | Pass |
+| t07 | 1,728 | 100% | 0 | Pass |
+| t08 | 1,728 | 100% | 0 | Pass |
+
+All 28 dated Offers in the period had posted origin. All nine buys were
+linked to accepted 480-minute Decisions with semantics 15 and full windows.
+One was passive and eight were unknown. All 19 sells were unlinked.
+Sixteen had full windows, all unknown. The remaining three included one
+marketable and two unknown. Another 110 buys and 145 sells were undated.
+
+The selected buys span nine item-days and two seven-day blocks. No sells
+qualify. Neither side can reach the ten clusters required for either
+sampling interval in #589. Market coverage permits the final test.
