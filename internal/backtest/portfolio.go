@@ -50,6 +50,18 @@ type Portfolio struct {
 	// priorBuys are fills from before the replay (PriorBuy): they consume the
 	// Buy limit like buyFills, but bought nothing this Portfolio owns.
 	priorBuys map[int64][]estimators.BuyFill
+	// nextID numbers Offers in placement order, so a slot's successive
+	// Offers are told apart (OfferRef).
+	nextID int
+}
+
+// OfferRef names one Offer: the slot it holds and the identity it was
+// placed with. Every transition takes one and refuses an Offer whose
+// identity differs, so a reference kept past its Offer's Departure cannot
+// reach whatever Offer later reuses the slot.
+type OfferRef struct {
+	SlotID int
+	ID     int
 }
 
 // Holding is one lot of units the operator owns outside the GE: what a sell
@@ -72,6 +84,7 @@ type Holding struct {
 // offer completed or was cancelled, at TerminalTS.
 type BuyOffer struct {
 	SlotID     int
+	ID         int
 	ItemID     int64
 	Qty        int
 	UnitPrice  int64
@@ -89,6 +102,7 @@ type BuyOffer struct {
 // in Uncollected until CollectSell.
 type SellOffer struct {
 	SlotID      int
+	ID          int
 	ItemID      int64
 	Qty         int
 	UnitPrice   int64
@@ -101,6 +115,12 @@ type SellOffer struct {
 	Terminal    bool
 	TerminalTS  int64
 }
+
+// Ref is the reference that names this Offer.
+func (b *BuyOffer) Ref() OfferRef { return OfferRef{SlotID: b.SlotID, ID: b.ID} }
+
+// Ref is the reference that names this Offer.
+func (s *SellOffer) Ref() OfferRef { return OfferRef{SlotID: s.SlotID, ID: s.ID} }
 
 // NewPortfolio starts a portfolio with startCash free and nSlots physical
 // GE slots, none of them occupied.
@@ -167,6 +187,22 @@ func (p *Portfolio) freeSlotID() (int, bool) {
 	return 0, false
 }
 
+// buy and sell return the Offer ref names, nil when its slot holds none or
+// holds another Offer.
+func (p *Portfolio) buy(ref OfferRef) *BuyOffer {
+	if b := p.buys[ref.SlotID]; b != nil && b.ID == ref.ID {
+		return b
+	}
+	return nil
+}
+
+func (p *Portfolio) sell(ref OfferRef) *SellOffer {
+	if s := p.sells[ref.SlotID]; s != nil && s.ID == ref.ID {
+		return s
+	}
+	return nil
+}
+
 // OpenBuy reserves one free slot and qty*unitPrice of cash for a new buy
 // offer, from placedTS until deadlineTS. Reservation is atomic: if no slot
 // or insufficient cash is free, it returns (nil, false) and mutates
@@ -181,21 +217,22 @@ func (p *Portfolio) OpenBuy(itemID int64, qty int, unitPrice int64, placedTS, de
 		return nil, false
 	}
 	p.cash -= cost
+	p.nextID++
 	b := &BuyOffer{
-		SlotID: slotID, ItemID: itemID, Qty: qty, UnitPrice: unitPrice,
+		SlotID: slotID, ID: p.nextID, ItemID: itemID, Qty: qty, UnitPrice: unitPrice,
 		Reserved: cost, PlacedTS: placedTS, DeadlineTS: deadlineTS,
 	}
 	p.buys[slotID] = b
 	return b, true
 }
 
-// ApplyBuyFill records a partial or full fill of slotID's active buy at ts
+// ApplyBuyFill records a partial or full fill of ref's active buy at ts
 // and appends it to the item's buy-limit ledger. It does NOT free the slot
 // or release reserved cash -- only CollectBuy does that, after the offer
 // ends: the slot and its unspent gold stay committed for the offer's whole
 // life, not just its filled portion.
-func (p *Portfolio) ApplyBuyFill(slotID int, ts int64, qty int) bool {
-	b := p.buys[slotID]
+func (p *Portfolio) ApplyBuyFill(ref OfferRef, ts int64, qty int) bool {
+	b := p.buy(ref)
 	if b == nil || b.Terminal || qty <= 0 {
 		return false
 	}
@@ -204,11 +241,11 @@ func (p *Portfolio) ApplyBuyFill(slotID int, ts int64, qty int) bool {
 	return true
 }
 
-// FinishBuy ends slotID's active buy at ts, completed or cancelled. The
+// FinishBuy ends ref's active buy at ts, completed or cancelled. The
 // offer stops filling but keeps its slot, its refund and its units until
 // CollectBuy.
-func (p *Portfolio) FinishBuy(slotID int, ts int64) bool {
-	b := p.buys[slotID]
+func (p *Portfolio) FinishBuy(ref OfferRef, ts int64) bool {
+	b := p.buy(ref)
 	if b == nil || b.Terminal {
 		return false
 	}
@@ -216,13 +253,13 @@ func (p *Portfolio) FinishBuy(slotID int, ts int64) bool {
 	return true
 }
 
-// CollectBuy collects slotID's terminal buy -- its Departure -- freeing the
+// CollectBuy collects ref's terminal buy -- its Departure -- freeing the
 // slot and crediting back any reserved gold left unspent by a partial fill.
 // It returns the item and the units filled, for the caller to hand to a
 // sell offer. An active buy is refused: the sequential policy sells nothing
 // until its buy has ended, so there is nothing to collect early.
-func (p *Portfolio) CollectBuy(slotID int) (itemID int64, filled int, ok bool) {
-	b := p.buys[slotID]
+func (p *Portfolio) CollectBuy(ref OfferRef) (itemID int64, filled int, ok bool) {
+	b := p.buy(ref)
 	if b == nil || !b.Terminal {
 		return 0, 0, false
 	}
@@ -230,7 +267,7 @@ func (p *Portfolio) CollectBuy(slotID int) (itemID int64, filled int, ok bool) {
 	if unspent := b.Reserved - spent; unspent > 0 {
 		p.cash += unspent
 	}
-	delete(p.buys, slotID)
+	delete(p.buys, ref.SlotID)
 	return b.ItemID, b.Filled, true
 }
 
@@ -245,8 +282,9 @@ func (p *Portfolio) OpenSell(itemID int64, qty int, unitPrice, unitTax int64, pl
 	if !ok {
 		return nil, false
 	}
+	p.nextID++
 	s := &SellOffer{
-		SlotID: slotID, ItemID: itemID, Qty: qty,
+		SlotID: slotID, ID: p.nextID, ItemID: itemID, Qty: qty,
 		UnitPrice: unitPrice, UnitTax: unitTax, NetUnit: unitPrice - unitTax,
 		PlacedTS: placedTS, DeadlineTS: deadlineTS,
 	}
@@ -254,10 +292,10 @@ func (p *Portfolio) OpenSell(itemID int64, qty int, unitPrice, unitTax int64, pl
 	return s, true
 }
 
-// ApplySellFill records a fill of slotID's active sell at ts. Its taxed
+// ApplySellFill records a fill of ref's active sell at ts. Its taxed
 // proceeds wait in the offer, unspendable, until CollectSell.
-func (p *Portfolio) ApplySellFill(slotID int, ts int64, qty int) bool {
-	s := p.sells[slotID]
+func (p *Portfolio) ApplySellFill(ref OfferRef, ts int64, qty int) bool {
+	s := p.sell(ref)
 	if s == nil || s.Terminal || qty <= 0 {
 		return false
 	}
@@ -266,11 +304,11 @@ func (p *Portfolio) ApplySellFill(slotID int, ts int64, qty int) bool {
 	return true
 }
 
-// FinishSell ends slotID's active sell at ts, completed or cancelled. The
+// FinishSell ends ref's active sell at ts, completed or cancelled. The
 // offer keeps its slot, its proceeds and its unsold units until
 // CollectSell.
-func (p *Portfolio) FinishSell(slotID int, ts int64) bool {
-	s := p.sells[slotID]
+func (p *Portfolio) FinishSell(ref OfferRef, ts int64) bool {
+	s := p.sell(ref)
 	if s == nil || s.Terminal {
 		return false
 	}
@@ -278,14 +316,14 @@ func (p *Portfolio) FinishSell(slotID int, ts int64) bool {
 	return true
 }
 
-// CollectSell credits slotID's uncollected proceeds to free cash, active or
+// CollectSell credits ref's uncollected proceeds to free cash, active or
 // terminal, and returns them. A terminal sell also departs, freeing the
 // slot, and reports the units left unsold, which the caller then Holds:
 // CollectSell neither values nor disposes of them. The offer's Qty is the
 // final count of an already-collected buy, so that unsold count is THE
 // leftover -- the caller reads it rather than recomputing one.
-func (p *Portfolio) CollectSell(slotID int) (gp int64, unsold int, departed, ok bool) {
-	s := p.sells[slotID]
+func (p *Portfolio) CollectSell(ref OfferRef) (gp int64, unsold int, departed, ok bool) {
+	s := p.sell(ref)
 	if s == nil {
 		return 0, 0, false, false
 	}
@@ -295,7 +333,7 @@ func (p *Portfolio) CollectSell(slotID int) (gp int64, unsold int, departed, ok 
 	if !s.Terminal {
 		return gp, 0, false, true
 	}
-	delete(p.sells, slotID)
+	delete(p.sells, ref.SlotID)
 	return gp, s.Qty - s.Filled, true, true
 }
 
