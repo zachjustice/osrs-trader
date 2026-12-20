@@ -26,8 +26,10 @@ func newJournalExportResearchCmd() *cobra.Command {
 			"schema version holding only allowlisted trading tables and columns, with every Account, Character, " +
 			"Linked device, Offer, Observation and Decision id replaced by a random id new to this export. " +
 			"Emails, names, credentials, sessions, tokens, billing and free text are left out. A manifest " +
-			"(--out plus .manifest.json) records the export time, schema version, row counts and the " +
-			"pseudonymous Account ids. Neither file may exist; the journal is never written.",
+			"(--out plus .manifest.json) records the export time, schema version, row counts, the " +
+			"pseudonymous Account ids and the export's SHA-256. Both files are staged privately and published " +
+			"only once checked, the database last. Neither file may exist; a manifest left without its " +
+			"database by an interrupted export is replaced. The journal is never written.",
 		Args: cobra.NoArgs,
 	}
 	cmd.Flags().StringVarP(&configPath, "config", "c", "", "YAML config file (default: config.yaml if present)")

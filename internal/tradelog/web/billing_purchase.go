@@ -656,7 +656,7 @@ func (s *Server) handleStripeWebhook(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if retained {
-			s.cancelRetained(r.Context(), raw, c)
+			s.cancelRetainedForEvent(r.Context(), raw, c)
 		}
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 		return

@@ -13,9 +13,9 @@
 # blocker validation, and GitHub failures through the actual driver.
 #
 # The last two scenarios drive a ticket to merge against a stubbed GitHub whose
-# PR CI runs follow pr-ci.yml's draft gate, to prove the loop spends one CI run
-# per ready head: reviewed and fixed as a draft, marked ready only after a clean
-# review, and merged only on a finished run.
+# PR CI runs follow pr-ci.yml's draft gate, to prove the loop tests only a
+# head reviewed and fixed as a draft, marked ready after a clean review, and
+# merged after a finished test run.
 #
 # Run: bash ticket-afk.test.sh
 set -uo pipefail
@@ -63,9 +63,8 @@ git -C "$REPO_DIR" push --quiet -u origin main
 #
 # With $STATE/flow it also plays GitHub for one PR: draft status, comments,
 # labels, and PR CI runs. Runs follow pr-ci.yml's draft gate -- a head pushed
-# or opened while the PR is a draft gets a draft run (`changes` skipped), and
-# marking a draft ready starts a real run on its head -- so the test can count
-# what the loop would really have billed.
+# or opened while the PR is a draft gets a draft run (`changes` skipped,
+# aggregate failed), and marking a draft ready starts a run that tests its head.
 # ---------------------------------------------------------------------------
 cat > "$STUBS/add-run" <<'STUB'
 #!/usr/bin/env bash
@@ -171,12 +170,12 @@ case "$joined" in
     fi
     if [[ -f "$STATE/flow" ]]; then sha="$(origin_head)"; else sha="$(git -C "$WT_PATH" rev-parse HEAD)"; fi
     if [[ "$kind" == "draft" ]]; then
-      printf '{"databaseId":%s,"status":"completed","conclusion":"success","jobs":[{"name":"changes","status":"completed","conclusion":"skipped"},{"name":"go","status":"completed","conclusion":"skipped"}]}' "$id"
+      printf '{"databaseId":%s,"status":"completed","conclusion":"failure","jobs":[{"name":"changes","status":"completed","conclusion":"skipped"},{"name":"go","status":"completed","conclusion":"skipped"},{"name":"PR checks","status":"completed","conclusion":"failure"}]}' "$id"
     elif [[ "$kind" == "real" && $views -eq 1 ]]; then
       # `changes` done, its dependents not created yet: green so far, and not a verdict.
       printf '{"databaseId":%s,"status":"in_progress","conclusion":"","jobs":[{"name":"changes","status":"completed","conclusion":"success"}]}' "$id"
     else
-      printf '{"databaseId":%s,"status":"completed","conclusion":"success","jobs":[{"name":"changes","status":"completed","conclusion":"success"},{"name":"go","status":"completed","conclusion":"success"},{"name":"web","status":"completed","conclusion":"skipped"}]}' "$id"
+      printf '{"databaseId":%s,"status":"completed","conclusion":"success","jobs":[{"name":"changes","status":"completed","conclusion":"success"},{"name":"go","status":"completed","conclusion":"success"},{"name":"web","status":"completed","conclusion":"skipped"},{"name":"PR checks","status":"completed","conclusion":"success"}]}' "$id"
     fi | jq --arg sha "$sha" '. + {event: "pull_request", headSha: $sha}' ;;
   *"api graphql"*"AgentInputSnapshot"*"issue(number:"*)
     if [[ -f "$STATE/fail-ticket" ]]; then exit 23; fi
@@ -410,7 +409,7 @@ if [[ $review -eq 1 ]]; then
   if [[ $n -eq 1 ]]; then
     findings='[{"summary":"Rename the helper.",'"$anchor"',"disposition":"agent-fixable","fixModel":"gpt-5.6-terra","fixEffort":"medium"}]'
   fi
-  printf '{"ciAssessment":"No CI runs on a draft.","findings":%s}' "$findings" > "$out"
+  printf '{"ciAssessment":"Draft test jobs are skipped.","findings":%s}' "$findings" > "$out"
   exit 0
 fi
 if git rev-parse -q --verify MERGE_HEAD >/dev/null 2>&1; then
@@ -819,12 +818,12 @@ phase_sequence() { sed -n 's/^  pass [0-9]*: phase=\([a-z-]*\) .*/\1/p' "$OUT" |
 READY_CALL='^pr ready 1 --repo zachjustice/osrs-trader$'
 UNDO_CALL='^pr ready 1 --repo zachjustice/osrs-trader --undo$'
 
-printf '\n--- scenario 12: a ticket from draft to merge on one CI run ---\n'
+printf '\n--- scenario 12: a ticket from draft to merge on one test run ---\n'
 # ---------------------------------------------------------------------------
 # The whole new flow through the real driver: open as a draft, review, fix,
-# re-review, mark ready, wait out the one CI run (which first shows `changes`
+# re-review, mark ready, wait out the one test run (which first shows `changes`
 # alone and green), merge. The stub's runs follow pr-ci.yml's draft gate, so the
-# run list at the end is what the loop would have cost.
+# run list at the end identifies the head that ran tests.
 # ---------------------------------------------------------------------------
 rm -rf "$STATE"; mkdir -p "$STATE"
 rm -rf "$REPO_DIR/.scratch/review-records"
@@ -870,7 +869,7 @@ check "fix excludes unapproved discussion" \
   bash -c '! grep -qF Unapproved "$1"' _ "$STATE/fix-prompt.txt"
 # Opened as a draft, the fix pushed onto a draft, and the one real run is the one
 # marking the reviewed head ready started.
-check "only the ready head ran CI" test "$(cut -d' ' -f3 "$STATE/runs" | paste -sd, -)" = "draft,draft,real"
+check "only the ready head ran tests" test "$(cut -d' ' -f3 "$STATE/runs" | paste -sd, -)" = "draft,draft,real"
 check "the PR is marked ready exactly once" test "$(grep -c "$READY_CALL" "$RECORD")" -eq 1
 check "it is marked ready only after its final head's review" \
   test "$(record_line "$READY_CALL")" -gt "$(record_line 'reviewed sha=' 2)"

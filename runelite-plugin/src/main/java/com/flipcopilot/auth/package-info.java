@@ -22,6 +22,9 @@
  * that connect, cancel, binding, a device change, an origin change, a 401 and
  * expiry all bump. Anything that arrives after its attempt or generation ended
  * does nothing: a late success after cancel or reconnect is ignored.</li>
+ * <li>Shutdown is terminal: the session rests in {@code STOPPED} with no
+ * credential or binding in its snapshot, and no later action or callback
+ * leaves it.</li>
  * <li>Identity comes only from {@code /api/me}: a complete Plugin identity
  * ({@code user_id}, Account status, a canonical-UUID {@code device_id},
  * {@code auth_kind:"plugin"}) or nothing is bound. A pending or disabled

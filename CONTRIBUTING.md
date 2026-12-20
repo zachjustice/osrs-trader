@@ -17,9 +17,9 @@ Run what PR CI runs, for the areas you touched.
 truth for the checks and their versions; it path-filters test suites for
 efficiency on pull requests. A push to `main` runs every job, then deploys to
 production.
-Every CI run bills minutes, so draft PRs skip CI: marking a PR ready for review
-starts it, and each later push runs it again. Go unit tests run once, under
-`-race` when Go sources change.
+Draft PRs skip the test suites and fail the aggregate PR check. Marking a PR
+ready for review starts its tests, and each later push runs them again. Go
+unit tests run once, under `-race` when Go sources change.
 
 ## Change Guidelines
 
