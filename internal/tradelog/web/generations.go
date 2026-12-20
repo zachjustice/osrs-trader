@@ -107,7 +107,13 @@ func (s *Server) LoadGeneration() error {
 		s.logger.Printf("flip web: refused generation file %s: %v", path, err)
 		return err
 	}
-	if !s.snapshots.Install(g) {
+	s.mu.Lock()
+	installed := s.snapshots.Install(g)
+	if installed {
+		s.recordGenerationLocked(s.snapshots.View())
+	}
+	s.mu.Unlock()
+	if !installed {
 		s.logger.Printf("flip web: ignored generation %d in %s: not newer than the installed generation %d",
 			g.Number, path, s.snapshots.View().Generation())
 		return nil
@@ -115,7 +121,6 @@ func (s *Server) LoadGeneration() error {
 	// The on-demand Quote results evaluated against the generation this one
 	// replaces are dropped with it.
 	s.quoteEvals.rotate(g.Number)
-	s.recordGeneration(g)
 	s.logger.Printf("flip web: installed generation %d", g.Number)
 	return nil
 }

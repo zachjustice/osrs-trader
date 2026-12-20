@@ -33,6 +33,10 @@ var (
 		Rate: rate.Every(time.Minute / 30), Burst: 30,
 		IdleTTL: 10 * time.Minute, MaxKeys: 10_000,
 	}
+	billingContextLimiterConfig = ratelimit.Config{
+		Rate: rate.Every(time.Minute / 10), Burst: 10,
+		IdleTTL: 10 * time.Minute, MaxKeys: 10_000,
+	}
 	// actionRedeemLimiterConfig bounds the PUBLIC endpoints that consume a
 	// single-use Account action token, keyed by trusted client address (POST
 	// /api/auth/email/change-confirm and the verification and reset
@@ -44,21 +48,8 @@ var (
 		Rate: rate.Every(time.Minute / 10), Burst: 10,
 		IdleTTL: 10 * time.Minute, MaxKeys: 10_000,
 	}
-	// authorizeStartLimiterConfig bounds GET /api/auth/authorize,
-	// keyed by trusted client address. That route is unlike every other
-	// public one here: it needs no credential of any kind, and a valid
-	// request WRITES -- one unowned pending row per call. Without a budget,
-	// an anonymous caller alone decides how fast the shared journal grows.
-	//
-	// It is deliberately its own registry rather than a share of
-	// actionRedeem's: a redemption attempt and a request creation are
-	// different costs, and neither should be able to exhaust the other's
-	// budget. The schedule matches actionRedeem's for the same reason --
-	// a person retrying an authorization a few times is ordinary -- and
-	// together with the 30-minute expiry that PluginAuthorizations.Create
-	// now collects, it is what bounds the pending population: at most
-	// 10/minute per address can be admitted, and nothing admitted more
-	// than 30 minutes ago is still stored.
+	// Plugin authorization and billing each create anonymous rows. Keep
+	// their address budgets independent so one cannot exhaust the other.
 	authorizeStartLimiterConfig = ratelimit.Config{
 		Rate: rate.Every(time.Minute / 10), Burst: 10,
 		IdleTTL: 10 * time.Minute, MaxKeys: 10_000,
@@ -197,7 +188,7 @@ var (
 // form-encoded PKCE code exchange, two for Offer uploads, one for
 // new Recommendation requests and one for
 // Decision requests, one for on-demand Quotes, one for Character detections,
-// and one for browser failure reports.
+// one for public billing contexts and one for browser failure reports.
 //
 // The per-message send budgets an outgoing lifecycle mail must also pass
 // are deliberately NOT here: they belong to the delivery boundary that
@@ -207,6 +198,7 @@ type limiters struct {
 	loginIP        *ratelimit.Registry
 	loginEmail     *ratelimit.Registry
 	accountMuts    *ratelimit.Registry
+	billingContext *ratelimit.Registry
 	actionRedeem   *ratelimit.Registry
 	authorizeStart *ratelimit.Registry
 	previewAccount *ratelimit.Registry
@@ -229,6 +221,7 @@ func newLimiters(emailHashKey []byte) *limiters {
 		loginIP:        ratelimit.NewRegistry(loginIPLimiterConfig),
 		loginEmail:     ratelimit.NewRegistry(loginEmailLimiterConfig),
 		accountMuts:    ratelimit.NewRegistry(accountLimiterConfig),
+		billingContext: ratelimit.NewRegistry(billingContextLimiterConfig),
 		actionRedeem:   ratelimit.NewRegistry(actionRedeemLimiterConfig),
 		authorizeStart: ratelimit.NewRegistry(authorizeStartLimiterConfig),
 		previewAccount: ratelimit.NewRegistry(previewAccountLimiterConfig),

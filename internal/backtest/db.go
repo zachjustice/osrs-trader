@@ -10,7 +10,6 @@ import (
 	"github.com/zachjustice/osrs-trader/internal/evaluate"
 	"github.com/zachjustice/osrs-trader/internal/series"
 	"github.com/zachjustice/osrs-trader/internal/store"
-	"github.com/zachjustice/osrs-trader/internal/wiki"
 )
 
 const dbNote = "Note: 5m-bucket replay from collected data (no staleness check); " +
@@ -112,19 +111,19 @@ func toSeriesRows(pts []store.SeriesPoint) []series.Row {
 // volume; the ITERATION order that decides who still gets a slot once a
 // cycle's n_slots budget runs out does not.
 func runDB(ctx context.Context, cfg *config.Config, topN int, endTS *int64, trace bool, exp evaluate.Experiment, itemIDsOverride []int64, rankByScore bool) (*Result, error) {
-	return runDBWithStart(ctx, cfg, topN, nil, endTS, nil, nil, trace, exp, itemIDsOverride, rankByScore, replayExports{})
+	return runDBWithStart(ctx, cfg, topN, nil, endTS, nil, nil, trace, exp, itemIDsOverride, rankByScore, replayExports{}, nil)
 }
 
-// loadDBItems fetches market.db's 5m rows for ids plus the current
-// /mapping (names/buy limits -- the only network call this package's DB
-// path makes), and assembles the itemSeries the replay loop scores.
+// loadDBItems fetches market.db's 5m rows for ids plus /mapping (the
+// current names/buy limits or a checkpointed comparison's pinned copy),
+// and assembles the itemSeries the replay loop scores.
 // Missing-from-mapping, zero/nil-buy-limit and rowless items are dropped,
 // and the returned map names the reason (ReasonNotInMapping,
 // evaluate.CheckLimit or ReasonNoHistory) for each requested ID that was; the returned slice is ordered by
 // ascending item ID regardless of the order ids arrived in (see runDB's doc
 // comment for why iteration order must stay independent of the volume
 // selection order).
-func loadDBItems(ctx context.Context, cfg *config.Config, st *store.Store, ids []int64, firstTS, lastTS int64) ([]itemSeries, map[int64]string, error) {
+func loadDBItems(ctx context.Context, cfg *config.Config, st *store.Store, ids []int64, firstTS, lastTS int64, pinnedMapping []evaluate.MappingItem) ([]itemSeries, map[int64]string, error) {
 	seriesByItem, err := st.LoadAllSeries(ids, &firstTS, &lastTS)
 	if err != nil {
 		return nil, nil, err
@@ -136,15 +135,7 @@ func loadDBItems(ctx context.Context, cfg *config.Config, st *store.Store, ids [
 	}
 	sort.Slice(orderedIDs, func(i, j int) bool { return orderedIDs[i] < orderedIDs[j] })
 
-	wc, err := wiki.NewClient(cfg.CacheDir, cfg.UserAgent, cfg.Concurrency)
-	if err != nil {
-		return nil, nil, err
-	}
-	mappingRaw, err := wc.Mapping(ctx)
-	if err != nil {
-		return nil, nil, err
-	}
-	mapping, err := decodeMapping(mappingRaw)
+	mapping, err := replayMapping(ctx, cfg, pinnedMapping)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -448,7 +439,7 @@ func buildTopVolumeRanking(st *store.Store, firstEpoch, lastEpoch, firstTS int64
 // candidate is never skipped for having no rows after its decision, and its
 // outcome is labelled no-fill or unknown from that record. A decision export
 // additionally builds each decision's admission rows.
-func runDBWithStart(ctx context.Context, cfg *config.Config, topN int, startTS, endTS, lastDecisionTS *int64, sched *Schedule, trace bool, exp evaluate.Experiment, itemIDsOverride []int64, rankByScore bool, exports replayExports) (*Result, error) {
+func runDBWithStart(ctx context.Context, cfg *config.Config, topN int, startTS, endTS, lastDecisionTS *int64, sched *Schedule, trace bool, exp evaluate.Experiment, itemIDsOverride []int64, rankByScore bool, exports replayExports, mapping []evaluate.MappingItem) (*Result, error) {
 	st, err := store.Open(cfg.DBPath)
 	if err != nil {
 		return nil, err
@@ -492,7 +483,7 @@ func runDBWithStart(ctx context.Context, cfg *config.Config, topN int, startTS, 
 	note := dbNote
 
 	if itemIDsOverride != nil {
-		items, dropped, err := loadDBItems(ctx, cfg, st, itemIDsOverride, firstTS, lastTS)
+		items, dropped, err := loadDBItems(ctx, cfg, st, itemIDsOverride, firstTS, lastTS, mapping)
 		if err != nil {
 			return nil, err
 		}
@@ -531,7 +522,7 @@ func runDBWithStart(ctx context.Context, cfg *config.Config, topN int, startTS, 
 		return nil, &InsufficientDataError{"No items with volume in the collected range."}
 	}
 
-	items, dropped, err := loadDBItems(ctx, cfg, st, unionIDs, firstTS, lastTS)
+	items, dropped, err := loadDBItems(ctx, cfg, st, unionIDs, firstTS, lastTS, mapping)
 	if err != nil {
 		return nil, err
 	}

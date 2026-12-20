@@ -83,7 +83,7 @@ function bundle(job, directory, incremental) {
   rmSync(path, { force: true });
   if (incremental && spawnSync("git", ["merge-base", "--is-ancestor", job.head, job.base], { stdio: "ignore" }).status === 0) return;
   execFileSync("git", ["bundle", "create", path, "HEAD",
-    incremental ? `^${job.base}` : `refs/remotes/origin/${job.baseBranch}`], { stdio: "ignore" });
+    incremental ? `^${job.base}` : job.base], { stdio: "ignore" });
 }
 
 function archive(job, directory) {

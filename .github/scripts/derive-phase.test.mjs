@@ -142,7 +142,7 @@ test("at or past the attempt cap -> skip", () => {
 // Ordering, which is where the table's meaning actually lives.
 // ---------------------------------------------------------------------------
 
-// Review never waits on CI. On a draft there is no CI to wait for, and on a PR
+// Review never waits on CI. On a draft there are no test results to wait for, and on a PR
 // that is already ready, a review that sends the head back to the fixer makes
 // whatever its run says moot.
 test("an unreviewed head is reviewed even while CI is pending", () => {

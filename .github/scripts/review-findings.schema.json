@@ -12,7 +12,7 @@
   "properties": {
     "ciAssessment": {
       "type": "string",
-      "description": "One sentence on PR CI. A draft runs no CI, so this normally says CI has not run yet; a red run must be named here rather than silently ignored. The merge/label decision itself is computed from the PR CI run, not from this field."
+      "description": "One sentence on PR CI. A draft skips the test jobs, so this normally says CI has not tested the head yet; a failing test run must be named here rather than silently ignored. The merge/label decision itself is computed from the PR CI run, not from this field."
     },
     "abortReason": {
       "type": [

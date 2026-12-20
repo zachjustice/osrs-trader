@@ -12,8 +12,10 @@ package e2e
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -238,13 +240,59 @@ func spoilGeneration(t *testing.T, w *harness.Workdir, spoil func([]byte) []byte
 }
 
 // waitForLog waits until proc has logged want.
-func waitForLog(t *testing.T, proc *harness.WebProcess, want string) {
+func waitForLog(t *testing.T, proc interface {
+	Stderr() string
+	Output() string
+}, want string) {
 	t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
 	for !strings.Contains(proc.Stderr(), want) {
 		if time.Now().After(deadline) {
-			t.Fatalf("flip web never logged %q:\n%s", want, proc.Output())
+			t.Fatalf("process never logged %q:\n%s", want, proc.Output())
 		}
 		time.Sleep(25 * time.Millisecond)
+	}
+}
+
+// A partial scorer publication is installed as one unavailable generation,
+// while the administrator's last usable score stays on the prior complete one.
+func TestWebHealthReportsPartialPublishedGeneration(t *testing.T) {
+	t.Parallel()
+	w := seedRecommendationsWorkdir(t)
+	fw := harness.NewFakeWiki(t, "testdata/wiki")
+	clock := harness.NewMutableClock(t, w, marketFixtureNow)
+	proc, user, admin := startGenerationsWeb(t, w, fw, clock)
+	published := w.WaitForPublishedGeneration(t, proc.Scorer, 1, scorerWait)
+	proc.Scorer.Stop()
+	before := getHealth(t, admin, proc.BaseURL, "", nil)
+	beforeAdmin, _ := before.body["admin"].(map[string]any)
+	if beforeAdmin == nil {
+		t.Fatalf("initial administrator health = %v", before.body)
+	}
+	// The e2e module drives the root module's snapshot fixture publisher as
+	// a separate process, just as it drives the compiled server.
+	cmd := exec.Command("go", "run", "./internal/snapshot/testdata/partialgen", w.GenerationDir())
+	cmd.Dir = ".."
+	raw, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("publish partial generation: %v: %s", err, raw)
+	}
+	var number uint64
+	var started, completed int64
+	if _, err := fmt.Sscan(string(raw), &number, &started, &completed); err != nil {
+		t.Fatalf("partial generation times %q: %v", raw, err)
+	}
+	if number != published+1 {
+		t.Fatalf("partial generation number = %d, want %d", number, published+1)
+	}
+	waitForLog(t, proc, "installed generation "+strconv.FormatUint(number, 10))
+	expectMarketUnavailable(t, "partial published generation", user, admin, proc.BaseURL, "partial", "partial_tick")
+	h := getHealth(t, admin, proc.BaseURL, "", nil)
+	detail, _ := h.body["admin"].(map[string]any)
+	if detail["last_scored_at_ms"] != beforeAdmin["last_scored_at_ms"] ||
+		detail["tick_started_at_ms"] != float64(started) ||
+		detail["tick_completed_at_ms"] != float64(completed) {
+		t.Errorf("partial generation times = %v, want retained score %v and cycle %d..%d",
+			detail, beforeAdmin["last_scored_at_ms"], started, completed)
 	}
 }

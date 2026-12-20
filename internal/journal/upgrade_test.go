@@ -492,7 +492,18 @@ var upgradeFixtures = map[int]func(t *testing.T, db *sql.DB){
 	50: seedV38Rows,
 	51: seedV38Rows,
 	52: seedV38Rows,
-	53: seedV38Rows,
+	53: seedV53Rows,
+	54: seedV53Rows,
+	55: seedV53Rows,
+}
+
+func seedV53Rows(t *testing.T, db *sql.DB) {
+	t.Helper()
+	seedV38Rows(t, db)
+	if _, err := db.Exec(`INSERT INTO billing_contexts(handle_digest,characters,interval,expires_at_ms)
+		VALUES(zeroblob(32),3,'annual',1800000)`); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // seedV13Rows is the base rows plus an adopted Offer, which v13 could store
@@ -2095,4 +2106,148 @@ func TestUpgradeToV53RefusesASkipLinkedToAnOffer(t *testing.T) {
 			t.Fatalf("user_version = %d, want 52", got)
 		}
 	})
+}
+
+func TestUpgradeToV55RequiresADistinctCountedPairingTarget(t *testing.T) {
+	seed := func(t *testing.T, rows string) string {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), "journal.db")
+		db, err := sql.Open("sqlite", path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, stmt := range []string{
+			string(readFile(t, goldenPath(54))),
+			`PRAGMA user_version=54`,
+			`INSERT INTO users(user_id,email,email_key,display_name,status,role,email_verified_at_ms,created_at_ms,updated_at_ms) VALUES
+				('u1','u1@example.com','u1@example.com','U1','active','user',1,1,1)`,
+			`INSERT INTO characters(user_id,character_id,account_hash,membership,linked_at_ms) VALUES ('u1','c1',1,'unknown',1)`,
+			`INSERT INTO ge_offers(user_id,character_id,uuid,item_id,item_name,is_buy,price,qty_filled,qty_total,state,imported_at_ms,pairing,duplicate_of) VALUES ` + rows,
+		} {
+			if _, err := db.Exec(stmt); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := db.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	row := func(uuid, pairing, duplicateOf string) string {
+		dup := "NULL"
+		if duplicateOf != "" {
+			dup = "'" + duplicateOf + "'"
+		}
+		return fmt.Sprintf(`('u1','c1','%s',554,'Fire rune',1,100,0,10,'BUYING',1,'%s',%s)`, uuid, pairing, dup)
+	}
+
+	t.Run("a valid pair", func(t *testing.T) {
+		j, err := Open(seed(t, row("counted", "none", "")+","+row("dup", "paired", "counted")+","+row("fresh", "none", "")))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer j.Close()
+		if got := dumpRows(t, j, `SELECT uuid, pairing FROM ge_offers ORDER BY uuid`); got != "counted none|dup paired|fresh none" {
+			t.Errorf("offers = %q", got)
+		}
+		if _, err := j.db.Exec(`UPDATE ge_offers SET pairing = 'paired', duplicate_of = 'dup' WHERE uuid = 'fresh'`); err == nil {
+			t.Fatal("upgraded journal paired an Offer with a duplicate")
+		}
+	})
+
+	for name, rows := range map[string]string{
+		"a self link":         row("self", "paired", "self"),
+		"a chain":             row("counted", "none", "") + "," + row("dup", "paired", "counted") + "," + row("chained", "paired", "dup"),
+		"an ambiguous target": row("ambiguous", "ambiguous", "") + "," + row("dup", "paired", "ambiguous"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			if j, err := Open(seed(t, rows)); err == nil {
+				j.Close()
+				t.Fatal("upgrade kept a pairing without a distinct counted target")
+			}
+		})
+	}
+}
+
+// Simulate a legacy journal after an INSERT OR REPLACE of a counted target.
+func TestUpgradeToV55RejectsReplacedPairingTarget(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "journal.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, stmt := range []string{
+		string(readFile(t, goldenPath(54))),
+		`PRAGMA user_version=54`,
+		`INSERT INTO users(user_id,email,email_key,display_name,status,role,email_verified_at_ms,created_at_ms,updated_at_ms) VALUES ('u1','u1@example.com','u1@example.com','U1','active','user',1,1,1)`,
+		`INSERT INTO characters(user_id,character_id,account_hash,membership,linked_at_ms) VALUES ('u1','c1',1,'unknown',1)`,
+		`INSERT INTO ge_offers(user_id,character_id,uuid,item_id,item_name,is_buy,price,qty_filled,qty_total,state,imported_at_ms,pairing,duplicate_of) VALUES
+            ('u1','c1','target',554,'Fire rune',1,100,0,10,'BUYING',1,'none',NULL),
+            ('u1','c1','duplicate',554,'Fire rune',1,100,0,10,'BUYING',1,'paired','target')`,
+		`INSERT OR REPLACE INTO ge_offers(user_id,character_id,uuid,item_id,item_name,is_buy,price,qty_filled,qty_total,state,imported_at_ms,pairing) VALUES
+            ('u1','c1','target',554,'Fire rune',1,100,0,10,'BUYING',1,'ambiguous')`,
+	} {
+		if _, err := db.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	if j, err := Open(path); err == nil {
+		j.Close()
+		t.Fatal("upgrade accepted a paired Offer whose target was replaced as ambiguous")
+	} else if !strings.Contains(err.Error(), "paired with themselves or an Offer that is not counted") {
+		t.Fatalf("Open error = %v, want pairing validation error", err)
+	}
+	if got := userVersion(t, path); got != 54 {
+		t.Errorf("user_version = %d, want 54 after refused upgrade", got)
+	}
+}
+
+func TestUpgradeToV55RejectsOfferKeyReplacement(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "journal.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, stmt := range []string{
+		string(readFile(t, goldenPath(54))),
+		`PRAGMA user_version=54`,
+		`INSERT INTO users(user_id,email,email_key,display_name,status,role,email_verified_at_ms,created_at_ms,updated_at_ms) VALUES ('u1','u1@example.com','u1@example.com','U1','active','user',1,1,1)`,
+		`INSERT INTO characters(user_id,character_id,account_hash,membership,linked_at_ms) VALUES ('u1','c1',1,'unknown',1)`,
+		`INSERT INTO ge_offers(user_id,character_id,uuid,item_id,item_name,is_buy,price,qty_filled,qty_total,state,imported_at_ms) VALUES
+			('u1','c1','target',554,'Fire rune',1,100,0,10,'BUYING',1),
+			('u1','c1','duplicate',554,'Fire rune',1,100,0,10,'BUYING',1),
+			('u1','c1','source',554,'Fire rune',1,100,0,10,'BUYING',1),
+			('u1','c1','fresh',554,'Fire rune',1,100,0,10,'BUYING',1),
+			('u1','c1','other',554,'Fire rune',1,100,0,10,'BUYING',1)`,
+		`UPDATE ge_offers SET pairing='paired', duplicate_of='target' WHERE uuid='duplicate'`,
+		`UPDATE ge_offers SET pairing='paired', duplicate_of='other' WHERE uuid='source'`,
+	} {
+		if _, err := db.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	j, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer j.Close()
+	for _, statement := range []string{
+		`UPDATE OR REPLACE ge_offers SET uuid='target' WHERE uuid='source'`,
+		`UPDATE OR REPLACE ge_offers SET uuid='duplicate' WHERE uuid='fresh'`,
+	} {
+		if _, err := j.db.Exec(statement); err == nil || !strings.Contains(err.Error(), "pairing target or established pair cannot be replaced") {
+			t.Fatalf("upgraded journal accepted key replacement %q: %v", statement, err)
+		}
+	}
+	if got := dumpRows(t, j, `SELECT uuid, pairing, COALESCE(duplicate_of, '-') FROM ge_offers ORDER BY uuid`); got !=
+		"duplicate paired target|fresh none -|other none -|source paired other|target none -" {
+		t.Errorf("offers after refused replacements = %q", got)
+	}
 }

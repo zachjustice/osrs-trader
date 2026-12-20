@@ -104,7 +104,7 @@ func (s *Server) decideAuthorization(w http.ResponseWriter, r *http.Request, app
 		requestID, ok = decodeStrictJSONString(wire.RequestID)
 	} else if strings.HasPrefix(r.Header.Get("Content-Type"), "application/x-www-form-urlencoded") {
 		r.Body = http.MaxBytesReader(w, r.Body, maxAuthorizationDecisionBodyBytes)
-		if err := r.ParseForm(); err != nil || len(r.PostForm) != 3 || len(r.PostForm["request_id"]) != 1 || len(r.PostForm["review"]) != 1 || len(r.PostForm["gorilla.csrf.Token"]) != 1 {
+		if err := r.ParseForm(); err != nil || len(r.PostForm) != 3 || len(r.PostForm["request_id"]) != 1 || len(r.PostForm["review"]) != 1 || len(r.PostForm[csrfFormField]) != 1 {
 			writeError(w, http.StatusUnprocessableEntity, authorizationDecisionMalformed)
 			return
 		}

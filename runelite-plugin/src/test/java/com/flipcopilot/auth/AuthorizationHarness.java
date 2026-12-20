@@ -1,9 +1,14 @@
 package com.flipcopilot.auth;
 
+import com.sun.net.httpserver.HttpContext;
+import com.sun.net.httpserver.HttpHandler;
+import com.sun.net.httpserver.HttpServer;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.SocketTimeoutException;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
@@ -15,6 +20,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.Executor;
 import java.util.function.Consumer;
 import okhttp3.HttpUrl;
 
@@ -29,6 +35,80 @@ final class AuthorizationHarness
 {
 	static final String ORIGIN = "https://flip.example";
 	static final String DEVICE_ID = "6f1c1a3e-7d0b-4f0e-9a43-0c6f7a1d2b55";
+
+	/** Keeps real HTTP behavior but runs scripted work during listener shutdown. */
+	static final class StopHookServer extends HttpServer
+	{
+		private final HttpServer delegate;
+		private final Runnable afterStop;
+
+		StopHookServer(HttpServer delegate, Runnable afterStop)
+		{
+			this.delegate = delegate;
+			this.afterStop = afterStop;
+		}
+
+		@Override
+		public void bind(InetSocketAddress address, int backlog) throws IOException
+		{
+			delegate.bind(address, backlog);
+		}
+
+		@Override
+		public void start()
+		{
+			delegate.start();
+		}
+
+		@Override
+		public void setExecutor(Executor executor)
+		{
+			delegate.setExecutor(executor);
+		}
+
+		@Override
+		public Executor getExecutor()
+		{
+			return delegate.getExecutor();
+		}
+
+		@Override
+		public void stop(int delay)
+		{
+			delegate.stop(delay);
+			afterStop.run();
+		}
+
+		@Override
+		public HttpContext createContext(String path, HttpHandler handler)
+		{
+			return delegate.createContext(path, handler);
+		}
+
+		@Override
+		public HttpContext createContext(String path)
+		{
+			return delegate.createContext(path);
+		}
+
+		@Override
+		public void removeContext(String path)
+		{
+			delegate.removeContext(path);
+		}
+
+		@Override
+		public void removeContext(HttpContext context)
+		{
+			delegate.removeContext(context);
+		}
+
+		@Override
+		public InetSocketAddress getAddress()
+		{
+			return delegate.getAddress();
+		}
+	}
 
 	/** Runs scheduled work only when the test says so. */
 	static final class ManualScheduler implements Scheduler
@@ -327,38 +407,53 @@ final class AuthorizationHarness
 
 	static int request(String method, String redirectUri, String pathAndQuery) throws IOException
 	{
+		return response(method, redirectUri, pathAndQuery).status;
+	}
+
+	static String body(String redirectUri, String pathAndQuery) throws IOException
+	{
+		return new String(response("GET", redirectUri, pathAndQuery).body, StandardCharsets.UTF_8);
+	}
+
+	private static final class Response
+	{
+		final int status;
+		final byte[] body;
+
+		Response(int status, byte[] body)
+		{
+			this.status = status;
+			this.body = body;
+		}
+	}
+
+	private static Response response(String method, String redirectUri, String pathAndQuery) throws IOException
+	{
 		URI base = URI.create(redirectUri);
 		HttpURLConnection connection = (HttpURLConnection) new java.net.URL(
 			"http://" + base.getHost() + ":" + base.getPort() + pathAndQuery).openConnection();
 		connection.setRequestMethod(method);
 		connection.setInstanceFollowRedirects(false);
 		connection.setUseCaches(false);
+		connection.setConnectTimeout(5_000);
+		connection.setReadTimeout(5_000);
+		String phase = "connecting";
 		try
 		{
+			connection.connect();
+			phase = "waiting for response headers";
 			int code = connection.getResponseCode();
-			InputStream body = code >= 400 ? connection.getErrorStream() : connection.getInputStream();
-			if (body != null)
+			phase = "reading response body";
+			try (InputStream body = code >= 400 ? connection.getErrorStream() : connection.getInputStream())
 			{
-				body.readAllBytes();
+				return new Response(code, body == null ? new byte[0] : body.readAllBytes());
 			}
-			return code;
 		}
-		finally
+		catch (SocketTimeoutException timeout)
 		{
-			connection.disconnect();
-		}
-	}
-
-	static String body(String redirectUri, String pathAndQuery) throws IOException
-	{
-		URI base = URI.create(redirectUri);
-		HttpURLConnection connection = (HttpURLConnection) new java.net.URL(
-			"http://" + base.getHost() + ":" + base.getPort() + pathAndQuery).openConnection();
-		try
-		{
-			int code = connection.getResponseCode();
-			InputStream stream = code >= 400 ? connection.getErrorStream() : connection.getInputStream();
-			return new String(stream.readAllBytes(), StandardCharsets.UTF_8);
+			// A timed-out caller is a test failure, even in tests that permit
+			// connection refusal. Never include the callback URL or query.
+			throw new AssertionError("Callback timed out while " + phase);
 		}
 		finally
 		{

@@ -1,124 +1,120 @@
 package journal
 
 import (
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 )
 
-// The owned-journal cutover's consumer inventory, kept as an invariant
-// rather than as a list somebody once checked.
-//
-// The cutover's premise is that a personal row is reachable only through an
-// Account-scoped repository: internal/journal owns the SQL, every consumer
-// holds a *UserJournal, and the owner predicate is therefore not something
-// a caller can forget. That premise is only as good as its weakest
-// consumer. One package that reaches past the repository and writes
-// `SELECT ... FROM ge_offers` itself has not broken any test -- it has
-// simply reintroduced the unowned query the whole feature exists to remove,
-// and it will keep passing until two Accounts share a journal in
-// production.
-//
-// So these tests re-derive the inventory from the source on every run.
-
-// personalTables are the tables whose rows belong to one Account. They are
-// the seven trading tables, plus plugin_devices (personal for
-// the same reason even though nothing writes it yet), the two credential
-// stores browser_sessions and account_actions, and the Plugin
-// authorization and session tables: plugin_authorizations, plugin_sessions,
-// and plugin_access_tokens; the Character links, Primary
-// selection, slots and assignments; and the Free tier's Usage windows, ideas,
-// uses and allocated buys.
-//
-// browser_sessions, account_actions and plugin_authorizations are reached
-// through UNSCOPED repositories rather than through ForUser, because the
-// owner is exactly what a caller presenting a credential is trying to
-// establish -- and that is precisely why they belong in this list.
-// Ownership is not something their repositories can be constructed with, so
-// the guard below is what keeps "the SQL lives in internal/journal" true for
-// them.
+// Journal SQL stays in this package. Account-scoped callers use ForUser.
 var personalTables = []string{
 	"recommendations", "suggestions", "decisions", "ge_offers", "ge_offer_observations", "flip_overrides", "notified_fills",
-	"plugin_devices", "browser_sessions", "account_actions",
-	"plugin_sessions", "plugin_access_tokens", "plugin_authorizations",
-	"characters", "primary_characters", "character_slots", "character_assignments",
-	"usage_windows", "usage_ideas", "usage_uses", "usage_allocated_buys"}
+	"plugin_devices", "characters", "primary_characters", "character_slots", "character_assignments", "character_connections",
+	"usage_windows", "usage_ideas", "usage_uses", "usage_allocated_buys",
+	"billing_accounts", "billing_purchases", "billing_increases", "billing_futures", "billing_reduction_mutations",
+	"billing_future_mutations", "billing_interval_mutations", "billing_grace_assignments",
 
-// personalSQL matches a statement that names a personal table directly,
-// through any of the clauses that can reach one.
-//
-// It deliberately requires the clause keyword: "decisions" and "suggestions"
-// are ordinary English words that appear in plenty of honest strings, and
-// only `FROM decisions` is a query.
-//
-// Two limits are worth naming rather than discovering. A table name built by
-// concatenation or fmt.Sprintf is invisible here, because the literal never
-// contains it; and a schema-qualified name (`main.ge_offers`) would slip the
-// quote-optional table group. Both are conspicuous enough in review that a
-// guard aimed at the ordinary case is worth more than one aimed at evasion.
-var personalSQL = regexp.MustCompile(
-	`(?i)\b(FROM|INTO|UPDATE|JOIN|ALTER\s+TABLE|DROP\s+TABLE(?:\s+IF\s+EXISTS)?|CREATE\s+TABLE(?:\s+IF\s+NOT\s+EXISTS)?|ON)\s+"?(` +
-		strings.Join(personalTables, "|") + `)"?\b`)
+	// Sign-in, recovery and Plugin authorization resolve an owner from a proof.
+	"users", "password_credentials", "browser_sessions", "account_actions", "plugin_authorizations",
+	"plugin_sessions", "plugin_access_tokens", "plugin_refresh_tokens", "plugin_refresh_recoveries",
 
-// allowedPersonalSQL is the exact literal each non-journal file may hold
-// despite naming a personal table. store.Open drops market.db's pre-port
-// suggestions table, which has no owner, and keeps any table with a user_id
-// column, so a db_path pointed at journal.db cannot lose Suggestions.
-var allowedPersonalSQL = map[string]string{
-	filepath.Join("internal", "store", "store.go"): "DROP TABLE IF EXISTS suggestions",
+	// Bootstrap and audit can precede an Account or outlast its deletion.
+	"bootstrap_state", "security_events",
+	// Choices precede sign-in. Webhooks and cancellations identify a Stripe Customer.
+	"billing_contexts", "billing_events", "billing_cancellations",
 }
 
-// legacyTimeColumn matches the proof-of-concept second-granularity
-// timestamp column names. The owned schema renamed every one of them to an
-// explicit `_ms` field, so a surviving reference is either a consumer that
-// never ported or an alias somebody kept for compatibility -- and the word
-// boundary after `at` means `imported_at_ms` does not match.
+// Match SQL in source literals. Include schema qualifiers and comma joins.
+// Dynamically constructed table names still require review.
+const (
+	sqlIdentifier = `["'\x60\[]?\w+["'\x60\]]?`
+	sqlSchema     = `(?:` + sqlIdentifier + `\s*\.\s*)?`
+	priorSources  = `(?:` + sqlSchema + sqlIdentifier + `(?:\s+(?:AS\s+)?` + sqlIdentifier + `)?\s*,\s*)*`
+)
+
+var personalSQL = regexp.MustCompile(
+	`(?i)\b(?:FROM\s+` + priorSources +
+		`|(?:INTO|JOIN|ON|REFERENCES|UPDATE(?:\s+OR\s+\w+)?|ALTER\s+TABLE|DROP\s+TABLE(?:\s+IF\s+EXISTS)?|CREATE\s+TABLE(?:\s+IF\s+NOT\s+EXISTS)?)\s+)` +
+		sqlSchema + `["'\x60\[]?(?:` + strings.Join(personalTables, "|") + `)\b`)
+
+type sqlException struct{ file, statement string }
+
+var slotFixture = filepath.Join("internal", "journal", "journaltest", "slots.go")
+
+var allowedPersonalSQL = []sqlException{
+	// The ownerless pre-port market table. store.Open first checks for user_id.
+	{filepath.Join("internal", "store", "store.go"), "DROP TABLE IF EXISTS suggestions"},
+	// Test fixtures seed purchased slots. Production callers cannot import them.
+	{slotFixture, "INSERT INTO character_slots"},
+	{slotFixture, "UPDATE character_slots"},
+	{slotFixture, "UPDATE character_assignments"},
+}
+
+type usedExceptions map[sqlException]bool
+
+func (used usedExceptions) violation(path, literal string) string {
+	if literal == "github.com/zachjustice/osrs-trader/internal/journal/journaltest" {
+		return "import of test-only journal fixtures"
+	}
+	if filepath.Dir(path) == filepath.Join("internal", "journal") {
+		return ""
+	}
+	match := personalSQL.FindString(literal)
+	if match == "" {
+		return ""
+	}
+	for _, rule := range allowedPersonalSQL {
+		if rule.file != path {
+			continue
+		}
+		if path == slotFixture {
+			if !strings.HasPrefix(literal, rule.statement+" ") || len(personalSQL.FindAllString(literal, 2)) != 1 {
+				continue
+			}
+		} else if rule.statement != literal {
+			continue
+		}
+		used[rule] = true
+		return ""
+	}
+	return match
+}
+
+func (used usedExceptions) unused() string {
+	var stale []string
+	for _, rule := range allowedPersonalSQL {
+		if !used[rule] {
+			stale = append(stale, rule.file+": "+rule.statement)
+		}
+	}
+	return strings.Join(stale, ", ")
+}
+
 var legacyTimeColumn = regexp.MustCompile(`\b(imported_at|updated_at|notified_at|decided_at)\b`)
 
-// TestPersonalSQLLivesOnlyInOwnedStorage walks the module and fails if any
-// package outside internal/journal builds a query against a personal table.
-//
-// It reads string literals from the parsed syntax tree rather than grepping
-// the file text, because the interesting difference between a query and a
-// sentence about a query is exactly the difference between a literal and a
-// comment. internal/journal itself is the one package exempt: the SQL is
-// its job.
 func TestPersonalSQLLivesOnlyInOwnedStorage(t *testing.T) {
+	used := make(usedExceptions)
 	forEachSourceLiteral(t, func(t *testing.T, path, literal string, line int) {
-		if strings.HasPrefix(path, filepath.Join("internal", "journal")+string(filepath.Separator)) {
-			return
-		}
-		if allowedPersonalSQL[path] == literal {
-			return
-		}
-		if match := personalSQL.FindString(literal); match != "" {
-			t.Errorf("%s:%d: %q queries a personal table directly. Personal rows are reachable "+
-				"only through internal/journal's Account-scoped repositories (journal.ForUser); "+
-				"a query written here carries no owner predicate the schema can enforce.",
-				path, line, match)
+		if match := used.violation(path, literal); match != "" {
+			t.Errorf("%s:%d: %q bypasses internal/journal. Use journal.ForUser for Account data.", path, line, match)
 		}
 	})
+	if stale := used.unused(); stale != "" {
+		t.Errorf("unused journal SQL exceptions: %s", stale)
+	}
 }
 
-// TestNoQueryStillNamesALegacyTimestampColumn pins the other half of the
-// port. The owned schema has no `imported_at`, `updated_at`, `notified_at`
-// or `decided_at`; it has the `_ms` fields those became. A query still
-// naming one is reading a column that does not exist.
-//
-// Its scope is queries, not every mention: it checks a literal only once
-// personalSQL has already recognized it as a statement against a personal
-// table. Prose is deliberately out of scope; a guard that could not tell
-// a query from a sentence about one would be disabled
-// within a week. The cost is that a fragment assembled separately
-// ("ORDER BY imported_at" concatenated onto a SELECT elsewhere) is not
-// caught here.
+// Only SQL still using pre-migration timestamp names violates the contract.
 func TestNoQueryStillNamesALegacyTimestampColumn(t *testing.T) {
 	forEachSourceLiteral(t, func(t *testing.T, path, literal string, line int) {
 		if !personalSQL.MatchString(literal) {
@@ -132,14 +128,115 @@ func TestNoQueryStillNamesALegacyTimestampColumn(t *testing.T) {
 	})
 }
 
-// forEachSourceLiteral calls visit for every string literal in every
-// non-test Go file in the module, with a module-relative path.
-//
-// Test files are excluded on purpose. A test may legitimately write raw SQL
-// against a personal table -- that is how several of this package's own
-// tests prove the schema refuses something the repository would never
-// attempt -- and a guard that forbade it would be a guard against writing
-// good tests.
+func TestJournalTableInventory(t *testing.T) {
+	j := newTestJournal(t)
+	if err := checkJournalTables(j); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := j.db.Exec("CREATE TABLE future_recovery (proof TEXT)"); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkJournalTables(j); err == nil || !strings.Contains(err.Error(), "future_recovery") {
+		t.Fatalf("unclassified table: %v", err)
+	}
+	if _, err := j.db.Exec("DROP TABLE future_recovery; DROP TABLE billing_contexts"); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkJournalTables(j); err == nil || !strings.Contains(err.Error(), "billing_contexts") {
+		t.Fatalf("removed table: %v", err)
+	}
+}
+
+func checkJournalTables(j *Journal) error {
+	rows, err := j.db.Query(`SELECT name FROM sqlite_schema WHERE type='table' AND name NOT GLOB 'sqlite_*' ORDER BY name`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	classified := make(map[string]bool, len(personalTables))
+	for _, name := range personalTables {
+		if classified[name] {
+			return fmt.Errorf("duplicate journal table classification: %s", name)
+		}
+		classified[name] = true
+	}
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return err
+		}
+		if !classified[name] {
+			return fmt.Errorf("unclassified journal table: %s", name)
+		}
+		delete(classified, name)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if len(classified) != 0 {
+		return fmt.Errorf("stale journal table classifications: %v", slices.Sorted(maps.Keys(classified)))
+	}
+	return nil
+}
+
+func TestJournalSQLDetection(t *testing.T) {
+	used := make(usedExceptions)
+	for _, query := range []string{
+		`SELECT password_hash FROM password_credentials`,
+		`SELECT u.email FROM import_rows r, users u WHERE u.user_id = r.owner`,
+		`SELECT * FROM current AS c, inbox, main.[account_actions] a`,
+		`SELECT email FROM main."users"`,
+		"DELETE FROM `plugin_refresh_tokens`",
+		`UPDATE [plugin_refresh_recoveries] SET expires_at_ms = 0`,
+		`SELECT * FROM main.character_connections`,
+		`INSERT INTO billing_contexts VALUES (?)`,
+		`SELECT * FROM x JOIN billing_purchases p ON p.user_id = x.id`,
+		`SELECT subject_user_id FROM security_events`,
+	} {
+		if used.violation(filepath.Join("internal", "web", "handler.go"), query) == "" {
+			t.Errorf("missed %q", query)
+		}
+	}
+	for _, forbidden := range []struct{ path, literal string }{
+		{"internal/journal/helper/queries.go", "SELECT * FROM users"},
+		{"internal/journal/journaltest/slots.go", "UPDATE character_slots SET kind = ?; SELECT * FROM users"},
+		{"internal/store/store.go", "DROP TABLE IF EXISTS suggestions; SELECT * FROM users"},
+		{"cmd/flip/main.go", "github.com/zachjustice/osrs-trader/internal/journal/journaltest"},
+	} {
+		if used.violation(filepath.FromSlash(forbidden.path), forbidden.literal) == "" {
+			t.Errorf("missed %s: %q", forbidden.path, forbidden.literal)
+		}
+	}
+	for _, ok := range []struct{ path, literal string }{
+		{"internal/journal/journaltest/slots.go", "UPDATE character_slots SET retired_at_ms = ? WHERE user_id = ?"},
+		{"internal/journal/accounts.go", "SELECT password_hash FROM password_credentials"},
+		{"internal/journal/characters.go", "SELECT * FROM characters WHERE user_id = ?"},
+		{"internal/store/store.go", "SELECT * FROM five_minute"},
+		{"internal/store/store.go", "DROP TABLE IF EXISTS suggestions"},
+	} {
+		if match := used.violation(filepath.FromSlash(ok.path), ok.literal); match != "" {
+			t.Errorf("refused %s: %q", ok.path, match)
+		}
+	}
+}
+
+func TestJournalFixtureExceptionsExpireIndividually(t *testing.T) {
+	used := make(usedExceptions)
+	file := filepath.Join("internal", "journal", "journaltest", "slots.go")
+	for _, query := range []string{
+		"INSERT INTO character_slots VALUES (?)",
+		"UPDATE character_slots SET retired_at_ms = ?",
+	} {
+		if match := used.violation(file, query); match != "" {
+			t.Fatalf("refused fixture: %s", match)
+		}
+	}
+	if !strings.Contains(used.unused(), "UPDATE character_assignments") {
+		t.Fatal("other slot fixtures masked a stale assignment exception")
+	}
+}
+
+// Tests may use raw SQL to seed fixtures and exercise schema constraints.
 func forEachSourceLiteral(t *testing.T, visit func(t *testing.T, path, literal string, line int)) {
 	t.Helper()
 	root := moduleRoot(t)

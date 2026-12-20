@@ -81,7 +81,7 @@ func TestObservationBatchMixedOutcomesInInputOrder(t *testing.T) {
 		obsRecord("trusted", "new", 0, 100, 0, "BUYING", "posted"),
 		obsRecord("unknown-offer", "nowhere", 0, 100, 0, "BUYING", "posted"),
 		obsRecord("identity", "clash", 0, 100, 10, "BUYING", "fill_change"),
-		obsRecord("progress", "final", 0, 100, 30, "BOUGHT", "terminal"),
+		obsRecord("progress", "final", 0, 100, 100, "BOUGHT", "terminal"),
 		obsRecord("over-total", "new", 1, 110, 101, "BUYING", "fill_change"),
 		obsRecord("wrong-side", "new", 2, 120, 5, "SELLING", "fill_change"),
 		obsRecord("advance", "new", 3, 130, 40, "BUYING", "fill_change"),
@@ -245,13 +245,13 @@ func TestObservationBatchCumulativeObservationsAreNotAdditive(t *testing.T) {
 	if o, _ := f.row(t, "o1"); o.QtyFilled != 50 {
 		t.Fatalf("qty_filled = %d, want 50 (cumulative, not additive)", o.QtyFilled)
 	}
-	f.batch(t, f.b, nil, obsRecord("b1", "o1", 1, 400, 50, "BOUGHT", "terminal"))
+	f.batch(t, f.b, nil, obsRecord("b1", "o1", 1, 400, 50, "CANCELLED_BUY", "terminal"))
 	all, err := portfolioOf(t, f.u).Offers().AllOffers()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(all) != 1 || all[0].QtyFilled != 50 || all[0].State != "BOUGHT" {
-		t.Fatalf("Portfolio = %+v, want one BOUGHT Offer of 50", all)
+	if len(all) != 1 || all[0].QtyFilled != 50 || all[0].State != "CANCELLED_BUY" {
+		t.Fatalf("Portfolio = %+v, want one CANCELLED_BUY Offer of 50", all)
 	}
 }
 
@@ -574,6 +574,41 @@ func TestTerminalAfterDepartureStillFinalizes(t *testing.T) {
 		departedRecord("gone-again", "o1", 1, 600, "BOUGHT", false))
 	if o, _ := f.row(t, "o1"); !o.Departed {
 		t.Fatalf("later evidence returned a departed Offer to its slot: %+v", o)
+	}
+}
+
+// TestObservationBatchChecksPhaseSpecificProgress pins the Plugin's
+// legitimate evidence for an Offer first seen complete -- a synthetic open
+// posted Parent and Observation already fully filled, then the terminal
+// one -- against terminal evidence that claims a BOUGHT or SOLD outcome short
+// of the Offer's total, which is rejected and never finalizes the Offer.
+func TestObservationBatchChecksPhaseSpecificProgress(t *testing.T) {
+	f := newMergeFixture(t)
+	posted := parent("instant", "BUYING", 100)
+	posted.PostedAtMs = i64(400)
+	done := parent("instant", "BOUGHT", 100)
+	done.PostedAtMs, done.CompletedAtMs = i64(400), i64(400)
+	out := f.batch(t, f.a, []ParentRecord{posted, done},
+		obsRecord("posted", "instant", 0, 400, 100, "BUYING", "posted"),
+		obsRecord("terminal", "instant", 1, 400, 100, "BOUGHT", "terminal"))
+	if got := dispositions(out); !reflect.DeepEqual(got, []ObservationDisposition{ObservationTrusted, ObservationTrusted}) {
+		t.Fatalf("posted-then-terminal dispositions = %v (%+v)", got, out)
+	}
+	if o, _ := f.row(t, "instant"); o.State != "BOUGHT" || o.QtyFilled != 100 || *o.PostedAtMs != 400 || *o.CompletedAtMs != 400 {
+		t.Fatalf("Offer = %+v, want BOUGHT and fully filled with both stamps", o)
+	}
+
+	f.merge(t, f.a, parent("open", "BUYING", 30))
+	out = f.batch(t, f.a, nil,
+		obsRecord("short", "open", 0, 500, 40, "BOUGHT", "terminal"),
+		obsRecord("short-snapshot", "open", 1, 510, 40, "BOUGHT", "snapshot"),
+		obsRecord("cancelled", "open", 2, 520, 40, "CANCELLED_BUY", "terminal"))
+	want := []ObservationDisposition{ObservationRejected, ObservationRejected, ObservationTrusted}
+	if got := dispositions(out); !reflect.DeepEqual(got, want) {
+		t.Fatalf("dispositions = %v, want %v (%+v)", got, want, out)
+	}
+	if o, _ := f.row(t, "open"); o.State != "CANCELLED_BUY" || o.QtyFilled != 40 {
+		t.Fatalf("Offer = %+v, want the partial cancellation, not a short BOUGHT", o)
 	}
 }
 
