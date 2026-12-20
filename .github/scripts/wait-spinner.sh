@@ -76,3 +76,5 @@ while :; do
   frame=$((frame + 1))
   sleep 0.1
 done
+
+# Temporary verification PR: scripts path filter (#752).
