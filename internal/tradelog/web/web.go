@@ -217,6 +217,9 @@ type Server struct {
 	// adviceAfterServe lets tests change the journal after a Quote's or a
 	// Recommendation's transaction commits and before its final access check.
 	adviceAfterServe func()
+	// billingViewRead lets tests commit a change inside GET /api/billing's
+	// snapshot, after its Characters are read and before its plan is.
+	billingViewRead func()
 
 	mux *http.ServeMux
 }

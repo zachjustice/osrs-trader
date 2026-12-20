@@ -38,15 +38,16 @@ type TimingExclusions struct {
 	Unanchored      int `json:"unanchored"`
 }
 
-// TimingEvidence is one Account's usable timing observations by Offer UUID,
+// TimingEvidence is one Portfolio's usable timing observations by Offer UUID,
 // each in observation order, with the exclusion counts.
 type TimingEvidence struct {
 	ByOffer    map[string][]Observation
 	Exclusions TimingExclusions
 }
 
-// TimingObservations reads this Account's timing evidence.
-func (s *Offers) TimingObservations() (TimingEvidence, error) {
+// TimingObservations limits both the timing series and exclusion counts
+// to the selected Offer UUIDs. A nil selection reads the whole Portfolio.
+func (s *Offers) TimingObservations(selected map[string]bool) (TimingEvidence, error) {
 	rows, err := s.db.Query(`SELECT o.event_id, o.device_id, o.offer_uuid, o.offer_seq, o.observed_at_ms,
 			COALESCE(o.qty_filled, 0), o.spent, o.state, o.kind, o.received_at_ms,
 			o.unresolved_reason IS NOT NULL, p.pairing <> 'none'
@@ -68,6 +69,9 @@ func (s *Offers) TimingObservations() (TimingEvidence, error) {
 		if err := rows.Scan(&o.EventID, &o.DeviceID, &o.OfferUUID, &o.OfferSeq, &o.ObservedAtMs,
 			&o.QtyFilled, &o.Spent, &o.State, &o.Kind, &o.ReceivedAtMs, &unresolved, &duplicate); err != nil {
 			return TimingEvidence{}, fmt.Errorf("offers: scan timing observation: %w", err)
+		}
+		if selected != nil && !selected[o.OfferUUID] {
+			continue
 		}
 		switch {
 		case duplicate:

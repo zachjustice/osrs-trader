@@ -137,62 +137,53 @@ var openStateSQL = "IN ('" + strings.Join(openOfferStates, "', '") + "')"
 // /api/flips, its gold would stay counted as committed, and its units would
 // stop counting against the 4h buy limit.
 //
-// So a conflicting row only wins if it is at least as advanced as the row
-// already stored, ordered by (still-open? 0 : 1, qty_filled) as a row
-// value. qty_filled never decreases within one offer's lifecycle, and an
-// offer only ever moves open -> terminal, so that pair is monotonic by
-// construction. The comparison is >= rather than > so a same-progress
-// re-observation still refreshes the mutable columns (price, item_name,
-// imported_at) -- and so BUYING(5) -> CANCELLED_BUY(5), a real transition
-// that leaves qty_filled untouched, still applies.
+// An existing row only accepts an observation at least as advanced as its
+// stored state, ordered by (still-open? 0 : 1, qty_filled). Equal progress
+// refreshes mutable columns and permits BUYING -> CANCELLED_BUY at equal fill.
+// UPDATE runs before INSERT: SQLite fires BEFORE INSERT triggers even for an
+// ON CONFLICT DO UPDATE. Those guards protect established pairs and counted
+// targets against INSERT OR REPLACE, so existing rows must bypass INSERT.
 //
-// Every row it writes is origin='imported' and pairing='none' -- both left
-// alone by the ON CONFLICT update, since origin is immutable and pairing is
-// set once by the pairing step, never reconsidered here (the schema's
-// triggers refuse either change regardless). departed is OR-ed with the
-// stored value rather than recomputed: an incoming terminal state sets it,
-// but an incoming open record never clears it, because departure is a
-// permanent fact that can be recorded independently of state (an Offer
-// stored departed with an open state stays departed).
+// origin and pairing are set only on insertion. departed is OR-ed with its
+// stored value because departure is permanent even for an open Offer.
 func (s *Offers) upsertOffersTx(tx *sql.Tx, records []OfferRecord, importedAtMs int64) error {
-	stmt, err := tx.Prepare(`INSERT INTO ge_offers
-		(user_id, character_id, uuid, item_id, item_name, is_buy, price, qty_filled, qty_total,
-		 slot, state, completed_at_ms, posted_at_ms, imported_at_ms, spent,
-		 origin, departed, pairing)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-		        'imported', CASE WHEN ? ` + openStateSQL + ` THEN 0 ELSE 1 END, 'none')
-		ON CONFLICT(user_id, character_id, uuid) DO UPDATE SET
-		  item_id = excluded.item_id,
-		  item_name = excluded.item_name,
-		  is_buy = excluded.is_buy,
-		  price = excluded.price,
-		  qty_filled = excluded.qty_filled,
-		  qty_total = excluded.qty_total,
-		  slot = excluded.slot,
-		  state = excluded.state,
-		  completed_at_ms = excluded.completed_at_ms,
-		  posted_at_ms = excluded.posted_at_ms,
-		  imported_at_ms = excluded.imported_at_ms,
-		  spent = excluded.spent,
-		  departed = MAX(ge_offers.departed, excluded.departed)
-		WHERE (CASE WHEN excluded.state ` + openStateSQL + ` THEN 0 ELSE 1 END,
-		       excluded.qty_filled)
-		   >= (CASE WHEN ge_offers.state ` + openStateSQL + ` THEN 0 ELSE 1 END,
-		       ge_offers.qty_filled)`)
+	update, err := tx.Prepare(`UPDATE ge_offers SET
+      item_id = ?, item_name = ?, is_buy = ?, price = ?, qty_filled = ?,
+      qty_total = ?, slot = ?, state = ?, completed_at_ms = ?,
+      posted_at_ms = ?, imported_at_ms = ?, spent = ?,
+      departed = MAX(departed, CASE WHEN ? ` + openStateSQL + ` THEN 0 ELSE 1 END)
+      WHERE user_id = ? AND character_id = ? AND uuid = ?
+        AND (CASE WHEN ? ` + openStateSQL + ` THEN 0 ELSE 1 END, ?)
+          >= (CASE WHEN state ` + openStateSQL + ` THEN 0 ELSE 1 END, qty_filled)`)
 	if err != nil {
-		return fmt.Errorf("offers: prepare upsert: %w", err)
+		return fmt.Errorf("offers: prepare update: %w", err)
 	}
-	defer stmt.Close()
+	defer update.Close()
+
+	insert, err := tx.Prepare(`INSERT INTO ge_offers
+      (item_id, item_name, is_buy, price, qty_filled, qty_total, slot, state,
+       completed_at_ms, posted_at_ms, imported_at_ms, spent, departed,
+       user_id, character_id, uuid, origin, pairing)
+      SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+             CASE WHEN ? ` + openStateSQL + ` THEN 0 ELSE 1 END, ?, ?, ?, 'imported', 'none'
+      WHERE NOT EXISTS (SELECT 1 FROM ge_offers WHERE user_id = ? AND character_id = ? AND uuid = ?)`)
+	if err != nil {
+		return fmt.Errorf("offers: prepare insert: %w", err)
+	}
+	defer insert.Close()
 
 	for _, o := range records {
 		if err := ValidateParent(o); err != nil {
 			return fmt.Errorf("offers: upsert uuid=%s: %w", o.UUID, err)
 		}
-		if _, err := stmt.Exec(
-			s.owner, s.character, o.UUID, o.ItemID, o.ItemName, boolToInt(o.IsBuy), o.Price, o.QtyFilled,
-			o.QtyTotal, o.Slot, o.State, o.CompletedAtMs, o.PostedAtMs, importedAtMs, o.Spent, o.State,
-		); err != nil {
-			return fmt.Errorf("offers: upsert uuid=%s: %w", o.UUID, err)
+		args := []any{o.ItemID, o.ItemName, boolToInt(o.IsBuy), o.Price, o.QtyFilled,
+			o.QtyTotal, o.Slot, o.State, o.CompletedAtMs, o.PostedAtMs, importedAtMs,
+			o.Spent, o.State, s.owner, s.character, o.UUID}
+		if _, err := update.Exec(append(args, o.State, o.QtyFilled)...); err != nil {
+			return fmt.Errorf("offers: update uuid=%s: %w", o.UUID, err)
+		}
+		if _, err := insert.Exec(append(args, s.owner, s.character, o.UUID)...); err != nil {
+			return fmt.Errorf("offers: insert uuid=%s: %w", o.UUID, err)
 		}
 	}
 	return nil
