@@ -53,7 +53,8 @@ gh api --method PATCH "repos/$repo/issues/$parent/sub_issues/priority" \
   -F sub_issue_id="$(num_id $child)" -F after_id="$(num_id $previous)"
 ```
 
-`main` requires status checks, not approvals (every PR has one author).
+`main` requires status checks and an up-to-date PR branch, with no required
+approvals (every PR has one author).
 
 ## Wayfinding (`/wayfinder`)
 
@@ -64,3 +65,37 @@ gh api --method PATCH "repos/$repo/issues/$parent/sub_issues/priority" \
 - **Claim**: `gh issue edit <n> --add-assignee @me`, the session's first write.
 - **Resolve**: comment the answer, close the child, then append a gist and link
   to the map's Decisions-so-far.
+
+## Approve agent inputs
+
+For ordinary tickets the driver trusts the repository owner's GitHub User
+node ID. To authorize additional authors and editors, set
+`TICKET_TRUSTED_USER_IDS` in the operator shell to a comma-separated list of
+User node IDs. Verify each identity before adding it. Obtain the ID with
+`gh api users/LOGIN --jq .node_id`. Keep the driver's checkout and environment
+outside worker access.
+
+The driver pins the issue and selected discussion in
+`.scratch/agent-input-previews/ticket-N/revision`. It rechecks the snapshot
+during work and on restart. If the revision changes or evidence is incomplete,
+inspect the saved previews, resolve the discrepancy and use
+`./ticket-afk.sh --requeue N` to start a new selection. Inspect any existing
+work against the revised instructions before requeueing. PR discussion is
+filtered per entry. Private review receipts authenticate findings. CI repair
+gets the selected run ID, head and failed checks.
+
+## Supervised exchange
+
+For manual proposals, choose a reviewed
+offline Linux image with Git, Bash, Python 3, tar and coreutils, usable by
+UID 10001. Keep credentials out of it. Set `AGENT_IMAGE` to the full local
+image ID from `docker image inspect --format '{{.Id}}' IMAGE`. Set
+`AGENT_EXCHANGE=1` for manual proposals.
+
+Inspect `job.json` under `.scratch/agent-output-previews/ticket-N/exchange/`.
+Work only in an isolated environment. The bundle includes reachable history.
+Write proposed Bash commands to `proposal.sh` beside the job, then rerun the
+same command. The offline worker runs the proposal in `/tmp/work`. Commit
+changes there, leave a clean checkout and follow the job's output format.
+Review each result as described in `./ticket-afk.sh --help`. Move rejected
+proposals and pending JSON out of the preview directory before retrying.

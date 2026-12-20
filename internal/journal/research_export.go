@@ -92,7 +92,9 @@ func replaced(name, value string) researchColumn {
 }
 
 func pseudonymOf(kind researchIDKind, expr string) string {
-	return fmt.Sprintf("(SELECT new FROM temp.research_ids WHERE kind = '%s' AND old = %s)", kind, expr)
+	// The map stores the source value's type. Remove the source column's
+	// affinity so SQLite can seek on both columns of the map's index.
+	return fmt.Sprintf("(SELECT new FROM temp.research_ids WHERE kind = '%s' AND old = +%s)", kind, expr)
 }
 
 // researchGEState retains only the closed set of GE states understood by the
@@ -183,8 +185,8 @@ var researchTables = []researchTable{
 		researchGEState("first_state"),
 		// The Plugin reports the item name as free text; the server's own
 		// name for the item comes from a Suggestion when one exists.
-		replaced("item_name", `COALESCE((SELECT g.name FROM src.suggestions g WHERE g.item_id = s.item_id
-			ORDER BY g.recommendation_id DESC LIMIT 1), 'item ' || s.item_id)`),
+		replaced("item_name", `COALESCE((SELECT name FROM temp.research_item_names WHERE item_id = s.item_id),
+			'item ' || s.item_id)`),
 	}, kept("state", "item_id", "is_buy", "price", "qty_filled", "qty_total", "slot", "completed_at_ms",
 		"posted_at_ms", "imported_at_ms", "spent", "origin", "departed", "pairing", "first_qty_filled")...)},
 	{name: "ge_offer_observations", columns: append([]researchColumn{
@@ -327,6 +329,23 @@ func buildResearchJournal(ctx context.Context, snapshotPath, stagePath string) (
 		return ResearchManifest{}, fmt.Errorf("journal: research export: %w", err)
 	}
 	defer conn.ExecContext(context.Background(), `DROP TABLE temp.research_ids`)
+
+	// Resolve the latest Suggestion name once per item. Each Offer can then
+	// look it up without scanning the Suggestion history.
+	if _, err := conn.ExecContext(ctx, `CREATE TEMP TABLE research_item_names (
+		item_id INTEGER PRIMARY KEY, name TEXT NOT NULL) WITHOUT ROWID`); err != nil {
+		return ResearchManifest{}, fmt.Errorf("journal: research export: create item names: %w", err)
+	}
+	defer conn.ExecContext(context.Background(), `DROP TABLE temp.research_item_names`)
+	if _, err := conn.ExecContext(ctx, `INSERT INTO temp.research_item_names (item_id, name)
+		SELECT item_id, name FROM (
+			SELECT item_id, name, ROW_NUMBER() OVER (
+				PARTITION BY item_id ORDER BY recommendation_id DESC
+			) AS rank
+			FROM src.suggestions
+		) WHERE rank = 1`); err != nil {
+		return ResearchManifest{}, fmt.Errorf("journal: research export: collect item names: %w", err)
+	}
 
 	tx, err := conn.BeginTx(ctx, nil)
 	if err != nil {

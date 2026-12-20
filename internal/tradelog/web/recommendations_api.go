@@ -220,7 +220,10 @@ func (s *Server) handleRecommendations(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 	served, err := pf.ServeRecommendation(r.Context(), key, hash, nowMS, func(gate journal.AdviceGate) (journal.ServedRecommendationDraft, error) {
-		decision := gatedDecision(decision, gate)
+		decision, err := gatedDecision(decision, gate)
+		if err != nil {
+			return journal.ServedRecommendationDraft{}, err
+		}
 		if s.recommendationAbsent != nil {
 			s.recommendationAbsent() // test seam after the unlocked gate read, before commit rechecks it
 		}
@@ -250,7 +253,7 @@ func (s *Server) handleRecommendations(w http.ResponseWriter, r *http.Request) {
 			// 429s out of the lane (#468).
 			releaseRecommendationPreflight(r)
 			waitStart := time.Now()
-			admitted := s.inFlight.acquire(r.Context().Done())
+			admitted := s.inFlight.acquire(r.Context().Done(), func(queued bool) { recordWorkAdmission(r, queued) })
 			recordWorkWait(r, time.Since(waitStart))
 			if !admitted {
 				reject = func() { writeServerBusy(w) }

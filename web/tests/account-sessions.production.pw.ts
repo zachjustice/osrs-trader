@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto'
 import { expect, test } from '@playwright/test'
 import type { APIRequestContext, Browser, Page } from '@playwright/test'
 import { z } from 'zod'
-import { mailedLink, pluginRequest } from './qa'
+import { pluginRequest, registerVerified } from './qa'
 
 const email = 'account-sessions-production@example.com'
 const password = 'account sessions production password'
@@ -93,17 +93,7 @@ test('Account manages named Browser and RuneLite access in the compiled HTTPS de
   let otherContext: Awaited<ReturnType<Browser['newContext']>> | undefined
   let pendingContext: Awaited<ReturnType<Browser['newContext']>> | undefined
   try {
-    await page.goto('/register')
-    await page.getByLabel('Display name').fill('Session Operator')
-    await page.getByLabel('Email address').fill(email)
-    await page.getByLabel('Password', { exact: true }).fill(password)
-    await page.getByRole('button', { name: 'Create Account' }).click()
-    await page.getByRole('link', { name: 'Go to sign in' }).click()
-    await signIn(page)
-    await expect(heading(page, 'Verify your email')).toBeVisible()
-    await page.goto(await mailedLink(email, 'Verify your email address'))
-    await page.getByRole('button', { name: 'Verify email' }).click()
-    await expect(heading(page, 'Email verified')).toBeVisible()
+    await registerVerified(page, email, password, 'Session Operator')
     await page.goto('/account')
     await expect(heading(page, 'Account')).toBeVisible()
 

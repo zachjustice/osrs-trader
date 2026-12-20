@@ -5,56 +5,96 @@ package web
 // anywhere without ever creating an authenticated session or revealing
 // account state -- it only establishes pre-authentication CSRF state.
 //
-// gorilla/csrf is wrapped around each cookie-mutation handler, not the whole
-// mux. That is deliberate: protected mutation routes must check
-// authentication and current eligibility BEFORE CSRF, and gorilla/csrf's
-// middleware validates the token unconditionally for every unsafe method it
-// wraps. Wrapping the whole mux would put CSRF outside (i.e. before) this
-// package's own auth check for every future protected write, backwards from
-// the required order. Composing csrf.Protect per-route, innermost of the
-// policy middleware, keeps that order for login, logout, and targeted session
-// revocation.
+// Check mutations inside the route policy so authentication and eligibility
+// still precede CSRF validation.
 import (
 	"bytes"
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/base64"
 	"io"
 	"net/http"
+	"net/url"
+	"strings"
+	"time"
 
-	"github.com/gorilla/csrf"
+	"github.com/gorilla/securecookie"
 )
 
-// csrfCookieName is a separately named cookie, distinct from the
-// browser-session cookie (browserSessionCookieName), using the same __Host-
-// prefix (Secure, Path=/, no Domain -- enforced by the browser, not just by
-// convention).
-const csrfCookieName = "__Host-flip_csrf"
+const (
+	csrfCookieName = "__Host-flip_csrf"
+	csrfFormField  = "gorilla.csrf.Token" // Existing authorization form contract.
+	csrfSize       = 32
+	csrfLifetime   = 12 * time.Hour
+)
 
-// newCSRFMiddleware builds the gorilla/csrf middleware from the process's
-// configured key. Constructed once at server startup (NewServer) and
-// reused, matching gorilla/csrf's own usage pattern -- it is not free to
-// build per request.
-func newCSRFMiddleware(key []byte) func(http.Handler) http.Handler {
-	return csrf.Protect(key,
-		csrf.CookieName(csrfCookieName),
-		csrf.Path("/"),
-		csrf.Secure(true),
-		csrf.HttpOnly(true),
-		csrf.SameSite(csrf.SameSiteLaxMode),
-		// csrf_invalid is its own 403 code so a client can tell a
-		// rejected token -- worth one retry with a fresh one -- from a request
-		// that is forbidden outright.
-		csrf.ErrorHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			writeErrorCode(w, http.StatusForbidden, "csrf_invalid", "A valid CSRF token is required.")
-		})),
-	)
+type csrfProtection struct {
+	origins *http.CrossOriginProtection
+	cookies *securecookie.SecureCookie
 }
 
-// limitBodyBeforeCSRF reads a small, route-specific body before gorilla/csrf
-// can parse a form for its token. gorilla/csrf ignores ParseForm errors while
-// looking up that token, which would otherwise turn an oversized form into a
-// CSRF or handler error instead of this route's 413 contract. Replacing the
-// body with the bounded copy leaves the later CSRF and handler parsers with
-// their ordinary input while making the limit effective for both known-length
-// and chunked requests.
+func newCSRFProtection(key []byte) csrfProtection {
+	return csrfProtection{
+		origins: http.NewCrossOriginProtection(),
+		cookies: securecookie.New(key, nil).SetSerializer(securecookie.JSONEncoder{}).MaxAge(int(csrfLifetime.Seconds())),
+	}
+}
+
+func (c csrfProtection) secret(r *http.Request) []byte {
+	cookie, err := r.Cookie(csrfCookieName)
+	var secret []byte
+	if err != nil || c.cookies.Decode(csrfCookieName, cookie.Value, &secret) != nil || len(secret) != csrfSize {
+		return nil
+	}
+	return secret
+}
+
+// CrossOriginProtection allows clients that omit both browser headers and
+// compares hosts without schemes on its Origin fallback. Require evidence of
+// HTTPS even when a reverse proxy terminates TLS.
+func (c csrfProtection) sameOrigin(r *http.Request) bool {
+	if c.origins.Check(r) != nil {
+		return false
+	}
+	if origin := r.Header.Get("Origin"); origin != "" {
+		return strings.EqualFold(origin, "https://"+r.Host)
+	}
+	ref, err := url.Parse(r.Referer())
+	return err == nil && ref.Scheme == "https" && strings.EqualFold(ref.Host, r.Host)
+}
+
+func (c csrfProtection) validToken(r *http.Request) bool {
+	secret := c.secret(r)
+	if secret == nil {
+		return false
+	}
+	token := r.Header.Get("X-CSRF-Token")
+	if token == "" && r.Method == http.MethodPost {
+		token = r.PostFormValue(csrfFormField)
+	}
+	if len(token) != base64.StdEncoding.EncodedLen(2*csrfSize) {
+		return false
+	}
+	pair, err := base64.StdEncoding.DecodeString(token)
+	if err != nil || len(pair) != 2*csrfSize {
+		return false
+	}
+	subtle.XORBytes(pair[:csrfSize], pair[:csrfSize], pair[csrfSize:])
+	return subtle.ConstantTimeCompare(pair[:csrfSize], secret) == 1
+}
+
+func (s *Server) csrf(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !s.csrfProtection.sameOrigin(r) || !s.csrfProtection.validToken(r) {
+			writeErrorCode(w, http.StatusForbidden, "csrf_invalid", "A valid CSRF token is required.")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// limitBodyBeforeCSRF enforces the route's 413 contract before PostFormValue
+// can consume a chunked body and discard the parse error.
 func limitBodyBeforeCSRF(limit int64) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -119,5 +159,25 @@ func (s *Server) handleCSRFToken(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnprocessableEntity, "GET /api/auth/csrf accepts no request body")
 		return
 	}
-	writeJSON(w, http.StatusOK, csrfTokenResponse{CSRFToken: csrf.Token(r)})
+	secret := s.csrfProtection.secret(r)
+	if secret == nil {
+		secret = make([]byte, csrfSize)
+		rand.Read(secret)
+		value, err := s.csrfProtection.cookies.Encode(csrfCookieName, secret)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "Could not issue CSRF token.")
+			return
+		}
+		http.SetCookie(w, &http.Cookie{
+			Name: csrfCookieName, Value: value, Path: "/", Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode,
+			MaxAge: int(csrfLifetime.Seconds()), Expires: time.Now().Add(csrfLifetime),
+		})
+	}
+	// Send a fresh mask followed by the masked secret so compressed responses
+	// never repeat the secret and tokens from other tabs stay valid.
+	var pair [2 * csrfSize]byte
+	rand.Read(pair[:csrfSize])
+	subtle.XORBytes(pair[csrfSize:], pair[:csrfSize], secret)
+	w.Header().Add("Vary", "Cookie")
+	writeJSON(w, http.StatusOK, csrfTokenResponse{CSRFToken: base64.StdEncoding.EncodeToString(pair[:])})
 }

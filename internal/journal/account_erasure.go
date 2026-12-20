@@ -252,6 +252,8 @@ type RestoreCleanup struct {
 	Erased, AlreadyAbsent, BillingRetained int
 	// Accounts is how many remaining Accounts had every credential ended.
 	Accounts int
+	// Recoverable counts verified identities eligible for a fresh reset.
+	Recoverable int
 	// Retired is what was still live after the erasures and is now ended.
 	Retired RestoredCredentials
 }
@@ -286,7 +288,7 @@ func liveRestoredCredentials(ctx context.Context, conn *sql.Conn, nowMs int64) (
 		(SELECT count(*) FROM plugin_refresh_recoveries),
 		(SELECT count(*) FROM plugin_authorizations WHERE status='approved'),
 		(SELECT count(*) FROM plugin_authorizations WHERE status='pending'),
-		(SELECT count(*) FROM account_actions WHERE consumed_at_ms IS NULL AND expires_at_ms > ?)`, nowMs).
+		(SELECT count(*) FROM account_actions WHERE consumed_at_ms IS NULL AND superseded_by_action_id IS NULL AND expires_at_ms > ?)`, nowMs).
 		Scan(&c.BrowserSessions, &c.PluginSessions, &c.RefreshRecoveries, &c.PluginAuthorizationCodes, &c.PluginRequests, &c.AccountActions); err != nil {
 		return RestoredCredentials{}, fmt.Errorf("journal: count restored credentials: %w", err)
 	}
@@ -297,18 +299,19 @@ func liveRestoredCredentials(ctx context.Context, conn *sql.Conn, nowMs int64) (
 // live credential or a ledger Account still present; nothing was committed.
 var ErrRestoreCleanupIncomplete = errors.New("journal: restore cleanup left live credentials or erased Accounts; nothing was committed")
 
-// ReapplyDeletions prepares a restored journal copy for serving, in one
-// transaction: it erases every ledger Account again, then ends every
-// remaining Browser session, Plugin credential, Plugin authorization and
-// pending Account action, since any of them may have been revoked after the
-// backup was taken. It verifies both before committing, so a copy whose
-// cleanup failed is left exactly as restored.
+// ReapplyDeletions erases receipt Accounts and retires all restored access
+// in one transaction. Only an independently established current journal
+// may authorize a new reset. An empty path leaves every Account closed.
 // discoveredCustomers contains Stripe Customers found for receipt Accounts,
 // including Customers created after the backup. Their obligations must be
 // committed with the erasure so replay cannot discard a chargeable Customer.
-func (j *Journal) ReapplyDeletions(ctx context.Context, deleted []auth.UserID, discoveredCustomers map[auth.UserID]string, nowMs int64) (RestoreCleanup, error) {
+func (j *Journal) ReapplyDeletions(ctx context.Context, deleted []auth.UserID, discoveredCustomers map[auth.UserID]string, currentPath string, nowMs int64) (RestoreCleanup, error) {
+	current, err := readRecoveryIdentities(ctx, j.JournalPath, currentPath)
+	if err != nil {
+		return RestoreCleanup{}, err
+	}
 	var out RestoreCleanup
-	err := withImmediateTx(ctx, j.db, func(ctx context.Context, conn *sql.Conn) error {
+	err = withImmediateTx(ctx, j.db, func(ctx context.Context, conn *sql.Conn) error {
 		out = RestoreCleanup{}
 		var err error
 		for _, id := range deleted {
@@ -345,6 +348,16 @@ func (j *Journal) ReapplyDeletions(ctx context.Context, deleted []auth.UserID, d
 				return err
 			}
 		}
+		// Neither the password nor the recovery mailbox in a snapshot is
+		// evidence of current access. Keep self-deactivation irreversible.
+		if _, err := conn.ExecContext(ctx, `DELETE FROM password_credentials WHERE user_id IN (SELECT user_id FROM users)`); err != nil {
+			return fmt.Errorf("journal: remove restored passwords: %w", err)
+		}
+		if _, err := conn.ExecContext(ctx, `UPDATE users SET
+			status=CASE WHEN status='deactivated' THEN status ELSE 'disabled' END,
+			email_verified_at_ms=NULL`); err != nil {
+			return fmt.Errorf("journal: close restored Accounts: %w", err)
+		}
 		out.Accounts = len(remaining)
 		// Signed-out Browser sessions and undecided Plugin requests belong to
 		// nobody yet, but were issued by the restored deployment too.
@@ -354,7 +367,21 @@ func (j *Journal) ReapplyDeletions(ctx context.Context, deleted []auth.UserID, d
 		if _, err := conn.ExecContext(ctx, `DELETE FROM plugin_authorizations WHERE status='pending'`); err != nil {
 			return fmt.Errorf("journal: discard restored plugin requests: %w", err)
 		}
-		return verifyRestoreCleanup(ctx, conn, deleted, nowMs)
+		if err := verifyRestoreCleanup(ctx, conn, deleted, nowMs); err != nil {
+			return err
+		}
+		for _, id := range remaining {
+			if identity, ok := current[id]; ok {
+				allowed, err := identity.allowReset(ctx, conn, id)
+				if err != nil {
+					return err
+				}
+				if allowed {
+					out.Recoverable++
+				}
+			}
+		}
+		return nil
 	})
 	if err != nil {
 		return RestoreCleanup{}, err
@@ -368,6 +395,16 @@ func verifyRestoreCleanup(ctx context.Context, conn *sql.Conn, deleted []auth.Us
 		return err
 	}
 	if live.Total() != 0 {
+		return ErrRestoreCleanupIncomplete
+	}
+	var unsafe bool
+	if err := conn.QueryRowContext(ctx, `SELECT EXISTS (
+		SELECT 1 FROM users u LEFT JOIN password_credentials p ON u.user_id=p.user_id
+		WHERE p.user_id IS NOT NULL OR u.status NOT IN ('disabled','deactivated') OR u.email_verified_at_ms IS NOT NULL
+	)`).Scan(&unsafe); err != nil {
+		return fmt.Errorf("journal: verify restored Accounts: %w", err)
+	}
+	if unsafe {
 		return ErrRestoreCleanupIncomplete
 	}
 	for _, id := range deleted {

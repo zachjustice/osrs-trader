@@ -1,9 +1,13 @@
 package com.flipcopilot.auth;
 
+import java.util.Objects;
+
 /**
  * What one authorization attempt looks like to the Sidebar. Statuses never
  * carry a code, verifier or state; {@link #token()} is the one secret and only
- * on {@link Phase#AUTHORIZED}.
+ * on {@link Phase#AUTHORIZED}. Each phase has its own factory, which rejects a
+ * missing payload or an attempt id that phase cannot have, so a consumer can
+ * rely on the payload its phase promises.
  */
 public final class AuthorizationStatus
 {
@@ -38,25 +42,65 @@ public final class AuthorizationStatus
 
 	private AuthorizationStatus(long attempt, Phase phase, String copyableUrl, AccessToken token)
 	{
+		if (phase == Phase.BIND_FAILED ? attempt != 0 : attempt <= 0)
+		{
+			throw new IllegalArgumentException(phase + " cannot belong to attempt " + attempt);
+		}
 		this.attempt = attempt;
 		this.phase = phase;
 		this.copyableUrl = copyableUrl;
 		this.token = token;
 	}
 
-	static AuthorizationStatus of(long attempt, Phase phase)
+	/** Neither loopback address bound, so the status belongs to no attempt. */
+	static AuthorizationStatus bindFailed()
 	{
-		return new AuthorizationStatus(attempt, phase, null, null);
+		return new AuthorizationStatus(0, Phase.BIND_FAILED, null, null);
 	}
 
 	static AuthorizationStatus awaitingBrowser(long attempt, String copyableUrl)
 	{
+		Objects.requireNonNull(copyableUrl, "copyableUrl");
+		if (copyableUrl.isEmpty())
+		{
+			throw new IllegalArgumentException("copyableUrl is empty");
+		}
 		return new AuthorizationStatus(attempt, Phase.AWAITING_BROWSER, copyableUrl, null);
+	}
+
+	static AuthorizationStatus exchanging(long attempt)
+	{
+		return new AuthorizationStatus(attempt, Phase.EXCHANGING, null, null);
 	}
 
 	static AuthorizationStatus authorized(long attempt, AccessToken token)
 	{
-		return new AuthorizationStatus(attempt, Phase.AUTHORIZED, null, token);
+		return new AuthorizationStatus(attempt, Phase.AUTHORIZED, null, Objects.requireNonNull(token, "token"));
+	}
+
+	static AuthorizationStatus denied(long attempt)
+	{
+		return new AuthorizationStatus(attempt, Phase.DENIED, null, null);
+	}
+
+	static AuthorizationStatus refused(long attempt)
+	{
+		return new AuthorizationStatus(attempt, Phase.REFUSED, null, null);
+	}
+
+	static AuthorizationStatus timedOut(long attempt)
+	{
+		return new AuthorizationStatus(attempt, Phase.TIMED_OUT, null, null);
+	}
+
+	static AuthorizationStatus cancelled(long attempt)
+	{
+		return new AuthorizationStatus(attempt, Phase.CANCELLED, null, null);
+	}
+
+	static AuthorizationStatus exchangeFailed(long attempt)
+	{
+		return new AuthorizationStatus(attempt, Phase.EXCHANGE_FAILED, null, null);
 	}
 
 	/** The attempt this status belongs to; 0 when no attempt was created. */

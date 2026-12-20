@@ -79,6 +79,8 @@ ALL_PROXY=http://127.0.0.1:1 HTTPS_PROXY=http://127.0.0.1:1 \
 `tools/qa` deployment with a fresh journal and mail capture. Each spec
 describes what its journey checks.
 
+- At most one journey per two CPUs runs at once, whatever `-parallel` says
+  (`journeyConcurrency`). CI runs each viewport on its own runner.
 - A spec named `billing*` gets fake Stripe. A spec that needs the mutable QA
   clock must be added to the clock list in `cli_web_production_browser_test.go`.
 - Specs reach their deployment through `FLIP_QA_*` variables. `web/tests/qa.ts`
@@ -402,7 +404,14 @@ Host flipprod
 Everything, including file copies, goes through `ssh flipprod`, so one
 `Bash(ssh flipprod *)` allow rule in `.claude/settings.local.json` covers an
 agent-driven run. That rule is root on production; keep it out of the shared
-settings. Build the harness from the same commit as the script, and stage it:
+settings.
+
+First check that production runs the commit you mean to measure: the last
+deploy succeeded (`gh run list --workflow deploy.yml --limit 3`) and
+`ssh flipprod 'readlink -f /opt/flip'` names that commit, or a later one whose
+changes the server doesn't ship. A refused deploy leaves the host on the
+previous release. Then build the harness from the same commit as the script,
+and stage it:
 
 ```sh
 cd e2e
@@ -441,5 +450,27 @@ already stopped stopped. `<report>.log` records each step and ends with
 `EXIT <status>` when the run is over. If the log says the timer could not be
 started, run `systemctl start flip-backup.timer` yourself.
 
-Copy the results back with `ssh flipprod 'cd /root/flip-load && tar -c *.md*' | tar -x -C DIR`,
-then remove `/root/flip-load`, which holds the credentials.
+Copy the results back with `ssh flipprod 'cd /root/flip-load && tar -c *.md*' | tar -x -C DIR`
+before anything is removed: the `.md`, `.log`, `.time` and `.mem` files. Then
+collect the host evidence the report leaves out, for the run's window in UTC:
+
+```sh
+ssh flipprod 'bash -s -- "2026-12-15 15:23:30" "2026-12-15 16:09:30"' < tools/load/production/evidence.sh
+```
+
+It reads only, and prints journal write-lock holds over a second, server log
+lines the report doesn't parse, deploys and OOM kills in the window, and
+`sar`'s CPU, paging, memory and I/O. A deploy during the run is part of what
+the run measured.
+
+Last, clean up and check that the host is back as it was:
+
+```sh
+ssh flipprod 'tmux kill-session -t flipload; rm -rf /root/flip-load'
+ssh flipprod 'systemctl is-active flip-web flip-scorer flip-backup.timer; curl -s -o /dev/null -w "%{http_code}\n" https://flip.zachjustice.dev/health'
+ssh flipprod 'ps -eo pid,etime,args | grep -E "[f]lip-load|[l]oad-production" || echo clean'
+ssh -O exit flipprod
+```
+
+`/root/flip-load` holds the credentials. The process check catches monitors
+left following the run's files, which outlive the directory.

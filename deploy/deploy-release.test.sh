@@ -445,7 +445,22 @@ check_match() {
   fi
 }
 
-# ---------------------------------------------------------------------------
+host_units() { (cd "$FLIP_DEPLOY_UNIT_DIR" && cat $(ls | sort)) | cksum; }
+
+# Each group has its own scratch tree and shares only read-only stubs.
+# Keep dependent retries in the same group.
+start_group() {
+  WORK="$(mktemp -d "$WORK/group.XXXXXX")" || exit 1
+}
+finish_group() {
+  if ((FAILURES)); then
+    echo "$FAILURES check(s) failed"
+    exit 1
+  fi
+}
+
+(
+start_group
 
 new_host
 stage_upload
@@ -633,6 +648,12 @@ check "exit status" "$STATUS" 0
 check "symlink is on the new release" "$(target)" "$NEW"
 check "keeps the release it rolled back to" "$(releases)" "$CUR $NEW"
 
+finish_group
+) &
+release_pid=$!
+
+(
+start_group
 new_host
 stage_upload
 UNHEALTHY_RELEASES="$NEW $CUR" CURL_CODES=200 run_deploy "rollback also unhealthy"
@@ -930,6 +951,12 @@ check "nothing ran" "$(calls systemctl)" ""
 check "nothing unpacked" "$(releases)" "$OLD $PREV $CUR"
 check "temporary directory removed" "$(exists "$UPLOAD")" "no"
 
+finish_group
+) &
+recovery_pid=$!
+
+(
+start_group
 # --- systemd units and the Caddyfile ship with the release -----------------
 
 # host_sum -- every file the host serves from, so a case can prove it unchanged.
@@ -937,7 +964,6 @@ host_sum() { (cd "$HOST/etc" && find . -type f | sort | xargs cat | cksum); }
 change_unit() { edit_release 'printf "# changed\n" >> deploy/systemd/flip-web.service'; }
 change_caddyfile() { edit_release 'printf "# changed\n" >> deploy/Caddyfile'; }
 original_units() { cat "$SCRIPT_DIR"/systemd/* | cksum; }
-host_units() { (cd "$FLIP_DEPLOY_UNIT_DIR" && cat $(ls | sort)) | cksum; }
 release_units() { (cd "$FLIP_DEPLOY_CURRENT/deploy/systemd" && cat $(ls | sort)) | cksum; }
 
 new_host
@@ -1169,6 +1195,12 @@ check_match "names the install failure" "$OUT" "$NEW could not install its units
 check "previous services restarted despite systemd reload failure" "$(calls 'systemctl restart')" "$(restarts "$CUR")"
 check "previous web service health checked" "$(grep -c '^curl' "$CALLS")" 1
 
+finish_group
+) &
+units_pid=$!
+
+(
+start_group
 # --- the scorer beside flip-web ----------------------------------------------
 
 # without_scorer -- a host whose releases, and installed units, predate
@@ -1483,9 +1515,16 @@ check "old path is empty" "$(market_files "$OLD_MARKET")" "- - -"
 check "move follows collector stop" "$(calls 'systemctl stop flip-collect.service\|mv .*market.db')" \
   "systemctl stop flip-collect.service @$NEW|mv $HOST/root$OLD_MARKET $HOST/root$NEW_MARKET @$NEW"
 
+finish_group
+) &
+scorer_pid=$!
+
+# A bare wait loses child exit codes. Always reap every group before the
+# EXIT trap removes their scratch trees.
+status=0
+for pid in "$release_pid" "$recovery_pid" "$units_pid" "$scorer_pid"; do
+  wait "$pid" || status=1
+done
+if ((status)); then exit 1; fi
 echo
-if [[ $FAILURES -gt 0 ]]; then
-  echo "$FAILURES check(s) failed"
-  exit 1
-fi
 echo "all checks passed"

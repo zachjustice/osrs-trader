@@ -34,7 +34,9 @@ func TestCompiledWebPluginSessionTransport(t *testing.T) {
 	if err := os.Mkdir(exchange, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command("./gradlew", "test", "--tests", "com.flipcopilot.auth.CompiledWebSessionTest", "--no-daemon", "--rerun-tasks")
+	// Force the test to use this server and exchange even on a warm build.
+	// Recompiling unchanged dependencies can consume the entire handshake deadline.
+	cmd := exec.Command("./gradlew", "test", "--tests", "com.flipcopilot.auth.CompiledWebSessionTest", "--rerun", "--no-daemon")
 	cmd.Dir = filepath.Join(root, "runelite-plugin")
 	cmd.Env = append(os.Environ(),
 		"FLIP_COMPILED_SESSION_DIR="+exchange,

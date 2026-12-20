@@ -79,12 +79,20 @@ Accounts. That includes the unattended merges `ticket-afk.sh` makes. A push to
    with the previous push and GitHub keeps only the newest pending run, so a
    filtered run could skip a change nobody tested. PR CI on pull requests keeps
    its path filters. One failing job means no deploy.
-2. Reads the commit the host is running (where `/opt/flip` points) and runs
-   [`shipped-changes.sh`](../deploy/shipped-changes.sh). When no server or
-   website source, Go module file, Caddyfile, Caddy pin, unit or user and
-   directory declaration differs from that commit (tests and notes do not
-   count), the run ends before any backup or restart.
-3. Otherwise builds, uploads and deploys as below.
+2. Starts the [release workflow](../.github/workflows/release.yml). Its
+   `current` job reads where `/opt/flip` points using the production SSH
+   identity. It passes just the deployed revision to the next runner.
+3. On a fresh runner outside the production environment, `build` compares the
+   revisions with [`shipped-changes.sh`](../deploy/shipped-changes.sh).
+   If the server, website, Go modules, Caddyfile, Caddy pin, units and user
+   and directory declarations are unchanged, the run ends before any backup
+   or restart. A comparison error fails the run. An unknown hand-installed
+   release still triggers a build.
+4. The same build runner compiles the Linux binary, installs web dependencies
+   and builds the website. It uploads only the application and its revision.
+5. On another fresh runner, `deploy` verifies the artifact, assembles the
+   release and connects to the host. Both SSH jobs enter the `production`
+   environment. Neither installs dependencies or runs the application.
 
 The comparison is with the deployed commit, not the previous push, so a run
 GitHub dropped while it was pending never leaves a change undeployed: when a
@@ -94,25 +102,25 @@ in the `production-deploy` queue. After a deploy that fails without rolling
 back, the symlink stays on the failed commit, so the next push compares with
 that commit: repair the host by hand first (see [failed deploys](#failed-deploys)).
 
-The manual run stays available, and always deploys the commit it is given
-without CI or the comparison:
+Dispatch the workflow on `main` to deploy without CI or the comparison:
 
 ```sh
 gh workflow run deploy.yml --ref main
 ```
 
-The self-hosted macOS ARM64 runner builds the release and runs
+The deployment runner uploads the release and runs
 [`deploy-release.sh`](../deploy/deploy-release.sh) as a transient root unit.
 Cancellation or a lost connection leaves that unit running. Before retrying,
-check public `/health` and its log, using the Actions run ID and attempt:
+check public `/health` and read the unit journal on the production host. The
+unit name includes the Actions run ID and attempt:
 
 ```sh
 journalctl -u flip-deploy-RUN-ATTEMPT --output=cat --no-pager
 ```
 
 Each attempt owns one SSH master in a private, short directory under `/tmp`
-so its control socket fits macOS's path limit. Directory creation, SCP upload,
-deployment, recovery probes, log collection and remote cleanup reuse that
+so its control socket fits Unix socket path limits. Directory creation, SCP upload,
+deployment, recovery probes and remote cleanup reuse that
 transport while it is healthy. Every connection, including the comparison's
 read, uses the pinned host key, the dedicated deploy identity and the
 [key exchange policy](#hybrid-ssh-key-exchange) from
@@ -136,10 +144,57 @@ The SSH rehearsal uses real SSH and SCP against a disposable loopback sshd,
 with only the host's systemd commands simulated; it also covers the key
 exchange policy and preflight against a hybrid and a classical-only host. Run it with
 `python3 deploy/deploy-workflow-ssh.test.py`; it needs Python 3 and OpenSSH's
-server and clients, available on the macOS runner. The separate
+server and clients. The separate
 `bash deploy/deploy-workflow.test.sh` covers disconnects before unit creation
 and delayed starts without waiting for a real deployment.
 `bash deploy/shipped-changes.test.sh` covers which changes count as shipping.
+
+### Release verification and rollout
+
+The deploy job checks out the triggering commit independently. It takes
+the SSH policy, installer, service units, declarations and Caddy files from
+that checkout. [`assemble-release.py`](../deploy/assemble-release.py)
+checks the build's artifact ID and SHA-256 against the
+[GitHub artifact record](https://docs.github.com/en/rest/actions/artifacts#get-an-artifact)
+and the downloaded bytes. The repository, branch, workflow run, attempt
+(in the artifact name) and commit must match. Only regular application files
+under `web/dist/` and the `bin/flip` executable enter the release from the
+artifact. These checks bind the bytes to this run. Continue reviewing changes
+to build dependencies and to `main`, which controls the code that runs on the host.
+
+Before merging the release workflow change, complete these steps in order.
+
+1. Confirm the [production environment](#configure-ssh-and-the-production-environment)
+   permits only the `main` branch. Keep the three SSH secrets there exclusively.
+   Remove any repository or organization copies available to this repository.
+   The [reusable workflow](https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows#using-inputs-and-secrets-in-a-reusable-workflow)
+   requires the caller to pass each environment secret by name using
+   a direct secret reference. The caller's `scope` job runs outside
+   production on pushes and manual runs. It blocks release if any of
+   these names already has a value there. Each SSH step separately
+   fails if its environment omits a value.
+   Allow `actions: read` for
+   artifact verification and the pinned upload action. Artifacts are public
+   to readers for one day. Keep private data out of application builds.
+2. Run `python3 deploy/assemble-release.test.py`, the comparison and SSH
+   rehearsals above and `bash deploy/deploy-release.test.sh`. Confirm earlier
+   deploys have finished before changing the workflow. The host needs no
+   migration.
+3. After merge, verify the job sequence and environment assignments in Actions.
+   If the comparison skips deployment, use the manual dispatch above for an
+   authorized rollout. Check the installed revision and public `/health` and
+   record the sanitized outcome in [#764](https://github.com/zachjustice/osrs-trader/issues/764).
+
+If verification fails, leave the running release in place. Fix the cause
+and rerun all jobs or dispatch a fresh release on `main`. Retrying only
+the deploy job cannot reuse an earlier attempt's artifact. For workflow
+rollback, pause Deploy in Actions, restore the last reviewed workflow and
+matching scripts together, and review the production access boundary before
+re-enabling it. Keep deployment paused if the previous workflow shares a
+runner with dependency installation. For a release already installed, use
+[failed deploy recovery](deployment-recovery.md#failed-deploys).
+
+### Host installation
 
 `/opt/flip` links to `/opt/flip-releases/COMMIT/`, containing `bin/flip`,
 `web/dist` and `deploy/`. Deployment validates Caddy and the units, takes an
@@ -667,8 +722,44 @@ before starting Caddy.
 
 6. **The backup monitor.** Create a dead-man's-switch check (for example on
    healthchecks.io) expecting a ping every hour with a grace period of about
-   30 minutes, alerting you off-host. Set `FLIP_BACKUP_HEARTBEAT_URL` in
-   `backup.env` to its ping URL; only successful backups ping it.
+   30 minutes, alerting you off-host. **Before deploying the new unit**,
+   verify that the host supports
+   [named systemd credentials](https://man7.org/linux/man-pages/man5/systemd.exec.5.html#CREDENTIALS)
+   from `/etc/credstore/` and that this name is unused. Create
+   `/etc/credstore/flip-backup-heartbeat.curl` as `root:root` with mode
+   `0600`. Use a private editor to enter one line of curl config,
+   `url = "https://hc-ping.com/UUID"`, replacing the example with the
+   monitor's HTTPS URL. Keep it in the password manager. Leave other
+   curl options out. Never put the URL on a command line. The service
+   manager gives the unit a temporary read-only copy while it runs.
+
+   The [backup unit](../deploy/systemd/flip-backup.service) publishes and
+   sends the heartbeat in one `ExecStart`. On systemd 255 a separate
+   `ExecStartPost` can lose access to the service credential. A publication
+   error stops the command before curl. A failure after the journal line
+   `backup: published, sending heartbeat` means the backup was published
+   but delivery needs investigation. Check the file, permissions and
+   monitor privately. Missing monitor configuration leaves the backup intact.
+
+   The installer runs the **existing** backup unit before switching releases.
+   If that unit cannot send a heartbeat, or for rollback to an older unit,
+   stage a temporary drop-in under `/run/systemd/system/flip-backup.service.d/`
+   before deploying. Use `/etc/systemd/system/flip-backup.service.d/` if
+   the override must survive a reboot. Under `[Service]`, clear both commands
+   with empty `ExecStart=` and `ExecStartPost=` directives. Include
+   `LoadCredential=flip-backup-heartbeat.curl` if the older unit lacks it.
+   Copy the complete single `ExecStart` from the linked backup unit,
+   preserving the matching backup binary and arguments. Run
+   `systemctl daemon-reload` and verify that the active unit has one
+   publisher and one sender. Remove only this
+   override once the installed unit has the same protections, then reload
+   systemd and check the active command again.
+
+   On upgrades from the old environment setting, remove
+   `FLIP_BACKUP_HEARTBEAT_URL` from `backup.env` once the protected command
+   is active. Check the next scheduled publication, monitor receipt and
+   unit result. Test missed pings on a disposable monitor only. Keep the
+   production timer and retention unchanged.
 
 7. **Start.**
 

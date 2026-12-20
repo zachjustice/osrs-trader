@@ -11,6 +11,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -92,14 +93,8 @@ func fetchStage(ctx context.Context, cfg *config.Config, timer *stageTimer) (*sn
 	go func() { defer wg.Done(); latestRaw, errLatest = wc.Latest(ctx) }()
 	go func() { defer wg.Done(); oneHourRaw, errOneHour = wc.OneHour(ctx) }()
 	wg.Wait()
-	if errMapping != nil {
-		return nil, errMapping
-	}
-	if errLatest != nil {
-		return nil, errLatest
-	}
-	if errOneHour != nil {
-		return nil, errOneHour
+	if err := errors.Join(errMapping, errLatest, errOneHour); err != nil {
+		return nil, err
 	}
 
 	mapping, err := decodeMapping(mappingRaw)
@@ -138,7 +133,10 @@ func fetchStage(ctx context.Context, cfg *config.Config, timer *stageTimer) (*sn
 	for i, m := range measurements {
 		fetchIDs[i] = int(m.ID)
 	}
-	seriesMap := wc.FetchAllTimeseries(ctx, fetchIDs, []string{"5m", "1h"})
+	seriesMap, err := wc.FetchAllTimeseries(ctx, fetchIDs, []string{"5m", "1h"})
+	if err != nil {
+		return nil, err
+	}
 	timer.mark("timeseries fetch")
 
 	in := &snapshot.Inputs{
@@ -356,7 +354,10 @@ func fetchItemStage(ctx context.Context, cfg *config.Config, itemID int64) (*ite
 	}
 
 	now := clock.Now()
-	seriesMap := wc.FetchAllTimeseries(ctx, []int{int(itemID)}, []string{"5m", "1h"})
+	seriesMap, err := wc.FetchAllTimeseries(ctx, []int{int(itemID)}, []string{"5m", "1h"})
+	if err != nil {
+		return nil, err
+	}
 	r, ok := seriesMap[int(itemID)]
 	if !ok {
 		return nil, fmt.Errorf("timeseries for item %d could not be fetched", itemID)
@@ -432,7 +433,10 @@ func evaluateItem(ctx context.Context, cfg *config.Config, itemKey string, score
 		return nil, nil
 	}
 
-	seriesMap := wc.FetchAllTimeseries(ctx, []int{int(match.ID)}, []string{"5m", "1h"})
+	seriesMap, err := wc.FetchAllTimeseries(ctx, []int{int(match.ID)}, []string{"5m", "1h"})
+	if err != nil {
+		return nil, err
+	}
 	r, ok := seriesMap[int(match.ID)]
 	if !ok {
 		return nil, nil

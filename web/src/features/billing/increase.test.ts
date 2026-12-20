@@ -6,9 +6,29 @@ import {
   isReviewing,
   nextAttempt,
   reduceIncrease,
+  reviewedQuote,
   type IncreaseAction,
+  type IncreaseQuote,
   type IncreaseState,
 } from './increase'
+
+function quoted(prorationDate: number, amountCents: number): IncreaseQuote {
+  return {
+    amount_cents: amountCents,
+    proration_date: prorationDate,
+    currency: 'usd',
+    effective: 'after payment confirmation',
+    current_capacity: 1,
+    resulting_capacity: 3,
+    period_end_ms: 1790000000000,
+    interval: 'monthly',
+    scheduled_future: null,
+    scheduled_kept_characters: [],
+  }
+}
+
+const quoteA = quoted(1790000000, 100)
+const quoteB = quoted(1790000601, 250)
 
 function run(...actions: IncreaseAction[]): IncreaseState {
   return actions.reduce(reduceIncrease, initialIncrease('key-1'))
@@ -18,10 +38,11 @@ function submitted(
   state: IncreaseState,
   billingNotice = '',
   freshKey = 'key-fresh',
+  quote = quoteA,
 ): IncreaseState {
   return reduceIncrease(state, {
     type: 'submit',
-    attempt: nextAttempt(state.attempt, 1790000000, billingNotice, freshKey),
+    attempt: nextAttempt(state.attempt, quote, billingNotice, freshKey),
   })
 }
 
@@ -38,7 +59,7 @@ it('settles on the server status, keeping a pending attempt and starting a new o
   expect(sent.phase).toEqual({ kind: 'submitting' })
   expect(sent.attempt).toEqual({
     key: 'key-1',
-    prorationDate: 1790000000,
+    quote: quoteA,
     pending: false,
   })
   const pending = reduceIncrease(sent, {
@@ -49,7 +70,7 @@ it('settles on the server status, keeping a pending attempt and starting a new o
   expect(pending.phase).toEqual({ kind: 'settled', outcome: 'pending' })
   expect(pending.attempt).toEqual({
     key: 'key-1',
-    prorationDate: 1790000000,
+    quote: quoteA,
     pending: true,
   })
   for (const status of ['completed', 'failed'] as const) {
@@ -61,7 +82,7 @@ it('settles on the server status, keeping a pending attempt and starting a new o
     expect(settled.phase).toEqual({ kind: 'settled', outcome: status })
     expect(settled.attempt).toEqual({
       key: 'key-2',
-      prorationDate: null,
+      quote: null,
       pending: false,
     })
   }
@@ -77,7 +98,7 @@ it('retries a pending attempt under its key until the Account reports the paymen
   const retried = submitted(pending, 'payment_failed', 'key-retry')
   expect(retried.attempt).toEqual({
     key: 'key-retry',
-    prorationDate: 1790000000,
+    quote: quoteA,
     pending: false,
   })
 })
@@ -98,7 +119,7 @@ it('keeps an uncertain attempt for its retry and replaces a refused one', () => 
   })
   expect(refused.attempt).toEqual({
     key: 'key-2',
-    prorationDate: null,
+    quote: null,
     pending: false,
   })
   const closed = reduceIncrease(lost, { type: 'close' })
@@ -108,6 +129,41 @@ it('keeps an uncertain attempt for its retry and replaces a refused one', () => 
     reviewing: false,
   })
   expect(isReviewing(closed.phase)).toBe(false)
+})
+
+it('retries an uncertain attempt with the quote it showed, and shows a new attempt its own quote', () => {
+  const lost = reduceIncrease(submitted(run({ type: 'review' })), {
+    type: 'rejected',
+    message: 'lost',
+  })
+  expect(reviewedQuote(lost.attempt, quoteB, '')).toBe(quoteA)
+  const retried = submitted(lost, '', 'key-fresh', quoteB)
+  expect(retried.attempt).toEqual({
+    key: 'key-1',
+    quote: quoteA,
+    pending: false,
+  })
+  const refused = reduceIncrease(submitted(run({ type: 'review' })), {
+    type: 'rejected',
+    message: 'expired',
+    key: 'key-2',
+  })
+  expect(reviewedQuote(refused.attempt, quoteB, '')).toBe(quoteB)
+  expect(submitted(refused, '', 'key-fresh', quoteB).attempt).toEqual({
+    key: 'key-2',
+    quote: quoteB,
+    pending: false,
+  })
+  const pending = reduceIncrease(submitted(run({ type: 'review' })), {
+    type: 'responded',
+    status: 'pending',
+    key: 'unused',
+  })
+  expect(reviewedQuote(pending.attempt, quoteB, '')).toBe(quoteA)
+  expect(reviewedQuote(pending.attempt, quoteB, 'payment_failed')).toBe(quoteB)
+  expect(
+    submitted(pending, 'payment_failed', 'key-retry', quoteB).attempt,
+  ).toEqual({ key: 'key-retry', quote: quoteB, pending: false })
 })
 
 it('starts a new attempt and clears an error when the input changes', () => {
@@ -121,7 +177,7 @@ it('starts a new attempt and clears an error when the input changes', () => {
   })
   expect(changed).toEqual({
     phase: { kind: 'choosing' },
-    attempt: { key: 'key-2', prorationDate: null, pending: false },
+    attempt: { key: 'key-2', quote: null, pending: false },
   })
 })
 

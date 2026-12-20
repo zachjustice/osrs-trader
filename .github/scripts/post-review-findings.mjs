@@ -1,11 +1,8 @@
-// Posts each finding from a schema-validated review-findings.schema.json
-// payload as its own PR comment, ending in exactly one invisible
-// pr-automation marker. The marker is rendered
-// here from the schema-validated fixModel/fixEffort fields rather than
-// trusted verbatim from Codex output, so a malformed marker never reaches a
-// posted comment. pr-automation.mjs still re-validates model/effort at fix
-// time, since a comment is editable after the fact by anyone with write
-// access.
+// Record the review only after every publication has a GitHub receipt.
+// Routing fields always come from the validated payload, never comment text.
+import { recordReview } from "./review-records.mjs";
+import { GENERAL_COMMENT_ID_PREFIX } from "./gh-pr-state.mjs";
+import { validate } from "./validate-review-findings.mjs";
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -24,11 +21,11 @@ export function isTransientGhError(stdout, stderr) {
 
 function gh(args) {
   const result = ghCapture(args);
-  process.stdout.write(result.stdout);
   if (!result.ok) {
     process.stderr.write(result.stderr);
     throw new Error(`gh ${args.slice(0, 2).join(" ")} failed`);
   }
+  return JSON.parse(result.stdout);
 }
 
 // Captures rather than inheriting stdio, so postFinding can tell an
@@ -68,14 +65,6 @@ export function isUnresolvableAnchorError(stdout, stderr) {
   );
 }
 
-/**
- * The review round's own durable record: a visible one-liner plus the marker
- * gh-pr-state.mjs's parseReviewedShas reads back. ticket-afk.sh's phase loop
- * keeps no state file, so this comment is the only thing that distinguishes
- * "PR opened, never reviewed" from "reviewed, nothing found" after a relaunch.
- *
- * @param {{sha: string, provider?: string, count?: number}} args
- */
 export function buildReviewedComment({ sha, provider = "unknown", count = 0 }) {
   const findings =
     count === 0 ? "no findings" : `${count} finding${count === 1 ? "" : "s"}`;
@@ -93,21 +82,45 @@ function renderMarker(finding) {
   return "<!-- pr-automation: needs-human -->";
 }
 
-function postGeneralComment(prNumber, body) {
-  gh(["pr", "comment", String(prNumber), "--body", body]);
+function postGeneralComment(identity, body) {
+  const response = gh(["api", `repos/${identity.repository}/issues/${identity.pr}/comments`, "-f", `body=${body}`]);
+  if (!response.node_id || response.body !== body) throw new Error("Missing or inconsistent comment receipt");
+  return { id: response.node_id, body };
 }
 
-function postFinding(prNumber, commitSha, finding) {
+// A REST review-comment receipt identifies a comment, whereas replies and
+// approvals need its enclosing GraphQL thread. Match only by the root ID.
+function inlineThread(identity, commentId) {
+  const query = `query FindingThread($id: ID!, $endCursor: String) {
+    node(id: $id) { ... on PullRequest {
+      reviewThreads(first: 100, after: $endCursor) {
+        pageInfo { hasNextPage endCursor }
+        nodes { id comments(first: 1) { nodes { id } } }
+      }
+    } }
+  }`;
+  const pages = gh(["api", "graphql", "--paginate", "--slurp", "-f", `query=${query}`, "-f", `id=${identity.id}`]);
+  const threads = pages.flatMap((page) => page.data.node.reviewThreads.nodes)
+    .filter((thread) => thread.comments.nodes[0]?.id === commentId);
+  if (threads.length !== 1 || !threads[0].id) throw new Error("Could not confirm published review thread");
+  return threads[0].id;
+}
+
+function postFinding(identity, commitSha, finding) {
+  const prNumber = identity.pr;
+  const general = (body) => {
+    const receipt = postGeneralComment(identity, body);
+    return { id: GENERAL_COMMENT_ID_PREFIX + receipt.id, body, isInline: false };
+  };
   const body = `${finding.summary}\n\n${renderMarker(finding)}`;
 
   if (!(finding.file && finding.line)) {
-    postGeneralComment(prNumber, body);
-    return;
+    return general(body);
   }
 
   const result = ghCapture([
     "api",
-    `repos/{owner}/{repo}/pulls/${prNumber}/comments`,
+    `repos/${identity.repository}/pulls/${prNumber}/comments`,
     "-f",
     `body=${body}`,
     "-f",
@@ -121,8 +134,10 @@ function postFinding(prNumber, commitSha, finding) {
   ]);
 
   if (result.ok) {
+    const receipt = JSON.parse(result.stdout);
+    if (!receipt.node_id || receipt.body !== body) throw new Error("Missing or inconsistent inline receipt");
     process.stdout.write(result.stdout);
-    return;
+    return { id: inlineThread(identity, receipt.node_id), body, isInline: true };
   }
 
   if (!isUnresolvableAnchorError(result.stdout, result.stderr)) {
@@ -136,38 +151,36 @@ function postFinding(prNumber, commitSha, finding) {
   console.warn(
     `warning: ${finding.file}:${finding.line} isn't part of PR #${prNumber}'s diff; posting as a general comment instead.`,
   );
-  postGeneralComment(prNumber, `_(${finding.file}:${finding.line}, outside the diff)_\n\n${body}`);
+  return general(`_(${finding.file}:${finding.line}, outside the diff)_\n\n${body}`);
 }
 
 function main() {
-  const [, , prNumber, commitSha, findingsPath] = process.argv;
-  if (!prNumber || !commitSha || !findingsPath) {
-    throw new Error(
-      "usage: node post-review-findings.mjs <pr-number> <head-sha> <findings.json>",
-    );
+  const [, , prNumber, commitSha, findingsPath, statePath] = process.argv;
+  const state = JSON.parse(readFileSync(statePath, "utf8"));
+  if (state.identity.pr !== Number(prNumber) || state.headSha !== commitSha || state.isFork) {
+    throw new Error("Review target changed");
   }
   const payload = JSON.parse(readFileSync(findingsPath, "utf8"));
-  // A review that never saw the code has nothing to record. Its reviewed marker
-  // would pass the head as clean, so refuse before posting anything; the head
-  // stays unreviewed and the driver retries it.
-  if (payload.abortReason) {
-    throw new Error(`the review could not be carried out (${payload.abortReason}); nothing to post`);
+  const schema = JSON.parse(readFileSync(new URL("./review-findings.schema.json", import.meta.url), "utf8"));
+  if (validate(schema, payload) || payload.abortReason) throw new Error("Incomplete review");
+  // The public marker provides a receipt. Keep worker prose in the signed
+  // record so the next fixer gets the finding without publishing diagnostics.
+  const revision = process.env.TICKET_REVISION;
+  const threads = payload.findings.map((finding, index) => ({
+    ...postFinding(state.identity, commitSha, revision ? {
+      ...finding, file: null, line: null, summary: `Review finding ${index + 1}. Details are in the private review record.`,
+    } : finding),
+    ...(revision ? { detail: JSON.stringify(finding) } : {}),
+    isResolved: false, marker: finding.disposition, model: finding.fixModel, effort: finding.fixEffort,
+  }));
+  const receipt = postGeneralComment(state.identity, buildReviewedComment({
+    sha: commitSha, provider: process.env.AGENT_PROVIDER, count: threads.length,
+  }));
+  if (revision) {
+    receipt.revision = revision;
+    receipt.base = JSON.parse(readFileSync(resolve(process.env.RUNNER_TEMP, "publication.json"))).base;
   }
-  for (const finding of payload.findings) {
-    postFinding(prNumber, commitSha, finding);
-  }
-
-  // Posted last, and only once every finding is on the PR: the marker means
-  // "this head's findings are all recorded", so a crash partway through must
-  // leave the head looking un-reviewed rather than falsely complete.
-  postGeneralComment(
-    prNumber,
-    buildReviewedComment({
-      sha: commitSha,
-      provider: process.env.AGENT_PROVIDER,
-      count: payload.findings.length,
-    }),
-  );
+  recordReview(state, receipt, threads);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {

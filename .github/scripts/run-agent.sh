@@ -43,7 +43,7 @@
 #   engine    codex (default) | claude -- the engine to try FIRST.
 #
 # Environment:
-#   RUNNER_TEMP    scratch dir for logs and the provider/limit files (/tmp).
+#   RUNNER_TEMP    private driver directory for logs and the provider/limit files.
 #   RUN_AGENT_SAFE 1 keeps permission prompts for writing phases in a
 #                  supervised run; unset means unattended.
 set -uo pipefail
@@ -54,6 +54,8 @@ EXIT_USAGE_LIMIT=75
 # Every engine that ran said it could not carry out the review. Distinct from a
 # real failure and from a limit, so the caller can name the engines' reasons.
 EXIT_REVIEW_ABORTED=76
+# The engine is signed out. No swap: the operator must sign in, then resume.
+EXIT_SIGNED_OUT=79
 
 usage() {
   cat <<'EOF' >&2
@@ -89,7 +91,7 @@ esac
 # main() never runs and the module exits 0 having printed nothing.
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 SCHEMA_FILE="$SCRIPT_DIR/review-findings.schema.json"
-RUNNER_TEMP="${RUNNER_TEMP:-/tmp}"
+RUNNER_TEMP="${RUNNER_TEMP:?missing private driver directory}"
 mkdir -p "$RUNNER_TEMP"
 PROVIDER_FILE="$RUNNER_TEMP/agent-provider.txt"
 # One file per engine, so a second engine's limit never overwrites the first's
@@ -168,107 +170,18 @@ is_usage_limit() {
 # ---------------------------------------------------------------------------
 # Engine invocations
 #
-# Each is responsible for making the agent's output visible live (the operator
-# watches a `tail -f` of the driver's per-ticket log) AND for leaving the same
-# text in $2, the per-engine log that limit detection reads. Review mode
-# additionally writes the findings payload to $OUT_FILE.
+# stdout is private transcript data. stderr carries runner progress.
+# The caller keeps transcripts off the operator terminal.
 # ---------------------------------------------------------------------------
-# danger-full-access, not workspace-write: codex's macOS sandbox denies the Mach
-# bootstrap check-in Chromium needs at startup, so under it Playwright's browser
-# aborts before a single test runs (#209's fix round) and an agent can neither
-# reproduce nor verify a web change. That puts codex on the same footing as
-# claude's unattended implement run (--dangerously-skip-permissions): what
-# confines it is the throwaway per-ticket worktree, and approval_policy=never
-# keeps it from stopping to ask.
-CODEX_UNATTENDED=(-s danger-full-access -c approval_policy="never")
-
-run_codex() {
-  local model="$1" log="$2" status
-  local args=(exec -m "$model" "${CODEX_UNATTENDED[@]}")
-  [[ -n "$EFFORT" ]] && args+=(-c model_reasoning_effort="$EFFORT")
-
-  case "$MODE" in
-    review)
-      rm -f "$OUT_FILE"
-      codex "${args[@]}" --output-schema "$SCHEMA_FILE" -o "$OUT_FILE" \
-        - < "$PROMPT_FILE" 2>&1 | tee "$log"
-      status="${PIPESTATUS[0]}"
-      ;;
-    fix)
-      codex "${args[@]}" - < "$PROMPT_FILE" 2>&1 | tee "$log"
-      status="${PIPESTATUS[0]}"
-      ;;
-    implement)
-      # Unattended like review and fix. (It used --approve-for-me, which still
-      # runs every command in the workspace-write sandbox.) RUN_AGENT_SAFE
-      # drops it so codex falls back to its own sandbox and approval prompting,
-      # rather than naming a config value this repo has never run.
-      local implement_args=(exec -m "$model")
-      if [[ "${RUN_AGENT_SAFE:-0}" != "1" ]]; then
-        implement_args+=("${CODEX_UNATTENDED[@]}")
-      fi
-      [[ -n "$EFFORT" ]] && implement_args+=(-c model_reasoning_effort="$EFFORT")
-      codex "${implement_args[@]}" "$(cat "$PROMPT_FILE")" 2>&1 | tee "$log"
-      status="${PIPESTATUS[0]}"
-      ;;
-  esac
-  return "$status"
-}
-
-run_claude() {
-  local model="$1" log="$2" status
-  local args=(--model "$model")
-  [[ -n "$EFFORT" ]] && args+=(--effort "$EFFORT")
-
-  case "$MODE" in
-    review)
-      # stdout is the JSON payload, so it cannot be teed to the console;
-      # diagnostics go to the log and are shown once the run ends.
-      #
-      # The findings come from .structured_output, which the CLI validated
-      # against the schema, never from .result: that is the model's closing
-      # prose, and a review that searched the web ends it with a Sources list
-      # after the JSON. A run with no structured output leaves the findings
-      # file empty, so validation fails and limit detection reads the log.
-      claude "${args[@]}" --permission-mode auto --output-format json \
-        --json-schema "$(cat "$SCHEMA_FILE")" \
-        -p "$(cat "$PROMPT_FILE")" \
-        > "$RUNNER_TEMP/claude-review.json" 2> "$log"
-      status=$?
-      if [[ $status -eq 0 ]]; then
-        jq '.structured_output // empty' "$RUNNER_TEMP/claude-review.json" \
-          > "$OUT_FILE" 2>>"$log"
-      fi
-      # `claude -p` can report a usage limit in its result and still exit 0, so
-      # the payload has to be part of what detection reads.
-      cat "$RUNNER_TEMP/claude-review.json" >> "$log" 2>/dev/null
-      cat "$log" >&2
-      ;;
-    fix)
-      # Fix rounds edit the same throwaway worktree as implementation. Claude's
-      # auto mode can refuse those edits in a non-interactive fallback run and
-      # exit 0 without the required OUTCOMES block.
-      if [[ "${RUN_AGENT_SAFE:-0}" == "1" ]]; then
-        args+=(--permission-mode auto)
-      else
-        args+=(--dangerously-skip-permissions)
-      fi
-      claude "${args[@]}" --output-format text \
-        -p "$(cat "$PROMPT_FILE")" 2>&1 | tee "$log"
-      status="${PIPESTATUS[0]}"
-      ;;
-    implement)
-      # A run that stops to ask is not unattended. RUN_AGENT_SAFE takes the
-      # prompts back for a supervised run (ticket-afk.sh --safe).
-      if [[ "${RUN_AGENT_SAFE:-0}" == "1" ]]; then
-        args+=(--permission-mode acceptEdits)
-      else
-        args+=(--dangerously-skip-permissions)
-      fi
-      claude "${args[@]}" -p "$(cat "$PROMPT_FILE")" 2>&1 | tee "$log"
-      status="${PIPESTATUS[0]}"
-      ;;
-  esac
+# The driver retains provider selection and validation. Each attempt (including
+# fallback) receives a new disposable worker. Only the restricted client can reach its shell.
+run_provider() {
+  local engine="$1" model="$2" log="$3" status
+  rm -f "$OUT_FILE" "$RUNNER_TEMP/agent-changes.json"
+  node "$SCRIPT_DIR/agent-worker.mjs" "$MODE" "$engine" "$model" "$EFFORT" \
+    "$PROMPT_FILE" "$OUT_FILE" > "$log"
+  status=$?
+  cat "$log"
   return "$status"
 }
 
@@ -296,12 +209,11 @@ run_one() {
   RUN_ONE_LIMIT=0
   RUN_ONE_ABORTED=0
   : > "$log"
-  if [[ "$engine" == "codex" ]]; then
-    run_codex "$model" "$log"
-  else
-    run_claude "$model" "$log"
-  fi
+  run_provider "$engine" "$model" "$log"
   status=$?
+  # Worker unavailable, waiting for supervised input, or signed out. There is no
+  # host fallback, classification of a partial response or publication on this path.
+  if [[ $status -eq 77 || $status -eq $EXIT_SIGNED_OUT ]]; then return "$status"; fi
 
   # Recorded before the status is even looked at, so an audit of a failed phase
   # still says which engine produced it.
@@ -370,23 +282,6 @@ if [[ $first_limit -eq 1 ]]; then
   first_failure="reported a usage limit"
 else
   first_failure="could not carry out the review"
-fi
-
-# A missing second engine is still a usage limit, not a failure: exiting 127 here
-# would reach ticket-afk.sh's hand_back and burn the ticket over a transient
-# quota, which is precisely what invariant 2 forbids. Report the limit and let
-# the caller wait for the window to reset. An aborted review with nowhere to go
-# is every engine aborting.
-if ! command -v "$SECOND_ENGINE" >/dev/null 2>&1; then
-  if [[ $first_limit -eq 0 ]]; then
-    echo "run-agent.sh: $ENGINE $first_failure with $FIRST_MODEL and" \
-         "$SECOND_ENGINE is not installed." >&2
-    exit "$EXIT_REVIEW_ABORTED"
-  fi
-  cp "$(limit_file_for "$ENGINE")" "$LIMIT_FILE"
-  echo "run-agent.sh: $ENGINE reported a usage limit for $FIRST_MODEL and" \
-       "$SECOND_ENGINE is not installed; reporting a limit to wait on." >&2
-  exit "$EXIT_USAGE_LIMIT"
 fi
 
 echo "run-agent.sh: $ENGINE $first_failure with $FIRST_MODEL;" \

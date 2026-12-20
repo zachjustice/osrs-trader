@@ -6,7 +6,7 @@ import {
   shellWithPolicy,
 } from './src/infrastructure/referrer-policy.ts'
 
-export default defineConfig({
+export default defineConfig(({ mode }) => ({
   plugins: [
     react(),
     tailwindcss(),
@@ -58,10 +58,14 @@ export default defineConfig({
       },
     },
   },
-  server: {
-    watch: { usePolling: true },
-    proxy: { '/api': 'http://127.0.0.1:8000' },
-  },
+  // Browser tests supply the API through Playwright and never edit the source.
+  server:
+    mode === 'browser-test'
+      ? { watch: null, hmr: false }
+      : {
+          watch: { usePolling: true },
+          proxy: { '/api': 'http://127.0.0.1:8000' },
+        },
   test: {
     environment: 'jsdom',
     execArgv: ['--no-experimental-webstorage'],
@@ -69,4 +73,4 @@ export default defineConfig({
     setupFiles: ['./tests/animation-event.ts', './tests/setup.ts'],
     restoreMocks: true,
   },
-})
+}))

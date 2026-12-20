@@ -128,8 +128,10 @@ email or password), and personal data needs `VerifiedBrowser`.
 - **Uniform failure.** Anything that could probe Account state collapses to one
   answer at the same rate-limit cost: one 422 for every unusable action token,
   one `invalid_grant`, one 401, the same 202 whether an email exists or not.
-- **Commit, then mail.** Mail sends after commit; a failed advisory after a
-  committed change is reported, never rolled back.
+- **Commit, then mail.** Delivery runs outside HTTP. One extra batch can wait
+  in memory. Workers recheck eligibility before sending. A definite refusal
+  restores earlier recovery links, never an old email proposal. Advisory
+  failure cannot roll back a committed change.
 - **Referrers.** Page shells are `no-referrer`; only `/authorize` is
   `same-origin`, so its native decision posts keep Origin for CSRF
   ([`web/README.md`](../web/README.md#referrer-policy)).
@@ -180,11 +182,25 @@ the Prefilter measurement of every `/mapping` item, not only the ~1,000
 admitted. Scoring with Account values cleared means no Account can remove
 another's candidates.
 
+| Market data | Maximum |
+| --- | ---: |
+| Wiki `/mapping` | 4 MiB |
+| Wiki `/latest`, `/1h`, `/5m` | 2 MiB each |
+| Wiki `/timeseries` | 128 KiB per item and timestep |
+| Wiki error preview | 200 bytes |
+| Generation file (`current`) | 64 MiB |
+| Decoded fields and index entries | 128 MiB |
+| Generation number (`published`) | 21 bytes |
+
+Wiki limits cover decompressed bodies and cached JSON. A reader may probe
+one extra byte. Oversized updates leave the previous data and its age intact.
+
 - **Staleness.** A tier scored more than twice `MarketSnapshotIntervalSeconds`
   ago answers 503, judged by `flip web`'s own interval and clock, so a stopped
   scorer needs no signal. `GET /health` answers 503 by the same rule, and when
   the journal or scheduler is unhealthy (no generation installed within two
-  intervals, the newest is failed, or none loaded since startup). It reads only
+  intervals, the newest is failed or partial, or none loaded since startup).
+  Its last score time comes only from a generation the Store serves. It reads only
   held state, so polling cannot fetch, score, write or spend upstream budget;
   that is why `flip web` opens the journal at startup.
 - **On-demand Quotes** for items outside the Snapshot fetch that item and run
@@ -255,6 +271,6 @@ encrypted off-host backup.
   `internal/journal` and on second-precision columns (string literals only).
 - **Contracts span processes.** e2e builds journals from the schema golden;
   Plugin DTO goldens bind server responses to the Java DTOs.
-- **Hermetic seams** (`FLIP_API_BASE`, `FLIP_NOW`, `FLIP_MARKET_TICK_SECONDS`)
-  are for tests only. e2e runs `flip scorer` beside `flip web` pointed at a
+- **Hermetic seams** (`FLIP_API_BASE`, `FLIP_NOW`, `FLIP_MARKET_TICK_SECONDS`,
+  `FLIP_LOG_WORK_ADMISSIONS`) are for tests only. e2e runs `flip scorer` beside `flip web` pointed at a
   closed port or a fake market API, so no test reaches the real wiki.

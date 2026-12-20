@@ -402,7 +402,10 @@ func TestFetchAllTimeseriesDropsFailingItems(t *testing.T) {
 	fw.failNextTimeseries(1079, "5m")
 	c := newTestClient(t, fw)
 
-	out := c.FetchAllTimeseries(context.Background(), []int{1079, 11212}, []string{"5m", "1h"})
+	out, err := c.FetchAllTimeseries(context.Background(), []int{1079, 11212}, []string{"5m", "1h"})
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	if _, ok := out[1079]; ok {
 		t.Errorf("expected item 1079 dropped after injected failure, but it is present")

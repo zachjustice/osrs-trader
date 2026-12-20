@@ -1,0 +1,69 @@
+name: Install Playwright browsers
+description: Reuse downloaded Ubuntu packages while running Playwright's installer on every runner.
+inputs:
+  browsers:
+    description: Browser engines to install
+    required: true
+  seed:
+    description: Whether this runner should save downloaded packages for subsequent runs
+    required: true
+runs:
+  using: composite
+  steps:
+    # The hosted image changes weekly. A previous image's downloads still
+    # help on the first run, since APT selects packages by version.
+    - id: image
+      shell: bash
+      run: |
+        echo "prefix=playwright-apt-$ImageOS-$RUNNER_ARCH-${BROWSERS// /-}-" >> "$GITHUB_OUTPUT"
+        echo "version=$ImageVersion" >> "$GITHUB_OUTPUT"
+      env:
+        BROWSERS: ${{ inputs.browsers }}
+
+    - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
+      id: archives
+      with:
+        path: ~/playwright-apt
+        key: ${{ steps.image.outputs.prefix }}${{ steps.image.outputs.version }}-v2
+        restore-keys: ${{ steps.image.outputs.prefix }}
+
+    - name: Install browsers and system dependencies
+      working-directory: web
+      shell: bash
+      env:
+        BROWSERS: ${{ inputs.browsers }}
+      run: |
+        if compgen -G "$HOME/playwright-apt/*.deb" > /dev/null; then
+          sudo mv ~/playwright-apt/*.deb /var/cache/apt/archives/
+        fi
+        # Playwright needs Ubuntu packages only. An unrelated vendor feed
+        # returning 403 otherwise aborts apt-get update on some runners.
+        if [[ -s /etc/apt/sources.list.d/ubuntu.sources ]]; then
+          conf=$(sudo mktemp /etc/apt/apt.conf.d/99playwright-XXXXXX)
+          trap 'sudo unlink "$conf"' EXIT
+          printf '%s\n' 'Dir::Etc::sourcelist "sources.list.d/ubuntu.sources";' \
+            'Dir::Etc::sourceparts "-";' | sudo tee "$conf"
+        fi
+        read -ra engines <<< "$BROWSERS"
+        npx playwright install --with-deps --only-shell "${engines[@]}"
+
+    # Save once per browser set. PR caches are private to one PR and
+    # would evict the default branch's shared caches.
+    - name: Collect downloaded packages
+      if: github.event_name != 'pull_request' && inputs.seed == 'true' && steps.archives.outputs.cache-hit != 'true'
+      id: collect
+      shell: bash
+      run: |
+        # An older image can contribute packages that Ubuntu no longer
+        # offers. Avoid copying those into each new image's cache.
+        sudo apt-get autoclean
+        if compgen -G '/var/cache/apt/archives/*.deb' > /dev/null; then
+          mkdir -p ~/playwright-apt
+          cp /var/cache/apt/archives/*.deb ~/playwright-apt/
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+        fi
+    - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
+      if: steps.collect.outputs.ready == 'true'
+      with:
+        path: ~/playwright-apt
+        key: ${{ steps.archives.outputs.cache-primary-key }}

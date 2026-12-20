@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -270,28 +271,92 @@ func TestCaddyFrontsFlipWebAsShipped(t *testing.T) {
 			t.Error("spoofed X-Forwarded-For values reached flip web as distinct clients")
 		}
 	})
+}
 
-	t.Run("redacts credentials from the access log", func(t *testing.T) {
-		resp := px.get(t, "https", caddyHost, "/authorize?request_id=SECRETREQUEST&return_to=SECRETRETURN&refresh_request_id=SECRETREFRESHREQUEST", map[string]string{
-			"Authorization": "Bearer SECRETBEARER",
-			"Cookie":        "session=SECRETCOOKIE",
-			"X-CSRF-Token":  "SECRETCSRF",
-		})
-		readAndClose(t, resp)
-		var log string
-		for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
-			raw, _ := os.ReadFile(px.accessLog)
-			if log = string(raw); strings.Contains(log, "/authorize?") {
-				break
+func TestCaddyProtectsRequestHandles(t *testing.T) {
+	t.Parallel()
+	bin := os.Getenv("FLIP_CADDY_BIN")
+	if bin == "" {
+		t.Skip("FLIP_CADDY_BIN is unset")
+	}
+	const base = "https://" + caddyHost
+	w := seedPreviewWorkdir(t)
+	cert, key, ca := writeUpstreamCertificate(t)
+	web := w.StartWeb(t, map[string]string{
+		"FLIP_WEB_ORIGIN":          base,
+		"FLIP_WEB_TLS_CERT_FILE":   cert,
+		"FLIP_WEB_TLS_KEY_FILE":    key,
+		"FLIP_WEB_TRUSTED_PROXIES": "127.0.0.1",
+	})
+	// A stopped upstream should emit the proxy error without a minute of retries.
+	px, output := launchCaddy(t, bin, strings.TrimPrefix(web.BaseURL, "https://"), ca,
+		map[string]string{"lb_try_duration 60s": "lb_try_duration 0s"})
+	px.waitReady(t, output)
+	check := func(resp *http.Response, want int) {
+		t.Helper()
+		if body := readAndClose(t, resp); resp.StatusCode != want {
+			t.Fatalf("response = %d, want %d: %s", resp.StatusCode, want, body)
+		}
+	}
+	get := func(path, tag string, want int) {
+		t.Helper()
+		check(px.get(t, "https", caddyHost, path, map[string]string{
+			"Referer":          base + "/authorize?request_id=PRIVATEref" + tag,
+			"Authorization":    "Bearer PRIVATEbearer" + tag,
+			"Cookie":           "session=PRIVATEcookie" + tag,
+			"X-CSRF-Token":     "PRIVATEcsrf" + tag,
+			"Stripe-Signature": "PRIVATEstripe" + tag,
+		}), want)
+	}
+	get("/billing?context=PRIVATEpurchase&return_to=PRIVATEreturn", "ok", http.StatusOK)
+	get("/api/character-connections/PRIVATEcharacter", "denied", http.StatusUnauthorized)
+
+	browser := px.newClient(false)
+	check(e2eLoginClient(t, browser, base, previewMailA, loginFixturePassword), http.StatusOK)
+	query, err := url.ParseQuery(authorizeQuery("http://127.0.0.1:49152/callback"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	query.Set("state", "PRIVATEstate")
+	status, body := authorizeAt(t, px.newClient(false), base, query.Encode())
+	var created authorizeSuccessBody
+	if err := json.Unmarshal([]byte(body), &created); err != nil || status != http.StatusOK || created.RequestID == "" {
+		t.Fatalf("authorize = %d: %s", status, body)
+	}
+	id := created.RequestID
+	review := reviewAt(t, browser, base, id)
+	check(reviewedFormDecisionFrom(t, browser, base, "approve", id, review, "https://other.test/authorize?request_id=PRIVATEforeign"), http.StatusForbidden)
+	check(reviewedFormDecision(t, browser, base, "approve", id, review), http.StatusSeeOther)
+
+	web.Stop()
+	get("/api/billing/contexts/PRIVATEcontext?request_id=PRIVATErequest&refresh_request_id=PRIVATErefresh", "failed", http.StatusBadGateway)
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(25 * time.Millisecond) {
+		raw, _ := os.ReadFile(px.accessLog)
+		errors := output.String()
+		seen := map[int]bool{}
+		for line := range bytes.Lines(raw) {
+			var entry struct {
+				Status   int      `json:"status"`
+				Duration *float64 `json:"duration"`
+			}
+			if json.Unmarshal(line, &entry) == nil && entry.Duration != nil {
+				seen[entry.Status] = true
 			}
 		}
-		if !strings.Contains(log, "/authorize?") {
-			t.Fatalf("access log never recorded the request:\n%s", log)
+		if seen[200] && seen[303] && seen[401] && seen[403] && seen[502] && strings.Contains(errors, "http.log.error") {
+			for name, log := range map[string]string{"access": string(raw), "error": errors} {
+				for _, secret := range []string{"PRIVATE", id, review, authorizeTestChallenge} {
+					if strings.Contains(log, secret) {
+						t.Errorf("%s log contains a request handle or credential", name)
+					}
+				}
+			}
+			return
 		}
-		if strings.Contains(log, "SECRET") {
-			t.Errorf("access log carries a credential:\n%s", log)
+		if time.Now().After(deadline) {
+			t.Fatalf("missing proxy diagnostics, statuses with duration: %v", seen)
 		}
-	})
+	}
 }
 
 // Caddy must wait for EOF at the largest permitted body size before it opens
@@ -422,12 +487,18 @@ type caddyProxy struct {
 func startCaddy(t *testing.T, bin, upstream, upstreamCA string) *caddyProxy {
 	t.Helper()
 	px, output := launchCaddy(t, bin, upstream, upstreamCA, nil)
+	px.waitReady(t, output)
+	return px
+}
+
+func (px *caddyProxy) waitReady(t *testing.T, output *syncBuilder) {
+	t.Helper()
 	for deadline := time.Now().Add(15 * time.Second); ; time.Sleep(100 * time.Millisecond) {
 		resp, err := px.do("https", caddyHost, "/api/tax-config", nil)
 		if err == nil {
 			readAndClose(t, resp)
 			if resp.StatusCode == http.StatusOK {
-				return px
+				return
 			}
 		}
 		if time.Now().After(deadline) {
@@ -530,15 +601,17 @@ func (s *syncBuilder) String() string {
 // Caddy listens on wildcard TCP ports and also starts a UDP listener for
 // HTTP/3. Keep all three ports reserved while preparing its config so a
 // TCP-only free-port check cannot select a port already in use over UDP.
+// The ports come from below the ephemeral range, so no other test's outgoing
+// connection takes one between release and Caddy's bind.
 func reserveCaddyPorts(t *testing.T) (httpAddr, httpsAddr string, release func()) {
 	t.Helper()
-	httpListener, err := net.Listen("tcp", ":0")
+	httpListener, err := harness.ListenBelowEphemeral("")
 	if err != nil {
 		t.Fatal(err)
 	}
 	httpPort := fmt.Sprint(httpListener.Addr().(*net.TCPAddr).Port)
 	for range 50 {
-		httpsListener, err := net.Listen("tcp", ":0")
+		httpsListener, err := harness.ListenBelowEphemeral("")
 		if err != nil {
 			httpListener.Close()
 			t.Fatal(err)

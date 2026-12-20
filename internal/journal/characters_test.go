@@ -236,4 +236,27 @@ func TestRetiredSlotRefusesAnOpenAssignment(t *testing.T) {
 			t.Fatalf("a restored slot must take an assignment: %v", err)
 		}
 	})
+
+	t.Run("retiring a slot with an open assignment", func(t *testing.T) {
+		if _, err := j.db.Exec(`UPDATE character_slots SET retired_at_ms = 7 WHERE slot_id = 'retired'`); err == nil {
+			t.Fatal("the schema retired a slot that still has an open assignment")
+		}
+	})
+
+	t.Run("retiring a slot after ending its assignment", func(t *testing.T) {
+		tx, err := j.db.Begin()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		if _, err := tx.Exec(`UPDATE character_assignments SET ended_at_ms = 7 WHERE assignment_id = 'open'`); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(`UPDATE character_slots SET retired_at_ms = 7 WHERE slot_id = 'retired'`); err != nil {
+			t.Fatalf("a slot whose assignment ended must retire: %v", err)
+		}
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+	})
 }

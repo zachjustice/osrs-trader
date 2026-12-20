@@ -5,7 +5,9 @@ export default defineConfig({
   testMatch: '**/*.pw.ts',
   testIgnore: '**/*.production.pw.ts',
   fullyParallel: true,
-  workers: 4,
+  // A worker runs a browser with its own content processes, alongside Vite.
+  // Four workers exhaust the test budget on the four-core hosted runner.
+  workers: 2,
   use: { baseURL: 'http://127.0.0.1:5174', trace: 'retain-on-failure' },
   projects: [
     { name: 'chromium', use: { ...devices['Desktop Chrome'] } },
@@ -26,8 +28,9 @@ export default defineConfig({
     },
   ],
   webServer: {
-    command: 'npm run dev -- --host 127.0.0.1 --port 5174 --strictPort',
+    command:
+      'npm run dev -- --mode browser-test --host 127.0.0.1 --port 5174 --strictPort',
     url: 'http://127.0.0.1:5174',
-    reuseExistingServer: !process.env.CI,
+    reuseExistingServer: false,
   },
 })

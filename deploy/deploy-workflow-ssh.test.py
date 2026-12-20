@@ -76,6 +76,7 @@ def remote(case):
         sys.exit(1)
     elif command[0] == "journalctl":
         assert command[1] == "--unit=" + (case / "submissions").read_text().strip()
+        print("deploy: private host diagnostic")
         print("deploy: finished" if (case / "result").read_text() == "0" else "deploy: backup failed")
     elif command[:2] == ["rm", "-rf"]:
         assert not (case / "submissions").exists() or (case / "result").exists(), "upload removed while host unit was active"
@@ -194,7 +195,7 @@ sys.exit(status)
             (adapters / name).chmod(0o700)
         (adapters / "sleep").write_text("#!/bin/sh\nexec /bin/sleep 0.05\n")
         (adapters / "sleep").chmod(0o700)
-        workflow = (REPO / ".github/workflows/deploy.yml").read_text()
+        workflow = (REPO / ".github/workflows/release.yml").read_text()
         step = workflow.split("      - name: Deploy\n", 1)[1].split("        run: |\n", 1)[1]
         self.script = self.work / "deploy-step.sh"
         self.script.write_text("\n".join(line[10:] for line in step.splitlines()) + "\n")
@@ -266,11 +267,14 @@ sys.exit(status)
 
     def check_result(self, process, transports, status):
         actual = process.wait(timeout=20)
-        self.assertEqual(actual, status, (self.work / "output").read_text() + (self.work / "sshd.log").read_text())
+        output = (self.work / "output").read_text()
+        self.assertEqual(actual, status, output + (self.work / "sshd.log").read_text())
         self.assertEqual((self.case / "submissions").read_text().splitlines(), ["flip-deploy-417-1"])
         self.assertTrue((self.case / "removed").exists(), "remote upload was not cleaned up")
         self.assertFalse((self.case / "upload").exists())
-        self.assertIn("deploy: finished" if status == 0 else "deploy: backup failed", (self.work / "output").read_text())
+        self.assertNotIn("deploy: ", output)
+        if status != 0:
+            self.assertIn("Inspect the flip-deploy-417-1 journal on the production host.", output)
         authentications = (self.work / "sshd.log").read_text().count("Accepted publickey")
         self.assertEqual(authentications, transports, "authenticated SSH transport count")
         self.assertIn("scp", [call["kind"] for call in self.client_calls()])

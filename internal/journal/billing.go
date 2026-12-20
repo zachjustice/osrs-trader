@@ -7,11 +7,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/zachjustice/osrs-trader/internal/auth"
 	"github.com/zachjustice/osrs-trader/internal/billing"
 )
+
+const billingContextExpiryIndex = `CREATE INDEX billing_contexts_expiry ON billing_contexts(expires_at_ms);`
 
 // Billing data belongs to the Account. A pending purchase and its fixed
 // Checkout parameters are durable before Stripe creation is attempted.
@@ -67,6 +70,7 @@ CREATE TABLE billing_contexts (
  target_character_id TEXT,
  expires_at_ms INTEGER NOT NULL
 );
+` + billingContextExpiryIndex + `
 CREATE TABLE billing_increases (
  increase_id TEXT PRIMARY KEY,
  user_id TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
@@ -77,8 +81,8 @@ CREATE TABLE billing_increases (
  invoice_id TEXT NOT NULL DEFAULT '',
  status TEXT NOT NULL CHECK(status IN ('pending','completed','failed','failed_unsent')),
  created_at_ms INTEGER NOT NULL,
- target_superseded INTEGER NOT NULL DEFAULT 0,
  proration_date INTEGER NOT NULL DEFAULT 0,
+ target_state TEXT NOT NULL DEFAULT 'open' CHECK (target_state IN ('open','assigned','superseded','retired')),
  FOREIGN KEY (user_id,target_character_id) REFERENCES characters(user_id,character_id),
  UNIQUE(user_id,mutation_key)
 );
@@ -118,7 +122,7 @@ type BillingAccount struct {
 }
 
 type BillingRepository struct {
-	db     *sql.DB
+	db     *journalDB
 	userID auth.UserID
 }
 
@@ -421,7 +425,10 @@ func (b *BillingRepository) ApplyReconciliation(ctx context.Context, t Reconcili
 				restoredFrom.expiredAtMs = nowMs
 			}
 		}
-		if err := syncBillingSlots(ctx, conn, b.userID, a.Capacity, next.HeldCapacity, nowMs, kept, applySelection, restoredFrom); err != nil {
+		if err := retireIncreaseTargets(ctx, conn, b.userID, a.SubscriptionID); err != nil {
+			return err
+		}
+		if err := syncBillingSlots(ctx, conn, b.userID, a.SubscriptionID, a.Capacity, next.HeldCapacity, nowMs, kept, applySelection, restoredFrom); err != nil {
 			return err
 		}
 		switch {
@@ -484,7 +491,7 @@ func nullableMs(ms int64) any {
 // restore is a recovery from an expired renewal grace: the snapshot's slots
 // are reactivated first and its assignments put back instead of treating the
 // payment as a new purchase.
-func syncBillingSlots(ctx context.Context, conn *sql.Conn, userID auth.UserID, capacity, priorCapacity int, nowMs int64, kept []string, applyFuture bool, restore *restoreSource) error {
+func syncBillingSlots(ctx context.Context, conn *sql.Conn, userID auth.UserID, subscriptionID string, capacity, priorCapacity int, nowMs int64, kept []string, applyFuture bool, restore *restoreSource) error {
 	// Move the existing free holder before opening paid capacity. The move is
 	// an initial assignment, so insertAssignment does not start a cooldown.
 	if capacity > 0 {
@@ -618,16 +625,14 @@ func syncBillingSlots(ctx context.Context, conn *sql.Conn, userID auth.UserID, c
 		}
 		for i, id := range slots {
 			if i >= capacity {
+				if _, err := conn.ExecContext(ctx, `UPDATE character_assignments SET ended_at_ms=? WHERE user_id=? AND slot_id=? AND ended_at_ms IS NULL`, nowMs, userID, id); err != nil {
+					return err
+				}
 				if _, err := conn.ExecContext(ctx, `UPDATE character_slots SET retired_at_ms=coalesce(retired_at_ms,?) WHERE user_id=? AND slot_id=?`, nowMs, userID, id); err != nil {
 					return err
 				}
 			} else {
 				if _, err := conn.ExecContext(ctx, `UPDATE character_slots SET retired_at_ms=NULL WHERE user_id=? AND slot_id=?`, userID, id); err != nil {
-					return err
-				}
-			}
-			if i >= capacity {
-				if _, err := conn.ExecContext(ctx, `UPDATE character_assignments SET ended_at_ms=? WHERE user_id=? AND slot_id=? AND ended_at_ms IS NULL`, nowMs, userID, id); err != nil {
 					return err
 				}
 			}
@@ -669,12 +674,12 @@ func syncBillingSlots(ctx context.Context, conn *sql.Conn, userID auth.UserID, c
 			if err := restoreGraceAssignments(ctx, conn, userID, snapshot, freeHolder, restore, nowMs); err != nil {
 				return err
 			}
-			return assignIncreaseTarget(ctx, conn, userID, nowMs)
+			return assignIncreaseTarget(ctx, conn, userID, subscriptionID, nowMs)
 		}
 		// A requested target is assigned only if no later explicit change to it
 		// occurred since the purchase was started.
 		if priorCapacity > 0 {
-			return assignIncreaseTarget(ctx, conn, userID, nowMs)
+			return assignIncreaseTarget(ctx, conn, userID, subscriptionID, nowMs)
 		}
 		var target string
 		var started int64
@@ -723,30 +728,23 @@ func syncBillingSlots(ctx context.Context, conn *sql.Conn, userID auth.UserID, c
 	return fallBackToPrimary(ctx, conn, userID, nowMs)
 }
 
-func assignIncreaseTarget(ctx context.Context, conn *sql.Conn, userID auth.UserID, nowMs int64) error {
+// assignIncreaseTarget gives a paid increase its target once the
+// Subscription that paid for it holds the capacity. Every target leaves the
+// open state exactly once: assigned, superseded by an explicit change to its
+// Character, or retired with its Subscription (retireIncreaseTargets).
+func assignIncreaseTarget(ctx context.Context, conn *sql.Conn, userID auth.UserID, subscriptionID string, nowMs int64) error {
 	var id, target string
 	var started int64
-	var superseded int
-	err := conn.QueryRowContext(ctx, `SELECT increase_id,coalesce(target_character_id,''),created_at_ms,target_superseded FROM billing_increases WHERE user_id=? AND status='completed' AND target_character_id IS NOT NULL AND target_superseded=0 ORDER BY created_at_ms DESC,increase_id DESC LIMIT 1`, userID).Scan(&id, &target, &started, &superseded)
+	err := conn.QueryRowContext(ctx, `SELECT increase_id,target_character_id,created_at_ms FROM billing_increases WHERE user_id=? AND subscription_id=? AND status='completed' AND target_character_id IS NOT NULL AND target_state='open' ORDER BY created_at_ms DESC,increase_id DESC LIMIT 1`, userID, subscriptionID).Scan(&id, &target, &started)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	if target == "" || superseded != 0 {
-		return nil
-	}
-	var active int
-	if err := conn.QueryRowContext(ctx, `SELECT count(*) FROM character_assignments WHERE user_id=? AND character_id=? AND ended_at_ms IS NULL`, userID, target).Scan(&active); err != nil {
-		return err
-	}
-	if active != 0 {
-		_, err = conn.ExecContext(ctx, `UPDATE billing_increases SET target_superseded=1 WHERE user_id=? AND increase_id=?`, userID, id)
-		return err
-	}
+	disposition := IncreaseTargetSuperseded
 	var changed int
-	if err := conn.QueryRowContext(ctx, `SELECT count(*) FROM character_assignments WHERE user_id=? AND character_id=? AND (assigned_at_ms>=? OR ended_at_ms>=?)`, userID, target, started, started).Scan(&changed); err != nil {
+	if err := conn.QueryRowContext(ctx, `SELECT count(*) FROM character_assignments WHERE user_id=? AND character_id=? AND (ended_at_ms IS NULL OR assigned_at_ms>=? OR ended_at_ms>=?)`, userID, target, started, started).Scan(&changed); err != nil {
 		return err
 	}
 	if changed == 0 {
@@ -756,12 +754,21 @@ func assignIncreaseTarget(ctx context.Context, conn *sql.Conn, userID auth.UserI
 			if _, err := reassignSlot(ctx, conn, userID, target, slot, "", nowMs); err != nil {
 				return err
 			}
+			disposition = IncreaseTargetAssigned
 		}
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
 	}
-	_, err = conn.ExecContext(ctx, `UPDATE billing_increases SET target_superseded=1 WHERE user_id=? AND increase_id=?`, userID, id)
+	_, err = conn.ExecContext(ctx, `UPDATE billing_increases SET target_state=? WHERE user_id=? AND increase_id=?`, disposition, userID, id)
+	return err
+}
+
+// retireIncreaseTargets closes the open targets of every Subscription but the
+// Account's current one. Stripe never restores an ended Subscription, so its
+// targets could otherwise only be consumed by capacity they did not pay for.
+func retireIncreaseTargets(ctx context.Context, conn *sql.Conn, userID auth.UserID, subscriptionID string) error {
+	_, err := conn.ExecContext(ctx, `UPDATE billing_increases SET target_state='retired' WHERE user_id=? AND subscription_id!=? AND status='completed' AND target_state='open'`, userID, subscriptionID)
 	return err
 }
 
@@ -795,18 +802,61 @@ type BillingContext struct {
 	TargetCharacterID string
 }
 
+const (
+	maxBillingContexts         = 10_000
+	billingContextCleanupBatch = 64
+	billingContextLifetimeMs   = 30 * 60 * 1000
+)
+
+// BillingContextLimit reports when the next stored choice will make room.
+type BillingContextLimit struct {
+	RetryAfter time.Duration
+}
+
+func (*BillingContextLimit) Error() string { return "journal: billing context limit reached" }
+
 // CreateBillingContext stores a visitor's choice under an opaque handle.
 // It cannot select an Account; checkout resolves any target inside the
 // authenticated Account before making a purchase intent.
-func (j *Journal) CreateBillingContext(ctx context.Context, choice BillingContext, expiresAtMs int64) (string, error) {
+func (j *Journal) CreateBillingContext(ctx context.Context, choice BillingContext, nowMs int64) (string, error) {
 	id, err := uuid.NewRandom()
 	if err != nil {
 		return "", err
 	}
 	handle := id.String()
 	digest := sha256.Sum256([]byte(handle))
-	_, err = j.db.ExecContext(ctx, `INSERT INTO billing_contexts(handle_digest,characters,interval,target_character_id,expires_at_ms) VALUES(?,?,?,?,?)`, digest[:], choice.Plan.Characters, choice.Plan.Interval, nullable(choice.TargetCharacterID), expiresAtMs)
-	return handle, err
+	var full *BillingContextLimit
+	err = withImmediateTx(ctx, j.db, func(ctx context.Context, conn *sql.Conn) error {
+		if _, err := conn.ExecContext(ctx, `DELETE FROM billing_contexts WHERE rowid IN (
+			SELECT rowid FROM billing_contexts WHERE expires_at_ms <= ?
+			ORDER BY expires_at_ms LIMIT ?)`, nowMs, billingContextCleanupBatch); err != nil {
+			return err
+		}
+		// The 10,000th latest expiry determines when an oversized journal
+		// can admit another choice. The index bounds this scan at the cap.
+		var expiry int64
+		err := conn.QueryRowContext(ctx, `SELECT expires_at_ms FROM billing_contexts
+			ORDER BY expires_at_ms DESC LIMIT 1 OFFSET ?`, maxBillingContexts-1).Scan(&expiry)
+		if err == nil {
+			// Commit cleanup even when the batch did not free enough space.
+			full = &BillingContextLimit{RetryAfter: max(time.Second, time.Duration(expiry-nowMs)*time.Millisecond)}
+			return nil
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		_, err = conn.ExecContext(ctx, `INSERT INTO billing_contexts
+			(handle_digest,characters,interval,target_character_id,expires_at_ms) VALUES(?,?,?,?,?)`,
+			digest[:], choice.Plan.Characters, choice.Plan.Interval, nullable(choice.TargetCharacterID), nowMs+billingContextLifetimeMs)
+		return err
+	})
+	if err != nil {
+		return "", err
+	}
+	if full != nil {
+		return "", full
+	}
+	return handle, nil
 }
 
 func (j *Journal) ReadBillingContext(ctx context.Context, handle string, nowMs int64) (BillingContext, error) {

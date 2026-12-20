@@ -281,6 +281,72 @@ public class GeSearchSuggestionTest
 		}
 	}
 
+	@Test
+	public void delayedAttemptForAnEarlierItemCannotRepaintTheNativeRow()
+	{
+		FakeWidget layer = new FakeWidget(WidgetType.LAYER);
+		FakeWidget results = new FakeWidget(WidgetType.LAYER);
+		results.parent = layer.widget;
+		QueuedClientThread clientThread = new QueuedClientThread();
+		GeSearchSuggestion suggestion = new GeSearchSuggestion(client(results, 12900), clientThread);
+
+		suggestion.show(fireRune());
+		clientThread.runNext();
+		suggestion.show(waterRune());
+		clientThread.runNext();
+		for (int i = 0; i < 4; i++)
+		{
+			results.indexed.put(i, new FakeWidget(WidgetType.TEXT));
+		}
+		clientThread.runAll();
+
+		assertEquals("Water rune", results.indexed.get(2).text);
+		assertEquals(0, layer.dynamicChildren.size());
+	}
+
+	@Test
+	public void delayedAttemptForAnEarlierItemCannotRepaintTheFallbackRow()
+	{
+		FakeWidget layer = new FakeWidget(WidgetType.LAYER);
+		FakeWidget results = new FakeWidget(WidgetType.LAYER);
+		results.parent = layer.widget;
+		QueuedClientThread clientThread = new QueuedClientThread();
+		GeSearchSuggestion suggestion = new GeSearchSuggestion(client(results, 12900), clientThread);
+
+		suggestion.show(fireRune());
+		clientThread.runNext();
+		suggestion.show(waterRune());
+		clientThread.runAll();
+
+		assertEquals(4, layer.dynamicChildren.size());
+		assertEquals("Water rune", layer.dynamicChildren.get(2).text);
+	}
+
+	@Test
+	public void clearWithPendingAttemptsRestoresTheNativeSearch()
+	{
+		FakeWidget layer = new FakeWidget(WidgetType.LAYER);
+		FakeWidget results = new FakeWidget(WidgetType.LAYER);
+		results.parent = layer.widget;
+		QueuedClientThread clientThread = new QueuedClientThread();
+		GeSearchSuggestion suggestion = new GeSearchSuggestion(client(results, 12900), clientThread);
+
+		suggestion.show(fireRune());
+		clientThread.runNext();
+		suggestion.show(waterRune());
+		clientThread.runNext();
+		suggestion.clear();
+		for (int i = 0; i < 4; i++)
+		{
+			results.indexed.put(i, new FakeWidget(WidgetType.TEXT));
+		}
+		results.indexed.get(1).text = "Previous search:";
+		clientThread.runAll();
+
+		assertEquals("Previous search:", results.indexed.get(1).text);
+		assertEquals(0, layer.dynamicChildren.size());
+	}
+
 	private static FakeWidget nativeResults()
 	{
 		FakeWidget layer = new FakeWidget(WidgetType.LAYER);
@@ -296,6 +362,11 @@ public class GeSearchSuggestionTest
 	private static ShortlistItem fireRune()
 	{
 		return new Gson().fromJson("{\"item_id\":554,\"name\":\"Fire rune\"}", ShortlistItem.class);
+	}
+
+	private static ShortlistItem waterRune()
+	{
+		return new Gson().fromJson("{\"item_id\":555,\"name\":\"Water rune\"}", ShortlistItem.class);
 	}
 
 	private static Client client(FakeWidget results, int lastSearchItem)
@@ -345,6 +416,31 @@ public class GeSearchSuggestionTest
 		public void invokeLater(Runnable runnable)
 		{
 			runnable.run();
+		}
+	}
+
+	/** Runs queued work only when the test advances it, like game ticks. */
+	private static final class QueuedClientThread extends ClientThread
+	{
+		private final java.util.ArrayDeque<Runnable> queue = new java.util.ArrayDeque<>();
+
+		@Override
+		public void invokeLater(Runnable runnable)
+		{
+			queue.add(runnable);
+		}
+
+		private void runNext()
+		{
+			queue.remove().run();
+		}
+
+		private void runAll()
+		{
+			while (!queue.isEmpty())
+			{
+				runNext();
+			}
 		}
 	}
 
