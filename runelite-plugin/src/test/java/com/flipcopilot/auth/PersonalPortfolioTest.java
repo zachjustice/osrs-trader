@@ -232,6 +232,137 @@ public class PersonalPortfolioTest
 		h.untilRequested(FLIPS, 2);
 	}
 
+	// --- accepted Offer evidence ---------------------------------------------
+
+	@Test
+	public void acceptedEvidenceQueuedBeforeRenewalRefreshesWithTheSuccessor() throws Exception
+	{
+		portfolio.setLastBuy(555, 100);
+		SessionAuthorization previous = h.session.authorization();
+		renewForAnotherRequest();
+		h.server.script(lastBuy(555), new Reply(200, lastBuyJson(555, "200")));
+		h.server.script(FLIPS, new Reply(200, flipsJson()));
+		portfolio.evidenceAccepted(previous);
+		awaitUi(() -> ledgers.get() == 1 && Long.valueOf(200).equals(portfolio.lastBuy(555)));
+		assertEquals("Bearer bearer-2", h.server.requests(lastBuy(555)).get(0).authorization);
+	}
+
+	@Test
+	public void acceptedEvidenceRefreshesTheLastBuyAndStatsUnderTheSameBinding() throws Exception
+	{
+		h.server.script(lastBuy(555), new Reply(200, lastBuyJson(555, "1234")));
+		h.server.script(lastBuy(556), new Reply(200, lastBuyJson(556, "null")));
+		h.server.script(FLIPS, new Reply(200, flipsJson()));
+		portfolio.lastBuy(555);
+		portfolio.lastBuy(556);
+		portfolio.refreshFlips();
+		awaitUi(() -> ledgers.get() == 1 && Long.valueOf(1234).equals(portfolio.lastBuy(555)));
+		h.untilRequested(lastBuy(556), 1);
+		pumpUntilQuiet();
+		CountDownLatch hold = new CountDownLatch(1);
+		Reply newer = new Reply(200, lastBuyJson(555, "2000"));
+		newer.hold = hold;
+		h.server.script(lastBuy(555), newer);
+		h.server.script(lastBuy(556), new Reply(200, lastBuyJson(556, "40")));
+		h.server.script(FLIPS, new Reply(200, flipsJson(500)));
+
+		portfolio.evidenceAccepted(h.session.authorization());
+
+		awaitUi(() -> ledgers.get() == 2);
+		assertEquals("Stats show the accepted trade", 650, portfolio.ledger().slice(0).profit);
+		assertEquals("the last good price stays while its refresh is out", Long.valueOf(1234),
+			portfolio.lastBuy(555));
+		h.untilRequested(lastBuy(555), 2);
+		assertEquals("Bearer bearer-1", h.server.requests(lastBuy(555)).get(1).authorization);
+		hold.countDown();
+		awaitUi(() -> Long.valueOf(2000).equals(portfolio.lastBuy(555)));
+		assertNull("a known absence answers until its refresh lands", portfolio.lastBuy(556));
+		awaitUi(() -> Long.valueOf(40).equals(portfolio.lastBuy(556)));
+		pumpUntilQuiet();
+		portfolio.lastBuy(555);
+		h.settle();
+		assertEquals("a refreshed price makes no further call", 2, h.server.requests(lastBuy(555)).size());
+	}
+
+	@Test
+	public void aLastBuyReplyFromAnEarlierRevisionIsKeptOnlyUntilItsRefreshLands() throws Exception
+	{
+		AtomicReference<FlipApiClient.LastBuyPriceCallback> reply = new AtomicReference<>();
+		PersonalPortfolio held = heldLastBuys(reply);
+		held.lastBuy(555);
+		FlipApiClient.LastBuyPriceCallback early = reply.getAndSet(null);
+
+		held.evidenceAccepted(h.session.authorization());
+		early.onSuccess(lastBuyPrice(555, 100L));
+
+		assertEquals("better than nothing while stale", Long.valueOf(100), held.lastBuy(555));
+		FlipApiClient.LastBuyPriceCallback current = reply.getAndSet(null);
+		assertEquals("the stale answer was asked again", true, current != null);
+		current.onSuccess(lastBuyPrice(555, 200L));
+		assertEquals(Long.valueOf(200), held.lastBuy(555));
+		assertNull("the current answer asks nothing more", reply.get());
+	}
+
+	@Test
+	public void aLateLastBuyReplyFromAnEarlierRevisionPreservesTheCurrentPrice() throws Exception
+	{
+		AtomicReference<FlipApiClient.LastBuyPriceCallback> reply = new AtomicReference<>();
+		PersonalPortfolio held = heldLastBuys(reply);
+		held.lastBuy(555);
+		FlipApiClient.LastBuyPriceCallback early = reply.getAndSet(null);
+
+		held.evidenceAccepted(h.session.authorization());
+		held.setLastBuy(555, 300);
+		early.onSuccess(lastBuyPrice(555, 100L));
+
+		assertEquals(Long.valueOf(300), held.lastBuy(555));
+		assertNull("the current price is not asked again", reply.get());
+	}
+
+	@Test
+	public void aFailedLastBuyRefreshKeepsTheLastGoodPriceBehindTheOfflineNotice() throws Exception
+	{
+		AtomicReference<FlipApiClient.LastBuyPriceCallback> reply = new AtomicReference<>();
+		PersonalPortfolio held = heldLastBuys(reply);
+		held.lastBuy(555);
+		reply.getAndSet(null).onSuccess(lastBuyPrice(555, 100L));
+		held.evidenceAccepted(h.session.authorization());
+		held.lastBuy(555);
+
+		reply.getAndSet(null).onFailure(new IOException("down"));
+		h.ui.runAll();
+
+		assertEquals(Long.valueOf(100), held.lastBuy(555));
+		assertEquals(true, offline.get());
+		assertNull("held back for the cooldown", reply.get());
+		h.clock.now += PersonalPortfolio.FAILURE_COOLDOWN_MS;
+		held.lastBuy(555);
+		reply.getAndSet(null).onSuccess(lastBuyPrice(555, 200L));
+		h.ui.runAll();
+		assertEquals(Long.valueOf(200), held.lastBuy(555));
+		assertEquals(false, offline.get());
+	}
+
+	@Test
+	public void evidenceAcceptedDuringAFlipsReadAppliesItThenReadsAgain() throws Exception
+	{
+		CountDownLatch hold = new CountDownLatch(1);
+		Reply early = new Reply(200, flipsJson());
+		early.hold = hold;
+		h.server.script(FLIPS, early);
+		h.server.script(FLIPS, new Reply(200, flipsJson(500)));
+		portfolio.refreshFlips();
+		h.untilRequested(FLIPS, 1);
+
+		portfolio.evidenceAccepted(h.session.authorization());
+		hold.countDown();
+
+		h.untilRequested(FLIPS, 2);
+		awaitUi(() -> ledgers.get() == 2);
+		pumpUntilQuiet();
+		assertEquals(650, portfolio.ledger().slice(0).profit);
+	}
+
 	// --- failures -------------------------------------------------------------
 
 	@Test
@@ -647,7 +778,7 @@ public class PersonalPortfolioTest
 
 	// --- helpers ----------------------------------------------------------------
 
-	/** A Portfolio whose last-buy reads wait for the test to answer {@code reply}. */
+	/** A Portfolio whose last-buy reads wait for the test to answer {@code reply}; Flips reads never answer. */
 	private PersonalPortfolio heldLastBuys(AtomicReference<FlipApiClient.LastBuyPriceCallback> reply)
 	{
 		FlipApiClient held = new FlipApiClient(null, new Gson())
@@ -656,6 +787,11 @@ public class PersonalPortfolioTest
 			public void fetchLastBuyPrice(PluginCredential credential, int itemId, LastBuyPriceCallback callback)
 			{
 				reply.set(callback);
+			}
+
+			@Override
+			public void fetchFlips(PluginCredential credential, FlipStatsCallback callback)
+			{
 			}
 		};
 		return new PersonalPortfolio(held, h.session, h.ui, h.clock, h.scheduler, new PersonalPortfolio.Listener()
@@ -692,6 +828,28 @@ public class PersonalPortfolioTest
 	private static String lastBuyJson(int item, String price)
 	{
 		return "{\"item_id\":" + item + ",\"last_buy_price\":" + price + "}";
+	}
+
+	private static com.flipcopilot.api.LastBuyPrice lastBuyPrice(int item, Long price)
+	{
+		return new Gson().fromJson(lastBuyJson(item, String.valueOf(price)), com.flipcopilot.api.LastBuyPrice.class);
+	}
+
+	/** {@link #flipsJson()} plus a third lot sold at 5000 ms for {@code profit}. */
+	private static String flipsJson(long profit)
+	{
+		return "{\"items\":[{\"item_id\":1,\"item_name\":\"A\",\"qty\":3,\"profit\":" + (150 + profit)
+			+ ",\"buy_cost\":900,\"tax\":0,\"lot_count\":3,\"lots\":["
+			+ "{\"item_id\":1,\"item_name\":\"A\",\"qty\":1,\"buy_price\":10,\"sell_price\":70,\"buy_posted_at_ms\":null,"
+			+ "\"buy_completed_at_ms\":null,\"sell_completed_at_ms\":1000,\"buy_uuid\":\"b\",\"sell_uuid\":\"s\","
+			+ "\"buy_cost\":400,\"tax\":1,\"sell_revenue_net\":450,\"profit\":50,\"standing_ms\":null},"
+			+ "{\"item_id\":1,\"item_name\":\"A\",\"qty\":1,\"buy_price\":10,\"sell_price\":70,\"buy_posted_at_ms\":null,"
+			+ "\"buy_completed_at_ms\":null,\"sell_completed_at_ms\":3000,\"buy_uuid\":\"b2\",\"sell_uuid\":\"s2\","
+			+ "\"buy_cost\":500,\"tax\":1,\"sell_revenue_net\":600,\"profit\":100,\"standing_ms\":null},"
+			+ "{\"item_id\":1,\"item_name\":\"A\",\"qty\":1,\"buy_price\":10,\"sell_price\":70,\"buy_posted_at_ms\":null,"
+			+ "\"buy_completed_at_ms\":null,\"sell_completed_at_ms\":5000,\"buy_uuid\":\"b3\",\"sell_uuid\":\"s3\","
+			+ "\"buy_cost\":500,\"tax\":1,\"sell_revenue_net\":600,\"profit\":" + profit + ",\"standing_ms\":null}]}],"
+			+ "\"totals\":{\"qty\":3,\"profit\":" + (150 + profit) + ",\"buy_cost\":1400,\"tax\":3,\"lot_count\":3}}";
 	}
 
 	/** Two lots (sold at 1000 ms for 50 and at 3000 ms for 100) in the GET /api/flips shape, with the fields the card ignores. */
