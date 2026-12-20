@@ -4,11 +4,9 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"slices"
 
 	"github.com/google/uuid"
 	"github.com/zachjustice/osrs-trader/internal/auth"
-	"github.com/zachjustice/osrs-trader/internal/billing"
 )
 
 type BillingIncrease struct {
@@ -30,15 +28,6 @@ func reserveBillingMutation(ctx context.Context, conn *sql.Conn, userID auth.Use
 		return ErrBillingPurchasePending
 	}
 	return nil
-}
-
-// retiredSubscription is a Subscription absent from an observation that
-// lists every unended one.
-func retiredSubscription(d billing.Decision, subscriptionID string) bool {
-	if d.Current != nil && d.Current.SubscriptionID == subscriptionID {
-		return false
-	}
-	return !slices.Contains(d.Duplicates, subscriptionID)
 }
 
 // IncreaseTargetState is the disposition of an increase's target Character.

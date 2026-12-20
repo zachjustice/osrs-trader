@@ -100,7 +100,11 @@ func TestBillingReservationSpansPurchasesAndIncreases(t *testing.T) {
 
 	// sub_old ends: its pending update can never be billed, so the intent is
 	// stale and reconciliation releases the reservation.
-	f.reconcile(t, billing.Decision{Marker: billing.Marker{PeriodEndMs: 1000, InvoiceCreatedUnix: 3, InvoiceID: "in_renewal", Stage: 3}, Invoices: map[string]string{"in_old_increase": "open"}}, 2200)
+	ended := billing.Decide(billing.Prices{Monthly: "monthly"}, billing.Observation{Subscriptions: []billing.Subscription{{
+		ID: "sub_old", Status: "canceled", CurrentPeriodEndMs: 1000, LatestInvoiceCreatedUnix: 3, LatestInvoiceID: "in_renewal",
+	}}})
+	ended.Invoices = map[string]string{"in_old_increase": "open"}
+	f.reconcile(t, ended, 2200)
 	if got := f.increaseStatus(t, "old-increase"); got != "failed" {
 		t.Fatalf("retired increase = %q, want failed", got)
 	}
@@ -155,5 +159,28 @@ func TestBillingPurchaseOverdueWithPendingIncrease(t *testing.T) {
 	}
 	if _, err := f.repo.StartPurchase(t.Context(), "overdue-purchase", f.one, "", "https://example.com", 500); !errors.Is(err, ErrBillingPaymentOverdue) {
 		t.Fatalf("Checkout during grace beside a pending increase: %v, want ErrBillingPaymentOverdue", err)
+	}
+}
+
+func TestInvoicedIncreaseRequiresEvidenceItsSubscriptionEnded(t *testing.T) {
+	prices := billing.Prices{Monthly: "monthly", Annual: "annual"}
+	for _, tc := range []struct {
+		name, price string
+		quantity    int64
+	}{
+		{"unknown price", "legacy", 1},
+		{"invalid quantity", "monthly", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newReservationFixture(t, "sub_old")
+			inc := f.startInvoicedIncrease(t)
+			sub := billing.Subscription{ID: inc.SubscriptionID, Status: "active", PriceID: tc.price, Quantity: tc.quantity, PendingUpdate: true, LatestInvoiceID: "in_old_increase", LatestInvoiceStatus: "open", LatestInvoiceCreatedUnix: 2}
+			d := billing.Decide(prices, billing.Observation{Subscriptions: []billing.Subscription{sub, {ID: "sub_other", Status: "canceled", LatestInvoiceCreatedUnix: 3}}})
+			d.Invoices = map[string]string{"in_old_increase": "open"}
+			f.reconcile(t, d, 400)
+			if _, err := f.repo.StartPurchase(t.Context(), "second-purchase", f.one, "", "https://example.com", 500); !errors.Is(err, ErrBillingPurchasePending) {
+				t.Fatalf("Checkout beside a live increase: %v, want ErrBillingPurchasePending", err)
+			}
+		})
 	}
 }
