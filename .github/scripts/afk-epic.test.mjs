@@ -72,6 +72,15 @@ function epic(t, tickets) {
 case " $* " in
   *" remote get-url "*" origin ") echo git@github.com:zachjustice/osrs-trader.git; exit 0 ;;
   *" push "*) echo "$*" >> "$EPIC_STATE.pushes" ;;
+  *" merge --ff-only --no-overwrite-ignore "*)
+    for last; do :; done
+    if [ -e "$HOME/interrupt-integration" ] && [ ! -e "$HOME/integration-interrupted" ] &&
+       "$REAL_GIT" show -s --format=%s "$last" 2>/dev/null | grep -qx "Merge main into ticket"; then
+      touch "$HOME/integration-interrupted"
+      kill -TERM "$EPIC_DRIVER_PID"
+      exit 1
+    fi ;;
+
 esac
 exec "$REAL_GIT" "$@"
 `);
@@ -86,7 +95,23 @@ exec "$REAL_GIT" "$@"
     assert.equal(read(file + ".errors"), "", diagnostics);
     return { ...result, output, diagnostics };
   }
-  return { state, run, deny: key => writeFileSync(join(dir, "no-" + key), ""), pushes: () => read(file + ".pushes").trim().split("\n").filter(Boolean),
+  function advance() {
+    const base = git("--git-dir", origin, "rev-parse", "main");
+    const tree = git("--git-dir", origin, "rev-parse", base + "^{tree}");
+    const advanced = git("--git-dir", origin, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+      "commit-tree", tree, "-p", base, "-m", "Concurrent merge");
+    git("--git-dir", origin, "update-ref", "refs/heads/main", advanced, base);
+    return advanced;
+  }
+  return { state, run, advance,
+    edit: change => { const data = state(); change(data[0]); writeFileSync(file, JSON.stringify(data)); },
+    authorization: number => read(join(repo, `.scratch/afk-logs/ticket-${number}/publication.json`)),
+    removeAuthorization: number => rmSync(join(repo, `.scratch/afk-logs/ticket-${number}/publication.json`)),
+    moveRemote: (number, sha) => git("--git-dir", origin, "update-ref", `refs/heads/ticket/${number}`, sha),
+    trackingBase: () => git("rev-parse", "origin/main"),
+    rewrite: sha => git("--git-dir", origin, "update-ref", "refs/heads/main", sha),
+    interruptIntegration: () => writeFileSync(join(dir, "interrupt-integration"), ""),
+    deny: key => writeFileSync(join(dir, "no-" + key), ""), pushes: () => read(file + ".pushes").trim().split("\n").filter(Boolean),
     main: () => git("--git-dir", origin, "rev-parse", "main") };
 }
 
@@ -197,4 +222,129 @@ test("startup catches permissions, provider sign-in and unusable isolation or a 
     assert.match(result.output, reason);
   }
   assert.ok(!f.state()[0].claimed && !f.pushes().length);
+});
+
+test("main advancing during implementation preserves authorized changes and ignores unrelated sensitive paths", context => {
+  const f = epic(context, [{ number: 12, advanceDuring: "implement" }]);
+  const result = f.run();
+  const [t] = f.state();
+  assertMerged(t, result.diagnostics);
+  assert.ok(t.advanced);
+  assert.deepEqual(t.work.map(w => w.phase), ["implement", "review"]);
+  assert.equal(f.pushes().length, 1);
+  assert.equal(f.main(), t.merged);
+});
+
+test("a review in progress is discarded when main advances, even if it advances again during conflict resolution", context => {
+  const f = epic(context, [{ number: 13, advanceDuring: "review", conflict: true, advanceAgainDuring: "conflict" }]);
+  const result = f.run();
+  const [t] = f.state();
+  assertMerged(t, result.diagnostics);
+  assert.ok(t.advanced && t.advancedAgain);
+  assert.deepEqual(t.work.map(w => w.phase), ["implement", "review", "conflict", "review"]);
+  assert.equal(f.pushes().length, 2);
+  assert.notEqual(t.created, t.merged);
+});
+
+test("requeue previews a held authorized PR without writing and resumes on an advanced base", context => {
+  const f = epic(context, [{ number: 14 }]);
+  const initial = f.run("--no-merge");
+  assert.equal(initial.status, 0, initial.diagnostics);
+  const advanced = f.advance();
+  f.edit(t => { t.hold = true; });
+  const before = f.state();
+  const record = f.authorization(14);
+  const tracking = f.trackingBase();
+  const preview = f.run("--requeue", "14", "--dry-run");
+  assert.equal(preview.status, 0, preview.diagnostics);
+  assert.match(preview.output, /Would change/);
+  // Reading CI is recorded by the fixture; the public ticket and PR
+  // metadata must remain identical.
+  const publicState = data => data.map(({ checks, ...ticket }) => ticket);
+  assert.deepEqual(publicState(f.state()), publicState(before));
+  assert.equal(f.authorization(14), record);
+  assert.equal(f.trackingBase(), tracking);
+  const requeued = f.run("--requeue", "14");
+  assert.equal(requeued.status, 0, requeued.diagnostics);
+  const resumed = f.run();
+  const [t] = f.state();
+  assertMerged(t, resumed.diagnostics);
+  assert.notEqual(t.created, t.merged);
+  assert.notEqual(t.merged, advanced);
+  assert.equal(f.pushes().length, 2);
+  assert.deepEqual(t.work.map(w => w.phase), ["implement", "review", "review"]);
+});
+
+test("a rewritten main remains held during requeue", context => {
+  const f = epic(context, [{ number: 15 }]);
+  const old = f.main();
+  f.advance();
+  const result = f.run("--no-merge");
+  assert.equal(result.status, 0, result.diagnostics);
+  f.rewrite(old);
+  f.edit(t => { t.hold = true; });
+  const preview = f.run("--requeue", "15", "--dry-run");
+  assert.equal(preview.status, 1, preview.diagnostics);
+  assert.match(preview.output, /main was rewritten/);
+  assert.ok(f.state()[0].hold);
+  assert.equal(f.pushes().length, 1);
+});
+
+test("interruption during base integration resumes without duplicating a push or PR", context => {
+  const f = epic(context, [{ number: 16, advanceDuring: "implement" }]);
+  f.interruptIntegration();
+  const stopped = f.run();
+  assert.equal(stopped.signal, "SIGTERM", stopped.diagnostics);
+  f.advance();
+  const result = f.run();
+  const [t] = f.state();
+  assertMerged(t, result.diagnostics);
+  assert.deepEqual(t.work.map(w => w.phase), ["implement", "review"]);
+  assert.equal(f.pushes().length, 1);
+});
+
+test("a requeue retains missing authorization and changed remote heads as holds", context => {
+  const f = epic(context, [{ number: 17 }]);
+  const initial = f.run("--no-merge");
+  assert.equal(initial.status, 0, initial.diagnostics);
+  const [t] = f.state();
+  const advanced = f.advance();
+  f.edit(ticket => { ticket.hold = true; });
+  f.moveRemote(17, advanced);
+  const moved = f.run("--requeue", "17", "--dry-run");
+  assert.equal(moved.status, 1, moved.diagnostics);
+  assert.match(moved.output, /unexpected remote ticket head/);
+  f.moveRemote(17, t.created);
+  f.removeAuthorization(17);
+  const missing = f.run("--requeue", "17", "--dry-run");
+  assert.equal(missing.status, 1, missing.diagnostics);
+  assert.match(missing.output, /existing work has no authorization/);
+  assert.ok(f.state()[0].hold);
+  assert.equal(f.pushes().length, 1);
+});
+
+test("requeue can resume an authorized commit before PR creation", context => {
+  const f = epic(context, [{ number: 18, interrupt: true }]);
+  assert.equal(f.run().signal, "SIGTERM");
+  f.advance();
+  f.edit(t => { t.hold = true; });
+  const requeued = f.run("--requeue", "18");
+  assert.equal(requeued.status, 0, requeued.diagnostics);
+  const result = f.run();
+  const [t] = f.state();
+  assertMerged(t, result.diagnostics);
+  assert.deepEqual(t.work.map(w => w.phase), ["implement", "review"]);
+  assert.notEqual(t.interrupted, t.created);
+  assert.equal(f.pushes().length, 2);
+});
+
+test("main advancing at the merge-time evidence check requires a new reviewed and tested head", context => {
+  const f = epic(context, [{ number: 19, advanceAtMergeCheck: true }]);
+  const result = f.run();
+  const [t] = f.state();
+  assertMerged(t, result.diagnostics);
+  assert.ok(t.advanced);
+  assert.deepEqual(t.work.map(w => w.phase), ["implement", "review", "review"]);
+  assert.notEqual(t.created, t.merged);
+  assert.equal(f.pushes().length, 2);
 });

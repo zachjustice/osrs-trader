@@ -1,6 +1,6 @@
 // Apply bookkeeping separately from merging. A merge always derives a new
 // decision from authenticated state and fresh GitHub observations.
-import { requireChecks, requireDescription, routinePaths } from "./ticket-publication.mjs";
+import { BaseAdvanced, requireChecks, requireCurrentBase, requireDescription, ticketPaths } from "./ticket-publication.mjs";
 import { gatherState } from "./gh-pr-state.mjs";
 import { derivePhase, PHASES } from "./derive-phase.mjs";
 import { execFileSync } from "node:child_process";
@@ -70,7 +70,9 @@ export function mergeReviewed({ repository, pr, branch, base, headSha }, gather 
       throw new Error("Review authorization changed");
     }
     requireDescription(record.ticket, state);
-    requireChecks(routinePaths(record.base, headSha), state.checks);
+    execFileSync("git", ["merge-base", "--is-ancestor", record.base, headSha], { stdio: "ignore" });
+    requireChecks(ticketPaths(record.base, headSha), state.checks);
+    requireCurrentBase(repository, record.ticket, record.base, headSha);
   }
   run(["pr", "merge", String(pr), "--repo", repository, "--squash", "--delete-branch",
     "--match-head-commit", headSha]);
@@ -87,5 +89,11 @@ function main() {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
-  main();
+  try {
+    main();
+  } catch (error) {
+    if (!(error instanceof BaseAdvanced)) throw error;
+    console.error(error.message);
+    process.exitCode = 80;
+  }
 }
