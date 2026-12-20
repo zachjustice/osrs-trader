@@ -40,11 +40,21 @@ import {
   signInDestination,
 } from './navigation'
 
-export type SessionSnapshot = {
-  generation: number
-  status: 'unknown' | 'anonymous' | 'pending' | 'verified'
-  user: User | null
-}
+// Exactly the authenticated statuses carry a user. Signing out runs from
+// signing-out to signed-out, or to sign-out-failed, which keeps the Account
+// retired until a retried sign-out, a sign-in or a document load.
+type Identity =
+  | {
+      status:
+        | 'unknown'
+        | 'anonymous'
+        | 'signing-out'
+        | 'signed-out'
+        | 'sign-out-failed'
+      user: null
+    }
+  | { status: 'pending' | 'verified'; user: User }
+export type SessionSnapshot = { generation: number } & Identity
 export type Credentials = { email: string; password: string }
 export type Capacity = 1 | 3 | 5 | 7
 export type BillingInterval = 'monthly' | 'annual'
@@ -145,7 +155,7 @@ export class Session {
   private readonly listeners = new Set<() => void>()
   private identityReceivedAt = 0
   private resolving: Promise<User | null> | null = null
-  private signingOut: Promise<void> = Promise.resolve()
+  private logout: Promise<void> = Promise.resolve()
   constructor(fetcher: typeof fetch) {
     this.queryClient = new QueryClient({
       defaultOptions: {
@@ -192,19 +202,41 @@ export class Session {
     this.state = state
     for (const listener of this.listeners) listener()
   }
+  private signingOut() {
+    return (
+      this.state.status === 'signing-out' ||
+      this.state.status === 'sign-out-failed'
+    )
+  }
   // Retirement precedes notification: requests and both caches lose their
   // Account before subscribers can mount the next Account's UI.
-  retire(status: SessionSnapshot['status'] = 'unknown') {
+  private retireTo(identity: Identity) {
     this.controller.abort()
     this.controller = new AbortController()
     this.resolving = null
     this.queryClient.clear()
-    this.publish({ generation: this.state.generation + 1, status, user: null })
+    this.publish({ generation: this.state.generation + 1, ...identity })
+  }
+  // An unsettled sign-out owns its lease. Page cache retirement can clear
+  // Query data without aborting the logout or changing its generation.
+  retire(status: 'unknown' | 'anonymous' = 'unknown') {
+    const current = this.state.status
+    if (current === 'signing-out') {
+      this.queryClient.clear()
+      return
+    }
+    this.retireTo({
+      status: current === 'sign-out-failed' ? current : status,
+      user: null,
+    })
   }
   identityIsStale() {
-    return Date.now() - this.identityReceivedAt >= 30_000
+    return !this.signingOut() && Date.now() - this.identityReceivedAt >= 30_000
   }
+  // While signing out, the server may still accept the retiring cookie, so no
+  // identity read may start or restore it.
   resolveIdentity(): Promise<User | null> {
+    if (this.signingOut()) return Promise.resolve(null)
     if (this.resolving) return this.resolving
     const lease = this.capture()
     const generation = lease.generation
@@ -230,18 +262,22 @@ export class Session {
       })
       .then((user) => {
         this.http.assertCurrent(lease)
-        const status = user
-          ? user.status === 'active' && user.email_verified
-            ? 'verified'
-            : 'pending'
-          : 'anonymous'
-        if (
-          user?.user_id !== this.state.user?.user_id ||
-          status !== this.state.status
-        )
-          this.retire(status)
+        const identity: Identity = user
+          ? {
+              status:
+                user.status === 'active' && user.email_verified
+                  ? 'verified'
+                  : 'pending',
+              user,
+            }
+          : { status: 'anonymous', user: null }
         this.identityReceivedAt = Date.now()
-        this.publish({ ...this.state, status, user })
+        if (
+          identity.user?.user_id !== this.state.user?.user_id ||
+          identity.status !== this.state.status
+        )
+          this.retireTo(identity)
+        else this.publish({ generation: this.state.generation, ...identity })
         return user
       })
       .catch((error: unknown) => {
@@ -257,9 +293,13 @@ export class Session {
   }
   async signIn(credentials: Credentials, signal?: AbortSignal) {
     const started = this.capture()
-    await this.signingOut
+    await this.logout.then(
+      () => {},
+      () => {},
+    )
     this.http.assertCurrent(started, signal)
-    this.retire('anonymous')
+    // A sign-in replaces a failed sign-out's retired Account.
+    this.retireTo({ status: 'anonymous', user: null })
     const lease = this.capture()
     await this.http.request('/api/auth/login', loginSchema, lease, {
       method: 'POST',
@@ -273,20 +313,26 @@ export class Session {
     if (signal?.aborted) throw new ApiError('cancelled')
     return user
   }
+  // Repeated requests share the unsettled logout. A failure keeps the
+  // Account retired and rejects so the caller can offer a retry.
   signOut(): Promise<void> {
-    this.retire('anonymous')
+    if (this.state.status === 'signing-out') return this.logout
+    this.retireTo({ status: 'signing-out', user: null })
     const lease = this.capture()
-    const request = this.http.request(
-      '/api/auth/logout',
-      noContentSchema,
-      lease,
-      { method: 'POST' },
-    )
-    this.signingOut = request.then(
-      () => {},
-      () => {},
-    )
-    return request
+    const settle = (status: 'signed-out' | 'sign-out-failed') => {
+      if (this.state.status === 'signing-out')
+        this.publish({ generation: this.state.generation, status, user: null })
+    }
+    this.logout = this.http
+      .request('/api/auth/logout', noContentSchema, lease, { method: 'POST' })
+      .then(
+        () => settle('signed-out'),
+        (error: unknown) => {
+          settle('sign-out-failed')
+          throw error
+        },
+      )
+    return this.logout
   }
   async signOutEverywhere(signal?: AbortSignal) {
     const lease = this.capture()
@@ -394,8 +440,9 @@ export class Session {
       },
     )
     this.http.assertCurrent(lease, signal)
-    if (this.state.user?.user_id === updated.user.user_id)
-      this.publish({ ...this.state, user: updated.user })
+    const state = this.state
+    if (state.user !== null && state.user.user_id === updated.user.user_id)
+      this.publish({ ...state, user: updated.user })
     return updated.user
   }
   async requestEmailChange(

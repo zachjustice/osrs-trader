@@ -17,6 +17,7 @@ import com.flipcopilot.auth.SessionViews;
 import com.flipcopilot.api.SellGuidance;
 import com.flipcopilot.api.ShortlistItem;
 import com.flipcopilot.ui.FlipCopilotPanel;
+import com.flipcopilot.ui.TradeHorizonTier;
 import com.google.gson.Gson;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -94,6 +95,46 @@ public class FlipCopilotPluginTest
 		replies.get(1).onSuccess(fresh);
 		replies.get(0).onSuccess(old);
 		assertEquals(fresh, cache.get());
+	}
+
+	@Test
+	public void sameOriginTaxRepliesOutOfOrderNeverRollTheRulesBack() throws Exception
+	{
+		FlipCopilotPlugin plugin = new FlipCopilotPlugin();
+		TaxConfigCache cache = new TaxConfigCache();
+		TaxConfig older = new TaxConfig(0.01, 100, 1, Collections.emptyList());
+		TaxConfig newer = new TaxConfig(0.02, 200, 2, Collections.emptyList());
+		TaxConfig other = new TaxConfig(0.03, 300, 3, Collections.emptyList());
+		setField(plugin, "taxConfigCache", cache);
+		List<FlipApiClient.TaxConfigCallback> replies = new ArrayList<>();
+		setField(plugin, "apiClient", new FlipApiClient(null, new Gson())
+		{
+			@Override
+			public void fetchTaxConfig(HttpUrl origin, TaxConfigCallback callback)
+			{
+				replies.add(callback);
+			}
+		});
+		Method fetch = FlipCopilotPlugin.class.getDeclaredMethod("fetchTaxConfig", String.class);
+		fetch.setAccessible(true);
+
+		fetch.invoke(plugin, "http://127.0.0.1:1234");
+		fetch.invoke(plugin, "http://127.0.0.1:1234");
+		replies.get(1).onSuccess(newer);
+		replies.get(0).onSuccess(older);
+		assertEquals("the older poll's late answer is dropped", newer, cache.get());
+
+		fetch.invoke(plugin, "http://127.0.0.1:1234");
+		replies.get(2).onFailure(new java.io.IOException("offline"));
+		assertEquals("a failed refresh keeps the last good rules", newer, cache.get());
+
+		fetch.invoke(plugin, "http://127.0.0.1:1235");
+		assertNull("the old origin's rules are retired", cache.get());
+		replies.get(0).onSuccess(older);
+		replies.get(1).onSuccess(newer);
+		assertNull("replies sent to the old origin never apply", cache.get());
+		replies.get(3).onSuccess(other);
+		assertEquals(other, cache.get());
 	}
 
 	@Test
@@ -288,6 +329,21 @@ public class FlipCopilotPluginTest
 	}
 
 	@Test
+	public void queuedShutdownFromPreviousSessionCannotDisconnectReplacementPanel() throws Exception
+	{
+		FlipCopilotPlugin plugin = new FlipCopilotPlugin();
+		setField(plugin, "panel", new FlipCopilotPanel(() -> { }, window -> { }, tier -> { }));
+		com.flipcopilot.auth.PluginSession.Listener previous = plugin.sessionListener();
+		setField(plugin, "panel", new FlipCopilotPanel(() -> { }, window -> { }, tier -> { }));
+		setField(plugin, "sessionPhase", SessionView.Phase.CONNECTED);
+		setField(plugin, "offerTracker", new com.flipcopilot.offers.OfferTracker(null, null));
+		setField(plugin, "shownFirstSessionView", true);
+
+		previous.onChange(SessionViews.of(SessionView.Phase.STOPPED, SessionView.Outcome.NONE));
+		assertEquals(SessionView.Phase.CONNECTED, getField(plugin, "sessionPhase"));
+	}
+
+	@Test
 	public void firstViewWithoutAnAccountReplacesTheStartupMessage() throws Exception
 	{
 		FlipCopilotPlugin plugin = new FlipCopilotPlugin();
@@ -420,6 +476,72 @@ public class FlipCopilotPluginTest
 		assertEquals("a newer answer shows the viewed item again", 999, displayedItem.invoke(plugin));
 		session.applyResponse(Collections.singletonList(pinned), 44L);
 		assertEquals("buy advice returns with the next window", 554, session.pinnedItemId());
+	}
+
+	@Test
+	@SuppressWarnings("unchecked")
+	public void theViewingQuoteReachesTheSidebarAndPricingOnlyForMatchingInputs() throws Exception
+	{
+		FlipCopilotPlugin plugin = new FlipCopilotPlugin();
+		FlipCopilotPanel panel = new FlipCopilotPanel(() -> { }, window -> { }, tier -> { });
+		setField(plugin, "panel", panel);
+		setField(plugin, "config", unsetOriginConfig());
+		setField(plugin, "sessionPhase", SessionView.Phase.CONNECTED);
+		setField(plugin, "tradeHorizonTier", TradeHorizonTier.M480);
+		setField(plugin, "viewingItemId", 999);
+		Method currentKey = FlipCopilotPlugin.class.getDeclaredMethod("currentViewingKey");
+		currentKey.setAccessible(true);
+		Method render = FlipCopilotPlugin.class.getDeclaredMethod("renderCurrentCandidate");
+		render.setAccessible(true);
+		Method pricing = FlipCopilotPlugin.class.getDeclaredMethod("resolveViewingPricing");
+		pricing.setAccessible(true);
+		AtomicReference<ViewingQuote> viewing = (AtomicReference<ViewingQuote>) getField(plugin, "viewingQuote");
+		ViewingQuote.Key asked = (ViewingQuote.Key) currentKey.invoke(plugin);
+		com.flipcopilot.api.ItemQuote quote = new Gson().fromJson(
+			"{\"item_id\":999,\"name\":\"Bird nest\",\"buy\":100,\"sell\":120,\"qty\":5}",
+			com.flipcopilot.api.ItemQuote.class);
+		viewing.set(ViewingQuote.CLOSED.open(asked).publish(asked, quote, null));
+
+		JLabel title = (JLabel) getField(panel, "messageTitle");
+		AtomicReference<String> displayed = new AtomicReference<>();
+		Runnable redraw = () -> {
+			invoke(render, plugin);
+			displayed.set(title.getText());
+		};
+		SwingUtilities.invokeAndWait(redraw);
+		assertNotNull("the same inputs keep their Quote", pricing.invoke(plugin));
+		assertFalse("Pricing item #999".equals(displayed.get()));
+
+		// The horizon moves before the reset that follows it, with the Quote still stored.
+		setField(plugin, "tradeHorizonTier", TradeHorizonTier.M60);
+		assertNull("pricing ignores a Quote asked under another horizon", pricing.invoke(plugin));
+		SwingUtilities.invokeAndWait(redraw);
+		assertEquals("Pricing item #999", displayed.get());
+		viewing.set(viewing.get().publish(asked, quote, null));
+		assertNull("a lookup pending across the change does not commit", pricing.invoke(plugin));
+
+		setField(plugin, "tradeHorizonTier", TradeHorizonTier.M480);
+		Method invalidate = FlipCopilotPlugin.class.getDeclaredMethod("invalidatePersonalContext");
+		invalidate.setAccessible(true);
+		viewing.set(ViewingQuote.CLOSED.open(asked).publish(asked, quote, null));
+		invalidate.invoke(plugin);
+		SwingUtilities.invokeAndWait(redraw);
+		assertNull("accepted evidence invalidates the old price even on a cache miss", pricing.invoke(plugin));
+		assertEquals("Pricing item #999", displayed.get());
+
+		asked = (ViewingQuote.Key) currentKey.invoke(plugin);
+		viewing.set(ViewingQuote.CLOSED.open(asked).publish(asked, quote, null));
+		setField(plugin, "currentGoldCount", 500L);
+		SwingUtilities.invokeAndWait(redraw);
+		assertNull("a change in spendable gold invalidates the old price", pricing.invoke(plugin));
+		assertEquals("Pricing item #999", displayed.get());
+
+		asked = (ViewingQuote.Key) currentKey.invoke(plugin);
+		setField(plugin, "viewingItemId", 1511);
+		viewing.set(ViewingQuote.CLOSED.open(asked).publish(asked, quote, null));
+		assertNull("pricing ignores another item's Quote", pricing.invoke(plugin));
+		SwingUtilities.invokeAndWait(redraw);
+		assertEquals("Pricing item #1511", displayed.get());
 	}
 
 	// -- detailsScreenItemId: the Offer status screen's item, through the
@@ -598,12 +720,30 @@ public class FlipCopilotPluginTest
 	}
 
 	@Test
+	public void offerChangesAndPinnedBuysKeepTradingDetailsOutOfLogs() throws Exception
+	{
+		FakeClient client = new FakeClient();
+		FlipCopilotPlugin plugin = observingOffers(client);
+		RecommendationSession session = (RecommendationSession) getField(plugin, "session");
+		ShortlistItem candidate = new Gson().fromJson(
+			"{\"item_id\":786451,\"name\":\"Synthetic candidate\",\"buy\":100,\"sell\":110,\"qty\":10,\"net_unit\":8}",
+			ShortlistItem.class);
+		try (TradingLog log = new TradingLog())
+		{
+			session.applyResponse(Collections.singletonList(candidate));
+			deliver(plugin, client, 6, offer(GrandExchangeOfferState.SELLING, 835219));
+			assertEquals(786451, session.pinnedItemId());
+			deliver(plugin, client, 7, offer(GrandExchangeOfferState.BOUGHT, 786451));
+			assertEquals(RecommendationSession.NO_ITEM, session.pinnedItemId());
+			log.assertOmits("835219", "786451", "6", "7", "SELLING", "BOUGHT", "pinned", "Synthetic candidate");
+		}
+	}
+
+	@Test
 	public void offerAcceptAdvancesForAnyPinnedBuyStateAndIgnoresRepeats() throws Exception
 	{
-		FlipCopilotPlugin plugin = new FlipCopilotPlugin();
-		setField(plugin, "config", unsetOriginConfig());
 		FakeClient client = new FakeClient();
-		setField(plugin, "client", client.asClient());
+		FlipCopilotPlugin plugin = observingOffers(client);
 
 		RecommendationSession session = (RecommendationSession) getField(plugin, "session");
 		ShortlistItem pinned = new com.google.gson.Gson().fromJson(
@@ -628,6 +768,14 @@ public class FlipCopilotPluginTest
 		session.applyResponse(Collections.singletonList(pinned));
 		deliver(plugin, client, 0, offer(GrandExchangeOfferState.BOUGHT, 554));
 		assertEquals(RecommendationSession.NO_ITEM, session.pinnedItemId());
+	}
+
+	private static FlipCopilotPlugin observingOffers(FakeClient client) throws Exception
+	{
+		FlipCopilotPlugin plugin = new FlipCopilotPlugin();
+		setField(plugin, "config", unsetOriginConfig());
+		setField(plugin, "client", client.asClient());
+		return plugin;
 	}
 
 	// Keeps the fake client's own offers array in sync with what's being

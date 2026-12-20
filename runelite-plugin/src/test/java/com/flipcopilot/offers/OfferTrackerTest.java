@@ -5,6 +5,7 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
+import com.flipcopilot.TradingLog;
 import com.flipcopilot.api.DetectedCharacter;
 import com.flipcopilot.highlight.LastBuyPriceCache;
 import java.io.IOException;
@@ -18,6 +19,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import net.runelite.api.GameState;
@@ -95,18 +97,137 @@ public class OfferTrackerTest
 	private static void emptyServer(OfferTracker tracker)
 	{
 		tracker.setSlotReader((origin, userId, deviceId, listener) -> {
-			OfferObservation.SlotsResponse view = new OfferObservation.SlotsResponse();
-			view.slots = new ArrayList<>();
-			for (int slot = 0; slot < 8; slot++)
-			{
-				OfferObservation.SlotOccupancy occupancy = new OfferObservation.SlotOccupancy();
-				occupancy.slot = slot;
-				occupancy.offers = new ArrayList<>();
-				view.slots.add(occupancy);
-			}
-			listener.onSlots(view);
+			listener.onSlots(emptySlots());
 			return () -> { };
 		});
+	}
+
+	private static OfferObservation.SlotsResponse emptySlots()
+	{
+		OfferObservation.SlotsResponse view = new OfferObservation.SlotsResponse();
+		view.slots = new ArrayList<>();
+		for (int slot = 0; slot < 8; slot++)
+		{
+			OfferObservation.SlotOccupancy occupancy = new OfferObservation.SlotOccupancy();
+			occupancy.slot = slot;
+			occupancy.offers = new ArrayList<>();
+			view.slots.add(occupancy);
+		}
+		return view;
+	}
+
+	/** Slot reads that stay outstanding until the test answers them, in the order they were asked. */
+	private static final class PendingSlotReads implements SlotReader
+	{
+		final List<String> accounts = new ArrayList<>();
+		final List<Listener> listeners = new ArrayList<>();
+		final List<AtomicBoolean> cancelled = new ArrayList<>();
+
+		@Override
+		public com.flipcopilot.auth.Scheduler.Cancellable read(String origin, String userId, String deviceId,
+			Listener listener)
+		{
+			AtomicBoolean flag = new AtomicBoolean();
+			accounts.add(userId);
+			listeners.add(listener);
+			cancelled.add(flag);
+			return () -> flag.set(true);
+		}
+	}
+
+	private static void liveEmptySlots(OfferTracker tracker)
+	{
+		for (int slot = 0; slot < 8; slot++)
+		{
+			tracker.handleOfferChange(slot, offer(GrandExchangeOfferState.EMPTY, 0, 0, 0, 0), false);
+		}
+	}
+
+	private List<OfferObservationOutbox.PendingEvent> recordedIfAny() throws IOException
+	{
+		Path outbox = tracker.authenticatedOutboxPath();
+		return Files.exists(outbox) ? new OfferObservationOutbox().readAll(outbox) : List.of();
+	}
+
+	@Test
+	public void logoutAndRebindWhileASlotReadIsOutstandingIgnoresTheOldRead() throws Exception
+	{
+		tracker.configureAuthenticated(tmp.getRoot().toPath().resolve("authenticated"));
+		tracker.connected("https://example.com", "account-a", "device-a");
+		PendingSlotReads reads = new PendingSlotReads();
+		tracker.setSlotReader(reads);
+		tracker.characterLogin(A);
+		liveEmptySlots(tracker);
+		assertTrue(tracker.characterVerified());
+
+		tracker.characterLogout();
+		assertTrue("logout cancels the login's read", reads.cancelled.get(0).get());
+		assertFalse(tracker.characterVerified());
+		assertFalse(tracker.isRecording());
+
+		tracker.characterLogin(A);
+		assertTrue(tracker.characterVerified());
+		reads.listeners.get(0).onSlots(emptySlots());
+		reads.listeners.get(0).onFailure();
+		liveEmptySlots(tracker);
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 0, 10), false);
+		assertTrue("the old read reconciles nothing for the new login", recordedIfAny().isEmpty());
+		assertFalse(reads.cancelled.get(1).get());
+
+		reads.listeners.get(1).onSlots(emptySlots());
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 1, 10), false);
+		assertEquals(List.of("snapshot", "fill_change"), kinds(recorded()));
+		assertTrue(tracker.characterVerified());
+	}
+
+	@Test
+	public void aNewIdentityWhileASlotReadIsOutstandingVerifiesOnlyItsOwnBinding() throws Exception
+	{
+		tracker.configureAuthenticated(tmp.getRoot().toPath().resolve("authenticated"));
+		tracker.connected("https://example.com", "account-a", "device-a");
+		PendingSlotReads reads = new PendingSlotReads();
+		tracker.setSlotReader(reads);
+		tracker.characterLogin(A);
+		assertTrue(tracker.characterVerified());
+
+		tracker.connected("https://example.com", "account-b", "device-b");
+		assertTrue("the replaced identity's read is cancelled", reads.cancelled.get(0).get());
+		assertFalse(tracker.characterVerified());
+		assertFalse(tracker.isRecording());
+		reads.listeners.get(0).onSlots(emptySlots());
+		assertFalse("an old answer cannot verify the new identity", tracker.characterVerified());
+		assertFalse(tracker.bindingBusy());
+
+		tracker.connectedInGame(A);
+		assertTrue(tracker.characterVerified());
+		assertEquals(List.of("account-a", "account-b"), reads.accounts);
+		reads.listeners.get(0).onFailure();
+		liveEmptySlots(tracker);
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 0, 10), false);
+		assertTrue("recording waits for the new identity's own read", recordedIfAny().isEmpty());
+
+		reads.listeners.get(1).onSlots(emptySlots());
+		assertEquals(List.of("snapshot"), kinds(recorded()));
+		assertEquals("account-b", recorded().get(0).userId);
+	}
+
+	@Test
+	public void aConnectionReplacedWhileTheSlotReadStartsCancelsItAndVerifiesNothing()
+	{
+		tracker.configureAuthenticated(tmp.getRoot().toPath().resolve("authenticated"));
+		tracker.connected("https://example.com", "account-a", "device-a");
+		AtomicBoolean cancelled = new AtomicBoolean();
+		tracker.setSlotReader((origin, userId, deviceId, listener) -> {
+			// The EDT disconnects while the client thread starts the read.
+			tracker.disconnected();
+			return () -> cancelled.set(true);
+		});
+
+		tracker.characterLogin(A);
+
+		assertTrue(cancelled.get());
+		assertFalse(tracker.characterVerified());
+		assertFalse(tracker.isRecording());
 	}
 
 	private static List<String> kinds(List<OfferObservationOutbox.PendingEvent> events)
@@ -389,6 +510,21 @@ public class OfferTrackerTest
 	}
 
 	@Test
+	public void aStorageErrorIdentifiesTheFailedOperationWithoutThePrivatePath() throws Exception
+	{
+		tracker.configureAuthenticated(tmp.newFile("item-835219").toPath());
+		tracker.connected("https://example.com", "account-a", "device-a");
+
+		try (TradingLog log = new TradingLog())
+		{
+			login(tracker, A);
+			assertFalse(tracker.isRecording());
+			assertTrue(log.text().contains("Failed to bind"));
+			log.assertOmits("835219", A.characterId());
+		}
+	}
+
+	@Test
 	public void aCharacterPartitionMarkedForAnotherRecordingKeyIsRefusedAndLeftIntact() throws Exception
 	{
 		Path root = tmp.getRoot().toPath().resolve("authenticated");
@@ -613,6 +749,97 @@ public class OfferTrackerTest
 		assertEquals(2, offers.size());
 		assertEquals(1, java.util.stream.IntStream.range(0, offers.size())
 			.filter(i -> offers.get(i).getAsJsonObject().get("departed").getAsBoolean()).count());
+	}
+
+	@Test
+	public void aLiveTerminalOfferIsNeverContinuedByAnotherOutcome() throws Exception
+	{
+		tracker.configureAuthenticated(tmp.getRoot().toPath().resolve("authenticated"));
+		tracker.connected("https://example.com", "account-a", "device-a");
+		login(tracker, A);
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.EMPTY, 0, 0, 0, 0), false);
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 0, 10), false);
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.CANCELLED_BUY, 554, 5, 4, 10), false);
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.CANCELLED_BUY, 554, 5, 4, 10), false);
+		assertEquals("a repeated terminal callback records nothing",
+			List.of("posted", "terminal"), kinds(recorded()));
+
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.CANCELLED_BUY, 554, 5, 6, 10), false);
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BOUGHT, 554, 5, 10, 10), false);
+
+		List<OfferObservationOutbox.PendingEvent> events = recorded();
+		assertEquals(List.of("posted", "terminal", "departed", "terminal", "departed", "terminal"), kinds(events));
+		String first = events.get(0).parent.uuid;
+		assertEquals(first, events.get(2).parent.uuid);
+		assertEquals(4, events.get(2).observation.qtyFilled.intValue());
+		assertFalse(first.equals(events.get(3).parent.uuid));
+		assertEquals(events.get(3).parent.uuid, events.get(4).parent.uuid);
+		assertFalse(events.get(3).parent.uuid.equals(events.get(5).parent.uuid));
+		assertEquals("adopted", events.get(5).parent.origin);
+	}
+
+	@Test
+	public void aRestartedTrackerNeverContinuesATerminalOfferWithAnotherOutcome() throws Exception
+	{
+		Path root = tmp.getRoot().toPath().resolve("authenticated");
+		tracker.configureAuthenticated(root);
+		tracker.connected("https://example.com", "account-a", "device-a");
+		login(tracker, A);
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.EMPTY, 0, 0, 0, 0), false);
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 0, 10), false);
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.CANCELLED_BUY, 554, 5, 4, 10), false);
+		Path outbox = tracker.authenticatedOutboxPath();
+		String uuid = new OfferObservationOutbox().readAll(outbox).get(0).parent.uuid;
+
+		OfferTracker same = restartedTracker(root);
+		login(same, A, offer(GrandExchangeOfferState.CANCELLED_BUY, 554, 5, 4, 10));
+		same.handleOfferChange(0, offer(GrandExchangeOfferState.CANCELLED_BUY, 554, 5, 4, 10), false);
+		List<OfferObservationOutbox.PendingEvent> events = new OfferObservationOutbox().readAll(outbox);
+		assertEquals(List.of("posted", "terminal", "snapshot"), kinds(events));
+		assertEquals(uuid, events.get(2).parent.uuid);
+		same.characterLogout();
+
+		OfferTracker other = restartedTracker(root);
+		login(other, A, offer(GrandExchangeOfferState.CANCELLED_BUY, 554, 5, 6, 10));
+		events = new OfferObservationOutbox().readAll(outbox);
+		assertEquals(List.of("posted", "terminal", "snapshot", "departed", "snapshot"), kinds(events));
+		assertEquals(uuid, events.get(3).parent.uuid);
+		assertFalse(uuid.equals(events.get(4).parent.uuid));
+		assertEquals("adopted", events.get(4).parent.origin);
+	}
+
+	@Test
+	public void aReloadedOfferTakesTerminalFromItsState() throws Exception
+	{
+		Path root = tmp.getRoot().toPath().resolve("authenticated");
+		tracker.configureAuthenticated(root);
+		tracker.connected("https://example.com", "account-a", "device-a");
+		login(tracker, A);
+		tracker.clock = () -> 1_000L;
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 0, 10), false);
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BOUGHT, 554, 5, 10, 10), false);
+		tracker.clock = () -> 2_000L;
+		tracker.handleOfferChange(1, offer(GrandExchangeOfferState.SELLING, 554, 7, 0, 10), false);
+		tracker.handleOfferChange(1, offer(GrandExchangeOfferState.SOLD, 554, 7, 10, 10), false);
+		assertNull(tracker.heldBuyPrice(554));
+		// A snapshot whose terminal flag disagrees with the buy's saved state.
+		Path snapshotPath = tracker.authenticatedOutboxPath().getParent().resolve("offers.json");
+		com.google.gson.JsonObject snapshot = new com.google.gson.Gson().fromJson(
+			Files.readString(snapshotPath), com.google.gson.JsonObject.class);
+		snapshot.getAsJsonArray("offers").forEach(row -> {
+			if (row.getAsJsonObject().getAsJsonObject("parent").get("is_buy").getAsBoolean())
+			{
+				row.getAsJsonObject().addProperty("terminal", false);
+			}
+		});
+		Files.writeString(snapshotPath, snapshot.toString());
+		Files.delete(tracker.authenticatedOutboxPath());
+
+		OfferTracker restarted = restartedTracker(root);
+		emptyServer(restarted);
+		restarted.characterLogin(A);
+
+		assertNull("the bought Offer is not read as still filling", restarted.heldBuyPrice(554));
 	}
 
 	/** One slot polled on a game tick, the rest unreported. */

@@ -15,7 +15,7 @@ func eventIDs(obs []Observation) []string {
 
 func (f *mergeFixture) timing(t *testing.T) TimingEvidence {
 	t.Helper()
-	got, err := portfolioOf(t, f.u).Offers().TimingObservations()
+	got, err := portfolioOf(t, f.u).Offers().TimingObservations(nil)
 	if err != nil {
 		t.Fatalf("TimingObservations: %v", err)
 	}

@@ -95,6 +95,54 @@ it('retires the back/forward cached document and removes lifecycle listeners whe
   expect(session.getSnapshot().generation).toBe(retired)
 })
 
+it('keeps a failed sign-out retryable without reviving the Account view', async () => {
+  let logouts = 0
+  const fetcher = vi.fn<typeof fetch>((input) => {
+    if (input === '/api/auth/csrf')
+      return Promise.resolve(response(getFixture(sessionFixtures, 'csrf')))
+    if (input === '/api/auth/logout')
+      return Promise.resolve(
+        ++logouts === 1
+          ? new Response(
+              JSON.stringify({ code: 'internal_error', detail: 'unavailable' }),
+              { status: 500 },
+            )
+          : response(getFixture(sessionFixtures, 'logout')),
+      )
+    return Promise.resolve(response(getFixture(sessionFixtures, 'me')))
+  })
+  const session = createSession({ fetcher })
+  const loadDocument = vi.fn<(path: string) => void>()
+  const router = createAppRouter(session, {
+    history: createMemoryHistory({ initialEntries: ['/account'] }),
+    loadDocument,
+  })
+  render(
+    <SessionProvider value={session}>
+      <QueryClientProvider client={session.queryClient}>
+        <RouterProvider router={router} />
+      </QueryClientProvider>
+    </SessionProvider>,
+  )
+  await screen.findByRole('heading', { name: 'Account' })
+  const user = userEvent.setup()
+  const nav = screen.getByRole('navigation', { name: 'Main navigation' })
+  await user.click(within(nav).getByRole('button', { name: 'Sign out' }))
+  const retry = await screen.findByRole('button', { name: 'Retry sign-out' })
+  screen.getByText(/could not confirm sign-out/)
+  await act(async () => {
+    window.dispatchEvent(new Event('focus'))
+    await router.invalidate()
+  })
+  expect(within(nav).queryByRole('link', { name: 'Account' })).toBeNull()
+  expect(screen.queryByRole('heading', { name: 'Account' })).toBeNull()
+  expect(screen.getByRole('button', { name: 'Retry sign-out' })).toBe(retry)
+  expect(loadDocument).not.toHaveBeenCalled()
+  await user.click(retry)
+  await vi.waitFor(() => expect(loadDocument).toHaveBeenCalledWith('/login'))
+  screen.getByText('Signing out…')
+})
+
 async function renderHome(fixture: 'me' | 'me_anonymous') {
   const session = createSession({
     fetcher: () =>

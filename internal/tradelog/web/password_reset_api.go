@@ -1,53 +1,8 @@
 package web
 
-// password_reset_api.go is the two-endpoint forgotten-password
-// recovery: POST /api/auth/password/reset-request mails a single-use,
-// 30-minute reset link to an eligible Account's registered address, and the
-// public POST /api/auth/password/reset redeems that link's token to replace
-// the password without ever creating a session.
-//
-// Both endpoints are public. Neither takes a Browser session: a person who
-// forgot their password is, by definition, not signed in, and a reset link
-// carries its whole authority in the token it redeems through
-// journal.AccountActions.Redeem(auth.ActionResetPassword, ...,
-// journal.RevokingEveryCredential{...}) -- one transaction that rechecks
-// Account eligibility, replaces the password hash, closes every credential
-// family and outstanding action, and appends the audit event, or commits
-// nothing at all. That composition already exists (the actions,
-// the revocation registry); this file is the HTTP surface over it,
-// the same shape as the email-change request/confirm pair and
-// PUT /api/me/password.
-//
-// Three rules run through every branch below:
-//
-//   - Nothing a submitter sends distinguishes an existing Account from an
-//     absent one, or a pending/active one from a deactivated/disabled one.
-//     Every case answers the same generic 202 Message, and only an eligible
-//     pending or active Account gets an issued action and a sent message;
-//     see requestPasswordResetAcceptedMessage.
-//
-//     One difference does remain: an eligible address waits for an SMTP
-//     round trip and an ineligible one does not, so the two differ in
-//     latency. Their status never differs, because a failed delivery
-//     answers the same 202 (see deliverActionLink). Closing the latency gap
-//     would mean taking delivery off the synchronous response path entirely.
-//     The per-address, per-email-hash send budget (mail.Limiters.AllowSend)
-//     bounds how often it can be sampled.
-//   - Redemption's password bounds (auth.ValidatePassword) are checked
-//     BEFORE auth.HashPassword's Argon2id work runs, exactly as
-//     handleChangePassword orders its own check before its own hash: a
-//     submitter who sends a password outside 15-128 Unicode characters
-//     never makes this server pay for the expensive path. The bearer is
-//     held to the same ordering: auth.ParseActionToken's cheap
-//     length-and-alphabet check runs before HashPassword too, so a token
-//     that was never going to parse -- and Redeem would reject regardless --
-//     cannot be used to force Argon2id work merely by pairing it with an
-//     in-bounds password.
-//   - Every way redemption can fail for a bearer -- unknown, malformed,
-//     expired, superseded, consumed, wrong-purpose, raced, or an Account no
-//     longer eligible -- returns the one generic 422 invalid_action
-//     (journal.ErrInvalidAction), and success creates no session: a person
-//     who reset a password must sign in with it explicitly.
+// Reset requests charge both budgets before lookup. Redemption proves
+// authority with the token alone, revokes all credentials and creates
+// no session. Reject malformed input before Argon2id.
 
 import (
 	"encoding/json"
@@ -194,7 +149,7 @@ func (s *Server) handleRequestPasswordReset(w http.ResponseWriter, r *http.Reque
 	}
 
 	if reset != nil {
-		s.deliverActionLink(r, j, reset.Action, reset.Address)
+		s.queueMail(j, mailJob{issued: &reset.Action, to: reset.Address})
 	}
 	writeJSON(w, http.StatusAccepted, messageResponse{Message: requestPasswordResetAcceptedMessage})
 }

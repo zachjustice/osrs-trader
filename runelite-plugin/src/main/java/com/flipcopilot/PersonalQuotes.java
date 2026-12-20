@@ -127,7 +127,7 @@ public final class PersonalQuotes
 	/** Why no Quote can be shown for an item and horizon. */
 	public enum Failure
 	{
-		/** Never sent: the item, gold or free Slots are outside what the server accepts. */
+		/** Never sent: the item, horizon, gold or free Slots are outside what the server accepts. */
 		NOT_ASKABLE,
 		/** The server refused it, such as an item it does not list. */
 		REFUSED,
@@ -263,19 +263,21 @@ public final class PersonalQuotes
 			}
 			Entry good = lastGood.get(slot);
 			ItemQuote fallback = good != null && good.servesUnder(advice) ? good.quote : null;
-			if (!FlipApiClient.quoteAskable(itemId, horizonMinutes, context.gold(), context.freeSlots()))
+			FlipApiClient.QuoteProblem problem = FlipApiClient.quoteProblem(itemId, horizonMinutes,
+				context.gold(), context.freeSlots());
+			if (problem != null)
 			{
 				// Checked before the bucket: a call that never goes out spends no allowance.
 				if (failures.put(slot, Failure.NOT_ASKABLE) != Failure.NOT_ASKABLE)
 				{
-					log.warn("personal quote not sent: item {}, horizon {}, gold {}, slots {} is outside what the server accepts",
-						itemId, horizonMinutes, context.gold(), context.freeSlots());
+					log.warn("personal quote not sent: {}", problem);
 				}
 				return fallback;
 			}
 			FetchState fetch = fetches.get(key);
 			if (fetch != null && !fetch.ready(now))
 			{
+				// Checked before the bucket so a held key spends no allowance.
 				return fallback;
 			}
 			if (now < quota.suppressedUntilMs)
@@ -288,7 +290,7 @@ public final class PersonalQuotes
 				wakeAt(saturatingAdd(now, (long) Math.ceil((1 - quota.tokens) * REFILL_MS)), now);
 				return fallback;
 			}
-			send(auth, key);
+			send(auth, key, now);
 			return fallback;
 		}
 	}
@@ -327,10 +329,14 @@ public final class PersonalQuotes
 
 	// -- calls ----------------------------------------------------------------
 
-	private void send(SessionAuthorization auth, Key key)
+	private void send(SessionAuthorization auth, Key key, long now)
 	{
+		FetchState.Ticket flight = fetches.computeIfAbsent(key, ignored -> new FetchState()).begin(now);
+		if (flight == null)
+		{
+			return;
+		}
 		long revision = accessRevision.getAsLong();
-		FetchState.Ticket flight = fetches.computeIfAbsent(key, ignored -> new FetchState()).begin();
 		askedAt.put(key, revision);
 		LiveContext live = key.context;
 		api.fetchQuote(auth.credential(), key.itemId, key.horizonMinutes, live.gold(), live.freeSlots(), live.activeOffers(),
@@ -422,7 +428,7 @@ public final class PersonalQuotes
 							// The session has stopped personal traffic; nothing more to ask.
 							break;
 						default:
-							log.warn("personal quote refused: {} ({})", transport.kind(), transport.code());
+							log.warn("personal quote refused: {}", transport.kind());
 							holdBack(key, saturatingAdd(now, TTL_MS), Failure.REFUSED);
 							break;
 					}

@@ -26,15 +26,9 @@ const (
 
 // passwordResetServer is a secure test server with a hermetic mail
 // boundary, mirroring emailChangeServer.
-func passwordResetServer(t *testing.T) (*Server, *mail.Sink) {
+func passwordResetServer(t *testing.T) (*Server, *testMailbox) {
 	t.Helper()
-	s := secureTestServer(t)
-	sink := &mail.Sink{}
-	links, err := mail.NewLinkBuilder("https://example.com")
-	if err != nil {
-		t.Fatalf("NewLinkBuilder: %v", err)
-	}
-	s.mail = mail.Service{Transport: sink, Links: links, Limits: mail.NewLimiters(bytes.Repeat([]byte{0x44}, 32))}
+	s, sink := mailServer(t)
 	seedCredential(t, s.journalPath, resetOwnerID, resetOwner, authTestPassword, "active", true)
 	return s, sink
 }
@@ -59,7 +53,7 @@ func (c *authClient) postResetCSRF(path string, body []byte) *httptest.ResponseR
 
 // requestReset performs a successful reset request and returns the token
 // from the message the Sink recorded.
-func requestReset(t *testing.T, sink *mail.Sink, c *authClient, email string) string {
+func requestReset(t *testing.T, sink *testMailbox, c *authClient, email string) string {
 	t.Helper()
 	before := len(sink.Messages())
 	rr := c.postResetCSRF("/api/auth/password/reset-request", resetRequestBody(email))

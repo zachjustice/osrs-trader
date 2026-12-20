@@ -240,12 +240,15 @@ func spoilGeneration(t *testing.T, w *harness.Workdir, spoil func([]byte) []byte
 }
 
 // waitForLog waits until proc has logged want.
-func waitForLog(t *testing.T, proc *harness.WebProcess, want string) {
+func waitForLog(t *testing.T, proc interface {
+	Stderr() string
+	Output() string
+}, want string) {
 	t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
 	for !strings.Contains(proc.Stderr(), want) {
 		if time.Now().After(deadline) {
-			t.Fatalf("flip web never logged %q:\n%s", want, proc.Output())
+			t.Fatalf("process never logged %q:\n%s", want, proc.Output())
 		}
 		time.Sleep(25 * time.Millisecond)
 	}

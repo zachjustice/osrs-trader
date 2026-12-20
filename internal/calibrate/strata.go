@@ -24,12 +24,11 @@ const (
 	OutcomeCoverageGap       = "coverage_gap"
 	OutcomeMissingPostedAt   = ReasonMissingPostedAt
 	OutcomeInvalidQty        = ReasonInvalidQty
-	OutcomeAfterEndTS        = ReasonAfterEndTS
 )
 
 var outcomeOrder = []string{
 	OutcomeExact, OutcomeBounded, OutcomeEarlyCancellation, OutcomeZeroEligibleFlow,
-	OutcomeCoverageGap, OutcomeMissingPostedAt, OutcomeInvalidQty, OutcomeAfterEndTS,
+	OutcomeCoverageGap, OutcomeMissingPostedAt, OutcomeInvalidQty,
 }
 
 var originOrder = []string{"posted", "adopted", "imported"}

@@ -66,7 +66,7 @@ function plural(count, noun) {
  *   phase: {phase: string, reason: string},
  * }}
  */
-export function planRequeue({ issueLabels = [], observed = {} } = {}) {
+export function planRequeue({ issueLabels = [], observed = {}, publicationHold = "", publicationStatus = "" } = {}) {
   const pr = observed.pr ?? null;
   const open = pr?.state === "OPEN";
   const state = open ? (observed.state ?? null) : null;
@@ -116,7 +116,7 @@ export function planRequeue({ issueLabels = [], observed = {} } = {}) {
   };
   const phase = derivePhase({ ...observed, state: open ? after : observed.state });
 
-  const holds = [];
+  const holds = publicationHold ? [publicationHold] : [];
   if (pr && !open) {
     holds.push(
       pr.state === "CLOSED"
@@ -149,7 +149,7 @@ export function planRequeue({ issueLabels = [], observed = {} } = {}) {
     }
     : { spend: [], removeIssueLabels: [], addIssueLabels: [], removePrLabels: [] };
 
-  return { handedBack, ready, report, holds, actions, phase };
+  return { handedBack, ready, report, holds, actions, phase, publicationStatus };
 }
 
 /**
@@ -196,7 +196,7 @@ export function renderRequeue(issue, plan, { dryRun = false } = {}) {
   }
   lines.push("");
 
-  if (!plan.handedBack) {
+  if (!plan.handedBack && holds.length === 0) {
     lines.push(`#${issue} is not handed back (no ${LABEL_READY_FOR_HUMAN} on the issue or its PR); nothing to requeue, nothing changed.`);
     lines.push(`  next phase:     ${plan.phase.phase} (${plan.phase.reason})`);
     return `${lines.join("\n")}\n`;
@@ -222,7 +222,9 @@ export function renderRequeue(issue, plan, { dryRun = false } = {}) {
   for (const label of actions.removeIssueLabels) lines.push(`  - remove ${label} from #${issue}`);
   if (Object.values(actions).every((entries) => entries.length === 0)) lines.push("  (nothing)");
   // A real requeue re-derives the phase from GitHub once its writes land.
-  if (dryRun) lines.push("", `Next run would start in: ${plan.phase.phase} (${plan.phase.reason})`);
+  if (dryRun) {
+    lines.push("", plan.publicationStatus || `Next run would start in: ${plan.phase.phase} (${plan.phase.reason})`);
+  }
   return `${lines.join("\n")}\n`;
 }
 

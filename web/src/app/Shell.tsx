@@ -2,17 +2,14 @@ import {
   Link,
   Navigate,
   Outlet,
+  useRouteContext,
   useRouter,
   useRouterState,
 } from '@tanstack/react-router'
-import { useState } from 'react'
 import { useIdentity, useSession } from './runtime'
 import { Button } from '../ui/Button'
 import { Notice } from '../ui/Notice'
-import {
-  crossesAuthorizationBoundary,
-  loadDocument,
-} from '../infrastructure/navigation'
+import { crossesAuthorizationBoundary } from '../infrastructure/navigation'
 import { BrowserLifecycle } from '../infrastructure/BrowserLifecycle'
 import { VerificationRequired } from '../features/access/Verification'
 
@@ -26,9 +23,8 @@ export function Shell() {
   const session = useSession()
   const state = useIdentity()
   const router = useRouter()
+  const { loadDocument } = useRouteContext({ from: '__root__' })
   const location = useRouterState({ select: (router) => router.location })
-  const [failure, setFailure] = useState('')
-  const [ending, setEnding] = useState(false)
   const personal = [
     '/account',
     '/account/email',
@@ -44,18 +40,11 @@ export function Shell() {
   const verified = ['/history', '/authorize', '/characters/confirm'].includes(
     location.pathname,
   )
+  // The Session publishes a failed sign-out, which renders the retry.
   function signOut() {
-    if (ending) return
-    setEnding(true)
-    setFailure('')
     session.signOut().then(
       () => loadDocument('/login'),
-      () => {
-        setEnding(false)
-        setFailure(
-          'Your Account view is cleared. The server could not confirm sign-out. Try again.',
-        )
-      },
+      () => {},
     )
   }
   return (
@@ -131,14 +120,15 @@ export function Shell() {
         </nav>
       </header>
       <main id="main" className="site-main" tabIndex={-1}>
-        {failure ? (
+        {state.status === 'sign-out-failed' ? (
           <Notice tone="error">
-            {failure}{' '}
+            Your Account view is cleared. The server could not confirm sign-out.
+            Try again.{' '}
             <Button variant="secondary" onClick={signOut}>
               Retry sign-out
             </Button>
           </Notice>
-        ) : ending ? (
+        ) : state.status === 'signing-out' || state.status === 'signed-out' ? (
           <Notice>Signing out…</Notice>
         ) : personal && state.status === 'anonymous' ? (
           <Navigate
@@ -152,7 +142,7 @@ export function Shell() {
           />
         ) : personal && state.status === 'unknown' ? (
           <Notice>Checking your Account…</Notice>
-        ) : verified && state.status === 'pending' && state.user ? (
+        ) : verified && state.status === 'pending' ? (
           <VerificationRequired
             key={state.generation}
             session={session}

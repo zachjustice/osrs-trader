@@ -188,36 +188,17 @@ func reachActionStage(s actionStage) error {
 // request naming a different address must still kill the first, or a person
 // who mistyped an address once could later be talked into confirming it.
 //
-// When the replacement's mail is definitely refused, WithdrawUndelivered
-// reverses this change in one transaction of its own.
-//
+// Refusing a replacement delivery restores older recovery links only.
 // The expiry an action is born with comes from its purpose, and the caller's
 // NowMs is the only clock involved: there is no time.Now() in this package,
 // so a test with a controllable clock exercises the same arithmetic
 // production does.
 func (a *AccountActions) Issue(ctx context.Context, req NewAction) (IssuedAction, error) {
-	return a.issue(ctx, req, nil)
-}
-
-// IssueForBrowser issues an action only while the caller's Browser session
-// is still live. The check shares Issue's write transaction with supersession
-// and insertion, so a sign-out committed after request authentication cannot
-// be followed by a newly issued action.
-func (a *AccountActions) IssueForBrowser(ctx context.Context, req NewAction, browserSessionHash string) (IssuedAction, error) {
-	return a.issue(ctx, req, &browserSessionHash)
-}
-
-func (a *AccountActions) issue(ctx context.Context, req NewAction, browserSessionHash *string) (IssuedAction, error) {
 	issued, err := mintAction(req)
 	if err != nil {
 		return IssuedAction{}, err
 	}
 	if err := withImmediateTx(ctx, a.db, func(ctx context.Context, conn *sql.Conn) error {
-		if browserSessionHash != nil {
-			if err := requireLiveBrowserSession(ctx, conn, req.UserID, *browserSessionHash, req.NowMs); err != nil {
-				return err
-			}
-		}
 		return writeIssuedAction(ctx, conn, issued)
 	}); err != nil {
 		return IssuedAction{}, err
@@ -279,6 +260,11 @@ func writeIssuedAction(ctx context.Context, conn *sql.Conn, issued IssuedAction)
 	); err != nil {
 		return fmt.Errorf("journal: supersede account actions: %w", err)
 	}
+	return insertIssuedAction(ctx, conn, issued)
+}
+
+// The caller has already retired or superseded the earlier links.
+func insertIssuedAction(ctx context.Context, conn *sql.Conn, issued IssuedAction) error {
 	if err := reachActionStage(actionStageAfterSupersede); err != nil {
 		return err
 	}
@@ -398,6 +384,43 @@ func (a *AccountActions) Redeem(
 	return action, nil
 }
 
+// CanDeliver checks the committed action, Account and intended mailbox in
+// one snapshot after queueing. Never hold a transaction across SMTP.
+func (a *AccountActions) CanDeliver(ctx context.Context, issued IssuedAction, to string, nowMs int64) (bool, error) {
+	email, err := auth.NormalizeEmail(to)
+	if err != nil {
+		return false, nil
+	}
+	var status auth.Status
+	var current, target, available bool
+	err = a.db.QueryRowContext(ctx, `SELECT u.status,
+		u.email_key = ?1 AND u.email = ?2,
+		COALESCE(a.target_email_key = ?1 AND a.target_email = ?2, 0),
+		NOT EXISTS(SELECT 1 FROM users WHERE email_key = ?1)
+		FROM account_actions a JOIN users u ON u.user_id = a.user_id
+		WHERE a.action_id = ?3 AND a.user_id = ?4 AND a.purpose = ?5 AND a.token_hash = ?6
+		AND a.consumed_at_ms IS NULL AND a.superseded_by_action_id IS NULL
+		AND a.delivery_state = 'pending' AND a.created_at_ms <= ?7 AND a.expires_at_ms > ?7`,
+		email.Key, email.Display, issued.ID, issued.UserID, issued.Purpose, issued.Token.Hash(), nowMs,
+	).Scan(&status, &current, &target, &available)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("journal: check pending delivery: %w", err)
+	}
+	switch issued.Purpose {
+	case auth.ActionVerifyEmail:
+		return status == auth.StatusPending && current && target, nil
+	case auth.ActionResetPassword:
+		return liveAccountStatus(status) && current, nil
+	case auth.ActionChangeEmail:
+		return liveAccountStatus(status) && available && target, nil
+	default:
+		return false, ErrActionPurposeUnsupported
+	}
+}
+
 // MarkDelivered records acceptance or an uncertain transport result. Both
 // leave the link usable; uncertainty must be treated as potential delivery.
 func (a *AccountActions) MarkDelivered(ctx context.Context, action Action) error {
@@ -425,8 +448,9 @@ func (a *AccountActions) WithdrawUndelivered(ctx context.Context, replacement Ac
 	return withImmediateTx(ctx, a.db, func(ctx context.Context, conn *sql.Conn) error {
 		var successor sql.NullString
 		var state string
-		err := conn.QueryRowContext(ctx, `SELECT superseded_by_action_id, delivery_state FROM account_actions
-            WHERE action_id = ? AND user_id = ?`, replacement.ID, string(replacement.UserID)).Scan(&successor, &state)
+		var purpose auth.ActionPurpose
+		err := conn.QueryRowContext(ctx, `SELECT superseded_by_action_id, delivery_state, purpose FROM account_actions
+            WHERE action_id = ? AND user_id = ?`, replacement.ID, string(replacement.UserID)).Scan(&successor, &state, &purpose)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}
@@ -438,11 +462,13 @@ func (a *AccountActions) WithdrawUndelivered(ctx context.Context, replacement Ac
 		}
 		if _, err := conn.ExecContext(ctx, `UPDATE account_actions
             SET delivery_state = 'refused', expires_at_ms = CASE WHEN consumed_at_ms IS NULL
-                THEN MAX(created_at_ms, MIN(expires_at_ms, ?)) ELSE expires_at_ms END
-            WHERE action_id = ? AND user_id = ?`, nowMs, replacement.ID, string(replacement.UserID)); err != nil {
+                THEN created_at_ms ELSE expires_at_ms END
+            WHERE action_id = ? AND user_id = ?`, replacement.ID, string(replacement.UserID)); err != nil {
 			return fmt.Errorf("journal: withdraw account action: %w", err)
 		}
-		if successor.Valid {
+		// A corrected proposal must never revive a link to an earlier,
+		// possibly mistyped address. Claimed targets supersede it too.
+		if successor.Valid || purpose == auth.ActionChangeEmail {
 			return nil
 		}
 		current := replacement.ID
@@ -508,40 +534,6 @@ func (a *AccountActions) RevokeAll(ctx context.Context, userID auth.UserID, nowM
 	}
 	return withImmediateTx(ctx, a.db, func(ctx context.Context, conn *sql.Conn) error {
 		return retireActions(ctx, conn, userID, nil)
-	})
-}
-
-// Supersede ends userID's live actions of ONE purpose without issuing a
-// replacement, as of nowMs.
-//
-// Issue already supersedes as half of minting, and that is the usual way an
-// older link dies. This is the other half of the same rule, for the request
-// that legitimately declines to mint: the email change answers an
-// already-claimed target with the same generic 202 it answers a free one
-// with, and sends nothing. Leaving the caller's outstanding change action
-// alive across that answer would make the action itself the oracle the
-// generic response exists to deny -- a caller holding a live link for one
-// address could learn whether a second address is registered by proposing
-// it and then re-testing the first link, since only a free target would
-// have superseded it. Both answers therefore end every earlier
-// change_email action: a newer request supersedes prior ones regardless of
-// target.
-//
-// Scoped to one purpose, unlike RevokeAll: declining to mint a new email
-// link is no reason to invalidate a verification or password-reset link the
-// same Account is holding.
-func (a *AccountActions) Supersede(ctx context.Context, userID auth.UserID, purpose auth.ActionPurpose, nowMs int64) error {
-	if strings.TrimSpace(string(userID)) == "" {
-		return ErrNoOwner
-	}
-	if !purpose.Issuable() {
-		return fmt.Errorf("%w: %q", ErrActionPurposeUnsupported, purpose)
-	}
-	if nowMs < 0 {
-		return ErrActionTimeOutOfRange
-	}
-	return withImmediateTx(ctx, a.db, func(ctx context.Context, conn *sql.Conn) error {
-		return retireActions(ctx, conn, userID, &purpose)
 	})
 }
 

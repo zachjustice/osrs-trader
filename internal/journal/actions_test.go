@@ -73,12 +73,12 @@ func TestBrowserBoundActionIssueAfterSignOut(t *testing.T) {
 		t.Fatalf("SignOutEverywhere: %v", err)
 	}
 
-	issued, err := j.AccountActions().IssueForBrowser(ctx, NewAction{
-		UserID: "u1", Purpose: auth.ActionChangeEmail,
-		Target: verifyTarget(t, "after@example.com"), NowMs: 2_001,
-	}, sessionHash)
-	if !errors.Is(err, ErrSessionRevoked) || issued.Token != "" {
-		t.Fatalf("Issue after sign-out = (%v, %v), want ErrSessionRevoked and no token", issued, err)
+	issued, err := j.AccountActions().RequestEmailChange(ctx, EmailProposal{
+		UserID: "u1", BrowserSessionHash: sessionHash,
+		Target: *verifyTarget(t, "after@example.com"), NowMs: 2_001,
+	})
+	if !errors.Is(err, ErrSessionRevoked) || issued != nil {
+		t.Fatalf("proposal after sign-out = (%v, %v), want ErrSessionRevoked and no token", issued, err)
 	}
 	if got := refreshRows(t, j, `SELECT count(*) FROM account_actions WHERE user_id = 'u1' AND purpose = 'change_email' AND consumed_at_ms IS NULL AND expires_at_ms > 2001`); got != 0 {
 		t.Errorf("live email-change actions after sign-out and refused issue = %d, want 0", got)
@@ -1382,12 +1382,7 @@ func TestRevokeAllSweepsOneAccountsOutstandingActions(t *testing.T) {
 	}
 }
 
-// TestSupersedeEndsOnePurposeWithoutMintingAReplacement covers the form
-// the claimed-address answer needs: a request that declines to mint
-// still has to end the earlier change_email action, or its survival reports
-// what the generic 202 withheld. Narrower than RevokeAll, which a decision
-// about one email address has no business reaching.
-func TestSupersedeEndsOnePurposeWithoutMintingAReplacement(t *testing.T) {
+func TestClaimedEmailProposalRetiresOnlyEarlierChanges(t *testing.T) {
 	j := newTestJournal(t)
 	seedUser(t, j, "u1", "super@example.com", "Owner", "active", "user", 1)
 	seedUser(t, j, "u2", "other@example.com", "Other", "active", "user", 1)
@@ -1400,8 +1395,13 @@ func TestSupersedeEndsOnePurposeWithoutMintingAReplacement(t *testing.T) {
 	othersChange := mustIssue(t, actions, NewAction{UserID: "u2", Purpose: auth.ActionChangeEmail,
 		Target: verifyTarget(t, "elsewhere@example.com"), NowMs: 1_000})
 
-	if err := actions.Supersede(ctx, "u1", auth.ActionChangeEmail, 1_100); err != nil {
-		t.Fatalf("Supersede: %v", err)
+	seedSession(t, j, "u1", "session", 1_000, 10_000)
+	proposal := EmailProposal{
+		UserID: "u1", BrowserSessionHash: "session",
+		Target: *verifyTarget(t, "other@example.com"), NowMs: 1_100,
+	}
+	if next, err := actions.RequestEmailChange(ctx, proposal); err != nil || next != nil {
+		t.Fatalf("proposing a claimed address = %v, %v", next, err)
 	}
 	if _, err := actions.Redeem(ctx, auth.ActionChangeEmail, string(change.Token), 1_200, ConsumeOnly{}); !errors.Is(err, ErrInvalidAction) {
 		t.Errorf("the superseded change survived: error = %v, want ErrInvalidAction", err)
@@ -1424,19 +1424,17 @@ func TestSupersedeEndsOnePurposeWithoutMintingAReplacement(t *testing.T) {
 		t.Error("supersession marked an action consumed; nobody redeemed it")
 	}
 
-	// Superseding nothing is not an error: the claimed-address path cannot
-	// branch on whether the caller happened to have a link outstanding.
-	if err := actions.Supersede(ctx, "u1", auth.ActionChangeEmail, 1_300); err != nil {
-		t.Errorf("Supersede with nothing outstanding: %v", err)
+	proposal.NowMs = 1_300
+	if next, err := actions.RequestEmailChange(ctx, proposal); err != nil || next != nil {
+		t.Errorf("claim with no outstanding action = %v, %v", next, err)
 	}
-	if err := actions.Supersede(ctx, "", auth.ActionChangeEmail, 1_300); !errors.Is(err, ErrNoOwner) {
-		t.Errorf("Supersede with no owner: error = %v, want ErrNoOwner", err)
+	proposal.UserID = ""
+	if _, err := actions.RequestEmailChange(ctx, proposal); !errors.Is(err, ErrNoOwner) {
+		t.Errorf("proposal without owner = %v", err)
 	}
-	if err := actions.Supersede(ctx, "u1", auth.ActionPurpose("nonsense"), 1_300); !errors.Is(err, ErrActionPurposeUnsupported) {
-		t.Errorf("Supersede with an unmintable purpose: error = %v, want ErrActionPurposeUnsupported", err)
-	}
-	if err := actions.Supersede(ctx, "u1", auth.ActionChangeEmail, -1); !errors.Is(err, ErrActionTimeOutOfRange) {
-		t.Errorf("Supersede with a negative time: error = %v, want ErrActionTimeOutOfRange", err)
+	proposal.UserID, proposal.NowMs = "u1", -1
+	if _, err := actions.RequestEmailChange(ctx, proposal); !errors.Is(err, ErrActionTimeOutOfRange) {
+		t.Errorf("proposal with negative time = %v", err)
 	}
 }
 

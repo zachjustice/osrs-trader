@@ -155,7 +155,7 @@ func runRestoreCheck(ctx context.Context, out io.Writer, opts restoreCheckOption
 	reportRestoreAccess(out, cleanup)
 	fmt.Fprintf(out, "Checks passed: integrity, foreign keys, schema version %d.\n", journal.SchemaVersion)
 
-	if err := promoteStaged(staged, opts.destination, parent); err != nil {
+	if err := promoteStaged(staged, opts.destination, syncDir, os.Remove); err != nil {
 		return err
 	}
 	fmt.Fprintf(out, "Billing: %d Stripe cancellation(s) pending; flip web attempts them when it starts.\n", pending)
@@ -279,16 +279,42 @@ func prepareRestoredCopy(ctx context.Context, out io.Writer, staged string, snap
 
 // promoteStaged links the checked copy to the destination. A link, unlike a
 // rename, refuses to replace a path that appeared while the check ran.
-func promoteStaged(staged, destination, parent string) error {
+func promoteStaged(staged, destination string, syncParent, remove func(string) error) error {
 	if err := os.Link(staged, destination); err != nil {
 		if errors.Is(err, fs.ErrExist) {
 			return fmt.Errorf("--destination appeared while the check ran; %s", restoreNotWritten)
 		}
 		return fmt.Errorf("--destination: %w; %s", withoutLinkPath(err), restoreNotWritten)
 	}
-	if err := syncDir(parent); err != nil {
-		_ = os.Remove(destination)
-		return fmt.Errorf("--destination: sync its directory: %w; %s", withoutPath(err), restoreNotWritten)
+	parent := filepath.Dir(destination)
+	if err := syncParent(parent); err != nil {
+		if rollbackErr := rollbackRestore(staged, destination, syncParent, remove); rollbackErr != nil {
+			return fmt.Errorf("--destination: sync its directory: %w; rollback: %w; publication uncertain, do not promote this path; retry with a new destination", withoutPath(err), rollbackErr)
+		}
+		return fmt.Errorf("--destination: sync its directory: %w; restored copy removed", withoutPath(err))
+	}
+	return nil
+}
+
+// Avoid removing a different file if the destination changed during sync.
+// The unlink itself also needs a directory sync to survive a crash.
+func rollbackRestore(staged, destination string, syncParent, remove func(string) error) error {
+	source, err := os.Lstat(staged)
+	if err != nil {
+		return withoutPath(err)
+	}
+	target, err := os.Lstat(destination)
+	if err != nil {
+		return withoutPath(err)
+	}
+	if !os.SameFile(source, target) {
+		return errors.New("destination changed")
+	}
+	if err := remove(destination); err != nil {
+		return fmt.Errorf("remove restored copy: %w", withoutPath(err))
+	}
+	if err := syncParent(filepath.Dir(destination)); err != nil {
+		return fmt.Errorf("sync removal: %w", withoutPath(err))
 	}
 	return nil
 }

@@ -329,3 +329,85 @@ func TestPermanentReplayExitStillReconcilesOtherBillingState(t *testing.T) {
 		t.Fatalf("other billing state was not reconciled: %+v", plan)
 	}
 }
+
+// failSubscriptionReads answers every Subscription retrieve with a transient
+// Stripe error while it is on; listings still reach the fake.
+func failSubscriptionReads(on *bool) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if *on && r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/subscriptions/") {
+				writeTransientStripeError(w)
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
+func writeTransientStripeError(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusInternalServerError)
+	_, _ = w.Write([]byte(`{"error":{"type":"api_error","message":"try again"}}`))
+}
+
+func TestEndedSubscriptionSettlesUnsentIncreaseWithoutCharge(t *testing.T) {
+	failing := false
+	s, fake, client := paidIncreaseFixture(t, failSubscriptionReads(&failing))
+	subID := fake.Snapshot().Subscriptions[0].ID
+	seedUnsentIncrease(t, s, "ended-before-replay", 3, nowMS(), time.Now().Unix())
+	if err := fake.Cancel(subID); err != nil {
+		t.Fatal(err)
+	}
+	// The first sweep cannot read the Subscription, but its listing still ends
+	// the Account's plan, leaving only the pending increase to sweep for.
+	failing = true
+	s.reconcileAllBilling(t.Context())
+	if got := increaseStatus(t, s, "ended-before-replay"); got != "pending" {
+		t.Fatalf("status after unreadable Subscription = %s", got)
+	}
+	if plan := billingOf(t, client); plan.Capacity != 0 {
+		t.Fatalf("ended plan still grants capacity: %+v", plan)
+	}
+	failing = false
+	before := countIncreaseUpdates(fake)
+	s.reconcileAllBilling(t.Context())
+	if got := increaseStatus(t, s, "ended-before-replay"); got != "failed_unsent" {
+		t.Fatalf("status = %s, want failed_unsent", got)
+	}
+	if got := countIncreaseUpdates(fake); got != before {
+		t.Fatalf("charged ended Subscription: updates %d -> %d", before, got)
+	}
+	if plan := billingOf(t, client); plan.PendingIncreaseID != "" {
+		t.Fatalf("ended increase still pending: %+v", plan)
+	}
+}
+
+func TestTransientSubscriptionReadKeepsLiveIncreaseRecoverable(t *testing.T) {
+	failing := false
+	s, fake, client := paidIncreaseFixture(t, failSubscriptionReads(&failing))
+	seedUnsentIncrease(t, s, "live-unreadable", 3, nowMS(), time.Now().Unix())
+	failing = true
+	s.reconcileAllBilling(t.Context())
+	if got := increaseStatus(t, s, "live-unreadable"); got != "pending" {
+		t.Fatalf("status after transient read failure = %s", got)
+	}
+	if got := countIncreaseUpdates(fake); got != 0 {
+		t.Fatalf("updates during read failure = %d", got)
+	}
+	failing = false
+	s.reconcileAllBilling(t.Context())
+	if got := countIncreaseUpdates(fake); got != 1 {
+		t.Fatalf("recovered replay updates = %d, want 1", got)
+	}
+	db := openJournalFile(t, s.journalPath)
+	var invoiceID string
+	if err := db.QueryRow(`SELECT invoice_id FROM billing_increases WHERE increase_id='live-unreadable'`).Scan(&invoiceID); err != nil {
+		t.Fatal(err)
+	}
+	if invoiceID == "" {
+		t.Fatal("recovered replay recorded no invoice")
+	}
+	if plan := billingOf(t, client); plan.PendingIncreaseID != "live-unreadable" {
+		t.Fatalf("pending increase after recovery: %+v", plan)
+	}
+}
