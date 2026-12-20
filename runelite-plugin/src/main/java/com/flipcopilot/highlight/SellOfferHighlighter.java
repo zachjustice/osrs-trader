@@ -3,12 +3,12 @@ package com.flipcopilot.highlight;
 import com.flipcopilot.api.TaxConfig;
 import com.flipcopilot.api.TaxConfigCache;
 import java.awt.Color;
-import javax.annotation.Nullable;
 import javax.inject.Inject;
 import javax.inject.Singleton;
 import net.runelite.api.Client;
 import net.runelite.api.events.GameTick;
 import net.runelite.api.widgets.Widget;
+import net.runelite.client.callback.ClientThread;
 import net.runelite.client.eventbus.EventBus;
 import net.runelite.client.eventbus.Subscribe;
 
@@ -75,19 +75,18 @@ public class SellOfferHighlighter
 	static final Color HIGHLIGHT_BREAK_EVEN = new Color(255, 200, 0);
 
 	private final Client client;
+	private final ClientThread clientThread;
 	private final LastBuyPriceCache lastBuyPriceCache;
 	private final TaxConfigCache taxConfigCache;
 
-	private boolean chatboxPriceEntryOpen;
-	@Nullable
-	private Integer chatboxDefaultColor;
-	@Nullable
-	private Integer priceFieldDefaultColor;
+	private final PaintedWidget chatboxInput = new PaintedWidget();
+	private final PaintedWidget priceField = new PaintedWidget();
 
 	@Inject
-	public SellOfferHighlighter(Client client, LastBuyPriceCache lastBuyPriceCache, TaxConfigCache taxConfigCache)
+	public SellOfferHighlighter(Client client, ClientThread clientThread, LastBuyPriceCache lastBuyPriceCache, TaxConfigCache taxConfigCache)
 	{
 		this.client = client;
+		this.clientThread = clientThread;
 		this.lastBuyPriceCache = lastBuyPriceCache;
 		this.taxConfigCache = taxConfigCache;
 	}
@@ -97,11 +96,18 @@ public class SellOfferHighlighter
 		eventBus.register(this);
 	}
 
+	/**
+	 * Restores the widgets still painted. Plugin shutdown runs off the client
+	 * thread, so the restore hops there; no tick can repaint after it since
+	 * this is already off the event bus.
+	 */
 	public void unregister(EventBus eventBus)
 	{
 		eventBus.unregister(this);
-		resetChatboxState();
-		priceFieldDefaultColor = null;
+		clientThread.invoke(() -> {
+			priceField.release();
+			chatboxInput.release();
+		});
 	}
 
 	@Subscribe
@@ -119,17 +125,14 @@ public class SellOfferHighlighter
 		// break-even colors into the quantity digits for the whole prompt.
 		// A GameTick always lands after a tick's widget updates settle, so
 		// checking here instead is race-free.
-		boolean open = isPriceChatboxOpenNow();
-		if (open)
+		if (isPriceChatboxOpenNow())
 		{
 			recolorChatboxInput();
 		}
-		else if (chatboxPriceEntryOpen)
+		else
 		{
-			restoreChatboxColor();
-			resetChatboxState();
+			chatboxInput.release();
 		}
-		chatboxPriceEntryOpen = open;
 	}
 
 	/** True only while the OPEN chatbox is the sell-side price prompt -- never the quantity prompt or an unrelated (bank/shop) numeric prompt. */
@@ -168,24 +171,21 @@ public class SellOfferHighlighter
 	private void recolorPriceField()
 	{
 		Widget offerContainer = client.getWidget(GE_GROUP, GE_OFFER_CONTAINER_CHILD);
-		Widget priceField = offerContainer != null ? offerContainer.getChild(GE_OFFER_PRICE_VALUE_CHILD) : null;
+		Widget field = offerContainer != null ? offerContainer.getChild(GE_OFFER_PRICE_VALUE_CHILD) : null;
 		// The offer-type label's text goes stale while the container is
 		// hidden (it isn't cleared on close, just hidden with the rest of
 		// the subview), so isSellOfferOpen() is only trustworthy at the
 		// moment priceField itself is visible -- confirmed live: every
 		// child under the offer container hides/shows together.
-		if (priceField == null || priceField.isHidden() || !isSellOfferOpen())
+		if (field == null || field.isHidden() || !isSellOfferOpen())
 		{
-			priceFieldDefaultColor = null;
+			priceField.release();
 			return;
 		}
-		if (priceFieldDefaultColor == null)
-		{
-			priceFieldDefaultColor = priceField.getTextColor();
-		}
+		int defaultColor = priceField.claim(field);
 
 		int itemId = client.getVarpValue(VARP_CURRENT_GE_ITEM);
-		applyBreakEvenColor(priceField, itemId, priceFieldDefaultColor);
+		applyBreakEvenColor(field, itemId, defaultColor);
 	}
 
 	private void recolorChatboxInput()
@@ -193,15 +193,13 @@ public class SellOfferHighlighter
 		Widget input = client.getWidget(CHATBOX_GROUP, CHATBOX_FULL_INPUT_CHILD);
 		if (input == null)
 		{
+			chatboxInput.release();
 			return;
 		}
-		if (chatboxDefaultColor == null)
-		{
-			chatboxDefaultColor = input.getTextColor();
-		}
+		int defaultColor = chatboxInput.claim(input);
 
 		int itemId = client.getVarpValue(VARP_CURRENT_GE_ITEM);
-		applyBreakEvenColor(input, itemId, chatboxDefaultColor);
+		applyBreakEvenColor(input, itemId, defaultColor);
 	}
 
 	private void applyBreakEvenColor(Widget widget, int itemId, int defaultColor)
@@ -235,20 +233,5 @@ public class SellOfferHighlighter
 		{
 			widget.setTextColor(HIGHLIGHT_BREAK_EVEN.getRGB());
 		}
-	}
-
-	private void restoreChatboxColor()
-	{
-		Widget input = client.getWidget(CHATBOX_GROUP, CHATBOX_FULL_INPUT_CHILD);
-		if (input != null && chatboxDefaultColor != null)
-		{
-			input.setTextColor(chatboxDefaultColor);
-		}
-	}
-
-	private void resetChatboxState()
-	{
-		chatboxPriceEntryOpen = false;
-		chatboxDefaultColor = null;
 	}
 }
