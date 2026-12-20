@@ -621,6 +621,22 @@ public class BrowserAuthorizationTest
 	}
 
 	@Test
+	public void aDeadlineThatFiresDuringListenerDrainDoesNotEndTheAcceptedCallback() throws Exception
+	{
+		CallbackListener.Binder real = h.parts.binder;
+		h.parts.binder = address -> new AuthorizationHarness.StopHookServer(real.bind(address),
+			() -> h.scheduler.forceFire(0));
+		connect();
+
+		assertEquals(200, deliverCode("abc"));
+		h.await(Phase.EXCHANGING);
+
+		assertEquals(1, h.exchanger.grants.size());
+		assertTrue(h.scheduler.cancelled.get(0));
+		assertFalse(h.statuses.stream().anyMatch(status -> status.phase() == Phase.TIMED_OUT));
+	}
+
+	@Test
 	public void aDeadlineFromASupersededAttemptDoesNotEndTheNewOne() throws Exception
 	{
 		connect();

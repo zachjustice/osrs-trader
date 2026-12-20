@@ -13,15 +13,16 @@ import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.function.Consumer;
+import java.util.function.BiConsumer;
 import java.util.regex.Pattern;
 
 /**
  * The one short-lived listener that receives the Browser's redirect. It binds
  * an explicit numeric loopback address on port 0 (IPv4 first, then IPv6; never
  * a wildcard, never a name), answers exactly one fixed path, and stops after
- * the first valid terminal callback. Shutdown closes the listening socket
- * immediately and gives in-flight exchanges up to one second to finish.
+ * the first valid terminal callback. After the winning response, shutdown
+ * closes the listening socket immediately and allows up to one second for
+ * in-flight exchanges to finish. Explicit cancellation stops immediately.
  *
  * What it accepts: {@code GET /callback} with exactly {@code state} and one of
  * {@code code} or {@code error}, each present once, {@code state} equal to the
@@ -93,12 +94,12 @@ final class CallbackListener implements AutoCloseable
 	private final String hostHeader;
 	private final String redirectUri;
 	private final String expectedState;
-	private final Consumer<Result> terminal;
+	private final BiConsumer<Result, Runnable> terminal;
 	private final AtomicBoolean accepted = new AtomicBoolean();
 	private final AtomicBoolean closed = new AtomicBoolean();
 
 	private CallbackListener(HttpServer server, ExecutorService handlers, String hostHeader, String redirectUri,
-		String expectedState, Consumer<Result> terminal)
+		String expectedState, BiConsumer<Result, Runnable> terminal)
 	{
 		this.server = server;
 		this.handlers = handlers;
@@ -111,11 +112,12 @@ final class CallbackListener implements AutoCloseable
 	/**
 	 * Binds the first loopback address that works (IPv4, then IPv6) and starts
 	 * answering. {@code terminal} runs at most once, on a handler thread, after
-	 * the response is written and this listener has closed itself.
+	 * the response is written. It receives the result and the action that closes
+	 * this listener, so the attempt can claim the result before draining sockets.
 	 *
 	 * @throws IOException when neither address binds
 	 */
-	static CallbackListener open(Binder binder, String expectedState, Consumer<Result> terminal) throws IOException
+	static CallbackListener open(Binder binder, String expectedState, BiConsumer<Result, Runnable> terminal) throws IOException
 	{
 		IOException failure = null;
 		for (byte[] raw : LOOPBACK_ADDRESSES)
@@ -194,8 +196,10 @@ final class CallbackListener implements AutoCloseable
 				return;
 			}
 			respond(exchange, 200, "Return to RuneLite. You can close this tab.");
-			close();
-			terminal.accept(result);
+			// JDK 11 can stop before its dispatcher registers a newly accepted
+			// socket, leaving the peer waiting for response headers. Give the
+			// dispatcher time to finish registration and drain exchanges.
+			terminal.accept(result, () -> stop(1));
 		}
 		finally
 		{
@@ -269,19 +273,19 @@ final class CallbackListener implements AutoCloseable
 		exchange.getResponseBody().close();
 	}
 
-	/**
-	 * Closes the listening socket immediately and allows in-flight exchanges
-	 * to finish for up to one second. Safe to call repeatedly and from a handler.
-	 */
+	/** Stops listening immediately. Safe to call repeatedly and from a handler. */
 	@Override
 	public void close()
 	{
+		// Cancellation can run under the session's lock on the Sidebar thread.
+		stop(0);
+	}
+
+	private void stop(int delaySeconds)
+	{
 		if (closed.compareAndSet(false, true))
 		{
-			// JDK 11's immediate stop can race with the dispatcher registering
-			// a newly accepted socket, leaving its peer waiting for headers.
-			// Let the dispatcher drain active exchanges before closing sockets.
-			server.stop(1);
+			server.stop(delaySeconds);
 			handlers.shutdown();
 		}
 	}
