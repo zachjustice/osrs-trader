@@ -30,6 +30,8 @@ type healthMarket struct {
 	evaluations atomic.Int64
 	ageMs       atomic.Int64
 	fail        atomic.Bool
+	// partial withholds the last tier's Snapshot.
+	partial atomic.Bool
 }
 
 func (m *healthMarket) Cycle(_ context.Context, number uint64, tiers []int) snapshot.Generation {
@@ -46,6 +48,9 @@ func (m *healthMarket) scoreTiers(tiers []int) ([]*snapshot.Snapshot, error) {
 	out := make([]*snapshot.Snapshot, len(tiers))
 	for i, tier := range tiers {
 		out[i] = snapshot.New(tier, at, nil, nil)
+	}
+	if m.partial.Load() {
+		out[len(out)-1] = nil
 	}
 	return out, nil
 }
@@ -426,35 +431,81 @@ func awaitHealthJournalProbeWaiters(t *testing.T, s *Server, n int) {
 func TestHealthObservationTimeFollowsSuccessfulTick(t *testing.T) {
 	s, _ := healthServer(t)
 	cfg := config.Default()
-	snap := func(at int64) *snapshot.Snapshot {
+	snaps := func(at int64) []*snapshot.Snapshot {
 		latest := map[int64]evaluate.Latest{}
 		if at != 0 {
 			latest[1] = evaluate.Latest{HighTS: &at}
 		}
-		got, err := snapshot.Score(snapshot.Inputs{
-			Now: float64(healthEpoch), Measurements: []evaluate.PrefilterMeasurement{{ID: 1}},
-			Series: map[int64]snapshot.Series{1: {}}, Latest: latest,
-		}, &cfg, cfg.TradeHorizonMinutes[0], func(evaluate.ItemMeta, series.MarketSeries, series.MarketSeries, *evaluate.Latest, *config.Config, float64) evaluate.Evaluation {
-			return evaluate.Evaluation{}
-		})
-		if err != nil {
-			t.Fatal(err)
+		var out []*snapshot.Snapshot
+		for _, tier := range cfg.TradeHorizonMinutes {
+			got, err := snapshot.Score(snapshot.Inputs{
+				Now: float64(healthEpoch), Measurements: []evaluate.PrefilterMeasurement{{ID: 1}},
+				Series: map[int64]snapshot.Series{1: {}}, Latest: latest,
+			}, &cfg, tier, func(evaluate.ItemMeta, series.MarketSeries, series.MarketSeries, *evaluate.Latest, *config.Config, float64) evaluate.Evaluation {
+				return evaluate.Evaluation{}
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			out = append(out, got)
 		}
-		return got
+		return out
 	}
-	s.recordGeneration(cycleOf(1, []*snapshot.Snapshot{snap(300)}, nil, nil))
-	s.recordGeneration(cycleOf(2, []*snapshot.Snapshot{snap(100)}, nil, nil))
+	install := func(g snapshot.Generation) {
+		t.Helper()
+		if !s.snapshots.Install(g) {
+			t.Fatalf("generation %d discarded", g.Number)
+		}
+		s.recordGeneration(s.snapshots.View())
+	}
+	install(cycleOf(1, snaps(300), nil, nil))
+	install(cycleOf(2, snaps(100), nil, nil))
 	if got := s.lastGeneration.observedAtMs; got != 100_000 {
 		t.Errorf("older successful tick observation = %d, want 100000", got)
 	}
-	s.recordGeneration(cycleOf(3, nil, nil, errors.New("market unavailable")))
+	install(cycleOf(3, nil, nil, errors.New("market unavailable")))
 	if got := s.lastGeneration.observedAtMs; got != 100_000 {
 		t.Errorf("failed tick observation = %d, want retained 100000", got)
 	}
-	s.recordGeneration(cycleOf(4, []*snapshot.Snapshot{snap(0)}, nil, nil))
+	install(cycleOf(4, snaps(500)[1:], nil, nil))
+	if got := s.lastGeneration.observedAtMs; got != 100_000 {
+		t.Errorf("partial tick observation = %d, want retained 100000", got)
+	}
+	install(cycleOf(5, snaps(0), nil, nil))
 	if got := s.lastGeneration.observedAtMs; got != 0 {
 		t.Errorf("unobserved successful tick observation = %d, want 0", got)
 	}
+}
+
+// TestHealthScoreTimeFollowsTheInstalledOutcome installs complete, partial,
+// failed and recovered generations. Only a generation the Store serves
+// advances last_scored_at_ms, and the scheduler and market states name the
+// same outcome.
+func TestHealthScoreTimeFollowsTheInstalledOutcome(t *testing.T) {
+	s, market := healthServer(t)
+	admin := healthLogin(t, s, "47474747-4747-4747-8747-474747474747", "active", true, auth.RoleAdmin)
+	step := func(name string, offset time.Duration, status int, scheduler, marketState string, scoredOffset time.Duration) {
+		t.Helper()
+		setHealthClock(t, offset)
+		_ = runCycle(t, s, market)
+		p := probeHealth(t, admin, nil)
+		detail := adminDetail(t, p)
+		want := float64((healthEpoch + int64(scoredOffset/time.Second)) * 1000)
+		if p.status != status || detail["scheduler"] != scheduler || detail["market"] != marketState ||
+			detail["last_scored_at_ms"] != want {
+			t.Errorf("%s: GET /health = %d %v, want %d, scheduler %s, market %s, last_scored_at_ms %.0f",
+				name, p.status, detail, status, scheduler, marketState, want)
+		}
+	}
+
+	step("complete", 0, http.StatusOK, "ok", "ok", 0)
+	market.partial.Store(true)
+	step("partial", time.Minute, http.StatusServiceUnavailable, "partial", string(snapshot.ReasonPartialTick), 0)
+	market.partial.Store(false)
+	market.fail.Store(true)
+	step("failed", 2*time.Minute, http.StatusServiceUnavailable, "failing", string(snapshot.ReasonSchedulerError), 0)
+	market.fail.Store(false)
+	step("recovered", 3*time.Minute, http.StatusOK, "ok", "ok", 3*time.Minute)
 }
 
 // TestHealthNeverOpensTheJournalOrRunsTheMarket pins that a probe reads only
@@ -516,5 +567,78 @@ func TestHealthRefusesQueryAndBody(t *testing.T) {
 	rr := c.do(http.MethodPost, "/health", nil, nil)
 	if rr.Code == http.StatusOK || rr.Header().Get("Cache-Control") != "no-store" {
 		t.Errorf("POST /health = %d Cache-Control %q, want a refusal that is not cached", rr.Code, rr.Header().Get("Cache-Control"))
+	}
+}
+
+// Probes racing a loader install must describe either whole generation, not
+// the scheduler record from one and the Store view from the other.
+func TestHealthProbeCapturesOneGenerationAcrossInstall(t *testing.T) {
+	s, _ := healthServer(t)
+	admin := healthLogin(t, s, "48484848-4848-4848-8848-484848484848", "active", true, auth.RoleAdmin)
+	makeGeneration := func(n uint64) snapshot.Generation {
+		g := snapshot.Generation{Number: n, StartedAtMs: int64(n) * 1000, CompletedAtMs: int64(n) * 1000}
+		for _, tier := range s.cfg.TradeHorizonMinutes {
+			g.Snapshots = append(g.Snapshots, snapshot.New(tier, healthEpoch*1000+int64(n), nil, nil))
+		}
+		if n%2 == 0 {
+			g.Snapshots = g.Snapshots[:len(g.Snapshots)-1]
+		}
+		return g
+	}
+	if err := snapshot.PublishGeneration(s.generations.dir, makeGeneration(1)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.LoadGeneration(); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		for n := uint64(2); n <= 20; n++ {
+			if err := snapshot.PublishGeneration(s.generations.dir, makeGeneration(n)); err != nil {
+				done <- err
+				return
+			}
+			if err := s.LoadGeneration(); err != nil {
+				done <- err
+				return
+			}
+		}
+		done <- nil
+	}()
+	check := func() {
+		p := probeHealth(t, admin, nil)
+		detail := adminDetail(t, p)
+		started, ok := detail["tick_started_at_ms"].(float64)
+		if !ok {
+			t.Fatalf("missing tick time: %v", detail)
+		}
+		n := int64(started) / 1000
+		if n < 1 || n > 20 || detail["tick_completed_at_ms"] != started {
+			t.Fatalf("mixed generation times: %v", detail)
+		}
+		wantScore := healthEpoch*1000 + n
+		if n%2 == 0 {
+			wantScore--
+			if p.status != http.StatusServiceUnavailable || detail["scheduler"] != schedulerPartial || detail["market"] != string(snapshot.ReasonPartialTick) {
+				t.Fatalf("partial generation %d: %d %v", n, p.status, detail)
+			}
+		} else if p.status != http.StatusOK || detail["scheduler"] != schedulerOK || detail["market"] != healthOK {
+			t.Fatalf("complete generation %d: %d %v", n, p.status, detail)
+		}
+		if detail["last_scored_at_ms"] != float64(wantScore) {
+			t.Fatalf("generation %d score time: %v, want %d", n, detail, wantScore)
+		}
+	}
+	for {
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatal(err)
+			}
+			check()
+			return
+		default:
+			check()
+		}
 	}
 }

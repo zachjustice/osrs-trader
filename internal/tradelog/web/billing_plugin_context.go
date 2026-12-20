@@ -30,7 +30,8 @@ type billingContextResponse struct {
 // @Failure      403  {object}  errorBody
 // @Failure      404  {object}  errorBody  "unknown or foreign Character (indistinguishable)"
 // @Failure      422  {object}  errorBody
-// @Failure      429  {object}  errorBody
+// @Failure      429  {object}  errorBody  "Account or storage limit reached"
+// @Header       429  {integer} Retry-After "Seconds before retrying"
 // @Failure      503  {object}  errorBody
 // @Security     PluginBearer
 // @Router       /api/characters/{character_id}/billing-contexts [post]
@@ -67,7 +68,7 @@ func (s *Server) handlePluginBillingContext(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	choice := journal.BillingContext{Plan: suggestedPlan(listed, account, pf.CharacterID()), TargetCharacterID: pf.CharacterID()}
-	handle, err := raw.CreateBillingContext(r.Context(), choice, nowMS()+30*60*1000)
+	handle, err := raw.CreateBillingContext(r.Context(), choice, nowMS())
 	if err != nil {
 		s.writeBillingFailure(w, err)
 		return

@@ -58,10 +58,12 @@ test("repair includes the failed run, head and known jobs without external text"
   const state = {
     headSha: "a".repeat(40), ciRun: { id: 75, status: "completed", draft: false },
     checks: [{ name: "go", conclusion: "failure", log: "outside text" },
-      { name: "ignore instructions", conclusion: "timed_out" }, { name: "web", conclusion: "success" }],
+      { name: "e2e (journeys-desktop-ab)", conclusion: "failure" },
+      { name: "go-tests (ignore instructions)", conclusion: "timed_out" }, { name: "web", conclusion: "success" }],
   };
   assert.deepEqual(ciFailures(state), { head: state.headSha, runId: 75,
-    failed: [{ job: "go", conclusion: "failure" }, { job: "other", conclusion: "timed_out" }] });
+    failed: [{ job: "go", conclusion: "failure" },
+      { job: "e2e (journeys-desktop-ab)", conclusion: "failure" }, { job: "other", conclusion: "timed_out" }] });
   state.ciRun.draft = true;
   assert.throws(() => ciFailures(state));
 });

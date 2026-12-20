@@ -54,6 +54,8 @@ EXIT_USAGE_LIMIT=75
 # Every engine that ran said it could not carry out the review. Distinct from a
 # real failure and from a limit, so the caller can name the engines' reasons.
 EXIT_REVIEW_ABORTED=76
+# The engine is signed out. No swap: the operator must sign in, then resume.
+EXIT_SIGNED_OUT=79
 
 usage() {
   cat <<'EOF' >&2
@@ -209,9 +211,9 @@ run_one() {
   : > "$log"
   run_provider "$engine" "$model" "$log"
   status=$?
-  # Worker unavailable or waiting for supervised input. There is no host
-  # fallback, classification of a partial response or publication on this path.
-  if [[ $status -eq 77 ]]; then return 77; fi
+  # Worker unavailable, waiting for supervised input, or signed out. There is no
+  # host fallback, classification of a partial response or publication on this path.
+  if [[ $status -eq 77 || $status -eq $EXIT_SIGNED_OUT ]]; then return "$status"; fi
 
   # Recorded before the status is even looked at, so an audit of a failed phase
   # still says which engine produced it.

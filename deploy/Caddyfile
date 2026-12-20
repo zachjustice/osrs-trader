@@ -7,7 +7,22 @@
 # plain-HTTP mode. FLIP_HOST (the canonical host, e.g. flip.example.com),
 # FLIP_UPSTREAM_CA and ACME_EMAIL come from /etc/caddy/caddy.env through
 # caddy.service; FLIP_ACCESS_LOG is overridden only by validation and tests.
+# Access logs and proxy errors both carry the request. Filter the log
+# fields here so the upstream still receives the Referer for CSRF checks.
+(private_request_log) {
+	format filter {
+		wrap json
+		request>uri delete
+		request>headers delete
+		resp_headers delete
+	}
+}
+
 {
+	log {
+		import private_request_log
+	}
+
 	# Automatic HTTPS: certificates for FLIP_HOST and the HTTP-to-HTTPS
 	# redirect on port 80. ACME_EMAIL lets the CA warn before expiry.
 	email {$ACME_EMAIL}
@@ -97,31 +112,7 @@
 			roll_keep 14
 			roll_keep_for 336h
 		}
-		format filter {
-			wrap json
-			# Plugin authorization handles, PKCE values and anything
-			# token-shaped never reach the log, in the request line or in a
-			# redirect.
-			request>uri query {
-				replace request_id REDACTED
-				replace return_to REDACTED
-				replace state REDACTED
-				replace code REDACTED
-				replace code_challenge REDACTED
-				replace code_verifier REDACTED
-				replace token REDACTED
-				replace access_token REDACTED
-				replace refresh_token REDACTED
-				replace refresh_request_id REDACTED
-			}
-			resp_headers>Location delete
-			request>headers>Authorization delete
-			request>headers>Proxy-Authorization delete
-			request>headers>Cookie delete
-			request>headers>X-Csrf-Token delete
-			request>headers>Stripe-Signature delete
-			resp_headers>Set-Cookie delete
-		}
+		import private_request_log
 	}
 }
 

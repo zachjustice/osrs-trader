@@ -222,25 +222,34 @@ func (w *Workdir) startWeb(t *testing.T, addr string, env map[string]string, wit
 	}
 	client.Jar = jar
 
+	probe, err := newWebReadiness(baseURL, full["FLIP_WEB_ORIGIN"], full["FLIP_WEB_TLS_CERT_FILE"])
+	if err != nil {
+		t.Fatal(err)
+	}
 	bin := flipBin()
 	proc, err := hermetic.StartWeb(hermetic.WebOptions{
-		Argv: append(append([]string{}, bin...), "web"),
-		Dir:  w.Dir,
-		Env:  cmdEnv,
-		Ready: func() error {
-			resp, err := client.Get(baseURL + "/api/tax-config")
-			if err != nil {
-				return err
-			}
-			return resp.Body.Close()
-		},
+		Argv:  append(append([]string{}, bin...), "web"),
+		Dir:   w.Dir,
+		Env:   cmdEnv,
+		Ready: probe.check,
 	})
 	if err != nil {
 		// A test about a configuration that should fail closed belongs on
 		// RunRawEnv, so anything that fails here is a broken test setup.
 		t.Fatal(err)
 	}
-	t.Cleanup(proc.Stop)
+	t.Logf("web ready: child_pid=%d responder_certificate_sha256=%x %s", proc.PID(), probe.certificate, probe)
+	t.Cleanup(func() {
+		if t.Failed() {
+			select {
+			case <-proc.Exited():
+				t.Logf("web child_pid=%d exit: %v", proc.PID(), proc.ExitErr())
+			default:
+				t.Logf("web child_pid=%d still running before cleanup", proc.PID())
+			}
+		}
+		proc.Stop()
+	})
 	return &WebProcess{WebProcess: proc, BaseURL: baseURL, Client: client, Scorer: scorer,
 		t: t, w: w, addr: addr, env: env}
 }
@@ -266,18 +275,6 @@ func (p *WebProcess) Stop() {
 // should read what a human reads.
 func (p *WebProcess) Stdout() string { return StripANSI(p.WebProcess.Stdout()) }
 func (p *WebProcess) Stderr() string { return StripANSI(p.WebProcess.Stderr()) }
-
-// FreeLoopbackAddr reserves an ephemeral loopback port and returns its
-// "host:port" address. See hermetic.FreeLoopbackAddr for the narrow race
-// this accepts.
-func FreeLoopbackAddr(t *testing.T) string {
-	t.Helper()
-	addr, err := hermetic.FreeLoopbackAddr()
-	if err != nil {
-		t.Fatal(err)
-	}
-	return addr
-}
 
 // WriteSelfSignedCert writes a throwaway self-signed ECDSA certificate/key
 // pair for host into dir, returning both file paths.

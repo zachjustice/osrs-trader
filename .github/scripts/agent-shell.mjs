@@ -3,8 +3,9 @@
 import { spawnSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
+import { guardedCommand } from "./clove/transport.mjs";
 
-const [, , container, marker] = process.argv;
+const [, , container, marker, context, guarded] = process.argv;
 if (!/^[0-9a-f]{64}$/.test(container)) throw new Error("Invalid worker");
 const shell = {
   name: "shell",
@@ -15,12 +16,13 @@ const shell = {
 
 function call({ name, arguments: args }) {
   if (name !== shell.name || typeof args?.script !== "string") throw new Error("Invalid tool");
-  const result = spawnSync("docker", ["exec", "-i", "--workdir=/tmp/work", container,
+  const command = ["/usr/bin/timeout", "600", "/bin/bash", "-s"];
+  const result = spawnSync("docker", [...(context ? ["--context", context] : []), "exec", "-i", "--workdir=/tmp/work", container,
     "/usr/bin/env", "-i", "HOME=/tmp/home", "LANG=C.UTF-8",
-    "PATH=/usr/local/go/bin:/usr/local/bin:/usr/bin:/bin", "GOPATH=/tmp/home/go",
+    "PATH=/opt/agent/bin:/usr/local/go/bin:/usr/local/bin:/usr/bin:/bin", "GOPATH=/tmp/home/go",
     "GOPROXY=file:///opt/go/pkg/mod/cache/download", "GOTOOLCHAIN=local",
     "npm_config_offline=true", "npm_config_cache=/tmp/home/.npm",
-    "/usr/bin/timeout", "600", "/bin/bash", "-s"],
+    ...(guarded === "clove" ? guardedCommand(command) : command)],
   { input: args.script, encoding: "utf8", timeout: 610000, maxBuffer: 8 * 1024 * 1024 });
   if (result.status === 0) writeFileSync(marker, "ok");
   const text = `Exit ${result.status ?? "failed"}\n${result.stdout ?? ""}\n${result.stderr ?? ""}`;

@@ -802,7 +802,7 @@ func assertSensitiveResponseHeaders(t *testing.T, rr *httptest.ResponseRecorder)
 // TestAuthorizeShellKeepsSameOriginReferrer pins the /authorize page's
 // referrer policy. Its Approve and Deny buttons are plain form POSTs; under
 // no-referrer a browser sends them with "Origin: null" and no Referer, and
-// gorilla/csrf rejects every decision as csrf_invalid. The header and the
+// CSRF middleware rejects every decision as csrf_invalid. The header and the
 // shell's meta tag (which overrides the header) must both say same-origin.
 func TestAuthorizeShellKeepsSameOriginReferrer(t *testing.T) {
 	s := securePageTestServer(t)

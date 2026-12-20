@@ -10,13 +10,8 @@ import { ActionLink, Button } from '../../ui/Button'
 import { Field } from '../../ui/Field'
 import { Notice } from '../../ui/Notice'
 import { Page } from '../../ui/Page'
-import {
-  emailSchema,
-  isUnusableLink,
-  newPasswordSchema,
-  passwordRule,
-  useSubmission,
-} from './submission'
+import { EmailedPasswordForm, useEmailedPassword } from './EmailedPasswordForm'
+import { emailSchema, isUnusableLink, useSubmission } from './submission'
 
 // Every syntactically valid address receives the server's one generic
 // answer, so the page reveals nothing about which addresses hold an Account.
@@ -29,13 +24,19 @@ export function ForgotPassword({
 }) {
   const [email, setEmail] = useState('')
   const [error, setError] = useState('')
-  const [sent, setSent] = useState('')
-  const { formRef, pending, failure, attempt, submit, invalid } =
-    useSubmission()
+  const {
+    formRef,
+    pending,
+    failure,
+    attempt,
+    submit,
+    invalid,
+    outcome: sent,
+  } = useSubmission<string>()
   const signIn = '/login' + returnSearch(returnTo)
   return (
     <Page title="Reset your password" eyebrow="ACCOUNT RECOVERY">
-      {sent ? (
+      {sent !== undefined ? (
         <>
           <Notice tone="success" focusOnMount>
             {sent}
@@ -65,9 +66,9 @@ export function ForgotPassword({
                 return
               }
               setError('')
-              submit(async (signal) => {
-                setSent(await session.requestPasswordReset(result.data, signal))
-              })
+              submit((signal) =>
+                session.requestPasswordReset(result.data, signal),
+              )
             }}
           >
             {(failure || error) && (
@@ -100,15 +101,9 @@ export function ForgotPassword({
 }
 
 export function ResetPassword({ session }: { session: AccountSession }) {
-  const [token] = useState(() => emailedToken('/reset-password'))
-  const [state, setState] = useState<'ready' | 'unusable' | 'changed'>(
-    token ? 'ready' : 'unusable',
-  )
-  const [password, setPassword] = useState('')
-  const [error, setError] = useState('')
-  const { formRef, pending, failure, attempt, submit, invalid } =
-    useSubmission()
-  if (state === 'changed')
+  const action = useEmailedPassword('/reset-password')
+  const { token, state } = action
+  if (state === 'accepted')
     return (
       <Page title="Password changed" eyebrow="ACCOUNT RECOVERY">
         <Notice tone="success" focusOnMount>
@@ -143,71 +138,17 @@ export function ResetPassword({ session }: { session: AccountSession }) {
       <p className="page-intro">
         Changing your password signs out every Browser session for your Account.
       </p>
-      <form
-        ref={formRef}
-        aria-label="Choose a new password"
-        noValidate
-        className="form-panel"
-        aria-busy={pending}
-        onSubmit={(event) => {
-          event.preventDefault()
-          if (!token) return
-          const result = newPasswordSchema.safeParse(password)
-          if (!result.success) {
-            setError(z.flattenError(result.error).formErrors[0] ?? '')
-            invalid()
-            return
-          }
-          setError('')
-          submit(async (signal) => {
-            try {
-              await session.resetPassword(token, result.data, signal)
-              spendEmailedToken()
-              setState('changed')
-            } catch (refusal) {
-              if (isUnusableLink(refusal)) {
-                spendEmailedToken()
-                setState('unusable')
-                return
-              }
-              throw refusal
-            } finally {
-              if (!signal.aborted) setPassword('')
-            }
-          })
-        }}
-      >
-        {(failure || error) && (
-          <Notice key={attempt} tone="error" focusOnMount>
-            {failure || error}
-          </Notice>
-        )}
-        <Field
-          label="New password"
-          type="password"
-          name="new_password"
-          autoComplete="new-password"
-          required
-          help={passwordRule}
-          value={password}
-          onChange={(event) => setPassword(event.target.value)}
-          error={error || undefined}
-          readOnly={pending}
-        />
-        <Button type="submit" pending={pending}>
-          {pending ? 'Changing password…' : 'Change password'}
-        </Button>
-      </form>
+      <EmailedPasswordForm action={action} session={session} />
     </Page>
   )
 }
 
 export function ConfirmEmailChange({ session }: { session: AccountSession }) {
   const [token] = useState(() => emailedToken('/change-email/confirm'))
-  const [state, setState] = useState<'ready' | 'unusable' | 'changed'>(
-    token ? 'ready' : 'unusable',
-  )
-  const { formRef, pending, failure, attempt, submit } = useSubmission()
+  const { formRef, pending, failure, attempt, submit, outcome } = useSubmission<
+    'unusable' | 'changed'
+  >()
+  const state = outcome ?? (token ? 'ready' : 'unusable')
   if (state === 'changed')
     return (
       <Page title="Email address changed" eyebrow="ACCOUNT EMAIL">
@@ -258,12 +199,11 @@ export function ConfirmEmailChange({ session }: { session: AccountSession }) {
                 try {
                   await session.confirmEmailChange(token, signal)
                   spendEmailedToken()
-                  setState('changed')
+                  return 'changed'
                 } catch (error) {
                   if (isUnusableLink(error)) {
                     spendEmailedToken()
-                    setState('unusable')
-                    return
+                    return 'unusable'
                   }
                   throw error
                 }

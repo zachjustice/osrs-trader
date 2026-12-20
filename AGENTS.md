@@ -16,6 +16,7 @@ operations (ADR 0019).
   [`runelite-plugin/AGENTS.md`](runelite-plugin/AGENTS.md).
 - e2e and manual QA: [`e2e/README.md`](e2e/README.md); deployment: [`docs/deployment.md`](docs/deployment.md).
 - Tickets: read [`docs/agents/issue-tracker.md`](docs/agents/issue-tracker.md) before creating or changing one.
+- Research on journal or market data: read [research-workflow.md](docs/agents/research-workflow.md) before drafting specs or tickets.
 
 ## Commands
 
@@ -74,6 +75,11 @@ cd e2e && FLIP_BIN=$PWD/../bin/flip go test ./...
   with named transitions, instead of several booleans spread across files.
 
 ## Workflow
+
+- `clove new <branch> --json` creates a warmed worktree.
+  Run `clove guide` for the command reference. `.clove.toml` warms Go,
+  e2e, Gradle and web dependencies. The ticket driver uses Clove for its
+  custom-path worktrees on managed macOS checkouts.
 
 - Branches: `ticket/<issue-number>` with an issue; `feature/<name>` or `bug/<name>` otherwise.
 - PRs: use `.github/pull_request_template.md`.

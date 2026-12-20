@@ -2,7 +2,6 @@ package e2e
 
 import (
 	"bufio"
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -12,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/zachjustice/osrs-trader/e2e/harness/hermetic"
 )
 
 type qaEvent struct {
@@ -123,13 +124,9 @@ func journeyConcurrency() int {
 
 // startQA starts one launcher, waits for its ready event, and keeps copying
 // its event stream to a file until the launcher stops at cleanup.
-func startQA(t *testing.T, qaBin, root, flipBin, stripeBin string, clockFile ...string) (string, string, string, string, *bytes.Buffer) {
+func startQA(t *testing.T, qaBin, root, flipBin, stripeBin string, clockFile ...string) (string, string, string, string, *hermetic.LockedBuffer) {
 	t.Helper()
 	events := filepath.Join(t.TempDir(), "qa-events.ndjson")
-	sink, err := os.Create(events)
-	if err != nil {
-		t.Fatal(err)
-	}
 	qaArgs := []string{"-json", "-addr", "127.0.0.1:0", "-root", root, "-bin", flipBin}
 	if stripeBin != "" {
 		qaArgs = append(qaArgs, "-stripe-bin", stripeBin)
@@ -137,15 +134,33 @@ func startQA(t *testing.T, qaBin, root, flipBin, stripeBin string, clockFile ...
 	if len(clockFile) > 0 && clockFile[0] != "" {
 		qaArgs = append(qaArgs, "-clock-file", clockFile[0])
 	}
+	event, diagnostics, err := launchQA(t, qaBin, qaArgs, events)
+	if err != nil {
+		t.Fatalf("start e2e/tools/qa: %v\n%s", err, diagnostics.String())
+	}
+	return event.BaseURL, event.FakeStripeURL, events, event.JournalPath, diagnostics
+}
+
+// launchQA waits for the ready event or the launcher to exit. On exit, both
+// output streams are drained before the caller reads the diagnostics.
+func launchQA(t *testing.T, qaBin string, qaArgs []string, events string) (qaEvent, *hermetic.LockedBuffer, error) {
+	t.Helper()
+	diagnostics := &hermetic.LockedBuffer{}
+	sink, err := os.Create(events)
+	if err != nil {
+		return qaEvent{}, diagnostics, err
+	}
 	qa := exec.Command(qaBin, qaArgs...)
-	diagnostics := &bytes.Buffer{}
 	qa.Stderr = diagnostics
 	stdout, err := qa.StdoutPipe()
 	if err != nil {
-		t.Fatal(err)
+		sink.Close()
+		return qaEvent{}, diagnostics, err
 	}
 	if err := qa.Start(); err != nil {
-		t.Fatal(err)
+		stdout.Close()
+		sink.Close()
+		return qaEvent{}, diagnostics, err
 	}
 	ready := make(chan qaEvent, 1)
 	readErr := make(chan error, 1)
@@ -159,6 +174,7 @@ func startQA(t *testing.T, qaBin, root, flipBin, stripeBin string, clockFile ...
 	go func() {
 		defer close(copied)
 		defer sink.Close()
+		defer stdout.Close()
 		scanner := bufio.NewScanner(stdout)
 		announced := false
 		for scanner.Scan() {
@@ -177,16 +193,23 @@ func startQA(t *testing.T, qaBin, root, flipBin, stripeBin string, clockFile ...
 				ready <- event
 			}
 		}
-		if !announced {
-			fail(scanner.Err())
+		if err := scanner.Err(); err != nil {
+			fail(fmt.Errorf("read QA events: %w", err))
 		}
 	}()
-	done := make(chan error, 1)
+	done := make(chan struct{})
+	var exitErr error
 	go func() {
 		<-copied
-		done <- qa.Wait()
+		exitErr = qa.Wait()
+		close(done)
 	}()
-	t.Cleanup(func() {
+	stop := func() {
+		select {
+		case <-done:
+			return
+		default:
+		}
 		_ = qa.Process.Signal(os.Interrupt)
 		select {
 		case <-done:
@@ -194,20 +217,24 @@ func startQA(t *testing.T, qaBin, root, flipBin, stripeBin string, clockFile ...
 			_ = qa.Process.Kill()
 			<-done
 		}
-	})
+	}
+	t.Cleanup(stop)
 
 	select {
 	case event := <-ready:
-		return event.BaseURL, event.FakeStripeURL, events, event.JournalPath, diagnostics
+		return event, diagnostics, nil
 	case err := <-readErr:
-		if err == nil {
-			err = fmt.Errorf("QA exited before reporting ready")
+		stop()
+		return qaEvent{}, diagnostics, err
+	case <-done:
+		if exitErr != nil {
+			return qaEvent{}, diagnostics, fmt.Errorf("QA exited before reporting ready: %w", exitErr)
 		}
-		t.Fatalf("start e2e/tools/qa: %v\n%s", err, diagnostics.String())
-	case <-time.After(45 * time.Second):
-		t.Fatalf("e2e/tools/qa did not report ready\n%s", diagnostics.String())
+		return qaEvent{}, diagnostics, fmt.Errorf("QA exited before reporting ready")
+	case <-time.After(hermetic.QAStartupTimeout):
+		stop()
+		return qaEvent{}, diagnostics, fmt.Errorf("QA did not report ready within %s", hermetic.QAStartupTimeout)
 	}
-	return "", "", "", "", nil
 }
 
 func withEnv(env []string, name, value string) []string {

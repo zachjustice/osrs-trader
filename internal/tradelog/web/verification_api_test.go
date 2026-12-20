@@ -11,8 +11,7 @@ package web
 // state. A test asserting only "202 with a message" would pass while leaking
 // every one of those apart. The redemption's are the same shape turned
 // around -- every unusable token compared against every other one -- plus the
-// two things that must NOT happen when a good one lands: no message, and no
-// change to whatever session the caller already had.
+// retirement of pending sessions without signing the caller in.
 
 import (
 	"context"
@@ -47,7 +46,7 @@ func requestVerification(t *testing.T, s *Server, email string) *httptest.Respon
 // another, gets a fresh link, and finds their Account exactly as they left
 // it.
 func TestRequestVerificationResendsToAPendingAccountWithoutChangingIt(t *testing.T) {
-	s, sink := registrationServer(t)
+	s, sink := mailServer(t)
 	if rr := register(t, s, registerNewAddress, registerPassword, "New Person"); rr.Code != http.StatusAccepted {
 		t.Fatalf("seeding a pending Account = %d: %s", rr.Code, rr.Body.String())
 	}
@@ -119,7 +118,7 @@ func TestRequestVerificationResendsToAPendingAccountWithoutChangingIt(t *testing
 // and an active, deactivated or disabled Account's address all answer
 // identically, and only the pending one is mailed anything.
 func TestRequestVerificationRevealsNothingAboutAnyAddress(t *testing.T) {
-	s, sink := registrationServer(t)
+	s, sink := mailServer(t)
 
 	existing := []struct {
 		status string
@@ -219,7 +218,7 @@ func TestRequestVerificationConsumesTheSameBudgetOnEveryBranch(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s, _ := registrationServer(t)
+			s, _ := mailServer(t)
 			email := tc.setup(t, s)
 			// One client, so the per-address budget of three is what runs out.
 			c := newAuthClient(t, s)
@@ -271,48 +270,13 @@ func TestRequestVerificationIsUnavailableWithoutMail(t *testing.T) {
 	}
 }
 
-// TestRequestVerificationReportsADeliveryFailure is the honest half: once the
-// fresh action is committed, a transport that then fails is reported rather
-// than hidden behind a 202 promising a message nobody will receive.
-func TestRequestVerificationReportsADeliveryFailure(t *testing.T) {
-	s, sink := registrationServer(t)
-	if rr := register(t, s, registerNewAddress, registerPassword, "New Person"); rr.Code != http.StatusAccepted {
-		t.Fatalf("seeding a pending Account = %d: %s", rr.Code, rr.Body.String())
-	}
-	sink.Err = mail.ErrMailUnavailable
-
-	rr := requestVerification(t, s, registerNewAddress)
-	if rr.Code != http.StatusServiceUnavailable {
-		t.Fatalf("a failed delivery = %d, want 503: %s", rr.Code, rr.Body.String())
-	}
-	if got := decode[errorBody](t, rr.Body.Bytes()); got.Code != "unavailable" {
-		t.Errorf("503 code = %q, want unavailable", got.Code)
-	}
-	stored := readUser(t, s, strings.ToLower(registerNewAddress))
-	if stored.liveActions != 1 {
-		t.Errorf("live verify_email actions = %d, want 1: the fresh action stays committed", stored.liveActions)
-	}
-	if len(sink.Messages()) != 1 {
-		t.Fatalf("the sink recorded %d messages, want only the registration's", len(sink.Messages()))
-	}
-
-	sink.Err = nil
-	retry := requestVerification(t, s, registerNewAddress)
-	if retry.Code != http.StatusAccepted {
-		t.Fatalf("the retry once the transport recovered = %d, want 202: %s", retry.Code, retry.Body.String())
-	}
-	if msgs := sink.Messages(); len(msgs) != 2 || msgs[1].To != registerNewAddress {
-		t.Errorf("messages after the retry = %+v, want a second one to the pending address", msgs)
-	}
-}
-
 // -- request grammar --------------------------------------------------------
 
 // TestRequestVerificationRefusesEverythingOutsideItsGrammar walks the shared
 // request-shape rules. Every case below is refused BEFORE the send budget and
 // before any write, which is why one client can run all of them.
 func TestRequestVerificationRefusesEverythingOutsideItsGrammar(t *testing.T) {
-	s, sink := registrationServer(t)
+	s, sink := mailServer(t)
 	if rr := register(t, s, registerNewAddress, registerPassword, "New Person"); rr.Code != http.StatusAccepted {
 		t.Fatalf("seeding a pending Account = %d: %s", rr.Code, rr.Body.String())
 	}
@@ -387,10 +351,9 @@ func TestRequestVerificationRefusesEverythingOutsideItsGrammar(t *testing.T) {
 // unusable case against each other, and the caller's session cookie against
 // itself.
 
-func verifyBody(token string) []byte {
-	b, _ := json.Marshal(verifyEmailRequest{Token: token})
-	return b
-}
+const activationPassword = "  a new mailbox owner password 🔑  "
+
+func verifyBody(token string) []byte { return resetBody(token, activationPassword) }
 
 // verifyEmail submits one redemption from its own client address, so the
 // per-address redemption budget of one call never charges another's.
@@ -401,7 +364,7 @@ func verifyEmail(t *testing.T, s *Server, token string) *httptest.ResponseRecord
 
 // registerAndToken performs one registration and returns the token from the
 // message it caused, exactly as a person would read it out of their inbox.
-func registerAndToken(t *testing.T, s *Server, sink *mail.Sink, email, displayName string) string {
+func registerAndToken(t *testing.T, s *Server, sink *testMailbox, email, displayName string) string {
 	t.Helper()
 	before := len(sink.Messages())
 	if rr := register(t, s, email, registerPassword, displayName); rr.Code != http.StatusAccepted {
@@ -440,7 +403,7 @@ func readVerifiedState(t *testing.T, s *Server, emailKey string) verifiedState {
 		t.Fatalf("read Account %q: %v", emailKey, err)
 	}
 	if err := db.QueryRow(`SELECT count(*) FROM account_actions
-		WHERE user_id = ? AND consumed_at_ms IS NULL AND expires_at_ms > ?`,
+		WHERE user_id = ? AND consumed_at_ms IS NULL AND superseded_by_action_id IS NULL AND expires_at_ms > ?`,
 		userID, time.Now().UnixMilli()).Scan(&got.liveActions); err != nil {
 		t.Fatalf("count live actions: %v", err)
 	}
@@ -460,7 +423,7 @@ func readVerifiedState(t *testing.T, s *Server, emailKey string) verifiedState {
 // purpose: the token from the registration message turns the pending Account
 // active, records when, burns the link, and signs nobody in.
 func TestVerifyEmailActivatesTheAccountItsLinkWasSentTo(t *testing.T) {
-	s, sink := registrationServer(t)
+	s, sink := mailServer(t)
 	token := registerAndToken(t, s, sink, registerNewAddress, "New Person")
 	sentByRegistration := len(sink.Messages())
 
@@ -508,10 +471,11 @@ func TestVerifyEmailActivatesTheAccountItsLinkWasSentTo(t *testing.T) {
 			len(sink.Messages()), sentByRegistration)
 	}
 
-	// The Account is now one that can reach a verified route, with the
-	// password its registration chose and nothing else changed.
+	// Only the password submitted with the mailbox proof works, byte for byte.
+	assertLogin(t, s, registerNewAddress, registerPassword, http.StatusUnauthorized)
+	assertLogin(t, s, registerNewAddress, strings.TrimSpace(activationPassword), http.StatusUnauthorized)
 	verified := newAuthClient(t, s)
-	if rr := verified.postCSRF("/api/auth/login", loginBody(registerNewAddress, registerPassword)); rr.Code != http.StatusOK {
+	if rr := verified.postCSRF("/api/auth/login", loginBody(registerNewAddress, activationPassword)); rr.Code != http.StatusOK {
 		t.Fatalf("login after verifying = %d, want 200: %s", rr.Code, rr.Body.String())
 	}
 	me := verified.do(http.MethodGet, "/api/me", nil, nil)
@@ -527,11 +491,8 @@ func TestVerifyEmailActivatesTheAccountItsLinkWasSentTo(t *testing.T) {
 	}
 }
 
-// TestVerifyEmailLeavesAPendingSessionInPlace is criterion 7: the redemption
-// neither creates nor rotates nor revokes a Browser session, and the session
-// the Account already had observes the activation on its next request.
-func TestVerifyEmailLeavesAPendingSessionInPlace(t *testing.T) {
-	s, sink := registrationServer(t)
+func TestVerifyEmailRetiresEveryPendingSession(t *testing.T) {
+	s, sink := mailServer(t)
 	token := registerAndToken(t, s, sink, registerNewAddress, "New Person")
 
 	// The person signs in while still pending -- which a pending Account may
@@ -540,48 +501,41 @@ func TestVerifyEmailLeavesAPendingSessionInPlace(t *testing.T) {
 	if rr := c.postCSRF("/api/auth/login", loginBody(registerNewAddress, registerPassword)); rr.Code != http.StatusOK {
 		t.Fatalf("login while pending = %d, want 200: %s", rr.Code, rr.Body.String())
 	}
-	sessionBefore, ok := c.sessionCookie()
-	if !ok {
-		t.Fatal("no session cookie after logging in")
-	}
 	denied := c.do(http.MethodGet, "/api/characters", nil, nil)
 	if denied.Code != http.StatusForbidden ||
 		decode[errorBody](t, denied.Body.Bytes()).Code != "email_verification_required" {
 		t.Fatalf("a pending session's GET /api/characters = %d %s, want email_verification_required",
 			denied.Code, denied.Body.String())
 	}
-	db := openJournalFile(t, s.journalPath)
-	var sessionsBefore int
-	if err := db.QueryRow(`SELECT count(*) FROM browser_sessions`).Scan(&sessionsBefore); err != nil {
+	other := newAuthClient(t, s)
+	if rr := other.postCSRF("/api/auth/login", loginBody(registerNewAddress, registerPassword)); rr.Code != http.StatusOK {
+		t.Fatalf("other pending login = %d, want 200", rr.Code)
+	}
+	cookie, ok := other.sessionCookie()
+	if !ok {
+		t.Fatal("no session cookie after login")
+	}
+	loaded, err := s.sessions.Load(t.Context(), cookie.Value)
+	if err != nil {
 		t.Fatal(err)
 	}
+	if user, err := s.authenticateBrowser(loaded); err != nil || user == nil || user.Status != auth.StatusPending {
+		t.Fatalf("loaded session before verification = %v, %v", user, err)
+	}
 
-	// Somebody opens the link -- in a different browser, as a mail client's
-	// default browser routinely is -- and redeems it.
-	if rr := verifyEmail(t, s, token); rr.Code != http.StatusOK {
+	if rr := c.postJSONCSRF("/api/auth/email/verify", verifyBody(token)); rr.Code != http.StatusOK {
 		t.Fatalf("POST /api/auth/email/verify = %d, want 200: %s", rr.Code, rr.Body.String())
 	}
-
-	// The original session was not reissued, not revoked, and is now allowed
-	// through the same route that refused it a moment ago.
-	sessionAfter, ok := c.sessionCookie()
-	if !ok {
-		t.Fatal("the redemption cleared the caller's session cookie")
+	if _, ok := c.sessionCookie(); ok {
+		t.Error("verification did not clear the presented session cookie")
 	}
-	if sessionAfter.Value != sessionBefore.Value {
-		t.Errorf("session cookie rotated: %q -> %q", sessionBefore.Value, sessionAfter.Value)
+	if user, err := s.authenticateBrowser(loaded); err != nil || user != nil {
+		t.Fatalf("session loaded before verification resolved to %v, %v after activation", user, err)
 	}
-	var sessionsAfter int
-	if err := db.QueryRow(`SELECT count(*) FROM browser_sessions`).Scan(&sessionsAfter); err != nil {
-		t.Fatal(err)
-	}
-	if sessionsAfter != sessionsBefore {
-		t.Errorf("browser_sessions rows = %d, want the original %d: verification creates and revokes none",
-			sessionsAfter, sessionsBefore)
-	}
-	if rr := c.do(http.MethodGet, "/api/characters", nil, nil); rr.Code != http.StatusOK {
-		t.Errorf("the same session's GET /api/characters after verification = %d, want 200: %s",
-			rr.Code, rr.Body.String())
+	for _, client := range []*authClient{c, other} {
+		if rr := client.do(http.MethodGet, "/api/characters", nil, nil); rr.Code != http.StatusUnauthorized {
+			t.Errorf("pending session after verification = %d, want 401", rr.Code)
+		}
 	}
 }
 
@@ -589,7 +543,7 @@ func TestVerifyEmailLeavesAPendingSessionInPlace(t *testing.T) {
 // 8's redemption half: a pending administrator proves its address through
 // the same route, with the same token, and gains nothing from its role.
 func TestVerifyEmailTreatsThePendingAdministratorLikeAnybodyElse(t *testing.T) {
-	s, sink := registrationServer(t)
+	s, sink := mailServer(t)
 	const adminEmail = "operator@example.com"
 	const adminID = auth.UserID("77000006-0000-4000-8000-000000000001")
 	seedCredential(t, s.journalPath, adminID, adminEmail, authTestPassword, "pending", false)
@@ -633,7 +587,7 @@ func TestVerifyEmailTreatsThePendingAdministratorLikeAnybodyElse(t *testing.T) {
 // a holder of a dead link which kind of dead it is, and by extension what the
 // Account behind it is doing.
 func TestVerifyEmailRefusesEveryUnusableTokenIdentically(t *testing.T) {
-	s, sink := registrationServer(t)
+	s, sink := mailServer(t)
 
 	// A baseline every case is compared against: a token this system never
 	// issued, for an Account that does not exist.
@@ -766,6 +720,8 @@ func TestVerifyEmailRefusesEveryUnusableTokenIdentically(t *testing.T) {
 				want.emailKey, got, want.status, want.verified, want.live, want.used, want.events)
 		}
 	}
+	assertLogin(t, s, "verify-expired@example.com", activationPassword, http.StatusUnauthorized)
+	assertLogin(t, s, "verify-expired@example.com", registerPassword, http.StatusOK)
 }
 
 // TestVerifyEmailNeedsNoMailTransport pins the deliberate difference from the
@@ -773,7 +729,7 @@ func TestVerifyEmailRefusesEveryUnusableTokenIdentically(t *testing.T) {
 // send must still be redeemable after the transport goes away, because
 // redemption sends nothing.
 func TestVerifyEmailNeedsNoMailTransport(t *testing.T) {
-	s, sink := registrationServer(t)
+	s, sink := mailServer(t)
 	token := registerAndToken(t, s, sink, registerNewAddress, "New Person")
 
 	s.mail = mail.Service{} // the transport is gone; the link is still good
@@ -794,7 +750,7 @@ func TestVerifyEmailNeedsNoMailTransport(t *testing.T) {
 // address -- and, just as importantly, that it is NOT a mail send budget: a
 // redemption attempt must not exhaust anybody's ability to ask for a link.
 func TestVerifyEmailIsRateLimitedByClientAddress(t *testing.T) {
-	s, sink := registrationServer(t)
+	s, sink := mailServer(t)
 	unknown, err := auth.NewActionToken()
 	if err != nil {
 		t.Fatal(err)
@@ -834,7 +790,7 @@ func TestVerifyEmailIsRateLimitedByClientAddress(t *testing.T) {
 // TestVerifyEmailRefusesEverythingOutsideItsGrammar walks the shared
 // request-shape rules, and proves that none of them redeems anything.
 func TestVerifyEmailRefusesEverythingOutsideItsGrammar(t *testing.T) {
-	s, sink := registrationServer(t)
+	s, sink := mailServer(t)
 	token := registerAndToken(t, s, sink, registerNewAddress, "New Person")
 	before := readVerifiedState(t, s, strings.ToLower(registerNewAddress))
 
@@ -849,16 +805,25 @@ func TestVerifyEmailRefusesEverythingOutsideItsGrammar(t *testing.T) {
 			valid, http.StatusUnprocessableEntity},
 		{"any query parameter", "/api/auth/email/verify?token=" + token, nil, http.StatusUnprocessableEntity},
 		{"an unknown member", "/api/auth/email/verify",
-			[]byte(`{"token":"` + token + `","user_id":"` + string(testOwnerID) + `"}`),
+			[]byte(`{"token":"` + token + `","new_password":"new password long enough","user_id":"` + string(testOwnerID) + `"}`),
 			http.StatusUnprocessableEntity},
-		{"a missing member", "/api/auth/email/verify", []byte(`{}`), http.StatusUnprocessableEntity},
-		{"a non-string member", "/api/auth/email/verify", []byte(`{"token":42}`), http.StatusUnprocessableEntity},
-		{"a null member", "/api/auth/email/verify", []byte(`{"token":null}`), http.StatusUnprocessableEntity},
+		{"the former token-only request", "/api/auth/email/verify", []byte(`{"token":"` + token + `"}`), http.StatusUnprocessableEntity},
+		{"a missing token", "/api/auth/email/verify", []byte(`{"new_password":"new password long enough"}`), http.StatusUnprocessableEntity},
+		{"a duplicate password", "/api/auth/email/verify",
+			[]byte(`{"token":"` + token + `","new_password":"other long password","new_password":"new password long enough"}`), http.StatusUnprocessableEntity},
+		{"an unpaired surrogate", "/api/auth/email/verify",
+			[]byte(`{"token":"` + token + `","new_password":"new password long enough\ud800"}`), http.StatusUnprocessableEntity},
+		{"a short password", "/api/auth/email/verify", resetBody(token, "short"), http.StatusUnprocessableEntity},
+		{"a long password", "/api/auth/email/verify", resetBody(token, strings.Repeat("x", 129)), http.StatusUnprocessableEntity},
+		{"a non-string token", "/api/auth/email/verify", []byte(`{"token":42,"new_password":"new password long enough"}`), http.StatusUnprocessableEntity},
+		{"a null token", "/api/auth/email/verify", []byte(`{"token":null,"new_password":"new password long enough"}`), http.StatusUnprocessableEntity},
+		{"a non-string password", "/api/auth/email/verify", []byte(`{"token":"` + token + `","new_password":42}`), http.StatusUnprocessableEntity},
+		{"a null password", "/api/auth/email/verify", []byte(`{"token":"` + token + `","new_password":null}`), http.StatusUnprocessableEntity},
 		{"a JSON array", "/api/auth/email/verify", []byte(`["` + token + `"]`), http.StatusUnprocessableEntity},
 		{"trailing content", "/api/auth/email/verify",
 			append(append([]byte{}, valid...), []byte(`{}`)...), http.StatusUnprocessableEntity},
 		{"an oversized body", "/api/auth/email/verify",
-			verifyBody(strings.Repeat("x", maxVerificationBodyBytes)), http.StatusRequestEntityTooLarge},
+			verifyBody(strings.Repeat("x", maxPasswordResetBodyBytes)), http.StatusRequestEntityTooLarge},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			// A fresh client per case: the redemption budget is keyed by

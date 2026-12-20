@@ -361,7 +361,14 @@ public class FlipCopilotPlugin extends Plugin
 	@Nullable
 	private volatile CharacterAccess currentAccess;
 	private final AtomicLong accessRevision = new AtomicLong();
-	private long appliedAccessRevision;
+	/**
+	 * Which advice the Character may be shown, at the revision of the newest
+	 * accepted access answer. The Sidebar renders from it and
+	 * {@link PersonalQuotes} serves only Quotes of its kind, so both change
+	 * together. Written on the EDT; read by {@link PersonalQuotes} from the
+	 * client thread too.
+	 */
+	private volatile AdviceMode adviceMode = AdviceMode.initial();
 
 	private FlipCopilotPanel panel;
 	private NavigationButton navButton;
@@ -447,20 +454,19 @@ public class FlipCopilotPlugin extends Plugin
 	// suggestion label use.
 	private volatile int viewingItemId = NO_ITEM;
 
-	// On-demand quote for viewingItemId, fetched via FlipApiClient.fetchQuote
-	// when the open offer screen's item ISN'T one of the current shortlist
-	// candidates (e.g. birdhouse loot the operator is offloading) -- lets the
-	// sidebar show a suggested price/quantity for it anyway, see
-	// FlipCopilotPanel.showViewingQuote. Reset to null (both fields) every
-	// time viewingItemId changes (onGameTick), so a stale quote from a
-	// previously viewed item can never linger into a new one. Written only on
-	// the EDT (the fetch callback hops there before touching either field,
-	// same discipline as currentItems/session's state), read from the client
-	// thread by onGameTick to label the price/quantity prompt -- volatile
-	// makes those EDT writes visible there, mirroring viewingItemId's own
-	// comment but in the opposite write/read direction.
-	private volatile ItemQuote viewingItemQuote;
-	private volatile PersonalQuotes.Failure viewingItemQuoteFailure;
+	// On-demand Quote for viewingItemId when the open offer screen's item
+	// ISN'T one of the current shortlist candidates (e.g. birdhouse loot the
+	// operator is offloading), so the sidebar and the prompt labels can still
+	// show a price for it. Tagged with the item, horizon and context
+	// generation it was asked under (currentViewingKey); a lookup commits only
+	// under the key still open, and readers ask for the current key, so a
+	// reply pending across a horizon, item or context change is never shown.
+	// Closed whenever viewingItemId changes or the showing session drops.
+	// Written from the client thread and the EDT, read from both.
+	private final AtomicReference<ViewingQuote> viewingQuote = new AtomicReference<>(ViewingQuote.CLOSED);
+	// Moves on with every closeViewingQuote, so a lookup asked before a reset
+	// (tier, binding, exhaustion, deactivation) cannot commit after it.
+	private final AtomicLong viewingGeneration = new AtomicLong();
 
 	// Item ids with a standing (state == BUYING, i.e. posted but not yet
 	// fully filled) buy offer in any of the 8 GE slots right now -- sent as
@@ -756,6 +762,18 @@ public class FlipCopilotPlugin extends Plugin
 		}
 	}
 
+	/** A shutdown view may reach the EDT after the next startup installs a new Sidebar. */
+	PluginSession.Listener sessionListener()
+	{
+		FlipCopilotPanel owner = panel;
+		return view -> {
+			if (owner != null && panel == owner)
+			{
+				onSessionView(view);
+			}
+		};
+	}
+
 	/**
 	 * Builds the Plugin session on its own background thread and applies the
 	 * server-address setting. Browser, HTTP and hint-file work run on that
@@ -770,12 +788,7 @@ public class FlipCopilotPlugin extends Plugin
 		});
 		pluginSession = new PluginSession(okHttpClient, sessionExecutor, SwingUtilities::invokeLater,
 			new LinkedDeviceHints(LinkedDeviceHints.configStorage(configManager, FlipCopilotConfig.GROUP)),
-			savedConnectionsDirectory(), "RuneLite", view -> {
-				if (panel != null)
-				{
-					onSessionView(view);
-				}
-			});
+			savedConnectionsDirectory(), "RuneLite", sessionListener());
 		shownBinding = null;
 		shownFirstSessionView = false;
 		sessionWasConnected = false;
@@ -1049,6 +1062,12 @@ public class FlipCopilotPlugin extends Plugin
 				onPersonalQuoteChanged();
 			}
 		}
+		// A bearer renewal can land while this notification waits on the EDT.
+		PersonalPortfolio portfolio = personalPortfolio;
+		if (portfolio != null && status.acceptedChanges() && status.authorization() != null)
+		{
+			portfolio.evidenceAccepted(status.authorization());
+		}
 	}
 
 	@Subscribe
@@ -1105,7 +1124,7 @@ public class FlipCopilotPlugin extends Plugin
 					{
 						return;
 					}
-					if (revision <= appliedAccessRevision)
+					if (!adviceMode.accepts(revision))
 					{
 						// A Quote can supersede access but cannot replace this shortlist.
 						fetchRecommendations();
@@ -1113,16 +1132,13 @@ public class FlipCopilotPlugin extends Plugin
 					}
 					panel.clearPersonalUnreachable();
 					panel.clearDecisionNotice();
-					applyAccess(set.currentAccess(), revision);
+					applyAdviceMode(set.isExhausted(), set.sellGuidance(),
+						set.allowance() == null ? null : set.allowance().windowEndMs(), revision);
+					applyAccess(set.currentAccess());
 					if (set.isExhausted())
 					{
-						applyExhaustion(set.sellGuidance(), set.allowance() == null ? null : set.allowance().windowEndMs());
+						renderCurrentCandidate();
 						return;
-					}
-					session.restoreBuyAdvice();
-					if (personalQuotes != null)
-					{
-						personalQuotes.reset();
 					}
 					applyShortlist(set.getItems(), set.getRecommendationId(), set.getRemainingSlots(),
 						set.getScoreGeneratedAtMs() / 1000.0);
@@ -1149,7 +1165,7 @@ public class FlipCopilotPlugin extends Plugin
 				@Override
 				public void onDecisionRefused(DecisionSubmission decision, TransportException why)
 				{
-					log.warn("decision {} was refused: {} ({})", decision.decisionId(), why.kind(), why.code());
+					log.warn("decision refused: {}", why.kind());
 					if (panel != null)
 					{
 						panel.showDecisionNotice(why.kind() == TransportException.Kind.NOT_FOUND
@@ -1188,11 +1204,28 @@ public class FlipCopilotPlugin extends Plugin
 				}
 
 				@Override
-				public void onAccess(CharacterAccess access, long revision)
+				public void onAnswer(@Nullable CharacterAccess access, boolean exhausted, @Nullable Long resetAtMs,
+					long revision)
 				{
-					if (panel != null)
+					if (panel == null || !adviceMode.accepts(revision))
 					{
-						applyAccess(access, revision);
+						return;
+					}
+					AdviceMode before = applyAdviceMode(exhausted, null, resetAtMs, revision);
+					if (access != null)
+					{
+						applyAccess(access);
+					}
+					else
+					{
+						renderCurrentCandidate();
+					}
+					AdviceMode.Kind now = adviceMode.kind();
+					if (before.kind() != now
+						&& (before.kind() == AdviceMode.Kind.SELL_ONLY || now == AdviceMode.Kind.SELL_ONLY))
+					{
+						// The sell guidance, or the shortlist buy advice returns with, comes with the next Recommendation.
+						fetchRecommendations();
 					}
 				}
 
@@ -1206,28 +1239,11 @@ public class FlipCopilotPlugin extends Plugin
 				}
 
 				@Override
-				public void onExhausted(@Nullable Long resetAtMs)
-				{
-					onExhausted(resetAtMs, appliedAccessRevision);
-				}
-
-				@Override
-				public void onExhausted(@Nullable Long resetAtMs, long revision)
-				{
-					if (revision == appliedAccessRevision && panel != null && session.exhaustion() == null)
-					{
-						// The sell guidance comes with the next Recommendation.
-						applyExhaustion(Collections.emptyList(), resetAtMs);
-						fetchRecommendations();
-					}
-				}
-
-				@Override
 				public boolean onInactive(CharacterDetection.Character character, long revision)
 				{
 					return applyInactiveAccess(character, revision);
 				}
-			}, accessRevision::incrementAndGet);
+			}, accessRevision::incrementAndGet, () -> adviceMode);
 		quoteCache.setPersonalSource(new QuoteCache.PersonalSource()
 		{
 			@Override
@@ -1260,7 +1276,7 @@ public class FlipCopilotPlugin extends Plugin
 					panel.showCharacter(detection);
 					// A refresh answer is newer than any advice reply already in
 					// flight, which may predate a website assignment.
-					appliedAccessRevision = accessRevision.incrementAndGet();
+					adviceMode = adviceMode.superseded(accessRevision.incrementAndGet());
 					currentAccess = null;
 					applyAccess(detection == null || detection.character() == null ? null
 						: detection.character().currentAccess());
@@ -1557,8 +1573,8 @@ public class FlipCopilotPlugin extends Plugin
 
 	/**
 	 * Refetches the whole flip log over the Plugin session. Called at startup
-	 * and when a session becomes connected; the portfolio refreshes itself
-	 * when the server has accepted new evidence, so there is no poll.
+	 * and when a session becomes connected; accepted Offer evidence refreshes
+	 * it through {@link PersonalPortfolio#evidenceAccepted}, so there is no poll.
 	 */
 	private void fetchFlipStats()
 	{
@@ -1626,6 +1642,7 @@ public class FlipCopilotPlugin extends Plugin
 	private void resetShownRecommendations()
 	{
 		session.startNewSession();
+		adviceMode = adviceMode.newSession();
 		geSearchSuggestion.clear();
 		if (personal != null)
 		{
@@ -1634,8 +1651,7 @@ public class FlipCopilotPlugin extends Plugin
 		currentItems = Collections.emptyList();
 		currentRemainingSlots = Integer.MAX_VALUE;
 		lastGeneratedAt = null;
-		viewingItemQuote = null;
-		viewingItemQuoteFailure = null;
+		closeViewingQuote();
 		personalPinQuoteItem = NO_ITEM;
 		quoteCache.clear();
 		if (panel != null)
@@ -2021,6 +2037,7 @@ public class FlipCopilotPlugin extends Plugin
 	private void handleLogin()
 	{
 		session.startNewSession();
+		adviceMode = adviceMode.newSession();
 		currentItems = Collections.emptyList();
 		fetchRecommendations();
 	}
@@ -2163,26 +2180,27 @@ public class FlipCopilotPlugin extends Plugin
 	}
 
 	/**
-	 * The Character's Free allowance is spent. The first exhausted answer drops
-	 * every piece of buy advice the plugin holds -- the pin, the shortlist and
-	 * its search suggestion, the Viewing item's Quote and every cached or
-	 * in-flight Quote the highlighters read -- and the session generation moves
-	 * on, so no reply asked before it can bring one back. Recording and
-	 * evidence delivery are untouched. EDT-only.
+	 * An accepted Recommendation or Quote answer at {@code revision} said
+	 * whether the Free allowance is spent; null {@code guidance} keeps the
+	 * guidance known (a Quote names one item). Becoming sell-only drops every
+	 * piece of buy advice the plugin holds -- the pin, the shortlist and its
+	 * search suggestion, the Viewing item's Quote -- and the session generation
+	 * moves on, so no reply asked before it can bring one back. Every cached or
+	 * in-flight Quote asked under the other kind stops serving the highlighters
+	 * with the same change. Recording and evidence delivery are untouched.
+	 * Returns the mode before. EDT-only.
 	 */
-	private void applyExhaustion(List<SellGuidance> guidance, @Nullable Long resetAtMs)
+	private AdviceMode applyAdviceMode(boolean exhausted, @Nullable List<SellGuidance> guidance,
+		@Nullable Long resetAtMs, long revision)
 	{
-		boolean first = session.exhaustion() == null;
-		session.exhaust(guidance, resetAtMs);
-		if (first)
+		AdviceMode before = adviceMode;
+		adviceMode = exhausted ? before.exhausted(revision, guidance, resetAtMs) : before.restored(revision);
+		if (adviceMode.kind() == AdviceMode.Kind.SELL_ONLY && before.kind() != AdviceMode.Kind.SELL_ONLY)
 		{
+			session.exhaust();
 			dropHeldAdvice();
-			if (personalQuotes != null)
-			{
-				personalQuotes.exhaust();
-			}
 		}
-		renderCurrentCandidate();
+		return before;
 	}
 
 	/** Drops the shortlist, its search suggestion and the Viewing item's Quote. EDT-only. */
@@ -2195,8 +2213,7 @@ public class FlipCopilotPlugin extends Plugin
 		currentItems = Collections.emptyList();
 		currentRemainingSlots = Integer.MAX_VALUE;
 		lastGeneratedAt = null;
-		viewingItemQuote = null;
-		viewingItemQuoteFailure = null;
+		closeViewingQuote();
 		personalPinQuoteItem = NO_ITEM;
 		panel.setShortlistAge(null);
 	}
@@ -2212,32 +2229,6 @@ public class FlipCopilotPlugin extends Plugin
 	 * answer that serves advice again lifts it. Recording and evidence
 	 * delivery are untouched. EDT-only.
 	 */
-	private void applyAccess(@Nullable CharacterAccess next, long revision)
-	{
-		if (revision <= appliedAccessRevision)
-		{
-			return;
-		}
-		appliedAccessRevision = revision;
-		applyAccess(next);
-	}
-
-	/** An older refusal drops advice, then asks again because a newer flight may be invalidated by deactivation. */
-	private boolean applyInactiveAccess(CharacterDetection.Character character, long revision)
-	{
-		if (panel == null || revision <= appliedAccessRevision)
-		{
-			return false;
-		}
-		boolean newerRequestIssued = revision < accessRevision.get();
-		applyAccess(character.currentAccess(), revision);
-		if (newerRequestIssued)
-		{
-			fetchRecommendations();
-		}
-		return true;
-	}
-
 	private void applyAccess(@Nullable CharacterAccess next)
 	{
 		DetectedCharacter detected = apiClient.detectedCharacter();
@@ -2249,16 +2240,41 @@ public class FlipCopilotPlugin extends Plugin
 		boolean wasInactive = previous != null && previous.inactive();
 		currentAccess = next == null ? null : next.orCapacityOf(previous);
 		panel.showAccess(currentAccess);
-		if (next != null && next.inactive() && !wasInactive)
+		if (next != null && next.inactive())
 		{
-			session.deactivate();
-			dropHeldAdvice();
-			if (personalQuotes != null)
+			adviceMode = adviceMode.deactivated();
+			if (!wasInactive)
 			{
-				personalQuotes.reset();
+				session.deactivate();
+				dropHeldAdvice();
+				if (personalQuotes != null)
+				{
+					personalQuotes.reset();
+				}
 			}
 		}
+		else
+		{
+			adviceMode = adviceMode.reactivated();
+		}
 		renderCurrentCandidate();
+	}
+
+	/** An older refusal drops advice, then asks again because a newer flight may be invalidated by deactivation. */
+	private boolean applyInactiveAccess(CharacterDetection.Character character, long revision)
+	{
+		if (panel == null || !adviceMode.accepts(revision))
+		{
+			return false;
+		}
+		boolean newerRequestIssued = revision < accessRevision.get();
+		adviceMode = adviceMode.superseded(revision);
+		applyAccess(character.currentAccess());
+		if (newerRequestIssued)
+		{
+			fetchRecommendations();
+		}
+		return true;
 	}
 
 	/**
@@ -2376,7 +2392,7 @@ public class FlipCopilotPlugin extends Plugin
 		}
 		catch (IllegalArgumentException e)
 		{
-			log.warn("decision for item {} not sent: {}", pending.itemId, e.getMessage());
+			log.warn("decision not sent: invalid input");
 		}
 	}
 
@@ -2527,8 +2543,7 @@ public class FlipCopilotPlugin extends Plugin
 			if (viewingItemId != NO_ITEM)
 			{
 				viewingItemId = NO_ITEM;
-				viewingItemQuote = null;
-				viewingItemQuoteFailure = null;
+				closeViewingQuote();
 				SwingUtilities.invokeLater(this::renderCurrentCandidate);
 			}
 			return;
@@ -2617,14 +2632,13 @@ public class FlipCopilotPlugin extends Plugin
 			return;
 		}
 		viewingItemId = itemId;
-		viewingItemQuote = null;
-		viewingItemQuoteFailure = null;
+		closeViewingQuote();
 		SwingUtilities.invokeLater(this::renderCurrentCandidate);
 		if (itemId != NO_ITEM && findCandidateByItemId(itemId) == null)
 		{
 			// Not one of the current shortlist candidates -- fetch an
 			// on-demand quote so the sidebar/prompt suggestion can still
-			// show a price for it (see viewingItemQuote's field comment).
+			// show a price for it (see viewingQuote's field comment).
 			fetchViewingItemQuote(itemId);
 		}
 	}
@@ -2845,21 +2859,43 @@ public class FlipCopilotPlugin extends Plugin
 	 */
 	private void refreshPersonalViewingQuote(int itemId)
 	{
-		int horizon = tradeHorizonTier.minutes();
-		ItemQuote quote = personalQuote(itemId, horizon);
-		if (itemId != viewingItemId)
+		ViewingQuote.Key key = currentViewingKey();
+		if (key == null || key.itemId() != itemId)
 		{
 			return;
 		}
-		if (quote != null)
+		viewingQuote.updateAndGet(v -> key.equals(currentViewingKey()) ? v.open(key) : v);
+		ItemQuote quote = personalQuote(itemId, key.horizonMinutes());
+		PersonalQuotes quotes = personalQuotes;
+		PersonalQuotes.Failure failure = quote == null && quotes != null
+			? quotes.failure(itemId, key.horizonMinutes()) : null;
+		viewingQuote.updateAndGet(v -> key.equals(currentViewingKey()) ? v.publish(key, quote, failure) : v);
+	}
+
+	/**
+	 * What a Viewing item lookup is asked under right now: the item, the trade
+	 * horizon, spendable gold and the context generation that drops replies asked before a
+	 * reset, a game-context change or a personal context revision. Null when no item is viewed. Safe
+	 * from the client thread and the EDT.
+	 */
+	@Nullable
+	private ViewingQuote.Key currentViewingKey()
+	{
+		int itemId = viewingItemId;
+		if (itemId == NO_ITEM)
 		{
-			viewingItemQuote = quote;
-			viewingItemQuoteFailure = null;
+			return null;
 		}
-		else if (personalQuotes != null)
-		{
-			viewingItemQuoteFailure = personalQuotes.failure(itemId, horizon);
-		}
+		return new ViewingQuote.Key(itemId, tradeHorizonTier.minutes(),
+			viewingGeneration.get() + gameSession.get().contextGeneration() + personalContextRevision.get(),
+			currentGoldCount);
+	}
+
+	/** Drops the Viewing item's Quote and every lookup still out for it. Safe from any thread. */
+	private void closeViewingQuote()
+	{
+		viewingGeneration.incrementAndGet();
+		viewingQuote.set(ViewingQuote.CLOSED);
 	}
 
 	/** buy/sell/qty for whatever's actually open in the offer screen right now, or null if neither a matched shortlist candidate nor a viewing quote has one. */
@@ -2880,7 +2916,7 @@ public class FlipCopilotPlugin extends Plugin
 	/**
 	 * Resolves the numbers to use for whatever's open in the offer screen: the
 	 * matched shortlist candidate if viewingItemId is one, else the on-demand
-	 * viewingItemQuote if it has a viable quote, else null. Called from both
+	 * viewingQuote if it holds a viable Quote for the current key, else null. Called from both
 	 * the client thread (onGameTick) and the EDT (fillPrice/fillQuantity) --
 	 * safe from either, like findCandidateByItemId, since it only reads
 	 * volatile fields.
@@ -2893,8 +2929,8 @@ public class FlipCopilotPlugin extends Plugin
 		{
 			return new ViewingPricing(matched.getBuy(), matched.getSell(), matched.getQty());
 		}
-		ItemQuote quote = viewingItemQuote;
-		if (quote != null && quote.getItemId() == viewingItemId && quote.hasQuote())
+		ItemQuote quote = viewingQuote.get().quoteFor(currentViewingKey());
+		if (quote != null && quote.hasQuote())
 		{
 			return new ViewingPricing(quote.getBuy(), quote.getSell(), quote.getQty());
 		}
@@ -2998,7 +3034,6 @@ public class FlipCopilotPlugin extends Plugin
 		GrandExchangeOffer offer = event.getOffer();
 		GrandExchangeOfferState state = offer.getState();
 		int itemId = offer.getItemId();
-		log.warn("GE offer changed: slot={} state={} itemId={}", event.getSlot(), state, itemId);
 		// Recomputed here, on the client thread this subscriber runs on, so
 		// cached Quotes stop answering for the old snapshot at once. The
 		// refresh itself waits for the next GameTick, whose read already
@@ -3011,7 +3046,6 @@ public class FlipCopilotPlugin extends Plugin
 				|| state == GrandExchangeOfferState.BOUGHT;
 			if (buyOffer && session.pinnedItemId() == itemId)
 			{
-				log.warn("GE offer changed: itemId={} matches the pinned candidate -- unpinning", itemId);
 				RecommendationSession.PendingDecision pending = session.pendingDecision();
 				session.accept();
 				reportDecision(pending, "accept");
@@ -3082,7 +3116,7 @@ public class FlipCopilotPlugin extends Plugin
 	 */
 	private int displayedItemId()
 	{
-		if (session.exhaustion() != null)
+		if (adviceMode.kind() == AdviceMode.Kind.SELL_ONLY)
 		{
 			return NO_ITEM;
 		}
@@ -3133,17 +3167,18 @@ public class FlipCopilotPlugin extends Plugin
 			panel.showIdentificationPending();
 			return;
 		}
-		RecommendationSession.Exhaustion exhaustion = session.exhaustion();
-		if (exhaustion != null && exhaustion.guidance.isEmpty())
+		AdviceMode advice = adviceMode;
+		boolean sellOnly = advice.kind() == AdviceMode.Kind.SELL_ONLY;
+		if (sellOnly && advice.guidance().isEmpty())
 		{
 			// The upgrade card says what the billing notice would.
-			panel.showAccessGuide(AccessGuide.exhausted(exhaustion.resetAtMs, access == null ? null : access.notice()));
+			panel.showAccessGuide(AccessGuide.exhausted(advice.resetAtMs(), access == null ? null : access.notice()));
 			return;
 		}
 		panel.showBillingNotice(access == null ? null : AccessGuide.notice(access));
-		if (exhaustion != null)
+		if (sellOnly)
 		{
-			panel.showSellGuidance(exhaustion.guidance);
+			panel.showSellGuidance(advice.guidance());
 			return;
 		}
 		if (viewingItemId != NO_ITEM)
@@ -3153,17 +3188,21 @@ public class FlipCopilotPlugin extends Plugin
 			{
 				refreshPersonalViewingQuote(viewingItemId);
 			}
+			ViewingQuote.Key key = currentViewingKey();
+			ViewingQuote view = viewingQuote.get();
+			ItemQuote quote = view.quoteFor(key);
+			PersonalQuotes.Failure failure = view.failureFor(key);
 			if (matched != null)
 			{
 				panel.showViewingCandidate(matched);
 			}
-			else if (viewingItemQuote != null)
+			else if (quote != null)
 			{
-				panel.showViewingQuote(viewingItemQuote);
+				panel.showViewingQuote(quote);
 			}
-			else if (viewingItemQuoteFailure != null)
+			else if (failure != null)
 			{
-				panel.showViewingQuoteUnavailable(viewingItemId, viewingItemQuoteFailure);
+				panel.showViewingQuoteUnavailable(viewingItemId, failure);
 			}
 			else
 			{
@@ -3278,10 +3317,10 @@ public class FlipCopilotPlugin extends Plugin
 		clientToolbar.removeNavigation(navButton);
 		currentItems = Collections.emptyList();
 		session.startNewSession();
+		adviceMode = adviceMode.newSession();
 		lastGeneratedAt = null;
 		viewingItemId = NO_ITEM;
-		viewingItemQuote = null;
-		viewingItemQuoteFailure = null;
+		closeViewingQuote();
 		resetClientGeState();
 		currentGoldCount = 0;
 		gameSession.updateAndGet(GameSession::stopped);

@@ -215,7 +215,13 @@ func (s *Server) writeConnection(w http.ResponseWriter, c journal.CharacterConne
 	}
 	if c.Confirmed {
 		resp.Status = "confirmed"
-		resp.Character = toCharacterJSON(*c.Character)
+		character, err := toCharacterJSON(*c.Character)
+		if err != nil {
+			s.logger.Printf("flip web: character connection: %v", err)
+			writeError(w, http.StatusInternalServerError, "could not complete the character connection")
+			return
+		}
+		resp.Character = character
 	}
 	writeJSON(w, http.StatusOK, resp)
 }

@@ -4,7 +4,6 @@ import { beforeEach, expect, it, vi } from 'vitest'
 import { VerifyEmail } from './Verification'
 import { ConfirmEmailChange, ForgotPassword, ResetPassword } from './Recovery'
 import { createSession } from '../../infrastructure/session'
-import { identitySchema } from '../../infrastructure/schemas'
 import {
   rememberAuthorization,
   takeEmailedToken,
@@ -21,6 +20,12 @@ import {
 import type { Fixture } from '../../../tests/fixtures'
 
 const token = 'ZW1haWxlZC1saW5rLXRva2VuLWZvci1pc3N1ZS0yNzQtdGVzdHM'
+const activationPassword = '  the mailbox owner’s password  '
+async function submitVerification() {
+  const user = userEvent.setup()
+  await user.type(screen.getByLabelText('New password'), activationPassword)
+  await user.click(screen.getByRole('button', { name: 'Verify email' }))
+}
 function open(path: string, fragment = token) {
   window.history.replaceState(null, '', path + '#' + fragment)
   takeEmailedToken()
@@ -31,24 +36,8 @@ function server(answers: Record<string, Fixture>, identity = 'me_anonymous') {
     const path = typeof input === 'string' ? input : ''
     if (path === '/api/auth/csrf')
       return Promise.resolve(response(getFixture(sessionFixtures, 'csrf')))
-    if (path === '/api/me') {
-      if (identity === 'me_pending_verified') {
-        const user = identitySchema.parse(
-          getFixture(sessionFixtures, 'me_pending').body,
-        ).user
-        return Promise.resolve(
-          response({
-            status: 200,
-            body: {
-              auth_kind: 'browser',
-              device_id: null,
-              user: { ...user, status: 'active', email_verified: true },
-            },
-          }),
-        )
-      }
+    if (path === '/api/me')
       return Promise.resolve(response(getFixture(sessionFixtures, identity)))
-    }
     const answer = answers[path]
     if (!answer) throw new Error('Unexpected request ' + path)
     sent.push({
@@ -60,9 +49,6 @@ function server(answers: Record<string, Fixture>, identity = 'me_anonymous') {
   return {
     sent,
     session: createSession({ fetcher }),
-    become: (next: string) => {
-      identity = next
-    },
   }
 }
 beforeEach(() => window.localStorage.clear())
@@ -92,6 +78,29 @@ it('explains a reset request security failure without implying a signed-in sessi
   ).toBe(false)
 })
 
+it('replaces a sent reset request with its acknowledgement once', async () => {
+  const { session, sent } = server({
+    '/api/auth/password/reset-request': getFixture(
+      recoveryFixtures,
+      'reset_request',
+    ),
+  })
+  render(<ForgotPassword session={session} returnTo={undefined} />)
+  const user = userEvent.setup()
+  await user.type(screen.getByLabelText('Email address'), 'reset@example.com')
+  await user.click(screen.getByRole('button', { name: 'Send reset link' }))
+  const acknowledgement = await screen.findByRole('status')
+  expect(document.activeElement).toBe(acknowledgement)
+  expect(screen.queryByRole('form', { name: 'Reset your password' })).toBeNull()
+  expect(screen.queryByRole('alert')).toBeNull()
+  expect(sent).toEqual([
+    {
+      path: '/api/auth/password/reset-request',
+      body: { email: 'reset@example.com' },
+    },
+  ])
+})
+
 it('verifies only when asked and resumes the pending Plugin request through sign-in', async () => {
   rememberAuthorization('opaque-274')
   open('/verify-email')
@@ -101,11 +110,24 @@ it('verifies only when asked and resumes the pending Plugin request through sign
   render(<VerifyEmail session={session} />)
   expect(window.location.hash).toBe('')
   expect(sent).toEqual([])
-  await userEvent
-    .setup()
-    .click(screen.getByRole('button', { name: 'Verify email' }))
+  const field = screen.getByLabelText<HTMLInputElement>('New password')
+  expect(field.autocomplete).toBe('new-password')
+  expect(field.value).toBe('')
+  const user = userEvent.setup()
+  await user.type(field, 'too short')
+  await user.click(screen.getByRole('button', { name: 'Verify email' }))
+  expect(document.activeElement).toBe(screen.getByRole('alert'))
+  expect(sent).toEqual([])
+  await user.clear(field)
+  await submitVerification()
   await screen.findByRole('heading', { name: 'Email verified' })
-  expect(sent).toEqual([{ path: '/api/auth/email/verify', body: { token } }])
+  expect(screen.queryByLabelText('New password')).toBeNull()
+  expect(sent).toEqual([
+    {
+      path: '/api/auth/email/verify',
+      body: { token, new_password: activationPassword },
+    },
+  ])
   expect(
     screen
       .getByRole('link', { name: 'Continue to sign in' })
@@ -113,27 +135,24 @@ it('verifies only when asked and resumes the pending Plugin request through sign
   ).toBe('/login?return_to=%2Fauthorize%3Frequest_id%3Dopaque-274')
 })
 
-it('sends a signed-in Account straight back to the request it started', async () => {
+it('retires the pending identity and resumes the request through sign-in', async () => {
   rememberAuthorization('opaque-274')
   open('/verify-email')
-  const { session, become } = server(
+  const { session } = server(
     { '/api/auth/email/verify': getFixture(authorizationFixtures, 'verify') },
     'me_pending',
   )
   await session.resolveIdentity()
   render(<VerifyEmail session={session} />)
-  become('me_pending_verified')
-  await userEvent
-    .setup()
-    .click(screen.getByRole('button', { name: 'Verify email' }))
+  await submitVerification()
   expect(
     (
       await screen.findByRole('link', {
-        name: 'Continue to RuneLite connection',
+        name: 'Continue to sign in',
       })
     ).getAttribute('href'),
-  ).toBe('/authorize?request_id=opaque-274')
-  expect(session.getSnapshot().status).toBe('verified')
+  ).toBe('/login?return_to=%2Fauthorize%3Frequest_id%3Dopaque-274')
+  expect(session.getSnapshot().status).toBe('anonymous')
 })
 
 it('sends a different signed-in Account through sign-in after redeeming a link', async () => {
@@ -145,15 +164,13 @@ it('sends a different signed-in Account through sign-in after redeeming a link',
   )
   await session.resolveIdentity()
   render(<VerifyEmail session={session} />)
-  await userEvent
-    .setup()
-    .click(screen.getByRole('button', { name: 'Verify email' }))
+  await submitVerification()
   expect(
     (
       await screen.findByRole('link', { name: 'Continue to sign in' })
     ).getAttribute('href'),
   ).toBe('/login?return_to=%2Fauthorize%3Frequest_id%3Dopaque-274')
-  expect(session.getSnapshot().status).toBe('verified')
+  expect(session.getSnapshot().status).toBe('anonymous')
 })
 
 it('requires an address to resend when a signed-in Account opens an unusable link', async () => {
@@ -173,10 +190,9 @@ it('requires an address to resend when a signed-in Account opens an unusable lin
   )
   await session.resolveIdentity()
   render(<VerifyEmail session={session} />)
-  await userEvent
-    .setup()
-    .click(screen.getByRole('button', { name: 'Verify email' }))
+  await submitVerification()
   await screen.findByRole('alert')
+  expect(session.getSnapshot().status).toBe('pending')
   expect(screen.getByLabelText('Email address')).toBeTruthy()
   await userEvent
     .setup()
@@ -201,7 +217,7 @@ it('explains an unusable verification link and offers the generic resend', async
   })
   const user = userEvent.setup()
   render(<VerifyEmail session={session} />)
-  await user.click(screen.getByRole('button', { name: 'Verify email' }))
+  await submitVerification()
   expect((await screen.findByRole('alert')).textContent).toContain(
     'can’t be used',
   )

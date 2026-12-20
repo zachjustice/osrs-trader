@@ -15,13 +15,15 @@ import (
 	"github.com/zachjustice/osrs-trader/internal/journal/journaltest"
 )
 
-func newPluginBillingServer(t *testing.T) *Server {
+func newBillingContextServer(t *testing.T) (*Server, *stripefake.Fake) {
 	t.Helper()
 	fake := stripefake.New(stripefake.Options{SecretKey: "sk_test_flip", WebhookSecret: "whsec_test_flip"})
 	provider := httptest.NewServer(fake.Handler())
 	t.Cleanup(provider.Close)
 	fake.SetPublicURL(provider.URL)
-	return mustNewServer(t, Config{JournalPath: journaltest.Fresh(t, createFreshJournal), Billing: billing.NewClient(billing.Config{SecretKey: "sk_test_flip", WebhookSecret: "whsec_test_flip", ProductID: "prod_test_flip", Prices: billing.Prices{Monthly: "price_test_monthly", Annual: "price_test_annual"}}, provider.URL)})
+	s := mustNewServer(t, Config{JournalPath: journaltest.Fresh(t, createFreshJournal), Billing: billing.NewClient(billing.Config{SecretKey: "sk_test_flip", WebhookSecret: "whsec_test_flip", ProductID: "prod_test_flip", Prices: billing.Prices{Monthly: "price_test_monthly", Annual: "price_test_annual"}}, provider.URL)})
+	s.security = SecurityConfig{Origin: "https://example.com", scheme: "https", host: "example.com"}
+	return s, fake
 }
 
 func postBillingContext(s *Server, token, path string) *httptest.ResponseRecorder {
@@ -33,7 +35,7 @@ func postBillingContext(s *Server, token, path string) *httptest.ResponseRecorde
 // The context a Plugin opens names the Character it asked for, and only a
 // Browser signed in to that Character's Account can read it back.
 func TestPluginBillingContextOpensBillingForItsOwnCharacter(t *testing.T) {
-	s := newPluginBillingServer(t)
+	s, _ := newBillingContextServer(t)
 	client := verifiedRenewalClient(t, s)
 	alt := seedAlternateCharacter(t, s.journalPath, testOwnerID)
 	token := issuePluginBearer(t, s, client, "")
@@ -131,7 +133,7 @@ func TestSuggestedPlanHoldsTheFreeCharacterOrAddsOnePack(t *testing.T) {
 // Every Character carries the Account's latest payment outcome, so an
 // otherwise active one shows the notice too, and a newer outcome replaces it.
 func TestCharacterAccessCarriesTheLatestPaymentOutcome(t *testing.T) {
-	s := newPluginBillingServer(t)
+	s, _ := newBillingContextServer(t)
 	alt := seedAlternateCharacter(t, s.journalPath, testOwnerID)
 	db := openJournalFile(t, s.journalPath)
 	notices := func() map[string]string {
@@ -143,7 +145,7 @@ func TestCharacterAccessCarriesTheLatestPaymentOutcome(t *testing.T) {
 		out := map[string]string{}
 		for _, c := range listed.Characters {
 			kind := ""
-			if n := decisionForCharacter(c).BillingNotice; n != nil {
+			if n := mustSucceed[access.Contract](t)(decisionForCharacter(c)).BillingNotice; n != nil {
 				kind = n.Kind
 			}
 			out[c.CharacterID] = kind

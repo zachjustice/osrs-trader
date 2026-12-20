@@ -1,0 +1,40 @@
+# clove: copy-on-write worktrees. https://github.com/pierre-borckmans/clove
+# `warm` runs in the golden image (init/refresh); `setup` runs in each new
+# clone, and only when a `watch` path changed since the golden commit.
+
+base = "origin/main"
+
+[[step]]
+name = "go"
+warm = "go mod download"
+watch = [
+    "go.mod",
+    "go.sum",
+]
+tool = "go"
+
+[[step]]
+name = "go-e2e"
+warm = "cd e2e && go mod download"
+watch = [
+    "e2e/go.mod",
+    "e2e/go.sum",
+]
+tool = "go"
+
+[[step]]
+name = "gradle-runelite-plugin"
+warm = "cd runelite-plugin && ./gradlew --no-daemon --quiet dependencies"
+watch = [
+    "runelite-plugin/gradle/libs.versions.toml",
+    "runelite-plugin/*.gradle*",
+    "runelite-plugin/gradle/wrapper/gradle-wrapper.properties",
+]
+tool = "gradle"
+
+[[step]]
+name = "npm-web"
+warm = "cd web && npm ci --no-audit --no-fund"
+setup = "cd web && npm ci --prefer-offline --no-audit --no-fund"
+watch = ["web/package-lock.json"]
+tool = "npm"
