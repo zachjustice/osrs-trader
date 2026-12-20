@@ -31,7 +31,7 @@ runs completed. The required low-fill and sparse-revisit signs remain unknown.
 Each arm starts each block with 8.5M gp and eight Slots. Rates divide total
 after-tax sold profit by total occupied Slot-hours across d01–d11 (August 13
 through October 25, 2026 UTC). Both pairs exceed the eight-block minimum.
-The embargo excluded 55 of 444 decision times for A1 and 44 for A3a.
+The embargo excluded 56 of 444 decision times for A1 and 44 for A3a.
 Intervals use 2,000 paired block resamples with seed 582.
 
 Candidate minus same-tier control, in gp/slot-hr at four-hour revisits.
@@ -68,7 +68,8 @@ Valuation includes remaining Holdings marked at bid. All units had marks.
 | A3a | 15.31 | 37% | 1,068 | 34 | 6 | 0 |
 
 - **G1–G3** passed for both. Valuation-inclusive profit rose and terminal cost
-  fell. Neither candidate alone exceeded 2.125M gp of Holdings in any block.
+  fell. Both candidates and their controls exceeded 2.125M gp in terminal
+  Holdings cost in every block, so neither crossed that threshold alone.
   All four arms had zero losing trades, drawdown and undeparted Offers.
 - **G4** compares whole-period valuation differences separately against −5%
   of starting gold. On db-prefilter, A1 passed 9/11. At 2M gp the differences
