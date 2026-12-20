@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/zachjustice/osrs-trader/e2e/harness"
+	"github.com/zachjustice/osrs-trader/e2e/harness/hermetic"
 )
 
 const (
@@ -47,22 +48,12 @@ func startFakeStripe(t *testing.T, webhook, certFile string) *fakeStripe {
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build fakestripe: %v\n%s", err, out)
 	}
-	addr := harness.FreeLoopbackAddr(t)
-	cmd := exec.Command(bin, "-addr", addr, "-webhook", webhook, "-cert", certFile)
-	if err := cmd.Start(); err != nil {
+	proc, origin, err := hermetic.StartFakeStripe(bin, "-webhook", webhook, "-cert", certFile)
+	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
-	f := &fakeStripe{t: t, url: "http://" + addr}
-	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(50 * time.Millisecond) {
-		if resp, err := http.Get(f.url + "/_fake/state"); err == nil {
-			resp.Body.Close()
-			return f
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("fake Stripe never answered")
-		}
-	}
+	t.Cleanup(proc.Stop)
+	return &fakeStripe{t: t, url: origin}
 }
 
 func (f *fakeStripe) post(path, body string) {

@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/zachjustice/osrs-trader/e2e/harness/hermetic"
 )
 
 type qaEvent struct {
@@ -204,7 +206,9 @@ func startQA(t *testing.T, qaBin, root, flipBin, stripeBin string, clockFile ...
 			err = fmt.Errorf("QA exited before reporting ready")
 		}
 		t.Fatalf("start e2e/tools/qa: %v\n%s", err, diagnostics.String())
-	case <-time.After(45 * time.Second):
+	// Each of the fake Stripe, scorer and web children has a 20s startup
+	// budget. Leave room for the launcher to report their own errors.
+	case <-time.After(3*hermetic.DefaultReadyTimeout + 10*time.Second):
 		t.Fatalf("e2e/tools/qa did not report ready\n%s", diagnostics.String())
 	}
 	return "", "", "", "", nil

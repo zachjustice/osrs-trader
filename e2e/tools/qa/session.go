@@ -100,7 +100,7 @@ type session struct {
 	WebDist       string
 	FakeStripeURL string
 	clockFile     string
-	fakeStripe    *exec.Cmd
+	fakeStripe    *hermetic.WebProcess
 	// Mail is the capture server the process delivers to.
 	Mail *hermetic.MailServer
 	// Plugin is this session's loopback PKCE authorization request.
@@ -315,42 +315,20 @@ func startSessionOnce(opts options, portOn func(string) (string, error)) (*sessi
 	}
 
 	if opts.FakeStripeBin != "" {
-		stripePort, portErr := freePortOn("127.0.0.1")
-		if portErr != nil {
-			return nil, portErr
-		}
-		stripeAddr := net.JoinHostPort("127.0.0.1", stripePort)
-		s.FakeStripeURL = "http://" + stripeAddr
-		args := []string{"-addr", stripeAddr, "-webhook", s.BaseURL + "/api/billing/stripe-webhook", "-cert", s.CertFile}
+		args := []string{"-webhook", s.BaseURL + "/api/billing/stripe-webhook", "-cert", s.CertFile}
 		if opts.ClockFile != "" {
 			args = append(args, "-short-period-seconds", "120")
 		}
-		s.fakeStripe = exec.Command(opts.FakeStripeBin, args...)
-		s.fakeStripe.Stdout, s.fakeStripe.Stderr = log, log
-		if err := s.fakeStripe.Start(); err != nil {
-			return nil, fmt.Errorf("start fake Stripe: %w", err)
+		s.fakeStripe, s.FakeStripeURL, err = hermetic.StartFakeStripe(opts.FakeStripeBin, args...)
+		if err != nil {
+			return nil, err
 		}
+		fmt.Fprintf(log, "fake Stripe ready at %s\n", s.FakeStripeURL)
 		defer func() {
 			if !started {
-				_ = s.fakeStripe.Process.Kill()
-				_ = s.fakeStripe.Wait()
+				s.fakeStripe.Stop()
 			}
 		}()
-		ready := false
-		for i := 0; i < 50; i++ {
-			resp, err := http.Get(s.FakeStripeURL + "/_fake/state")
-			if err == nil {
-				_ = resp.Body.Close()
-				ready = resp.StatusCode == http.StatusOK
-				if ready {
-					break
-				}
-			}
-			time.Sleep(100 * time.Millisecond)
-		}
-		if !ready {
-			return nil, errors.New("fake Stripe did not start")
-		}
 	}
 
 	probe, err := s.newClient()
@@ -514,8 +492,7 @@ func (s *session) close() {
 		}
 		s.Mail.Stop()
 		if s.fakeStripe != nil {
-			_ = s.fakeStripe.Process.Kill()
-			_ = s.fakeStripe.Wait()
+			s.fakeStripe.Stop()
 		}
 		if s.removeDir {
 			_ = os.RemoveAll(s.Dir)
