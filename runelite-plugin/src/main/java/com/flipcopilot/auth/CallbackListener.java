@@ -20,7 +20,8 @@ import java.util.regex.Pattern;
  * The one short-lived listener that receives the Browser's redirect. It binds
  * an explicit numeric loopback address on port 0 (IPv4 first, then IPv6; never
  * a wildcard, never a name), answers exactly one fixed path, and stops after
- * the first valid terminal callback.
+ * the first valid terminal callback. Shutdown closes the listening socket
+ * immediately and gives in-flight exchanges up to one second to finish.
  *
  * What it accepts: {@code GET /callback} with exactly {@code state} and one of
  * {@code code} or {@code error}, each present once, {@code state} equal to the
@@ -268,13 +269,19 @@ final class CallbackListener implements AutoCloseable
 		exchange.getResponseBody().close();
 	}
 
-	/** Stops listening now. Safe to call more than once and from a handler thread. */
+	/**
+	 * Closes the listening socket immediately and allows in-flight exchanges
+	 * to finish for up to one second. Safe to call repeatedly and from a handler.
+	 */
 	@Override
 	public void close()
 	{
 		if (closed.compareAndSet(false, true))
 		{
-			server.stop(0);
+			// JDK 11's immediate stop can race with the dispatcher registering
+			// a newly accepted socket, leaving its peer waiting for headers.
+			// Let the dispatcher drain active exchanges before closing sockets.
+			server.stop(1);
 			handlers.shutdown();
 		}
 	}

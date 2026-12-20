@@ -20,6 +20,7 @@ import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CyclicBarrier;
@@ -27,6 +28,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import org.junit.After;
 import org.junit.Test;
 
@@ -500,15 +502,21 @@ public class BrowserAuthorizationTest
 		String redirect = redirectUri();
 		String query = "/callback?code=abc&state=" + enc(state());
 		int callers = 6;
-		ExecutorService pool = Executors.newFixedThreadPool(callers);
+		List<Thread> workers = new ArrayList<>();
+		ExecutorService pool = Executors.newFixedThreadPool(callers, task -> {
+			Thread worker = new Thread(task, "callback-caller-" + workers.size());
+			worker.setDaemon(true);
+			workers.add(worker);
+			return worker;
+		});
 		CyclicBarrier barrier = new CyclicBarrier(callers);
 		try
 		{
-			List<Future<Integer>> results = new java.util.ArrayList<>();
+			List<Future<Integer>> results = new ArrayList<>();
 			for (int i = 0; i < callers; i++)
 			{
 				results.add(pool.submit(() -> {
-					barrier.await();
+					barrier.await(5, TimeUnit.SECONDS);
 					try
 					{
 						return get(redirect, query);
@@ -529,12 +537,34 @@ public class BrowserAuthorizationTest
 			}
 			assertEquals(1, wins);
 		}
+		catch (TimeoutException timeout)
+		{
+			throw new AssertionError(callbackWorkerDetails("Callback workers did not finish", workers));
+		}
 		finally
 		{
 			pool.shutdownNow();
+			if (!pool.awaitTermination(10, TimeUnit.SECONDS))
+			{
+				throw new AssertionError(callbackWorkerDetails("Callback workers did not terminate", workers));
+			}
 		}
 		h.await(Phase.EXCHANGING);
 		assertEquals(1, h.exchanger.grants.size());
+	}
+
+	private static String callbackWorkerDetails(String message, List<Thread> workers)
+	{
+		StringBuilder details = new StringBuilder(message);
+		for (Thread worker : workers)
+		{
+			details.append("\n").append(worker.getName()).append(" ").append(worker.getState());
+			for (StackTraceElement frame : worker.getStackTrace())
+			{
+				details.append("\n  ").append(frame);
+			}
+		}
+		return details.toString();
 	}
 
 	@Test

@@ -4,6 +4,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.InetAddress;
+import java.net.SocketTimeoutException;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
@@ -333,15 +334,29 @@ final class AuthorizationHarness
 		connection.setRequestMethod(method);
 		connection.setInstanceFollowRedirects(false);
 		connection.setUseCaches(false);
+		connection.setConnectTimeout(5_000);
+		connection.setReadTimeout(5_000);
+		String phase = "connecting";
 		try
 		{
+			connection.connect();
+			phase = "waiting for response headers";
 			int code = connection.getResponseCode();
-			InputStream body = code >= 400 ? connection.getErrorStream() : connection.getInputStream();
-			if (body != null)
+			phase = "reading response body";
+			try (InputStream body = code >= 400 ? connection.getErrorStream() : connection.getInputStream())
 			{
-				body.readAllBytes();
+				if (body != null)
+				{
+					body.readAllBytes();
+				}
 			}
 			return code;
+		}
+		catch (SocketTimeoutException timeout)
+		{
+			// A timed-out caller is a test failure, even in tests that permit
+			// connection refusal. Never include the callback URL or query.
+			throw new AssertionError("Callback timed out while " + phase);
 		}
 		finally
 		{
