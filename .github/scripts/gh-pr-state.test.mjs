@@ -68,10 +68,15 @@ test("ciFromRun: a draft with a failed aggregate and skipped tests has no test v
 });
 
 test("ciFromRun: wait for change detection when a completed aggregate failure is only partially reported", () => {
-  const partial = run({ conclusion: "failure", jobs: [job("PR checks", "failure")] });
-  const { checks } = ciFromRun(partial);
-  assert.deepEqual(checks.map(check => check.conclusion), [null]);
-  assert.equal(mergesOn(checks), false);
+  for (const jobs of [
+    [job("PR checks", "failure")],
+    [job("go", "skipped"), job("web", "skipped")],
+    [job("PR checks", "failure"), job("go", "skipped")],
+  ]) {
+    const { checks } = ciFromRun(run({ conclusion: "failure", jobs }));
+    assert.deepEqual(checks.map(check => check.conclusion), [null]);
+    assert.equal(mergesOn(checks), false);
+  }
 });
 
 // Observed on a real draft run: completed, conclusion skipped, and for a few

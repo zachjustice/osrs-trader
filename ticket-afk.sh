@@ -318,7 +318,8 @@ push_branch() {
 
 # Every push onto an open PR lands on a draft. Pushed onto a ready PR, the new
 # head would start a CI run while it waits for the re-review that may well
-# replace it; on a draft it costs nothing until run_ready marks it ready.
+# replace it; on a draft only the required check runs until run_ready
+# marks the PR ready.
 # `gh pr ready --undo` on a draft is a no-op, so nothing here asks first.
 push_to_draft() {
   local wt="$1" num="$2" pr="$3" failure="$4"

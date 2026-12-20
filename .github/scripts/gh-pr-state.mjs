@@ -73,9 +73,11 @@ export function ciFromRun(run) {
   const changes = jobs.find(job => job.name === DRAFT_GATED_JOB);
   const draft = run.conclusion === "skipped" || changes?.conclusion === "skipped";
   const ciRun = { id: run.databaseId, status: run.status, draft };
-  // A draft aggregate failure may be reported before its skipped changes job.
-  // Wait for change detection to distinguish this from a real test failure.
-  if ((!changes && jobs.some(job => job.name === "PR checks")) ||
+  // A draft may list only its failed aggregate or skipped test jobs before
+  // its skipped changes job appears. Wait to distinguish a real test failure.
+  const possiblyDraft = !changes && jobs.length > 0 &&
+    jobs.every(job => job.name === "PR checks" || job.conclusion === "skipped");
+  if (possiblyDraft ||
       run.conclusion === "neutral" ||
       (run.conclusion === "success" && changes?.conclusion !== "success")) {
     return { checks: noVerdict, ciRun };
