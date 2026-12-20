@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -234,6 +235,7 @@ func strataToJSON(strata []calibrate.Stratum) []jsonStratum {
 }
 
 type jsonLeg struct {
+	Selection *calibrate.SelectionCounts `json:"selection_counts,omitempty"`
 	// The original fields remain the legacy completed-within diagnostic for
 	// compatibility. Explicit reconstructed fields below drive the new audit.
 	N                int                  `json:"n"`
@@ -269,11 +271,12 @@ type jsonLeg struct {
 }
 
 type jsonCalibrateOut struct {
+	Selection *calibrate.Selection `json:"selection,omitempty"`
 	// HorizonHours is retained as the buy-horizon compatibility alias.
 	HorizonHours     float64 `json:"horizon_hours"`
 	BuyHorizonHours  float64 `json:"buy_horizon_hours"`
 	SellHorizonHours float64 `json:"sell_horizon_hours"`
-	// Evidence is the account-wide count of observation evidence excluded
+	// Evidence counts observation evidence excluded
 	// from timing; see journal.TimingExclusions.
 	Evidence journal.TimingExclusions `json:"evidence_exclusions"`
 	Buy      jsonLeg                  `json:"buy"`
@@ -302,7 +305,8 @@ func legToJSON(l calibrate.LegResult) jsonLeg {
 		bounds[i] = jsonBiasBound{C: b.C, Low: round(b.Low, 4), High: round(b.High, 4)}
 	}
 	out := jsonLeg{
-		N: l.Legacy.N, NItems: l.Legacy.NItems, Spearman: round(l.Legacy.Spearman, 4),
+		Selection: l.Selection,
+		N:         l.Legacy.N, NItems: l.Legacy.NItems, Spearman: round(l.Legacy.Spearman, 4),
 		Sweep: sweepToJSON(l.Legacy.Sweep), NCensored: l.NCensored, Discards: l.Discards,
 		Cohorts: jsonCohorts{
 			CompletedWithin: l.Cohorts.CompletedWithin,
@@ -362,7 +366,8 @@ func newCalibrateFillCmd() *cobra.Command {
 	var configPath string
 	var userID, characterID string
 	var horizonHours, buyHorizonHours, sellHorizonHours float64
-	var endTS int64
+	var startTS, endTS int64
+	var selection calibrate.Selection
 	var jsonOutput bool
 
 	cmd := &cobra.Command{
@@ -390,7 +395,11 @@ func newCalibrateFillCmd() *cobra.Command {
 	cmd.Flags().Float64Var(&horizonHours, "horizon", 0, "Compatibility alias: set both leg windows in hours")
 	cmd.Flags().Float64Var(&buyHorizonHours, "buy-horizon", 0, "Buy window in hours (default: config's horizon_hours)")
 	cmd.Flags().Float64Var(&sellHorizonHours, "sell-horizon", 0, "Sell window in hours (default: config's sell_window_hours)")
-	cmd.Flags().Int64Var(&endTS, "end-ts", 0, "Bound analysis to offers whose window ends at or before this unix-second timestamp")
+	cmd.Flags().Int64Var(&startTS, "start-ts", 0, "Include Offers posted at or after this UTC Unix second")
+	cmd.Flags().Int64Var(&endTS, "end-ts", 0, "Include full leg deadlines at or before this UTC Unix second")
+	cmd.Flags().StringVar(&selection.Origin, "origin", "", "Offer origin (posted, adopted or imported)")
+	cmd.Flags().IntVar(&selection.TierMinutes, "tier-minutes", 0, "Linked accepted Decision's round-trip tier in minutes")
+	cmd.Flags().Int64Var(&selection.Semantics, "semantics", 0, "Linked accepted Decision's recommendation semantics version")
 	cmd.Flags().BoolVar(&jsonOutput, "json", false, "Print one JSON object instead of the report")
 
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
@@ -409,9 +418,28 @@ func newCalibrateFillCmd() *cobra.Command {
 		if cmd.Flags().Changed("sell-horizon") {
 			sellH = sellHorizonHours
 		}
-		var endTSPtr *int64
-		if cmd.Flags().Changed("end-ts") {
-			endTSPtr = &endTS
+		flags := cmd.Flags()
+		if flags.Changed("start-ts") {
+			selection.StartTS = &startTS
+		}
+		if flags.Changed("end-ts") {
+			selection.EndTS = &endTS
+		}
+		if flags.Changed("origin") && selection.Origin == "" {
+			return fmt.Errorf("--origin must be posted, adopted or imported")
+		}
+		if flags.Changed("tier-minutes") && selection.TierMinutes <= 0 {
+			return fmt.Errorf("--tier-minutes must be positive")
+		}
+		if flags.Changed("semantics") && selection.Semantics <= 0 {
+			return fmt.Errorf("--semantics must be positive")
+		}
+		if err := selection.Validate(); err != nil {
+			return err
+		}
+		var filters *calibrate.Selection
+		if selection != (calibrate.Selection{}) {
+			filters = &selection
 		}
 
 		owner, err := resolvePortfolioOwner(cfg, userID, characterID)
@@ -420,19 +448,39 @@ func newCalibrateFillCmd() *cobra.Command {
 			os.Exit(1)
 		}
 
-		result, err := calibrate.Run(cfg, owner, buyH, sellH, endTSPtr)
+		result, err := calibrate.Run(cfg, owner, buyH, sellH, selection)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
 		if jsonOutput {
 			printJSON(jsonCalibrateOut{
+				Selection:    filters,
 				HorizonHours: result.HorizonHours, BuyHorizonHours: result.BuyHorizonHours,
 				SellHorizonHours: result.SellHorizonHours,
 				Evidence:         result.Evidence,
 				Buy:              legToJSON(result.Buy), Sell: legToJSON(result.Sell),
 			})
 			return nil
+		}
+		if filters != nil {
+			fmt.Print("selection (inclusive)")
+			if selection.StartTS != nil {
+				fmt.Printf(" posted >= %s", time.Unix(startTS, 0).UTC().Format(time.RFC3339))
+			}
+			if selection.EndTS != nil {
+				fmt.Printf(" deadline <= %s", time.Unix(endTS, 0).UTC().Format(time.RFC3339))
+			}
+			if selection.Origin != "" {
+				fmt.Printf(" origin=%s", selection.Origin)
+			}
+			if selection.TierMinutes != 0 {
+				fmt.Printf(" tier=%dm", selection.TierMinutes)
+			}
+			if selection.Semantics != 0 {
+				fmt.Printf(" semantics=%d", selection.Semantics)
+			}
+			fmt.Println()
 		}
 		e := result.Evidence
 		fmt.Printf("evidence exclusions: unresolved=%d duplicate=%d cross_device=%d clock_regression=%d unselected=%d unanchored=%d\n",
@@ -447,6 +495,12 @@ func newCalibrateFillCmd() *cobra.Command {
 func printCalibrateLeg(label string, horizon float64, l calibrate.LegResult) {
 	fmt.Printf("%s (%.2fh): reconstructed exact=%d bounded=%d, selected=%d (%d items, %d item-day clusters)\n",
 		label, horizon, l.Horizon.Exact, l.Horizon.Bounded, l.BoundsN, l.NItems, l.NClusters)
+	if c := l.Selection; c != nil {
+		fmt.Printf("  selection included=%d other_origin=%d missing_posted_at=%d before_start_ts=%d window_exceeds_end_ts=%d missing_link=%d other_tier=%d other_semantics=%d\n", c.Included, c.OtherOrigin, c.MissingTime, c.BeforeStart, c.AfterEnd, c.MissingLink, c.OtherTier, c.OtherSemantics)
+		if c.Included == 0 {
+			fmt.Println("  empty selection")
+		}
+	}
 	fmt.Printf("  observation_gaps=%d early_cancellations=%d legacy_offers=%d\n",
 		l.Horizon.ObservationGaps, l.Horizon.EarlyCancellations, l.Horizon.LegacyOffers)
 	fmt.Printf("  exact-horizon Spearman=%.3f; realized fill fraction exactly 1.0 for %.0f%% and 0.0 for %.0f%%.\n",
@@ -514,7 +568,6 @@ func printCalibrateLeg(label string, horizon float64, l calibrate.LegResult) {
 			calibrate.ReasonMissingPostedAt, calibrate.ReasonInvalidQty,
 			calibrate.ReasonNoMarketData, calibrate.ReasonOutsideCoverage,
 			calibrate.ReasonInsufficientCoverage, calibrate.ReasonZeroTouchedVolume,
-			calibrate.ReasonAfterEndTS,
 		} {
 			if n := l.Discards[reason]; n > 0 {
 				fmt.Printf("    %-32s %d\n", reason, n)
