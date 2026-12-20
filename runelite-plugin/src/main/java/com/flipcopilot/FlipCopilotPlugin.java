@@ -2162,9 +2162,8 @@ public class FlipCopilotPlugin extends Plugin
 		if (outcome == RecommendationSession.Outcome.DROPPED)
 		{
 			// Never remove the card. Its last known numbers stay
-			// on screen (session.pinnedItem() is untouched by a DROPPED
-			// outcome) while a fresh, on-demand quote is fetched for a
-			// reason -- POST /api/recommendations only ever returns allocated
+			// on screen (a dropped Pin keeps its listed item) while a
+			// fresh, on-demand quote is fetched for a reason -- POST /api/recommendations only ever returns allocated
 			// items, so it can't itself say why one stopped qualifying.
 			applyPersonalPinQuote(session.pinnedItemId());
 		}
@@ -2399,17 +2398,17 @@ public class FlipCopilotPlugin extends Plugin
 	/**
 	 * Repaints the Item Search screen's search-suggestion row with the
 	 * pinned candidate -- a no-op (via GeSearchSuggestion's own check) if
-	 * that screen isn't open right now. Reads session.pinnedItem() directly
-	 * rather than hopping to the EDT: safe from either thread, since
-	 * pinnedItem is `volatile` with a single (EDT) writer -- see
-	 * RecommendationSession's class comment.
+	 * that screen isn't open right now. Reads session.pin() directly
+	 * rather than hopping to the EDT: safe from either thread, since the pin
+	 * is one immutable value behind a `volatile` with a single (EDT) writer
+	 * -- see RecommendationSession's class comment.
 	 */
 	private void showSuggestedSearchItem()
 	{
-		ShortlistItem pinned = session.pinnedItem();
+		RecommendationSession.Pin pinned = session.pin();
 		if (pinned != null)
 		{
-			geSearchSuggestion.show(pinned);
+			geSearchSuggestion.show(pinned.item);
 		}
 	}
 
@@ -2418,7 +2417,7 @@ public class FlipCopilotPlugin extends Plugin
 	 * transitions) -- (re)paints its search-suggestion row with the pinned
 	 * candidate so it shows our recommendation instead of whatever the
 	 * player last actually searched for. Fires on the client thread, same
-	 * as onGameTick, so reading session.pinnedItem() directly here is safe
+	 * as onGameTick, so reading session.pin() directly here is safe
 	 * for the same reason (see RecommendationSession's class comment).
 	 */
 	@Subscribe
@@ -3043,9 +3042,10 @@ public class FlipCopilotPlugin extends Plugin
 		SwingUtilities.invokeLater(() -> {
 			boolean buyOffer = state == GrandExchangeOfferState.BUYING
 				|| state == GrandExchangeOfferState.BOUGHT;
-			if (buyOffer && session.pinnedItemId() == itemId)
+			RecommendationSession.Pin pinned = session.pin();
+			if (buyOffer && pinned != null && pinned.itemId == itemId)
 			{
-				RecommendationSession.PendingDecision pending = session.pendingDecision();
+				RecommendationSession.PendingDecision pending = pinned.pendingDecision();
 				session.accept();
 				reportDecision(pending, "accept");
 				// The pin is gone; the next card comes with the next refresh.
@@ -3209,7 +3209,8 @@ public class FlipCopilotPlugin extends Plugin
 			}
 			return;
 		}
-		if (session.pinnedItemId() == RecommendationSession.NO_ITEM)
+		RecommendationSession.Pin pinned = session.pin();
+		if (pinned == null)
 		{
 			if (sessionPhase != SessionView.Phase.CONNECTED)
 			{
@@ -3227,18 +3228,17 @@ public class FlipCopilotPlugin extends Plugin
 			return;
 		}
 		// Once the pinned item has dropped out of a response, session
-		// carries an on-demand quote for it (fetchPinnedItemQuote) --
+		// carries an on-demand quote for it (applyPersonalPinQuote) --
 		// prefer that over the last known ShortlistItem so the numbers (and
 		// rejection reason) stay as fresh as possible without ever blanking
 		// the card.
-		ItemQuote pinnedQuote = session.pinnedItemQuote();
-		if (pinnedQuote != null)
+		if (pinned.quote != null)
 		{
-			panel.showCandidateFromQuote(pinnedQuote);
+			panel.showCandidateFromQuote(pinned.quote);
 		}
-		else if (session.pinnedItem() != null)
+		else
 		{
-			panel.showCandidate(session.pinnedItem());
+			panel.showCandidate(pinned.item);
 		}
 	}
 
