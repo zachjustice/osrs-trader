@@ -9,6 +9,7 @@ package e2e
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -34,6 +35,7 @@ type researchManifest struct {
 	SchemaVersion int              `json:"schema_version"`
 	RowCounts     map[string]int64 `json:"row_counts"`
 	Accounts      []string         `json:"accounts"`
+	DatabaseSHA   string           `json:"database_sha256"`
 }
 
 func TestJournalExportResearch(t *testing.T) {
@@ -148,6 +150,9 @@ func TestJournalExportResearch(t *testing.T) {
 	raw, err := os.ReadFile(first)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if sum := sha256.Sum256(raw); manifest.DatabaseSHA != hex.EncodeToString(sum[:]) {
+		t.Errorf("manifest database_sha256 = %q, want the export's digest", manifest.DatabaseSHA)
 	}
 	for _, needle := range []string{
 		harness.DefaultOwnerID, researchUserB, researchErased,

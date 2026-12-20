@@ -31,18 +31,28 @@ type graceFixture struct {
 	provider                string
 	periodEndMs, deadlineMs int64
 	post                    func(path, body string) *httptest.ResponseRecorder
+	// intercept, when set, sees every request before the fake answers it.
+	intercept func(*http.Request)
 }
 
 func newGraceFixture(t *testing.T) *graceFixture {
 	t.Helper()
 	fake := stripefake.New(stripefake.Options{SecretKey: "sk_test_flip", WebhookSecret: "whsec_test_flip"})
-	provider := httptest.NewServer(fake.Handler())
+	f := &graceFixture{fake: fake}
+	api := fake.Handler()
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if f.intercept != nil {
+			f.intercept(r)
+		}
+		api.ServeHTTP(w, r)
+	}))
 	t.Cleanup(provider.Close)
 	fake.SetPublicURL(provider.URL)
 	s := mustNewServer(t, Config{JournalPath: journaltest.Fresh(t, createFreshJournal), Billing: billing.NewClient(billing.Config{SecretKey: "sk_test_flip", WebhookSecret: "whsec_test_flip", ProductID: "prod_test_flip", Prices: billing.Prices{Monthly: "price_test_monthly", Annual: "price_test_annual"}}, provider.URL)})
 	client := verifiedRenewalClient(t, s)
-	f := &graceFixture{s: s, fake: fake, client: client, provider: provider.URL, main: characterOf(testOwnerID), alt: seedAlternateCharacter(t, s.journalPath, testOwnerID),
-		third: "e3420000-0000-4000-8000-000000000003", spare: "e3420000-0000-4000-8000-000000000004"}
+	f.s, f.client, f.provider = s, client, provider.URL
+	f.main, f.alt = characterOf(testOwnerID), seedAlternateCharacter(t, s.journalPath, testOwnerID)
+	f.third, f.spare = "e3420000-0000-4000-8000-000000000003", "e3420000-0000-4000-8000-000000000004"
 	for i, id := range []string{f.third, f.spare} {
 		if _, err := openJournalFile(t, s.journalPath).Exec(`INSERT INTO characters(character_id,user_id,account_hash,display_name,membership,linked_at_ms) VALUES(?,?,?,?,'unknown',?)`, id, testOwnerID, 3420+i, []string{"Third", "Spare"}[i], 3+i); err != nil {
 			t.Fatal(err)
