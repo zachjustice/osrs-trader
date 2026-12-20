@@ -67,6 +67,7 @@ func TestWebLiveAdviceReconcilesSharedHoldings(t *testing.T) {
 		t.Fatalf("7 free Slots beside 2 active Offers: %d", status)
 	}
 	partial := parent("sell-part", "SOLD", 3, false, 2000)
+	partial["qty_total"] = 3
 	adopted := parent("adopted-buy", "CANCELLED_BUY", 8, true, 1000)
 	adopted["origin"], adopted["posted_at_ms"] = "adopted", nil
 	mustPostObservationBatch(t, proc, tokens[1], e2eObservationBatch("partial", []map[string]any{partial, adopted, buy},
@@ -75,6 +76,7 @@ func TestWebLiveAdviceReconcilesSharedHoldings(t *testing.T) {
 		e2eObservation("stale-progress", "tracked-buy", 0, 900, 3, "BUYING", "snapshot")))
 	check(tokens[0], true)
 	remainder := parent("sell-rest", "SOLD", 5, false, 3000)
+	remainder["qty_total"] = 5
 	mustPostObservationBatch(t, proc, tokens[1], e2eObservationBatch("rest", []map[string]any{remainder}, e2eObservation("rest-fill", "sell-rest", 0, 3001, 5, "SOLD", "terminal")))
 	check(tokens[0], false)
 	// Same cumulative buy, new observation on the original device, observed late.

@@ -22,11 +22,26 @@ var offerStates = map[string]bool{
 // every other Offer state is terminal.
 var openOfferStates = []string{"BUYING", "SELLING"}
 
+// filledOfferStates are the terminal outcomes the game reaches only by
+// filling an Offer's whole total; a cancellation may stop at any fill.
+var filledOfferStates = []string{"BOUGHT", "SOLD"}
+
 // IsOfferState reports whether state is one of the six Offer states.
 func IsOfferState(state string) bool { return offerStates[state] }
 
 // IsOpenOfferState reports whether state is an open Offer state.
 func IsOpenOfferState(state string) bool { return slices.Contains(openOfferStates, state) }
+
+// ValidateOfferProgress reports why filled is not a progress the Offer state
+// allows for an Offer of total units, or nil when it is. An open Offer may
+// already be fully filled: the Plugin posts an Offer it first sees complete
+// as an open Parent at its final fill before the terminal one.
+func ValidateOfferProgress(state string, filled, total int64) error {
+	if slices.Contains(filledOfferStates, state) && filled != total {
+		return fmt.Errorf("a %s Offer must have qty_filled equal to qty_total", state)
+	}
+	return nil
+}
 
 // ValidateParent reports why rec's facts are not a well-formed Parent, or
 // nil when they are.
@@ -45,6 +60,14 @@ func ValidateParent(rec OfferRecord) error {
 	}
 	if rec.IsBuy != isBuyState(rec.State) {
 		return errors.New("state must match is_buy: BUYING, BOUGHT or CANCELLED_BUY for a buy, SELLING, SOLD or CANCELLED_SELL for a sell")
+	}
+	if err := ValidateOfferProgress(rec.State, rec.QtyFilled, rec.QtyTotal); err != nil {
+		return err
+	}
+	// Either stamp may be null on a legacy record, but only a terminal Offer
+	// has completed.
+	if rec.CompletedAtMs != nil && IsOpenOfferState(rec.State) {
+		return errors.New("completed_at_ms must be null while the Offer is open")
 	}
 	if rec.Slot != nil && (*rec.Slot < 0 || *rec.Slot >= SlotCount) {
 		return errors.New("slot must be 0-7 or null")
