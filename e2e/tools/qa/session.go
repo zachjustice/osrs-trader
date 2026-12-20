@@ -100,7 +100,7 @@ type session struct {
 	WebDist       string
 	FakeStripeURL string
 	clockFile     string
-	fakeStripe    *exec.Cmd
+	fakeStripe    *hermetic.WebProcess
 	// Mail is the capture server the process delivers to.
 	Mail *hermetic.MailServer
 	// Plugin is this session's loopback PKCE authorization request.
@@ -139,13 +139,12 @@ func startSession(opts options) (*session, error) {
 func startSessionWithPort(opts options, portOn func(string) (string, error)) (*session, error) {
 	_, requestedPort, parseErr := net.SplitHostPort(opts.Addr)
 	autoPort := opts.Addr == "" || (parseErr == nil && requestedPort == "0")
-	const maxAttempts = 4
 	// Another launcher can take an ephemeral port after it is selected but
 	// before flip web binds it. A fresh workdir lets the whole attempt retry.
 	for attempt := 1; ; attempt++ {
 		s, err := startSessionOnce(opts, portOn)
 		if err == nil || !autoPort || opts.Dir != "" ||
-			!strings.Contains(err.Error(), "bind: address already in use") || attempt >= maxAttempts {
+			!strings.Contains(err.Error(), "bind: address already in use") || attempt >= hermetic.QAStartupAttempts {
 			return s, err
 		}
 	}
@@ -156,6 +155,7 @@ func startSessionOnce(opts options, portOn func(string) (string, error)) (*sessi
 	if log == nil {
 		log = io.Discard
 	}
+	log = hermetic.SynchronizeWriter(log)
 
 	// The repository root and the binary are both resolved to absolute paths
 	// before anything else: ensureWebDist compares two derived paths for
@@ -315,42 +315,20 @@ func startSessionOnce(opts options, portOn func(string) (string, error)) (*sessi
 	}
 
 	if opts.FakeStripeBin != "" {
-		stripePort, portErr := freePortOn("127.0.0.1")
-		if portErr != nil {
-			return nil, portErr
-		}
-		stripeAddr := net.JoinHostPort("127.0.0.1", stripePort)
-		s.FakeStripeURL = "http://" + stripeAddr
-		args := []string{"-addr", stripeAddr, "-webhook", s.BaseURL + "/api/billing/stripe-webhook", "-cert", s.CertFile}
+		args := []string{"-webhook", s.BaseURL + "/api/billing/stripe-webhook", "-cert", s.CertFile}
 		if opts.ClockFile != "" {
 			args = append(args, "-short-period-seconds", "120")
 		}
-		s.fakeStripe = exec.Command(opts.FakeStripeBin, args...)
-		s.fakeStripe.Stdout, s.fakeStripe.Stderr = log, log
-		if err := s.fakeStripe.Start(); err != nil {
-			return nil, fmt.Errorf("start fake Stripe: %w", err)
+		s.fakeStripe, s.FakeStripeURL, err = hermetic.StartFakeStripe(opts.FakeStripeBin, log, args...)
+		if err != nil {
+			return nil, err
 		}
+		fmt.Fprintf(log, "fake Stripe ready at %s\n", s.FakeStripeURL)
 		defer func() {
 			if !started {
-				_ = s.fakeStripe.Process.Kill()
-				_ = s.fakeStripe.Wait()
+				s.fakeStripe.Stop()
 			}
 		}()
-		ready := false
-		for i := 0; i < 50; i++ {
-			resp, err := http.Get(s.FakeStripeURL + "/_fake/state")
-			if err == nil {
-				_ = resp.Body.Close()
-				ready = resp.StatusCode == http.StatusOK
-				if ready {
-					break
-				}
-			}
-			time.Sleep(100 * time.Millisecond)
-		}
-		if !ready {
-			return nil, errors.New("fake Stripe did not start")
-		}
 	}
 
 	probe, err := s.newClient()
@@ -363,7 +341,7 @@ func startSessionOnce(opts options, portOn func(string) (string, error)) (*sessi
 	// accept the connection and then never answer, so a probe on the client's
 	// ordinary timeout would outlast the deadline and hide the bind error the
 	// server printed.
-	probe.Timeout = 2 * time.Second
+	probe.Timeout = hermetic.QAProbeTimeout
 
 	env := s.serverEnv(addr)
 	fmt.Fprintf(log, "starting %s scorer in %s\n", bin, dir)
@@ -514,8 +492,7 @@ func (s *session) close() {
 		}
 		s.Mail.Stop()
 		if s.fakeStripe != nil {
-			_ = s.fakeStripe.Process.Kill()
-			_ = s.fakeStripe.Wait()
+			s.fakeStripe.Stop()
 		}
 		if s.removeDir {
 			_ = os.RemoveAll(s.Dir)
