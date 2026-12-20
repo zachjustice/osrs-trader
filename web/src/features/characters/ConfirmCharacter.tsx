@@ -10,9 +10,12 @@ import {
   connectionEffect,
   paidChoice,
   paidSlotName,
+  reviewedChoice,
+  selectFreeReplacement,
+  selectPaidSlot,
   slots,
 } from './preview'
-import type { ConnectionChoice } from './preview'
+import type { ConnectionSelection } from './preview'
 
 type Connection = NonNullable<
   Awaited<
@@ -67,7 +70,9 @@ function Confirmation({
   // Set when a confirmation finds the connection expired or already linked:
   // that answer outranks the earlier, still-cached preview.
   const [settledCode, setSettledCode] = useState('')
-  const [choice, setChoice] = useState<ConnectionChoice>('outcome')
+  const [selection, setSelection] = useState<ConnectionSelection>({
+    choice: 'outcome',
+  })
   const [previewAtMs, setPreviewAtMs] = useState(0)
   const submitting = useRef(false)
   const lifetime = useRef<AbortController | null>(null)
@@ -117,8 +122,10 @@ function Confirmation({
   const connection = query.data
   const previewTime = previewAtMs || query.dataUpdatedAt
   const choices = connectionChoices(connection, previewTime)
-  // A refresh that no longer offers the replacement falls back to the outcome.
-  const chosen = choices.includes(choice) ? choice : 'outcome'
+  // A refresh that no longer offers the reviewed replacement, or names another
+  // holder for it, falls back to the outcome until the user chooses again.
+  const chosen = reviewedChoice(connection, selection, previewTime)
+  const reviewLost = selection.choice !== 'outcome' && chosen === 'outcome'
   const holder = connection.free_slot_character
   const paidSlot = chosen.startsWith('paid:')
     ? connection.slots.find((slot) => slot.slot_id === chosen.slice(5))
@@ -232,7 +239,7 @@ function Confirmation({
                     error.code === 'slot_unavailable' ||
                     error.code === 'reassignment_cooldown')
                 ) {
-                  setChoice('outcome')
+                  setSelection({ choice: 'outcome' })
                   refetch()
                   setFailure(
                     error.code === 'free_slot_changed'
@@ -251,6 +258,11 @@ function Confirmation({
             {failure}
           </Notice>
         )}
+        {reviewLost && !failure && (
+          <Notice tone="error">
+            The slot you reviewed changed. Review the choice again.
+          </Notice>
+        )}
         {choices.length > 1 && (
           <fieldset className="choice-list" disabled={pending}>
             <legend>Character slot</legend>
@@ -259,7 +271,7 @@ function Confirmation({
                 type="radio"
                 name="capacity"
                 checked={chosen === 'outcome'}
-                onChange={() => setChoice('outcome')}
+                onChange={() => setSelection({ choice: 'outcome' })}
               />{' '}
               {connection.outcome === 'assigned'
                 ? 'Take an open Character slot'
@@ -273,7 +285,9 @@ function Confirmation({
                   type="radio"
                   name="capacity"
                   checked={chosen === 'free_replace'}
-                  onChange={() => setChoice('free_replace')}
+                  onChange={() =>
+                    setSelection(selectFreeReplacement(connection))
+                  }
                 />{' '}
                 Replace {holder.display_label} on the free slot
               </label>
@@ -296,7 +310,7 @@ function Confirmation({
                       disabled={blocked}
                       onChange={() => {
                         setPreviewAtMs(Date.now())
-                        setChoice(option)
+                        setSelection(selectPaidSlot(connection, slot.slot_id))
                       }}
                     />{' '}
                     Reassign {paidSlotName(connection, slot.slot_id)}

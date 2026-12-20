@@ -51,6 +51,57 @@ export function connectionChoices(
   return choices
 }
 
+// The replacement the user reviewed, bound to the slot and the Character it
+// would displace. A refresh that names another holder invalidates the review.
+export type ConnectionSelection =
+  | { choice: 'outcome' }
+  | { choice: 'free_replace'; holderID: string }
+  | { choice: 'paid'; slotID: string; holderID: string | null }
+
+export function selectFreeReplacement(
+  connection: Connection,
+): ConnectionSelection {
+  const holder = connection.free_slot_character
+  return holder
+    ? { choice: 'free_replace', holderID: holder.character_id }
+    : { choice: 'outcome' }
+}
+
+export function selectPaidSlot(
+  connection: Connection,
+  slotID: string,
+): ConnectionSelection {
+  const slot = connection.slots.find((value) => value.slot_id === slotID)
+  return slot
+    ? { choice: 'paid', slotID, holderID: slot.character_id }
+    : { choice: 'outcome' }
+}
+
+// The choice confirming may send: the reviewed one while the connection still
+// offers it with the same holder, otherwise the previewed outcome.
+export function reviewedChoice(
+  connection: Connection,
+  selection: ConnectionSelection,
+  nowMs: number,
+): ConnectionChoice {
+  const choices = connectionChoices(connection, nowMs)
+  if (selection.choice === 'free_replace')
+    return choices.includes('free_replace') &&
+      connection.free_slot_character?.character_id === selection.holderID
+      ? 'free_replace'
+      : 'outcome'
+  if (selection.choice === 'paid') {
+    const option = paidChoice(selection.slotID)
+    const slot = connection.slots.find(
+      (value) => value.slot_id === selection.slotID,
+    )
+    return choices.includes(option) && slot?.character_id === selection.holderID
+      ? option
+      : 'outcome'
+  }
+  return 'outcome'
+}
+
 export function connectionEffect(
   connection: Connection,
   choice: ConnectionChoice,
