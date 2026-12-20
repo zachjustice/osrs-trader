@@ -211,6 +211,15 @@ func (c *Client) FindCheckout(ctx context.Context, customerID, purchaseID string
 	return Checkout{}, nil
 }
 
+// CheckoutOpen reads the current Session state before resuming a saved URL.
+func (c *Client) CheckoutOpen(ctx context.Context, id string) (bool, error) {
+	session, err := c.sc.V1CheckoutSessions.Retrieve(ctx, id, nil)
+	if err != nil {
+		return false, fmt.Errorf("billing: read checkout session: %w", err)
+	}
+	return string(session.Status) == "open", nil
+}
+
 // ErrCheckoutNotOpen reports that a Checkout Session could not be expired
 // because it is no longer open: it completed, or expired already.
 var ErrCheckoutNotOpen = errors.New("billing: checkout session is not open")

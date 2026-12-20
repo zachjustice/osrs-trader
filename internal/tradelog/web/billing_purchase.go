@@ -135,26 +135,41 @@ func (s *Server) handleBillingCheckout(w http.ResponseWriter, r *http.Request) {
 	if !decodeExactJSONObject(w, r, 1<<10, "Body must name characters, interval and mutation_key, with optional target_character_id.", &req) {
 		return
 	}
+	if len(req.MutationKey) < 8 || len(req.MutationKey) > 128 || strings.TrimSpace(req.MutationKey) != req.MutationKey || strings.ContainsAny(req.MutationKey, "\r\n") {
+		writeError(w, http.StatusUnprocessableEntity, "choose a valid plan and mutation key")
+		return
+	}
+	repo := j.Billing()
+	saved, lookupErr := repo.PurchaseByMutationKey(r.Context(), req.MutationKey)
+	if lookupErr != nil && !errors.Is(lookupErr, sql.ErrNoRows) {
+		s.writeBillingFailure(w, lookupErr)
+		return
+	}
+	if req.Context != "" && (req.Characters != 0 || req.Interval != "" || req.TargetCharacterID != "") {
+		writeError(w, http.StatusUnprocessableEntity, "context cannot be combined with plan input")
+		return
+	}
 	plan, err := billing.ParsePlan(req.Characters, req.Interval)
 	if req.Context != "" {
-		raw, rawErr := s.rawJournal()
-		if rawErr != nil {
-			s.writeBillingFailure(w, rawErr)
-			return
+		if saved.ID != "" && saved.ContextDigest != "" {
+			plan = billing.Plan{Characters: saved.Characters, Interval: saved.Interval}
+			req.TargetCharacterID = saved.TargetCharacterID
+			err = nil
+		} else {
+			raw, rawErr := s.rawJournal()
+			if rawErr != nil {
+				s.writeBillingFailure(w, rawErr)
+				return
+			}
+			choice, readErr := raw.ReadBillingContext(r.Context(), req.Context, nowMS())
+			if readErr != nil {
+				writeErrorCode(w, http.StatusNotFound, "context_unavailable", "Purchase context is unavailable.")
+				return
+			}
+			plan, req.TargetCharacterID, err = choice.Plan, choice.TargetCharacterID, nil
 		}
-		choice, readErr := raw.ReadBillingContext(r.Context(), req.Context, nowMS())
-		if readErr != nil {
-			writeErrorCode(w, http.StatusNotFound, "context_unavailable", "Purchase context is unavailable.")
-			return
-		}
-		if req.Characters != 0 || req.Interval != "" || req.TargetCharacterID != "" {
-			writeError(w, http.StatusUnprocessableEntity, "context cannot be combined with plan input")
-			return
-		}
-		plan, err = choice.Plan, nil
-		req.TargetCharacterID = choice.TargetCharacterID
 	}
-	if err != nil || len(req.MutationKey) < 8 || len(req.MutationKey) > 128 || strings.TrimSpace(req.MutationKey) != req.MutationKey || strings.ContainsAny(req.MutationKey, "\r\n") {
+	if err != nil {
 		writeError(w, http.StatusUnprocessableEntity, "choose a valid plan and mutation key")
 		return
 	}
@@ -163,12 +178,11 @@ func (s *Server) handleBillingCheckout(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "billing price is unavailable")
 		return
 	}
-	repo := j.Billing()
 	origin := s.security.Origin
 	if origin == "" {
 		origin = "https://example.com"
 	}
-	p, err := repo.StartPurchase(r.Context(), req.MutationKey, plan, req.TargetCharacterID, origin, nowMS())
+	p, err := repo.StartPurchase(r.Context(), req.MutationKey, plan, req.TargetCharacterID, origin, nowMS(), req.Context)
 	switch {
 	case errors.Is(err, journal.ErrCharacterNotFound):
 		writeErrorCode(w, http.StatusNotFound, "not_found", "Character not found.")
@@ -201,6 +215,21 @@ func (s *Server) handleBillingCheckout(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if p.CheckoutURL != "" {
+		if p.SessionID != "" {
+			open, err := s.billing.CheckoutOpen(r.Context(), p.SessionID)
+			if err != nil {
+				s.writeBillingFailure(w, err)
+				return
+			}
+			if !open {
+				origin := p.CheckoutOrigin
+				if origin == "" {
+					origin = s.security.Origin
+				}
+				writeJSON(w, http.StatusOK, checkoutResponse{PurchaseID: p.ID, Next: "status", URL: origin + "/billing?purchase=" + p.ID})
+				return
+			}
+		}
 		writeJSON(w, http.StatusOK, checkoutResponse{PurchaseID: p.ID, Next: "checkout", URL: p.CheckoutURL})
 		return
 	}

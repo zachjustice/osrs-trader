@@ -494,6 +494,7 @@ var upgradeFixtures = map[int]func(t *testing.T, db *sql.DB){
 	52: seedV38Rows,
 	53: seedV53Rows,
 	54: seedV53Rows,
+	55: seedV53Rows,
 }
 
 func seedV53Rows(t *testing.T, db *sql.DB) {

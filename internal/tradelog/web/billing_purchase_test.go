@@ -662,6 +662,7 @@ func TestCheckoutReplayResumesOnlyLivePurchases(t *testing.T) {
 	if err := fake.Expire(fake.Snapshot().Sessions[0].ID); err != nil {
 		t.Fatal(err)
 	}
+	replayEnded("live-purchase", live) // Stripe expired before the journal reconciled.
 	reconcile(live.PurchaseID, "abandoned")
 	replayEnded("live-purchase", live)
 
@@ -669,6 +670,7 @@ func TestCheckoutReplayResumesOnlyLivePurchases(t *testing.T) {
 	if err := fake.Pay(fake.Snapshot().Sessions[1].ID, stripefake.Processing); err != nil {
 		t.Fatal(err)
 	}
+	replayEnded("failed-purchase", failed) // Completed Checkout, payment still processing.
 	if err := fake.Settle(fake.Snapshot().Subscriptions[0].ID, false); err != nil {
 		t.Fatal(err)
 	}
