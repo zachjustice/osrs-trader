@@ -73,12 +73,12 @@ func TestBrowserBoundActionIssueAfterSignOut(t *testing.T) {
 		t.Fatalf("SignOutEverywhere: %v", err)
 	}
 
-	issued, err := j.AccountActions().IssueForBrowser(ctx, NewAction{
-		UserID: "u1", Purpose: auth.ActionChangeEmail,
-		Target: verifyTarget(t, "after@example.com"), NowMs: 2_001,
-	}, sessionHash)
-	if !errors.Is(err, ErrSessionRevoked) || issued.Token != "" {
-		t.Fatalf("Issue after sign-out = (%v, %v), want ErrSessionRevoked and no token", issued, err)
+	issued, err := j.AccountActions().RequestEmailChange(ctx, EmailProposal{
+		UserID: "u1", BrowserSessionHash: sessionHash,
+		Target: *verifyTarget(t, "after@example.com"), NowMs: 2_001,
+	})
+	if !errors.Is(err, ErrSessionRevoked) || issued != nil {
+		t.Fatalf("proposal after sign-out = (%v, %v), want ErrSessionRevoked and no token", issued, err)
 	}
 	if got := refreshRows(t, j, `SELECT count(*) FROM account_actions WHERE user_id = 'u1' AND purpose = 'change_email' AND consumed_at_ms IS NULL AND expires_at_ms > 2001`); got != 0 {
 		t.Errorf("live email-change actions after sign-out and refused issue = %d, want 0", got)
@@ -178,9 +178,6 @@ func TestAccountActionSchemaEnforcesItsDocumentedInvariants(t *testing.T) {
 		"a negative creation time": `INSERT INTO account_actions
 			(action_id, user_id, token_hash, purpose, created_at_ms, expires_at_ms)
 			VALUES ('r8', 'u1', 'h8', 'reset_password', -1, 2)`,
-		"a negative consumption time": `INSERT INTO account_actions
-			(action_id, user_id, token_hash, purpose, created_at_ms, expires_at_ms, consumed_at_ms)
-			VALUES ('r9', 'u1', 'h9', 'reset_password', 1, 2, -1)`,
 	}
 	for name, statement := range refused {
 		t.Run(name, func(t *testing.T) {
@@ -191,6 +188,52 @@ func TestAccountActionSchemaEnforcesItsDocumentedInvariants(t *testing.T) {
 			}
 		})
 	}
+
+	// Redemption is single-use inside [created_at_ms, expires_at_ms), and
+	// the row itself refuses a consumption time outside that interval.
+	for name, statement := range map[string]string{
+		"a negative consumption time": `INSERT INTO account_actions
+			(action_id, user_id, token_hash, purpose, created_at_ms, expires_at_ms, consumed_at_ms)
+			VALUES ('r9', 'u1', 'h9', 'reset_password', 1, 2, -1)`,
+		"a consumption before creation": `INSERT INTO account_actions
+			(action_id, user_id, token_hash, purpose, created_at_ms, expires_at_ms, consumed_at_ms)
+			VALUES ('t1', 'u1', 't1-hash', 'reset_password', 10, 20, 9)`,
+		"a consumption exactly at expiry": `INSERT INTO account_actions
+			(action_id, user_id, token_hash, purpose, created_at_ms, expires_at_ms, consumed_at_ms)
+			VALUES ('t2', 'u1', 't2-hash', 'reset_password', 10, 20, 20)`,
+		"a consumption after expiry": `INSERT INTO account_actions
+			(action_id, user_id, token_hash, purpose, created_at_ms, expires_at_ms, consumed_at_ms)
+			VALUES ('t3', 'u1', 't3-hash', 'reset_password', 10, 20, 21)`,
+		"an instantly ended action consumed": `INSERT INTO account_actions
+			(action_id, user_id, token_hash, purpose, created_at_ms, expires_at_ms, consumed_at_ms)
+			VALUES ('t4', 'u1', 't4-hash', 'reset_password', 10, 10, 10)`,
+		"consuming a kept action at its expiry":       `UPDATE account_actions SET consumed_at_ms = 20 WHERE action_id = 'kept'`,
+		"consuming a kept action before its creation": `UPDATE account_actions SET consumed_at_ms = 9 WHERE action_id = 'kept'`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := j.db.Exec(statement); err == nil {
+				t.Fatal("expected a consumption outside the validity interval to be refused")
+			} else if !strings.Contains(err.Error(), "consumed_at_ms") {
+				t.Errorf("expected the validity-interval invariant, got: %v", err)
+			}
+		})
+	}
+	t.Run("ending a consumed action at or before its consumption", func(t *testing.T) {
+		if _, err := j.db.Exec(`INSERT INTO account_actions
+			(action_id, user_id, token_hash, purpose, created_at_ms, expires_at_ms, consumed_at_ms)
+			VALUES ('used', 'u1', 'used-hash', 'reset_password', 10, 20, 10)`); err != nil {
+			t.Fatalf("consumption at creation is inside the interval: %v", err)
+		}
+		if _, err := j.db.Exec(`UPDATE account_actions SET expires_at_ms = 10 WHERE action_id = 'used'`); err == nil {
+			t.Fatal("expected collapsing the expiry onto the consumption to be refused")
+		}
+		if _, err := j.db.Exec(`UPDATE account_actions SET expires_at_ms = 11 WHERE action_id = 'used'`); err != nil {
+			t.Fatalf("an expiry just after consumption is valid: %v", err)
+		}
+		if _, err := j.db.Exec(`DELETE FROM account_actions WHERE action_id = 'used'`); err != nil {
+			t.Fatal(err)
+		}
+	})
 
 	t.Run("a reused token hash", func(t *testing.T) {
 		if _, err := j.db.Exec(
@@ -388,8 +431,7 @@ func TestIssueRefusesAnAccountThatDoesNotExist(t *testing.T) {
 	}
 }
 
-// TestEndingAnActionSurvivesAClockThatMovedBackwards pins the clamp in
-// expireLiveActions. The schema refuses expires_at_ms < created_at_ms, so a
+// The schema refuses expires_at_ms < created_at_ms, so a
 // supersession or revocation timestamped before the action it ends would
 // abort its whole transaction -- a resend failing outright because two
 // clock readings disagreed. It must end the old action instead.
@@ -744,6 +786,79 @@ func TestRedeemAcceptsATokenUpToTheInstantBeforeItExpires(t *testing.T) {
 	}
 }
 
+func TestRedeemHonorsTheValidityIntervalAtItsEdges(t *testing.T) {
+	j := newTestJournal(t)
+	seedUser(t, j, "u1", "edges@example.com", "Owner", "pending", "user", 1)
+	actions := j.AccountActions()
+	ctx := context.Background()
+
+	consumedAt := func(id string) string {
+		return dumpRows(t, j, `SELECT consumed_at_ms FROM account_actions WHERE action_id = ?`, id)
+	}
+	for name, tc := range map[string]struct {
+		redeemAt func(IssuedAction) int64
+		valid    bool
+	}{
+		"at creation":        {func(a IssuedAction) int64 { return a.CreatedAtMs }, true},
+		"before creation":    {func(a IssuedAction) int64 { return a.CreatedAtMs - 1 }, false},
+		"exactly at expiry":  {func(a IssuedAction) int64 { return a.ExpiresAtMs }, false},
+		"after expiry":       {func(a IssuedAction) int64 { return a.ExpiresAtMs + 1 }, false},
+		"just before expiry": {func(a IssuedAction) int64 { return a.ExpiresAtMs - 1 }, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			issued := mustIssue(t, actions, NewAction{UserID: "u1", Purpose: auth.ActionResetPassword, NowMs: 1_000})
+			at := tc.redeemAt(issued)
+			_, err := actions.Redeem(ctx, auth.ActionResetPassword, string(issued.Token), at, ConsumeOnly{})
+			if tc.valid {
+				if err != nil {
+					t.Fatalf("Redeem at %d: %v", at, err)
+				}
+				if got := consumedAt(issued.ID); got != fmt.Sprint(at) {
+					t.Errorf("consumed_at_ms = %s, want %d", got, at)
+				}
+				return
+			}
+			if !errors.Is(err, ErrInvalidAction) {
+				t.Fatalf("Redeem at %d error = %v, want ErrInvalidAction", at, err)
+			}
+			if got := consumedAt(issued.ID); got != "<nil>" {
+				t.Errorf("a refused redemption stored consumed_at_ms = %s", got)
+			}
+		})
+	}
+}
+
+// TestWithdrawUndeliveredKeepsAConsumedActionsHistory covers a pending link
+// redeemed before its transport reported refusal: collapsing its expiry onto
+// the consumption would leave a row redeemed outside its own interval.
+func TestWithdrawUndeliveredKeepsAConsumedActionsHistory(t *testing.T) {
+	for name, withdrawAt := range map[string]int64{
+		"at the consumption":     1_100,
+		"behind the consumption": 1_050,
+		"after the consumption":  1_200,
+	} {
+		t.Run(name, func(t *testing.T) {
+			j := newTestJournal(t)
+			seedUser(t, j, "u1", "withdrawn@example.com", "Owner", "active", "user", 1)
+			actions := j.AccountActions()
+			ctx := context.Background()
+
+			issued := mustIssue(t, actions, NewAction{UserID: "u1", Purpose: auth.ActionResetPassword, NowMs: 1_000})
+			if _, err := actions.Redeem(ctx, auth.ActionResetPassword, string(issued.Token), 1_100, ConsumeOnly{}); err != nil {
+				t.Fatalf("Redeem: %v", err)
+			}
+			if err := actions.WithdrawUndelivered(ctx, issued.Action, withdrawAt); err != nil {
+				t.Fatalf("WithdrawUndelivered: %v", err)
+			}
+			want := fmt.Sprintf("refused %d 1100", issued.ExpiresAtMs)
+			if got := dumpRows(t, j, `SELECT delivery_state, expires_at_ms, consumed_at_ms
+				FROM account_actions WHERE action_id = ?`, issued.ID); got != want {
+				t.Errorf("row = %s, want %s", got, want)
+			}
+		})
+	}
+}
+
 func TestRedeemConsumesAnActionExactlyOnce(t *testing.T) {
 	j := newTestJournal(t)
 	seedUser(t, j, "u1", "once@example.com", "Owner", "pending", "user", 1)
@@ -796,17 +911,19 @@ func TestRedeemAdmitsExactlyOneOfManySimultaneousBearers(t *testing.T) {
 			defer done.Done()
 			start.Wait()
 			_, results[i] = actions.Redeem(context.Background(), auth.ActionVerifyEmail,
-				string(issued.Token), 1_100, ActivateVerifiedAccount{})
+				string(issued.Token), 1_100, ActivateVerifiedAccount{Hash: auth.EncodedHash(fmt.Sprint("winner-", i))})
 		}(i)
 	}
 	start.Done()
 	done.Wait()
 
 	winners := 0
+	winner := -1
 	for i, err := range results {
 		switch {
 		case err == nil:
 			winners++
+			winner = i
 		case errors.Is(err, ErrInvalidAction):
 		default:
 			t.Errorf("bearer %d got %v, want nil or ErrInvalidAction", i, err)
@@ -822,6 +939,9 @@ func TestRedeemAdmitsExactlyOneOfManySimultaneousBearers(t *testing.T) {
 		t.Fatalf("reopen: %v", err)
 	}
 	defer reopened.Close()
+	if passwordHash(t, reopened, "u1") != fmt.Sprint("winner-", winner) {
+		t.Error("password was set by a losing redemption")
+	}
 	var consumedAtMs int64
 	var status string
 	var verifiedAtMs sql.NullInt64
@@ -842,6 +962,48 @@ func TestRedeemAdmitsExactlyOneOfManySimultaneousBearers(t *testing.T) {
 
 // -- redemption and the mutation it authorizes -------------------------------
 
+func TestActivationPermanentlyRetiresPendingAccess(t *testing.T) {
+	j := newTestJournal(t)
+	seedUser(t, j, "u1", "pending@example.com", "Owner", "pending", "user", 1)
+	seedUser(t, j, "u2", "other@example.com", "Other", "pending", "user", 1)
+	pending := seedSession(t, j, "u1", "pending", 1, 10_000)
+	foreign := seedSession(t, j, "u2", "foreign", 1, 10_000)
+	actions := j.AccountActions()
+	reset := mustIssue(t, actions, NewAction{UserID: "u1", Purpose: auth.ActionResetPassword, NowMs: 100})
+	replacement := mustIssue(t, actions, NewAction{UserID: "u1", Purpose: auth.ActionResetPassword, NowMs: 200})
+	change := mustIssue(t, actions, NewAction{UserID: "u1", Purpose: auth.ActionChangeEmail,
+		Target: verifyTarget(t, "another@example.com"), NowMs: 300})
+	other := mustIssue(t, actions, NewAction{UserID: "u2", Purpose: auth.ActionResetPassword, NowMs: 400})
+	verify := mustIssue(t, actions, NewAction{UserID: "u1", Purpose: auth.ActionVerifyEmail,
+		Target: verifyTarget(t, "pending@example.com"), NowMs: 500})
+
+	ctx := t.Context()
+	if _, err := actions.Redeem(ctx, verify.Purpose, string(verify.Token), 1_000,
+		ActivateVerifiedAccount{Hash: "verified"}); err != nil {
+		t.Fatal(err)
+	}
+	if !sessionRevokedAtMs(t, j, pending).Valid || sessionRevokedAtMs(t, j, foreign).Valid {
+		t.Fatal("only the activated Account's Browser session should be retired")
+	}
+	// A reset started just before activation can be waiting for the write lock.
+	// A later transport failure must not expose its predecessor either.
+	if _, err := actions.Redeem(ctx, replacement.Purpose, string(replacement.Token), 999,
+		ReplacePasswordHash{Hash: "stale"}); !errors.Is(err, ErrInvalidAction) {
+		t.Fatalf("in-flight reset after activation = %v", err)
+	}
+	if err := actions.WithdrawUndelivered(ctx, replacement.Action, 1_001); err != nil {
+		t.Fatal(err)
+	}
+	for _, old := range []IssuedAction{reset, change} {
+		if _, err := actions.Redeem(ctx, old.Purpose, string(old.Token), 999, ConsumeOnly{}); !errors.Is(err, ErrInvalidAction) {
+			t.Errorf("pending %s after activation = %v", old.Purpose, err)
+		}
+	}
+	if _, err := actions.Redeem(ctx, other.Purpose, string(other.Token), 1_002, ConsumeOnly{}); err != nil {
+		t.Errorf("another Account's reset was revoked: %v", err)
+	}
+}
+
 func TestRedeemActivatesAPendingAccountWithItsVerification(t *testing.T) {
 	j := newTestJournal(t)
 	seedUser(t, j, "u1", "Verify@example.com", "Owner", "pending", "user", 1)
@@ -851,9 +1013,16 @@ func TestRedeemActivatesAPendingAccountWithItsVerification(t *testing.T) {
 		UserID: "u1", Purpose: auth.ActionVerifyEmail,
 		Target: verifyTarget(t, "Verify@example.com"), NowMs: 1_000,
 	})
-	if _, err := actions.Redeem(context.Background(), auth.ActionVerifyEmail,
-		string(issued.Token), 1_500, ActivateVerifiedAccount{}); err != nil {
+	if _, err := actions.Redeem(t.Context(), auth.ActionVerifyEmail,
+		string(issued.Token), 1_500, ActivateVerifiedAccount{}); !errors.Is(err, ErrActionMutationIncomplete) {
+		t.Fatalf("activation without a password = %v, want ErrActionMutationIncomplete", err)
+	}
+	if _, err := actions.Redeem(t.Context(), auth.ActionVerifyEmail,
+		string(issued.Token), 1_500, ActivateVerifiedAccount{Hash: "verified"}); err != nil {
 		t.Fatalf("Redeem: %v", err)
+	}
+	if passwordHash(t, j, "u1") != "verified" {
+		t.Error("activation omitted the mailbox owner's credential")
 	}
 
 	account, err := j.Accounts().LookupUser("u1")
@@ -933,10 +1102,10 @@ func TestRedeemRollsBackConsumptionWhenTheAccountIsNoLongerEligible(t *testing.T
 		mutation ActionMutation
 	}{
 		"verifying an account that is already active": {
-			"active", auth.ActionVerifyEmail, "e@example.com", ActivateVerifiedAccount{},
+			"active", auth.ActionVerifyEmail, "e@example.com", ActivateVerifiedAccount{Hash: "verified"},
 		},
 		"verifying an account an administrator disabled": {
-			"disabled", auth.ActionVerifyEmail, "e@example.com", ActivateVerifiedAccount{},
+			"disabled", auth.ActionVerifyEmail, "e@example.com", ActivateVerifiedAccount{Hash: "verified"},
 		},
 		"resetting the password of a deactivated account": {
 			"deactivated", auth.ActionResetPassword, "", ReplacePasswordHash{Hash: "argon2id$v=19$stub"},
@@ -1003,7 +1172,7 @@ func TestActivationRequiresTheAddressTheLinkWasSentTo(t *testing.T) {
 		t.Fatalf("move the account to another address: %v", err)
 	}
 	if _, err := actions.Redeem(context.Background(), auth.ActionVerifyEmail,
-		string(issued.Token), 1_100, ActivateVerifiedAccount{}); !errors.Is(err, ErrInvalidAction) {
+		string(issued.Token), 1_100, ActivateVerifiedAccount{Hash: "verified"}); !errors.Is(err, ErrInvalidAction) {
 		t.Fatalf("Redeem error = %v, want ErrInvalidAction", err)
 	}
 	var status string
@@ -1213,12 +1382,7 @@ func TestRevokeAllSweepsOneAccountsOutstandingActions(t *testing.T) {
 	}
 }
 
-// TestSupersedeEndsOnePurposeWithoutMintingAReplacement covers the form
-// the claimed-address answer needs: a request that declines to mint
-// still has to end the earlier change_email action, or its survival reports
-// what the generic 202 withheld. Narrower than RevokeAll, which a decision
-// about one email address has no business reaching.
-func TestSupersedeEndsOnePurposeWithoutMintingAReplacement(t *testing.T) {
+func TestClaimedEmailProposalRetiresOnlyEarlierChanges(t *testing.T) {
 	j := newTestJournal(t)
 	seedUser(t, j, "u1", "super@example.com", "Owner", "active", "user", 1)
 	seedUser(t, j, "u2", "other@example.com", "Other", "active", "user", 1)
@@ -1231,8 +1395,13 @@ func TestSupersedeEndsOnePurposeWithoutMintingAReplacement(t *testing.T) {
 	othersChange := mustIssue(t, actions, NewAction{UserID: "u2", Purpose: auth.ActionChangeEmail,
 		Target: verifyTarget(t, "elsewhere@example.com"), NowMs: 1_000})
 
-	if err := actions.Supersede(ctx, "u1", auth.ActionChangeEmail, 1_100); err != nil {
-		t.Fatalf("Supersede: %v", err)
+	seedSession(t, j, "u1", "session", 1_000, 10_000)
+	proposal := EmailProposal{
+		UserID: "u1", BrowserSessionHash: "session",
+		Target: *verifyTarget(t, "other@example.com"), NowMs: 1_100,
+	}
+	if next, err := actions.RequestEmailChange(ctx, proposal); err != nil || next != nil {
+		t.Fatalf("proposing a claimed address = %v, %v", next, err)
 	}
 	if _, err := actions.Redeem(ctx, auth.ActionChangeEmail, string(change.Token), 1_200, ConsumeOnly{}); !errors.Is(err, ErrInvalidAction) {
 		t.Errorf("the superseded change survived: error = %v, want ErrInvalidAction", err)
@@ -1255,19 +1424,17 @@ func TestSupersedeEndsOnePurposeWithoutMintingAReplacement(t *testing.T) {
 		t.Error("supersession marked an action consumed; nobody redeemed it")
 	}
 
-	// Superseding nothing is not an error: the claimed-address path cannot
-	// branch on whether the caller happened to have a link outstanding.
-	if err := actions.Supersede(ctx, "u1", auth.ActionChangeEmail, 1_300); err != nil {
-		t.Errorf("Supersede with nothing outstanding: %v", err)
+	proposal.NowMs = 1_300
+	if next, err := actions.RequestEmailChange(ctx, proposal); err != nil || next != nil {
+		t.Errorf("claim with no outstanding action = %v, %v", next, err)
 	}
-	if err := actions.Supersede(ctx, "", auth.ActionChangeEmail, 1_300); !errors.Is(err, ErrNoOwner) {
-		t.Errorf("Supersede with no owner: error = %v, want ErrNoOwner", err)
+	proposal.UserID = ""
+	if _, err := actions.RequestEmailChange(ctx, proposal); !errors.Is(err, ErrNoOwner) {
+		t.Errorf("proposal without owner = %v", err)
 	}
-	if err := actions.Supersede(ctx, "u1", auth.ActionPurpose("nonsense"), 1_300); !errors.Is(err, ErrActionPurposeUnsupported) {
-		t.Errorf("Supersede with an unmintable purpose: error = %v, want ErrActionPurposeUnsupported", err)
-	}
-	if err := actions.Supersede(ctx, "u1", auth.ActionChangeEmail, -1); !errors.Is(err, ErrActionTimeOutOfRange) {
-		t.Errorf("Supersede with a negative time: error = %v, want ErrActionTimeOutOfRange", err)
+	proposal.UserID, proposal.NowMs = "u1", -1
+	if _, err := actions.RequestEmailChange(ctx, proposal); !errors.Is(err, ErrActionTimeOutOfRange) {
+		t.Errorf("proposal with negative time = %v", err)
 	}
 }
 
@@ -1342,15 +1509,24 @@ func TestRedeemRollsBackFromEveryStage(t *testing.T) {
 		t.Run(string(stage), func(t *testing.T) {
 			j := newTestJournal(t)
 			seedUser(t, j, "u1", "redeem-stages@example.com", "Owner", "pending", "user", 1)
+			if _, err := j.db.Exec(`INSERT INTO password_credentials (user_id,password_hash,changed_at_ms) VALUES ('u1','original',1)`); err != nil {
+				t.Fatal(err)
+			}
+			seedSession(t, j, "u1", "pending", 1, 10_000)
 			actions := j.AccountActions()
+			mustIssue(t, actions, NewAction{UserID: "u1", Purpose: auth.ActionResetPassword, NowMs: 1_000})
 			issued := mustIssue(t, actions, NewAction{UserID: "u1", Purpose: auth.ActionVerifyEmail,
 				Target: verifyTarget(t, "redeem-stages@example.com"), NowMs: 1_000})
 
+			before := journalRows(t, j)
 			injected := errors.New("injected failure")
 			failActionStage(t, stage, injected)
 			if _, err := actions.Redeem(context.Background(), auth.ActionVerifyEmail,
-				string(issued.Token), 2_000, ActivateVerifiedAccount{}); !errors.Is(err, injected) {
+				string(issued.Token), 2_000, ActivateVerifiedAccount{Hash: "verified"}); !errors.Is(err, injected) {
 				t.Fatalf("Redeem error = %v, want the injected failure (was stage %q reached?)", err, stage)
+			}
+			if journalRows(t, j) != before {
+				t.Fatal("failed activation changed the Account, credential, sessions, actions or audit history")
 			}
 
 			var consumed sql.NullInt64
@@ -1378,7 +1554,7 @@ func TestRedeemRollsBackFromEveryStage(t *testing.T) {
 
 			actionStageHook = nil
 			if _, err := actions.Redeem(context.Background(), auth.ActionVerifyEmail,
-				string(issued.Token), 2_000, ActivateVerifiedAccount{}); err != nil {
+				string(issued.Token), 2_000, ActivateVerifiedAccount{Hash: "verified"}); err != nil {
 				t.Errorf("the rolled-back action should still be redeemable: %v", err)
 			}
 		})

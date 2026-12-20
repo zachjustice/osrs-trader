@@ -3,7 +3,6 @@ import { expect, test } from '@playwright/test'
 import { z } from 'zod'
 import {
   completedOffer,
-  mailedLink,
   pluginUploads,
   primaryCharacterPath,
   registerVerified,
@@ -376,20 +375,7 @@ test('History keeps one owned snapshot through the compiled HTTPS deployment', a
     .click()
   await expect(page.getByRole('heading', { name: 'Sign in' })).toBeVisible()
   const otherEmail = `history-other-${testInfo.project.name}@example.com`
-  await page.goto('/register')
-  await page.getByLabel('Display name').fill('Other Operator')
-  await page.getByLabel('Email address').fill(otherEmail)
-  await page.getByLabel('Password', { exact: true }).fill(password)
-  await page.getByRole('button', { name: 'Create Account' }).click()
-  await expect(
-    page.getByRole('heading', { name: 'Check your email' }),
-  ).toBeVisible()
-  await page.goto(await mailedLink(otherEmail, 'Verify your email address'))
-  await page.getByRole('button', { name: 'Verify email' }).click()
-  await page.getByRole('link', { name: 'Continue to sign in' }).click()
-  await page.getByLabel('Email address').fill(otherEmail)
-  await page.getByLabel('Password', { exact: true }).fill(password)
-  await page.getByRole('button', { name: 'Sign in', exact: true }).click()
+  await registerVerified(page, otherEmail, password, 'Other Operator')
   await expect(
     page
       .getByRole('navigation', { name: 'Main navigation' })

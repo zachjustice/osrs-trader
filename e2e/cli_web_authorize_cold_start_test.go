@@ -20,11 +20,12 @@ package e2e
 //
 //	cd e2e && go test . -run TestWebAuthorizeColdStart -update
 //
-// Only the members that are random per run (an Account id, a CSRF token)
-// are replaced by fixed placeholders; everything else -- including the
-// expiry, under the harness's frozen clock -- is compared exactly. The two
-// decisions' 303s are recorded by their headers, with the listener's random
-// port and the authorization code replaced the same way (decisionFixture).
+// Only the members that are random per run (an Account id, a CSRF token, a
+// session-bound review) are replaced by fixed placeholders; everything else
+// -- including the expiry, under the harness's frozen clock -- is compared
+// exactly. The two decisions' 303s are recorded by their headers, with the
+// listener's random port and the authorization code replaced the same way
+// (decisionFixture).
 
 import (
 	"encoding/json"
@@ -43,6 +44,7 @@ func coldStartFixtures() *pageFixtures {
 	return newPageFixtures("authorize-responses.json", map[string]string{
 		"user_id":    "fixture-user-id",
 		"csrf_token": "fixture-csrf-token",
+		"review":     "fixture-review",
 	})
 }
 
@@ -82,12 +84,37 @@ func recordDecision(t *testing.T, live *pageFixtures, name string, resp *http.Re
 }
 
 // pageFormDecision submits the consent page's approve or deny form exactly as
-// the rendered page does: form-encoded, with the hidden request handle and
-// CSRF field, from the same origin.
+// the rendered page does: it previews the request as the page loads, then
+// posts form-encoded, with the hidden request handle, review and CSRF field,
+// from the same origin.
 func pageFormDecision(t *testing.T, client *http.Client, baseURL, decision, handle string) *http.Response {
+	t.Helper()
+	return reviewedFormDecision(t, client, baseURL, decision, handle, reviewAt(t, client, baseURL, handle))
+}
+
+// reviewAt is the review a preview of handle by client's current Browser
+// session carries.
+func reviewAt(t *testing.T, client *http.Client, baseURL, handle string) string {
+	t.Helper()
+	status, body := previewAt(t, client, baseURL, handle)
+	var preview authorizePreviewBody
+	if err := json.Unmarshal([]byte(body), &preview); err != nil || status != http.StatusOK || preview.Review == "" {
+		t.Fatalf("preview = %d: %s: %v", status, body, err)
+	}
+	return preview.Review
+}
+
+// reviewedFormDecision posts the consent page's form with a given review.
+func reviewedFormDecision(t *testing.T, client *http.Client, baseURL, decision, handle, review string) *http.Response {
+	t.Helper()
+	return reviewedFormDecisionFrom(t, client, baseURL, decision, handle, review, baseURL+"/authorize?request_id="+url.QueryEscape(handle))
+}
+
+func reviewedFormDecisionFrom(t *testing.T, client *http.Client, baseURL, decision, handle, review, referer string) *http.Response {
 	t.Helper()
 	form := url.Values{
 		"request_id":         {handle},
+		"review":             {review},
 		"gorilla.csrf.Token": {e2eCSRFToken(t, client, baseURL)},
 	}
 	req, err := http.NewRequest(http.MethodPost, baseURL+"/api/auth/authorize/"+decision, strings.NewReader(form.Encode()))
@@ -95,7 +122,7 @@ func pageFormDecision(t *testing.T, client *http.Client, baseURL, decision, hand
 		t.Fatal(err)
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req.Header.Set("Referer", baseURL+"/authorize?request_id="+url.QueryEscape(handle))
+	req.Header.Set("Referer", referer)
 	resp, err := client.Do(req)
 	if err != nil {
 		t.Fatalf("POST /api/auth/authorize/%s: %v", decision, err)
@@ -264,17 +291,15 @@ func TestWebAuthorizeColdStartCompletesTheLoopbackApproval(t *testing.T) {
 		t.Fatalf("verification link = %q, want the configured origin's /verify-email page", link)
 	}
 	visit("/verify-email", http.StatusOK)
-	resp = e2ePostJSON(t, browser, proc.BaseURL, "/api/auth/email/verify",
-		func() []byte { b, _ := json.Marshal(map[string]string{"token": tokenFromLink(t, link)}); return b }())
-	body = readAndClose(t, resp)
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("verify = %d: %s", resp.StatusCode, body)
+	status, body = verifyAt(t, browser, proc.BaseURL, tokenFromLink(t, link))
+	if status != http.StatusOK {
+		t.Fatalf("verify = %d: %s", status, body)
 	}
-	live.record(t, "verify", resp.StatusCode, body)
+	live.record(t, "verify", status, body)
 
 	// -- sign in again and review the request ------------------------------
 	visit(loginPage, http.StatusOK)
-	resp = e2eLoginClient(t, browser, proc.BaseURL, coldStartEmail, registerPassword)
+	resp = e2eLoginClient(t, browser, proc.BaseURL, coldStartEmail, verifiedPassword)
 	body = readAndClose(t, resp)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("login = %d: %s", resp.StatusCode, body)

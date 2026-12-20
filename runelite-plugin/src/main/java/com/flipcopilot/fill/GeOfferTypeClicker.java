@@ -1,6 +1,5 @@
 package com.flipcopilot.fill;
 
-import java.util.Arrays;
 import javax.annotation.Nullable;
 import javax.inject.Inject;
 import javax.inject.Singleton;
@@ -31,13 +30,7 @@ import net.runelite.client.callback.ClientThread;
  * same as a player would naturally reach for whichever empty box appears
  * first.
  *
- * The exact action text for either option on an empty slot was confirmed
- * live (2026-08-19), via the tree {@link WidgetSearch#dumpTree} logged when
- * the earlier guessed candidates all missed: {@code "Create <col=ff9040>Buy</col>
- * offer"} / {@code "Create <col=ff9040>Sell</col> offer"} at slot widget
- * indices 3/4, inline color tag and all -- so the option string passed to
- * {@link WidgetSearch#findByAction} must match that literally, not a
- * plain "Buy"/"Sell".
+ * Empty Slot action names include the literal color tags below.
  */
 @Slf4j
 @Singleton
@@ -116,14 +109,11 @@ public class GeOfferTypeClicker
 			if (target != null)
 			{
 				int id = WidgetSearch.indexOf(target.getActions(), option) + 1;
-				log.warn("offer-type click: widget={} index={} id={} option=\"{}\"", target.getId(), target.getIndex(), id, option);
 				client.menuAction(target.getIndex(), target.getId(), MenuAction.CC_OP, id, -1, option, "");
 				return;
 			}
 		}
-		log.warn("offer-type click: none of {} found under empty slot widget {} -- dumping its tree so the real action text can be identified",
-			Arrays.toString(candidates), emptySlot.getId());
-		WidgetSearch.dumpTree(emptySlot);
+		log.warn("offer-type click: action missing");
 	}
 
 	@Nullable

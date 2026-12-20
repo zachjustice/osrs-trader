@@ -1159,7 +1159,7 @@ public class FlipCopilotPlugin extends Plugin
 				@Override
 				public void onDecisionRefused(DecisionSubmission decision, TransportException why)
 				{
-					log.warn("decision {} was refused: {} ({})", decision.decisionId(), why.kind(), why.code());
+					log.warn("decision refused: {}", why.kind());
 					if (panel != null)
 					{
 						panel.showDecisionNotice(why.kind() == TransportException.Kind.NOT_FOUND
@@ -2388,7 +2388,7 @@ public class FlipCopilotPlugin extends Plugin
 		}
 		catch (IllegalArgumentException e)
 		{
-			log.warn("decision for item {} not sent: {}", pending.itemId, e.getMessage());
+			log.warn("decision not sent: invalid input");
 		}
 	}
 
@@ -3009,7 +3009,6 @@ public class FlipCopilotPlugin extends Plugin
 		GrandExchangeOffer offer = event.getOffer();
 		GrandExchangeOfferState state = offer.getState();
 		int itemId = offer.getItemId();
-		log.warn("GE offer changed: slot={} state={} itemId={}", event.getSlot(), state, itemId);
 		// Recomputed here, on the client thread this subscriber runs on, so
 		// cached Quotes stop answering for the old snapshot at once. The
 		// refresh itself waits for the next GameTick, whose read already
@@ -3022,7 +3021,6 @@ public class FlipCopilotPlugin extends Plugin
 				|| state == GrandExchangeOfferState.BOUGHT;
 			if (buyOffer && session.pinnedItemId() == itemId)
 			{
-				log.warn("GE offer changed: itemId={} matches the pinned candidate -- unpinning", itemId);
 				RecommendationSession.PendingDecision pending = session.pendingDecision();
 				session.accept();
 				reportDecision(pending, "accept");

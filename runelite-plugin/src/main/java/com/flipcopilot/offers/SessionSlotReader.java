@@ -178,7 +178,7 @@ public final class SessionSlotReader implements SlotReader
 						break;
 				}
 			}
-			log.info("Slot read failed; adoption and departures wait for a retry: {}", failure.toString());
+			log.info("Slot read failed; adoption and departures wait for a retry: {}", TransportException.category(failure));
 			failed(atLeastMs);
 		}
 

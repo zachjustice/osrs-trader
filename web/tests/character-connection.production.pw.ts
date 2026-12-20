@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test'
 import type { Page } from '@playwright/test'
 import {
   detectCharacter,
-  mailedLink,
+  activateAndSignIn,
   pluginBearer,
   registerVerified,
 } from './qa'
@@ -113,11 +113,7 @@ test('an Account holder confirms a detected Character after signing in, and a ne
     await expect(heading(visitor, 'Verify your email')).toBeVisible()
     expect(new URL(visitor.url()).pathname).toBe('/characters/confirm')
 
-    await visitor.goto(await mailedLink(newcomer, 'Verify your email address'))
-    await visitor.getByRole('button', { name: 'Verify email' }).click()
-    await visitor
-      .getByRole('link', { name: 'Continue to Character confirmation' })
-      .click()
+    await activateAndSignIn(visitor, newcomer, 'newcomer chosen password')
     await expect(heading(visitor, 'Confirmation unavailable')).toBeVisible()
     await expect(visitor.getByRole('alert')).toContainText(
       'expired or was started for another Account',

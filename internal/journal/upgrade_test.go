@@ -487,6 +487,22 @@ var upgradeFixtures = map[int]func(t *testing.T, db *sql.DB){
 	45: seedV38Rows,
 	46: seedV38Rows,
 	47: seedV38Rows,
+	48: seedV38Rows,
+	49: seedV38Rows,
+	50: seedV38Rows,
+	51: seedV38Rows,
+	52: seedV38Rows,
+	53: seedV53Rows,
+	54: seedV53Rows,
+}
+
+func seedV53Rows(t *testing.T, db *sql.DB) {
+	t.Helper()
+	seedV38Rows(t, db)
+	if _, err := db.Exec(`INSERT INTO billing_contexts(handle_digest,characters,interval,expires_at_ms)
+		VALUES(zeroblob(32),3,'annual',1800000)`); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // seedV13Rows is the base rows plus an adopted Offer, which v13 could store
@@ -1768,4 +1784,325 @@ func TestUpgradeToV47RecordsEachIncreaseTargetDisposition(t *testing.T) {
 			t.Errorf("%s target state = %q, want %q", id, got, state)
 		}
 	}
+}
+
+// v48 refuses retiring a slot that has an open assignment. A journal already
+// holding an open assignment on a retired slot has no faithful repair, so the
+// upgrade refuses it and leaves the journal at v47; a clean one gains the check.
+func TestUpgradeToV48RefusesRetiringAnAssignedSlot(t *testing.T) {
+	for name, tc := range map[string]struct {
+		retiredAt string
+		upgrades  bool
+	}{
+		"open assignment on an active slot": {"NULL", true},
+		"open assignment on a retired slot": {"5", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "journal.db")
+			db, err := sql.Open("sqlite", path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, stmt := range []string{
+				string(readFile(t, goldenPath(47))),
+				`PRAGMA user_version=47`,
+				`INSERT INTO users(user_id,email,email_key,display_name,status,role,email_verified_at_ms,created_at_ms,updated_at_ms)
+					VALUES('u1','a@example.com','a@example.com','A','active','user',1,1,1)`,
+				`INSERT INTO characters(character_id,user_id,account_hash,membership,linked_at_ms) VALUES('c1','u1',1001,'unknown',1)`,
+				`INSERT INTO character_slots(slot_id,user_id,kind,created_at_ms) VALUES('s1','u1','purchased',1)`,
+				`INSERT INTO character_assignments(assignment_id,user_id,slot_id,character_id,assigned_at_ms) VALUES('a1','u1','s1','c1',2)`,
+				// v47 checked only the assignment side, so the slot side could retire.
+				`UPDATE character_slots SET retired_at_ms=` + tc.retiredAt + ` WHERE slot_id='s1'`,
+			} {
+				if _, err := db.Exec(stmt); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := db.Close(); err != nil {
+				t.Fatal(err)
+			}
+			j, err := Open(path)
+			if !tc.upgrades {
+				if err == nil {
+					j.Close()
+					t.Fatal("Open upgraded a journal holding an open assignment on a retired slot")
+				}
+				if got := userVersion(t, path); got != 47 {
+					t.Fatalf("user_version = %d, want 47", got)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer j.Close()
+			if _, err := j.db.Exec(`UPDATE character_slots SET retired_at_ms=5 WHERE slot_id='s1'`); err == nil {
+				t.Fatal("upgraded journal retired a slot with an open assignment")
+			}
+		})
+	}
+}
+
+// A pending Account with a verification time passed the v48 triggers. Every
+// gate already refused it as pending, so the upgrade clears the time and
+// leaves every other status's payload alone.
+func TestUpgradeToV49ClearsAPendingAccountsVerification(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "journal.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, stmt := range []string{
+		string(readFile(t, goldenPath(48))),
+		`PRAGMA user_version=48`,
+		`INSERT INTO users(user_id,email,email_key,display_name,status,role,email_verified_at_ms,created_at_ms,updated_at_ms) VALUES
+			('pending-verified','pv@example.com','pv@example.com','PV','pending','user',5,1,1),
+			('pending','p@example.com','p@example.com','P','pending','user',NULL,1,1),
+			('active','a@example.com','a@example.com','A','active','user',5,1,1),
+			('disabled','d@example.com','d@example.com','D','disabled','user',5,1,1),
+			('deactivated','x@example.com','x@example.com','X','deactivated','user',5,1,1)`,
+		`INSERT INTO characters(character_id,user_id,account_hash,membership,linked_at_ms) VALUES('c1','pending-verified',1001,'unknown',1)`,
+	} {
+		if _, err := db.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	j, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer j.Close()
+	for user, want := range map[string]string{
+		"pending-verified": "pending <nil>",
+		"pending":          "pending <nil>",
+		"active":           "active 5",
+		"disabled":         "disabled 5",
+		"deactivated":      "deactivated 5",
+	} {
+		if got := dumpRows(t, j, `SELECT status, email_verified_at_ms FROM users WHERE user_id = ?`, user); got != want {
+			t.Errorf("%s = %s, want %s", user, got, want)
+		}
+	}
+	if n := countWhere(t, j, `SELECT count(*) FROM characters WHERE user_id = 'pending-verified'`); n != 1 {
+		t.Errorf("upgrade dropped the pending Account's Character: %d rows", n)
+	}
+	if _, err := j.db.Exec(`UPDATE users SET email_verified_at_ms = 6 WHERE user_id = 'pending'`); err == nil {
+		t.Fatal("upgraded journal let a pending Account gain a verification time")
+	}
+}
+
+func TestUpgradeToV50KeepsEachConsumptionInsideItsInterval(t *testing.T) {
+	seed := func(t *testing.T, actions string) string {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), "journal.db")
+		db, err := sql.Open("sqlite", path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, stmt := range []string{
+			string(readFile(t, goldenPath(49))),
+			`PRAGMA user_version=49`,
+			`INSERT INTO users(user_id,email,email_key,display_name,status,role,email_verified_at_ms,created_at_ms,updated_at_ms) VALUES
+				('u1','u1@example.com','u1@example.com','U1','active','user',1,1,1)`,
+			`INSERT INTO account_actions(action_id,user_id,token_hash,purpose,created_at_ms,expires_at_ms,consumed_at_ms) VALUES ` + actions,
+		} {
+			if _, err := db.Exec(stmt); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := db.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+
+	t.Run("a refusal that collapsed a consumed expiry", func(t *testing.T) {
+		j, err := Open(seed(t, `
+			('valid','u1','h1','reset_password',10,20,15),
+			('live','u1','h2','reset_password',10,20,NULL),
+			('at','u1','h3','reset_password',10,15,15),
+			('behind','u1','h4','reset_password',10,12,15)`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer j.Close()
+		for id, want := range map[string]string{
+			"valid":  "10 20 15",
+			"live":   "10 20 <nil>",
+			"at":     "10 16 15",
+			"behind": "10 16 15",
+		} {
+			if got := dumpRows(t, j, `SELECT created_at_ms, expires_at_ms, consumed_at_ms
+				FROM account_actions WHERE action_id = ?`, id); got != want {
+				t.Errorf("%s = %s, want %s", id, got, want)
+			}
+		}
+		if _, err := j.db.Exec(`UPDATE account_actions SET consumed_at_ms = 20 WHERE action_id = 'live'`); err == nil {
+			t.Fatal("upgraded journal let an action be consumed at its expiry")
+		}
+	})
+
+	t.Run("a consumption before creation", func(t *testing.T) {
+		if j, err := Open(seed(t, `('early','u1','h1','reset_password',10,20,9)`)); err == nil {
+			j.Close()
+			t.Fatal("upgrade kept an action consumed before it was created")
+		}
+	})
+}
+
+func TestUpgradeToV51BoundsPluginAuthorizationTiming(t *testing.T) {
+	seed := func(t *testing.T, rows string) string {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), "journal.db")
+		db, err := sql.Open("sqlite", path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, stmt := range []string{
+			string(readFile(t, goldenPath(50))),
+			`PRAGMA user_version=50`,
+			`INSERT INTO users(user_id,email,email_key,display_name,status,role,email_verified_at_ms,created_at_ms,updated_at_ms) VALUES
+				('u1','u1@example.com','u1@example.com','U1','active','user',1,1,1)`,
+			`INSERT INTO plugin_devices(device_id,user_id,name,created_at_ms) VALUES ('d1','u1','Laptop',1)`,
+			`INSERT INTO plugin_authorizations(request_id,client_id,redirect_uri,code_challenge,scope,state,device_name,
+				user_id,device_id,status,created_at_ms,request_expires_at_ms,decided_at_ms,code_hash,code_expires_at_ms,consumed_at_ms) VALUES ` + rows,
+		} {
+			if _, err := db.Exec(stmt); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := db.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	const cols = `'flip-runelite','http://127.0.0.1/cb','c','trades:read','s','Laptop'`
+
+	t.Run("rows inside their windows", func(t *testing.T) {
+		j, err := Open(seed(t, `
+			('late',`+cols+`,'u1','d1','consumed',10,20,19,'h1',30,25),
+			('live',`+cols+`,'u1','d1','approved',10,20,15,'h2',30,NULL)`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer j.Close()
+		if got := dumpRows(t, j, `SELECT request_id, consumed_at_ms FROM plugin_authorizations ORDER BY request_id`); got != "late 25|live <nil>" {
+			t.Errorf("rows = %q", got)
+		}
+		if _, err := j.db.Exec(`UPDATE plugin_authorizations SET status = 'consumed', consumed_at_ms = 30 WHERE request_id = 'live'`); err == nil {
+			t.Fatal("upgraded journal let a code be consumed at its expiry")
+		}
+	})
+
+	for name, row := range map[string]string{
+		"a decision at request expiry":    `('r',` + cols + `,NULL,NULL,'denied',10,20,20,NULL,NULL,NULL)`,
+		"a consumption at code expiry":    `('r',` + cols + `,'u1','d1','consumed',10,20,15,'h1',30,30)`,
+		"a consumption after code expiry": `('r',` + cols + `,'u1','d1','consumed',10,20,15,'h1',30,31)`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			if j, err := Open(seed(t, row)); err == nil {
+				j.Close()
+				t.Fatal("upgrade kept a plugin authorization outside its window")
+			}
+		})
+	}
+}
+
+func TestUpgradeToV52KeepsRecoveriesInsideTheirSession(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "journal.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const recovery = `INSERT INTO plugin_refresh_recoveries(consumed_hash,user_id,session_id,successor_hash,access_expires_at_ms,created_at_ms,expires_at_ms,key_version,key_check,ciphertext) VALUES `
+	for _, stmt := range []string{
+		string(readFile(t, goldenPath(51))),
+		`PRAGMA user_version=51`,
+		`INSERT INTO users(user_id,email,email_key,display_name,status,role,email_verified_at_ms,created_at_ms,updated_at_ms) VALUES
+			('u1','u1@example.com','u1@example.com','U1','active','user',1,1,1)`,
+		`INSERT INTO plugin_devices(device_id,user_id,name,created_at_ms) VALUES ('d1','u1','Laptop',1)`,
+		`INSERT INTO plugin_sessions(session_id,user_id,device_id,scope,created_at_ms,expires_at_ms) VALUES
+			('s1','u1','d1','all',1,9999),('s2','u1','d1','all',1,9999)`,
+		`INSERT INTO plugin_refresh_tokens(token_hash,user_id,session_id,created_at_ms,consumed_at_ms,consumed_request_hash) VALUES
+			('s1-old','u1','s1',1,2,'r1'),('s1-new','u1','s1',2,NULL,NULL),
+			('s2-old','u1','s2',1,2,'r2'),('s2-mid','u1','s2',2,3,'r3'),('s2-new','u1','s2',3,NULL,NULL)`,
+		recovery + `('s1-old','u1','s1','s1-new',9999,2,9999,1,'k',x'00')`,
+		recovery + `('s2-old','u1','s1','s2-new',9999,2,9999,1,'k',x'00')`,
+		recovery + `('s2-mid','u1','s2','s1-old',9999,3,9999,1,'k',x'00')`,
+	} {
+		if _, err := db.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	j, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer j.Close()
+	if got := dumpRows(t, j, `SELECT consumed_hash, session_id, successor_hash FROM plugin_refresh_recoveries ORDER BY consumed_hash`); got != "s1-old s1 s1-new" {
+		t.Errorf("recoveries = %q, want only the row inside one session", got)
+	}
+	if _, err := j.db.Exec(recovery + `('s2-old','u1','s1','s2-new',9999,2,9999,1,'k',x'00')`); err == nil {
+		t.Fatal("upgraded journal stored a recovery row naming another session's credentials")
+	}
+}
+
+func TestUpgradeToV53RefusesASkipLinkedToAnOffer(t *testing.T) {
+	seed := func(t *testing.T, action string) string {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), "journal.db")
+		db, err := sql.Open("sqlite", path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, stmt := range []string{
+			string(readFile(t, goldenPath(52))),
+			`PRAGMA user_version=52`,
+			`INSERT INTO users(user_id,email,email_key,display_name,status,role,email_verified_at_ms,created_at_ms,updated_at_ms) VALUES
+				('u1','u1@example.com','u1@example.com','U1','active','user',1,1,1)`,
+			`INSERT INTO characters (character_id, user_id, account_hash, membership, linked_at_ms) VALUES ('c1', 'u1', 7, 'unknown', 1)`,
+			`INSERT INTO recommendations (user_id, character_id, created_at_ms, source, git_sha, semantics, config_json, request_key, request_hash, response_json)
+				VALUES ('u1', 'c1', 10, 'recommendation', 'abc', 6, '{}', 'key-1', 'hash-1', '{"items":[]}')`,
+			`INSERT INTO ge_offers (user_id, character_id, uuid, item_id, item_name, is_buy, price, qty_filled, qty_total, state, imported_at_ms)
+				VALUES ('u1', 'c1', 'offer-1', 561, 'Nature rune', 1, 100, 0, 10, 'BUYING', 1)`,
+			`INSERT INTO decisions (user_id, character_id, decided_at_ms, recommendation_id, item_id, action, buy, sell, qty, net_unit, offer_uuid, decision_id)
+				VALUES ('u1', 'c1', 21, 1, 561, '` + action + `', 100, 120, 10, 18.5, 'offer-1', 'dec-1')`,
+		} {
+			if _, err := db.Exec(stmt); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := db.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+
+	t.Run("a linked accept", func(t *testing.T) {
+		j, err := Open(seed(t, "accept"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer j.Close()
+		if _, err := j.db.Exec(`UPDATE decisions SET action = 'skip' WHERE decision_id = 'dec-1'`); err == nil {
+			t.Fatal("upgraded journal let a linked accept become a skip")
+		}
+	})
+	t.Run("a linked skip", func(t *testing.T) {
+		path := seed(t, "skip")
+		if j, err := Open(path); err == nil {
+			j.Close()
+			t.Fatal("upgrade kept a skip linked to an Offer")
+		}
+		if got := userVersion(t, path); got != 52 {
+			t.Fatalf("user_version = %d, want 52", got)
+		}
+	})
 }

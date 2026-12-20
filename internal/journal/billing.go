@@ -7,11 +7,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/zachjustice/osrs-trader/internal/auth"
 	"github.com/zachjustice/osrs-trader/internal/billing"
 )
+
+const billingContextExpiryIndex = `CREATE INDEX billing_contexts_expiry ON billing_contexts(expires_at_ms);`
 
 // Billing data belongs to the Account. A pending purchase and its fixed
 // Checkout parameters are durable before Stripe creation is attempted.
@@ -67,6 +70,7 @@ CREATE TABLE billing_contexts (
  target_character_id TEXT,
  expires_at_ms INTEGER NOT NULL
 );
+` + billingContextExpiryIndex + `
 CREATE TABLE billing_increases (
  increase_id TEXT PRIMARY KEY,
  user_id TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
@@ -621,16 +625,14 @@ func syncBillingSlots(ctx context.Context, conn *sql.Conn, userID auth.UserID, s
 		}
 		for i, id := range slots {
 			if i >= capacity {
+				if _, err := conn.ExecContext(ctx, `UPDATE character_assignments SET ended_at_ms=? WHERE user_id=? AND slot_id=? AND ended_at_ms IS NULL`, nowMs, userID, id); err != nil {
+					return err
+				}
 				if _, err := conn.ExecContext(ctx, `UPDATE character_slots SET retired_at_ms=coalesce(retired_at_ms,?) WHERE user_id=? AND slot_id=?`, nowMs, userID, id); err != nil {
 					return err
 				}
 			} else {
 				if _, err := conn.ExecContext(ctx, `UPDATE character_slots SET retired_at_ms=NULL WHERE user_id=? AND slot_id=?`, userID, id); err != nil {
-					return err
-				}
-			}
-			if i >= capacity {
-				if _, err := conn.ExecContext(ctx, `UPDATE character_assignments SET ended_at_ms=? WHERE user_id=? AND slot_id=? AND ended_at_ms IS NULL`, nowMs, userID, id); err != nil {
 					return err
 				}
 			}
@@ -800,18 +802,61 @@ type BillingContext struct {
 	TargetCharacterID string
 }
 
+const (
+	maxBillingContexts         = 10_000
+	billingContextCleanupBatch = 64
+	billingContextLifetimeMs   = 30 * 60 * 1000
+)
+
+// BillingContextLimit reports when the next stored choice will make room.
+type BillingContextLimit struct {
+	RetryAfter time.Duration
+}
+
+func (*BillingContextLimit) Error() string { return "journal: billing context limit reached" }
+
 // CreateBillingContext stores a visitor's choice under an opaque handle.
 // It cannot select an Account; checkout resolves any target inside the
 // authenticated Account before making a purchase intent.
-func (j *Journal) CreateBillingContext(ctx context.Context, choice BillingContext, expiresAtMs int64) (string, error) {
+func (j *Journal) CreateBillingContext(ctx context.Context, choice BillingContext, nowMs int64) (string, error) {
 	id, err := uuid.NewRandom()
 	if err != nil {
 		return "", err
 	}
 	handle := id.String()
 	digest := sha256.Sum256([]byte(handle))
-	_, err = j.db.ExecContext(ctx, `INSERT INTO billing_contexts(handle_digest,characters,interval,target_character_id,expires_at_ms) VALUES(?,?,?,?,?)`, digest[:], choice.Plan.Characters, choice.Plan.Interval, nullable(choice.TargetCharacterID), expiresAtMs)
-	return handle, err
+	var full *BillingContextLimit
+	err = withImmediateTx(ctx, j.db, func(ctx context.Context, conn *sql.Conn) error {
+		if _, err := conn.ExecContext(ctx, `DELETE FROM billing_contexts WHERE rowid IN (
+			SELECT rowid FROM billing_contexts WHERE expires_at_ms <= ?
+			ORDER BY expires_at_ms LIMIT ?)`, nowMs, billingContextCleanupBatch); err != nil {
+			return err
+		}
+		// The 10,000th latest expiry determines when an oversized journal
+		// can admit another choice. The index bounds this scan at the cap.
+		var expiry int64
+		err := conn.QueryRowContext(ctx, `SELECT expires_at_ms FROM billing_contexts
+			ORDER BY expires_at_ms DESC LIMIT 1 OFFSET ?`, maxBillingContexts-1).Scan(&expiry)
+		if err == nil {
+			// Commit cleanup even when the batch did not free enough space.
+			full = &BillingContextLimit{RetryAfter: max(time.Second, time.Duration(expiry-nowMs)*time.Millisecond)}
+			return nil
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		_, err = conn.ExecContext(ctx, `INSERT INTO billing_contexts
+			(handle_digest,characters,interval,target_character_id,expires_at_ms) VALUES(?,?,?,?,?)`,
+			digest[:], choice.Plan.Characters, choice.Plan.Interval, nullable(choice.TargetCharacterID), nowMs+billingContextLifetimeMs)
+		return err
+	})
+	if err != nil {
+		return "", err
+	}
+	if full != nil {
+		return "", full
+	}
+	return handle, nil
 }
 
 func (j *Journal) ReadBillingContext(ctx context.Context, handle string, nowMs int64) (BillingContext, error) {

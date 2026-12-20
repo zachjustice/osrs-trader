@@ -208,7 +208,10 @@ func (s *Server) handleQuote(w http.ResponseWriter, r *http.Request) {
 
 	var response quoteResponse
 	usage, err := pf.ServeAdvice(r.Context(), nowMS, func(gate journal.AdviceGate) ([]int64, error) {
-		served := gatedDecision(decision, gate)
+		served, err := gatedDecision(decision, gate)
+		if err != nil {
+			return nil, err
+		}
 		response = quoteResponse{
 			AccessDecision: served.AccessDecision,
 			BillingNotice:  served.BillingNotice,

@@ -53,7 +53,8 @@ gh api --method PATCH "repos/$repo/issues/$parent/sub_issues/priority" \
   -F sub_issue_id="$(num_id $child)" -F after_id="$(num_id $previous)"
 ```
 
-`main` requires status checks, not approvals (every PR has one author).
+`main` requires status checks and an up-to-date PR branch, with no required
+approvals (every PR has one author).
 
 ## Wayfinding (`/wayfinder`)
 

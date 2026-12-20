@@ -172,7 +172,10 @@ func runAPI(ctx context.Context, cfg *config.Config, topN int, startTS, endTS, l
 		byID[u.ID] = u
 	}
 
-	raw := wc.FetchAllTimeseries(ctx, ids, []string{"5m", "1h"})
+	raw, err := wc.FetchAllTimeseries(ctx, ids, []string{"5m", "1h"})
+	if err != nil {
+		return nil, err
+	}
 
 	items := make([]itemSeries, 0, len(ids))
 	for _, id := range ids {

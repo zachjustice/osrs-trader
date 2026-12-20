@@ -185,11 +185,26 @@ public class FlipApiClient
 			body -> parseRecommendationSet(request, body), callback::onSuccess, callback::onFailure);
 	}
 
+	public enum QuoteProblem
+	{
+		INVALID_ITEM, INVALID_HORIZON, INVALID_GOLD, INVALID_SLOTS
+	}
+
+	/** First input that prevents {@link #fetchQuote}, safe to log without its value. */
+	@Nullable
+	public static QuoteProblem quoteProblem(int itemId, int horizonMinutes, long gold, int slots)
+	{
+		if (itemId < 1) return QuoteProblem.INVALID_ITEM;
+		if (horizonMinutes < 1) return QuoteProblem.INVALID_HORIZON;
+		if (gold < 0 || gold > RecommendationRequest.MAX_GOLD) return QuoteProblem.INVALID_GOLD;
+		if (slots < 0 || slots > RecommendationRequest.MAX_SLOTS) return QuoteProblem.INVALID_SLOTS;
+		return null;
+	}
+
 	/** Whether {@link #fetchQuote} would send these, so a caller can refuse one without a call. */
 	public static boolean quoteAskable(int itemId, int horizonMinutes, long gold, int slots)
 	{
-		return itemId >= 1 && horizonMinutes >= 1 && gold >= 0 && gold <= RecommendationRequest.MAX_GOLD
-			&& slots >= 0 && slots <= RecommendationRequest.MAX_SLOTS;
+		return quoteProblem(itemId, horizonMinutes, gold, slots) == null;
 	}
 
 	/**
