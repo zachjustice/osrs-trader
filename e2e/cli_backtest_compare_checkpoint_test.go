@@ -200,4 +200,23 @@ func TestBacktestCompareCheckpointResume(t *testing.T) {
 		strings.Contains(shortened.Stderr, "checkpoint: reused") {
 		t.Fatalf("shortened input checkpoint accepted: %+v", shortened)
 	}
+
+	// Emptying the previously pinned market must also produce an explicit
+	// checkpoint failure. The normal compare command retains its existing
+	// insufficient-data report.
+	db = harness.OpenMarketDB(t, w.DBPath())
+	if _, err := db.Exec("DELETE FROM five_minute"); err != nil {
+		db.Close()
+		t.Fatal(err)
+	}
+	db.Close()
+	empty := w.Run(t, fw.BaseURL(), now, append(args, "--export-dir", w.Path("empty-export"), "--checkpoint-dir", checkpoint)...)
+	if empty.ExitCode == 0 || empty.Stdout != "" || !strings.Contains(empty.Stderr, "checkpoint: no collected data") ||
+		strings.Contains(empty.Stderr, "checkpoint: reused") {
+		t.Fatalf("empty input checkpoint accepted: %+v", empty)
+	}
+	ordinary := w.Run(t, fw.BaseURL(), now, args...)
+	if ordinary.ExitCode != 0 || !strings.Contains(ordinary.Stdout, "No collected data") {
+		t.Fatalf("normal insufficient-data report changed: %+v", ordinary)
+	}
 }

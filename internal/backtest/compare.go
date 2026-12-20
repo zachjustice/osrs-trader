@@ -18,7 +18,6 @@ import (
 	"github.com/zachjustice/osrs-trader/internal/evaluate"
 	"github.com/zachjustice/osrs-trader/internal/store"
 	"github.com/zachjustice/osrs-trader/internal/taxes"
-	"github.com/zachjustice/osrs-trader/internal/wiki"
 )
 
 // Paired comparison from a pinned manifest.
@@ -939,7 +938,7 @@ func compare(ctx context.Context, cfg *config.Config, m Manifest, export bool, c
 		}
 	}
 
-	pins, limits, err := pinInputs(ctx, cfg, ct.cutoff, checkpoint != nil)
+	pins, mapping, err := pinInputs(ctx, cfg, ct.cutoff, checkpoint != nil)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -963,8 +962,22 @@ func compare(ctx context.Context, cfg *config.Config, m Manifest, export bool, c
 		}
 	}
 
+	// Every checkpointed arm must use the same mapping as its input pin,
+	// even if another process refreshes the Wiki cache during the run.
+	if checkpoint != nil {
+		for i := range arms {
+			arms[i].mapping = mapping
+		}
+	}
+
 	scenarios := []scenario{{name: "declared", personal: ct.personal}}
 	if m.Stress != nil {
+		limits := make(map[int64]int64, len(mapping))
+		for _, item := range mapping {
+			if item.Limit != nil {
+				limits[item.ID] = *item.Limit
+			}
+		}
 		stress, err := stressScenarios(*m.Stress, ct.decisions[0], limits)
 		if err != nil {
 			return nil, nil, err
@@ -1097,6 +1110,7 @@ type compareArm struct {
 	exp     evaluate.Experiment
 	topN    int
 	profile Profile
+	mapping []evaluate.MappingItem
 }
 
 // run replays the arm on one DB replay under terms: its decisions, cutoff,
@@ -1113,7 +1127,7 @@ func (a compareArm) run(ctx context.Context, kind ReplayKind, terms armTerms, ex
 		Schedule:    terms.schedule(),
 		HoldingMark: terms.execution.HoldingMark, ReplayFillRate: terms.execution.ReplayFillRate,
 		Experiment: a.exp, Personal: terms.personal, RankByScore: true, ExcludeItemIDs: exclude,
-		ExportConservation: export, ExportDecisions: export,
+		ExportConservation: export, ExportDecisions: export, mapping: a.mapping,
 	})
 	if err != nil {
 		return nil, err
@@ -1137,9 +1151,9 @@ func pinnedArm(a ManifestArm, p Profile) ManifestArm {
 	return a
 }
 
-// pinInputs computes the run's input pins, and the mapping's Buy limits for
-// the stress scenarios.
-func pinInputs(ctx context.Context, cfg *config.Config, cutoffTS int64, checkpointing bool) (*Pins, map[int64]int64, error) {
+// pinInputs computes the run's input pins and returns the decoded mapping
+// used for stress scenarios and checkpointed replays.
+func pinInputs(ctx context.Context, cfg *config.Config, cutoffTS int64, checkpointing bool) (*Pins, []evaluate.MappingItem, error) {
 	st, err := store.Open(cfg.DBPath)
 	if err != nil {
 		return nil, nil, err
@@ -1150,6 +1164,9 @@ func pinInputs(ctx context.Context, cfg *config.Config, cutoffTS int64, checkpoi
 		return nil, nil, err
 	}
 	if digest.Rows == 0 {
+		if checkpointing {
+			return nil, nil, fmt.Errorf("checkpoint: no collected data in %s at or before accounting cutoff %d", cfg.DBPath, cutoffTS)
+		}
 		return nil, nil, &InsufficientDataError{fmt.Sprintf(
 			"No collected data in %s at or before the cutoff %d. Run `flip collect` first.", cfg.DBPath, cutoffTS)}
 	}
@@ -1165,27 +1182,13 @@ func pinInputs(ctx context.Context, cfg *config.Config, cutoffTS int64, checkpoi
 			return nil, nil, fmt.Errorf("checkpoint: market history no longer reaches accounting cutoff %d", cutoffTS)
 		}
 	}
-	wc, err := wiki.NewClient(cfg.CacheDir, cfg.UserAgent, cfg.Concurrency)
-	if err != nil {
-		return nil, nil, err
-	}
-	raw, err := wc.Mapping(ctx)
-	if err != nil {
-		return nil, nil, err
-	}
-	mapping, err := decodeMapping(raw)
+	mapping, err := replayMapping(ctx, cfg, nil)
 	if err != nil {
 		return nil, nil, err
 	}
 	ident, err := mappingIdentity(mapping)
 	if err != nil {
 		return nil, nil, err
-	}
-	limits := make(map[int64]int64, len(mapping))
-	for _, it := range mapping {
-		if it.Limit != nil {
-			limits[it.ID] = *it.Limit
-		}
 	}
 	rules := taxes.Rules()
 	return &Pins{
@@ -1196,5 +1199,5 @@ func pinInputs(ctx context.Context, cfg *config.Config, cutoffTS int64, checkpoi
 		Mapping:      &ident,
 		TaxRules:     &rules,
 		Prediction:   &PredictionAssumptions{BuyQueueShare: estimators.BuyQueueShare, SellQueueShare: estimators.SellQueueShare},
-	}, limits, nil
+	}, mapping, nil
 }
