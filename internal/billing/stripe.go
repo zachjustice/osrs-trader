@@ -427,15 +427,20 @@ func (c *Client) Increase(ctx context.Context, subscriptionID, increaseID string
 // IncreaseState checks whether a replay is still safe. A pending update with
 // the target quantity identifies the increase invoice even if the journal
 // write was interrupted; an applied quantity can be reconciled from Stripe.
+// Ended reports a terminal Subscription, which can never take the increase.
 type IncreaseState struct {
 	Quantity, PendingQuantity, PeriodStart int64
 	PendingInvoiceID                       string
+	Ended                                  bool
 }
 
 func (c *Client) ReadIncreaseState(ctx context.Context, subscriptionID string) (IncreaseState, error) {
 	sub, err := c.sc.V1Subscriptions.Retrieve(ctx, subscriptionID, nil)
 	if err != nil {
 		return IncreaseState{}, fmt.Errorf("billing: read subscription: %w", err)
+	}
+	if ended(string(sub.Status)) {
+		return IncreaseState{Ended: true}, nil
 	}
 	if sub.Items == nil || len(sub.Items.Data) != 1 {
 		return IncreaseState{}, errors.New("billing: subscription has no single item")
