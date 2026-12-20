@@ -21,9 +21,10 @@ const (
 	// FutureApplied: Stripe renewed into exactly the planned period, so its
 	// Character selection takes effect and the plan is consumed.
 	FutureApplied
-	// FutureSelectionApplied: the reduction took effect, while the rest of the plan remains.
+	// FutureSelectionApplied: use the selection for current capacity and
+	// reschedule the entire plan, including its saved selection.
 	FutureSelectionApplied
-	// FutureRescheduled: the remaining plan moves to the new period boundary.
+	// FutureRescheduled: the entire plan moves to the new period boundary.
 	FutureRescheduled
 	// FutureCleared: the plan has nothing left to apply (the Subscription
 	// ended, or it only restated the paid plan) and is discarded unapplied.

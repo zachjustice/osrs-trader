@@ -451,11 +451,7 @@ func (b *BillingRepository) ApplyReconciliation(ctx context.Context, t Reconcili
 			if _, err := conn.ExecContext(ctx, `DELETE FROM billing_futures WHERE user_id=?`, b.userID); err != nil {
 				return err
 			}
-		case billing.FutureSelectionApplied:
-			if _, err := conn.ExecContext(ctx, `UPDATE billing_futures SET reduction=0,kept_character_ids='[]',effective_at_ms=? WHERE user_id=?`, a.PeriodEndMs, b.userID); err != nil {
-				return err
-			}
-		case billing.FutureRescheduled:
+		case billing.FutureRescheduled, billing.FutureSelectionApplied:
 			if _, err := conn.ExecContext(ctx, `UPDATE billing_futures SET effective_at_ms=? WHERE user_id=?`, a.PeriodEndMs, b.userID); err != nil {
 				return err
 			}
