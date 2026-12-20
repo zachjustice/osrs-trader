@@ -102,10 +102,11 @@ public class FetchStateTest
 	public void aNullTicketNeverSettlesAnIdleOrActiveFlight()
 	{
 		FetchState fetch = new FetchState();
-		assertNull(fetch.begin(0));
 		assertFalse("null cannot settle while idle", fetch.settle(null));
+		fetch.hold(1);
+		assertFalse("a refused claim cannot settle", fetch.settle(fetch.begin(0)));
 
-		FetchState.Ticket ticket = fetch.begin(0);
+		FetchState.Ticket ticket = fetch.begin(1);
 		assertNotNull(ticket);
 		assertFalse("null cannot settle an active flight", fetch.settle(null));
 		assertTrue("the active flight remains", fetch.inFlight());
