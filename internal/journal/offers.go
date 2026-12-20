@@ -161,11 +161,11 @@ func (s *Offers) upsertOffersTx(tx *sql.Tx, records []OfferRecord, importedAtMs 
 	defer update.Close()
 
 	insert, err := tx.Prepare(`INSERT INTO ge_offers
-      (user_id, character_id, uuid, item_id, item_name, is_buy, price, qty_filled, qty_total,
-       slot, state, completed_at_ms, posted_at_ms, imported_at_ms, spent,
-       origin, departed, pairing)
-      SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-             'imported', CASE WHEN ? ` + openStateSQL + ` THEN 0 ELSE 1 END, 'none'
+      (item_id, item_name, is_buy, price, qty_filled, qty_total, slot, state,
+       completed_at_ms, posted_at_ms, imported_at_ms, spent, departed,
+       user_id, character_id, uuid, origin, pairing)
+      SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+             CASE WHEN ? ` + openStateSQL + ` THEN 0 ELSE 1 END, ?, ?, ?, 'imported', 'none'
       WHERE NOT EXISTS (SELECT 1 FROM ge_offers WHERE user_id = ? AND character_id = ? AND uuid = ?)`)
 	if err != nil {
 		return fmt.Errorf("offers: prepare insert: %w", err)
@@ -176,14 +176,13 @@ func (s *Offers) upsertOffersTx(tx *sql.Tx, records []OfferRecord, importedAtMs 
 		if err := ValidateParent(o); err != nil {
 			return fmt.Errorf("offers: upsert uuid=%s: %w", o.UUID, err)
 		}
-		if _, err := update.Exec(o.ItemID, o.ItemName, boolToInt(o.IsBuy), o.Price, o.QtyFilled,
+		args := []any{o.ItemID, o.ItemName, boolToInt(o.IsBuy), o.Price, o.QtyFilled,
 			o.QtyTotal, o.Slot, o.State, o.CompletedAtMs, o.PostedAtMs, importedAtMs,
-			o.Spent, o.State, s.owner, s.character, o.UUID, o.State, o.QtyFilled); err != nil {
+			o.Spent, o.State, s.owner, s.character, o.UUID}
+		if _, err := update.Exec(append(args, o.State, o.QtyFilled)...); err != nil {
 			return fmt.Errorf("offers: update uuid=%s: %w", o.UUID, err)
 		}
-		if _, err := insert.Exec(s.owner, s.character, o.UUID, o.ItemID, o.ItemName, boolToInt(o.IsBuy),
-			o.Price, o.QtyFilled, o.QtyTotal, o.Slot, o.State, o.CompletedAtMs, o.PostedAtMs,
-			importedAtMs, o.Spent, o.State, s.owner, s.character, o.UUID); err != nil {
+		if _, err := insert.Exec(append(args, s.owner, s.character, o.UUID)...); err != nil {
 			return fmt.Errorf("offers: insert uuid=%s: %w", o.UUID, err)
 		}
 	}

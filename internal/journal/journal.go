@@ -879,7 +879,9 @@ END;
 // offerPairingTargetInvariant keeps pairing one level deep: a paired Offer
 // names another Offer that is counted (pairing='none'), and an Offer some
 // duplicate names stays counted. A missing target is left to the foreign
-// key. The update trigger also validates ownership moves of an already paired
+// key. Research exports defer foreign keys and may insert a duplicate
+// before its target. Allow the first counted insert, never a replacement.
+// The update trigger also validates ownership moves of an already paired
 // Offer; ge_offers_pairing_set_once refuses later pairing changes. INSERT
 // triggers cover INSERT OR REPLACE, which does not run UPDATE triggers.
 // UPDATE OR REPLACE can also delete a colliding row when a key changes, so
@@ -898,7 +900,9 @@ END;
 
 CREATE TRIGGER IF NOT EXISTS ge_offers_insert_target_stays_counted
     BEFORE INSERT ON ge_offers
-    WHEN EXISTS (SELECT 1 FROM ge_offers d
+    WHEN (NEW.pairing <> 'none' OR EXISTS (SELECT 1 FROM ge_offers target
+         WHERE target.user_id = NEW.user_id AND target.character_id = NEW.character_id AND target.uuid = NEW.uuid))
+     AND EXISTS (SELECT 1 FROM ge_offers d
          WHERE d.user_id = NEW.user_id AND d.character_id = NEW.character_id AND d.duplicate_of = NEW.uuid)
 BEGIN
     SELECT RAISE(ABORT, 'ge_offers.pairing target stays counted and cannot be replaced');

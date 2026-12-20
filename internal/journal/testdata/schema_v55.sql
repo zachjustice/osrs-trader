@@ -643,7 +643,9 @@ END;
 
 CREATE TRIGGER ge_offers_insert_target_stays_counted
     BEFORE INSERT ON ge_offers
-    WHEN EXISTS (SELECT 1 FROM ge_offers d
+    WHEN (NEW.pairing <> 'none' OR EXISTS (SELECT 1 FROM ge_offers target
+         WHERE target.user_id = NEW.user_id AND target.character_id = NEW.character_id AND target.uuid = NEW.uuid))
+     AND EXISTS (SELECT 1 FROM ge_offers d
          WHERE d.user_id = NEW.user_id AND d.character_id = NEW.character_id AND d.duplicate_of = NEW.uuid)
 BEGIN
     SELECT RAISE(ABORT, 'ge_offers.pairing target stays counted and cannot be replaced');

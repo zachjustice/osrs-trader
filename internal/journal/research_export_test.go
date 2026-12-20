@@ -49,9 +49,9 @@ func researchFixture(t *testing.T) string {
 		}
 	}
 	// Bravo's second Offer pairs with its first, so the export must keep a
-	// reference within ge_offers.
+	// reference within ge_offers even when the duplicate sorts first.
 	if _, err := j.db.Exec(`INSERT INTO ge_offers(user_id,character_id,uuid,item_id,item_name,is_buy,price,qty_filled,qty_total,state,imported_at_ms,pairing,duplicate_of)
-		VALUES(?1,?1||'-main','offer-dup',560,'Death rune',1,100,10,10,'BOUGHT',21,'paired','offer')`, researchBravo); err != nil {
+		VALUES(?1,?1||'-main','duplicate-offer',560,'Death rune',1,100,10,10,'BOUGHT',21,'paired','offer')`, researchBravo); err != nil {
 		t.Fatal(err)
 	}
 	path := j.JournalPath
@@ -181,7 +181,7 @@ func TestResearchExportCarriesNoIdentifyingValue(t *testing.T) {
 		hashes = append(hashes, h)
 	}
 	rows.Close()
-	needles := append([]string{researchAlpha, researchBravo, "example.com", "laptop", "Firefox", "offer-dup", "event-2"}, hashes...)
+	needles := append([]string{researchAlpha, researchBravo, "example.com", "laptop", "Firefox", "duplicate-offer", "event-2"}, hashes...)
 	for _, needle := range needles {
 		for name, body := range map[string][]byte{"export": raw, "manifest": manifest} {
 			if bytes.Contains(body, []byte(needle)) {
