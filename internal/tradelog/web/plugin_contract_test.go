@@ -197,6 +197,25 @@ func TestPluginContractPersonalResponsesEncode(t *testing.T) {
 		InstaBuy: int64p(6), InstaSell: int64p(4), LastBuyPrice: int64p(4), LastSellPrice: int64p(7),
 		RemainingGold: 1_000_000, RemainingSlots: 3, OpenOffers: 0, RemainingBuyLimit: 12_000,
 	})
+	assertSameJSON(t, "quote-response-full.json", quoteResponse{CapacityReasons: []capacityReason{},
+		AccessDecision: mustSucceed[access.Contract](t)(access.Decide(access.Input{Assignment: access.AssignmentFree})).AccessDecision,
+		Allowance:      allowanceOf(&journal.FreeUsage{Uses: 3, WindowEndMs: int64p(1_787_359_402_000)}),
+		CharacterID:    contractCharacter, UserID: user, ScoreGeneratedAtMs: 1_787_273_002_000, ItemID: 557, Name: "Earth rune",
+		Buy: int64p(3), Sell: int64p(6), Qty: int64p(8_000), NetUnit: float64p(2.25), EProfit: float64p(17_000.5),
+		Score: float64p(900.5), FullQty: int64p(8_000),
+		InstaBuy: int64p(5), InstaSell: int64p(3),
+		RemainingGold: 1_000_000, RemainingSlots: 3, RemainingBuyLimit: 10_000,
+	})
+	assertSameJSON(t, "quote-response-capped-zero.json", quoteResponse{
+		CapacityReasons: []capacityReason{reasonSlots, reasonBuyLimitEstimate},
+		AccessDecision:  mustSucceed[access.Contract](t)(access.Decide(access.Input{Assignment: access.AssignmentFree})).AccessDecision,
+		Allowance:       allowanceOf(&journal.FreeUsage{Uses: 3, WindowEndMs: int64p(1_787_359_402_000)}),
+		CharacterID:     contractCharacter, UserID: user, ScoreGeneratedAtMs: 1_787_273_002_000, ItemID: 555, Name: "Water rune",
+		Buy: int64p(4), Sell: int64p(7), Qty: int64p(0), NetUnit: float64p(2.5), EProfit: float64p(0),
+		Score: float64p(0), FullQty: int64p(20_000), LiveCapped: true,
+		InstaBuy: int64p(6), InstaSell: int64p(4), LastBuyPrice: int64p(4), LastSellPrice: int64p(7),
+		RemainingGold: 1_000_000, RemainingSlots: 0, RemainingBuyLimit: 12_000,
+	})
 	assertSameJSON(t, "quote-response-no-plan.json", quoteResponse{CapacityReasons: []capacityReason{},
 		AccessDecision: mustSucceed[access.Contract](t)(access.Decide(access.Input{Assignment: access.AssignmentFree})).AccessDecision,
 		CharacterID:    contractCharacter, UserID: user, ScoreGeneratedAtMs: 1_787_273_002_000, ItemID: 11212, Name: "Dragon arrow",
@@ -283,5 +302,90 @@ func mustSucceed[T any](t *testing.T) func(T, error) T {
 			t.Fatal(err)
 		}
 		return v
+	}
+}
+
+// quoteVariantFixtures are the Quote fixtures, one per variant the server
+// may encode.
+var quoteVariantFixtures = []string{
+	"quote-response-no-plan.json", "quote-response.json", "quote-response-capped-zero.json",
+	"quote-response-full.json", "quote-response-exhausted.json",
+}
+
+func decodeQuoteFixture(t *testing.T, name string, edit func(map[string]any)) quoteResponse {
+	t.Helper()
+	var members map[string]any
+	if err := json.Unmarshal([]byte(pluginContractFixture(t, name)), &members); err != nil {
+		t.Fatalf("%s: %v", name, err)
+	}
+	if edit != nil {
+		edit(members)
+	}
+	raw, err := json.Marshal(members)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var q quoteResponse
+	if err := json.Unmarshal(raw, &q); err != nil {
+		t.Fatalf("%s: %v", name, err)
+	}
+	return q
+}
+
+func TestPluginContractQuoteFixturesAreEachOneVariant(t *testing.T) {
+	for _, name := range quoteVariantFixtures {
+		q := decodeQuoteFixture(t, name, nil)
+		if err := q.checkVariant(); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	// A priced proposal the market or profile rejected is still a proposal.
+	rejected := decodeQuoteFixture(t, "quote-response-full.json", func(m map[string]any) { m["rejected"] = "spread too thin" })
+	if err := rejected.checkVariant(); err != nil {
+		t.Errorf("priced-but-rejected proposal: %v", err)
+	}
+	// An exhausted Quote for an item with nothing to sell carries no prices.
+	nothingToSell := decodeQuoteFixture(t, "quote-response-exhausted.json", func(m map[string]any) {
+		m["sell"], m["insta_sell"], m["sell_guidance"] = nil, nil, nil
+	})
+	if err := nothingToSell.checkVariant(); err != nil {
+		t.Errorf("exhausted Quote without guidance: %v", err)
+	}
+}
+
+func TestPluginContractQuoteRejectsMixedVariants(t *testing.T) {
+	guidance := map[string]any{"item_id": 555, "name": "Water rune", "units": 12000, "active_buy_offers": 0, "sell": 7}
+	mixed := map[string]struct {
+		fixture string
+		edit    func(map[string]any)
+	}{
+		"live_capped without a proposal":      {"quote-response-no-plan.json", func(m map[string]any) { m["live_capped"] = true }},
+		"buy price without a proposal":        {"quote-response-no-plan.json", func(m map[string]any) { m["buy"] = 4 }},
+		"full_qty without a proposal":         {"quote-response-no-plan.json", func(m map[string]any) { m["full_qty"] = 20000 }},
+		"proposal missing its qty":            {"quote-response.json", func(m map[string]any) { m["qty"] = nil }},
+		"proposal missing its sell":           {"quote-response.json", func(m map[string]any) { m["sell"] = nil }},
+		"capped proposal not live_capped":     {"quote-response.json", func(m map[string]any) { m["live_capped"] = false }},
+		"full proposal live_capped":           {"quote-response-full.json", func(m map[string]any) { m["live_capped"] = true }},
+		"qty above full_qty":                  {"quote-response-full.json", func(m map[string]any) { m["qty"], m["live_capped"] = 9000, true }},
+		"negative qty":                        {"quote-response-capped-zero.json", func(m map[string]any) { m["qty"] = -1 }},
+		"zero qty with a profit":              {"quote-response-capped-zero.json", func(m map[string]any) { m["e_profit"] = 1.5 }},
+		"zero qty with a score":               {"quote-response-capped-zero.json", func(m map[string]any) { m["score"] = 2.5 }},
+		"proposal with sell guidance":         {"quote-response.json", func(m map[string]any) { m["sell_guidance"] = guidance }},
+		"no proposal with sell guidance":      {"quote-response-no-plan.json", func(m map[string]any) { m["sell_guidance"] = guidance }},
+		"sell-only with a buy price":          {"quote-response-exhausted.json", func(m map[string]any) { m["buy"] = 4 }},
+		"sell-only with a quantity":           {"quote-response-exhausted.json", func(m map[string]any) { m["qty"], m["full_qty"] = 0, 20000 }},
+		"sell-only live_capped":               {"quote-response-exhausted.json", func(m map[string]any) { m["live_capped"] = true }},
+		"sell-only with a rejection":          {"quote-response-exhausted.json", func(m map[string]any) { m["rejected"] = "history too sparse" }},
+		"sell-only with insta_buy":            {"quote-response-exhausted.json", func(m map[string]any) { m["insta_buy"] = 6 }},
+		"sell-only with a capacity reason":    {"quote-response-exhausted.json", func(m map[string]any) { m["capacity_reasons"] = []string{"slots"} }},
+		"sell-only with a buy limit":          {"quote-response-exhausted.json", func(m map[string]any) { m["remaining_buy_limit"] = 12000 }},
+		"sell-only priced without guidance":   {"quote-response-exhausted.json", func(m map[string]any) { m["sell_guidance"] = nil }},
+		"sell-only guidance at another price": {"quote-response-exhausted.json", func(m map[string]any) { m["sell"] = 8 }},
+	}
+	for name, tc := range mixed {
+		q := decodeQuoteFixture(t, tc.fixture, tc.edit)
+		if err := q.checkVariant(); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
 	}
 }
