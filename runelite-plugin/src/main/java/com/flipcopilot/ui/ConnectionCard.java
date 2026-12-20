@@ -310,6 +310,8 @@ public final class ConnectionCard extends JPanel
 			case PAUSED:
 				return content("Paused", pausedReason(view.accountStatus()), view,
 					List.of(Action.CHECK_AGAIN, Action.RECONNECT, Action.LOG_OUT));
+			case STOPPED:
+				return content("Stopped", "Flip Copilot is shutting down.", view, List.of());
 			case RECONNECT_REQUIRED:
 			default:
 				return content("Reconnect required", outcomeOr(view, "Approve this RuneLite again to continue."),

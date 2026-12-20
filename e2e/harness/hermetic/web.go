@@ -44,6 +44,21 @@ func (l *LockedBuffer) String() string {
 	return l.b.String()
 }
 
+// SynchronizeWriter serializes writes to a log shared by a child and its
+// launcher, including writes from both subprocess streams.
+func SynchronizeWriter(w io.Writer) io.Writer { return &lockedWriter{w: w} }
+
+type lockedWriter struct {
+	mu sync.Mutex
+	w  io.Writer
+}
+
+func (l *lockedWriter) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.w.Write(p)
+}
+
 // WebOptions is one `flip web` invocation.
 type WebOptions struct {
 	// Argv is the command to run, already including the "web" subcommand. It
@@ -62,15 +77,28 @@ type WebOptions struct {
 	// Timeout bounds the wait for Ready. Zero means DefaultReadyTimeout.
 	Timeout time.Duration
 	// Tee, when set, also receives everything the process writes to either
-	// stream, interleaved in arrival order. A caller that wants to print the
-	// server's output as it appears reads this; one that wants to assert on a
-	// single stream reads Stdout or Stderr instead.
+	// stream, interleaved in arrival order. It must be safe for concurrent
+	// writes. Use Stdout or Stderr to inspect a single stream.
 	Tee io.Writer
 }
 
 // DefaultReadyTimeout is how long StartWeb waits for a deployment to answer
 // when WebOptions.Timeout is zero.
 const DefaultReadyTimeout = 20 * time.Second
+
+const (
+	readinessPollInterval = 25 * time.Millisecond
+	processStopTimeout    = 5 * time.Second
+)
+
+// QA starts up to three children with a bounded readiness probe each. Its
+// parent process uses prebuilt assets and binaries, and budgets every attempt
+// including a final probe, stopping all three children, and setup overhead.
+const (
+	QAStartupAttempts = 4
+	QAProbeTimeout    = 2 * time.Second
+	QAStartupTimeout  = QAStartupAttempts*3*(DefaultReadyTimeout+QAProbeTimeout+readinessPollInterval+processStopTimeout) + 10*time.Second
+)
 
 // WebProcess is a started `flip web` that, per StartWeb, is already answering.
 type WebProcess struct {
@@ -134,7 +162,7 @@ func StartWeb(opts WebOptions) (*WebProcess, error) {
 		if lastProbeErr == nil {
 			return p, nil
 		}
-		time.Sleep(25 * time.Millisecond)
+		time.Sleep(readinessPollInterval)
 	}
 	p.Stop()
 	return nil, fmt.Errorf("%s never became reachable within %s (exit: %v); last readiness probe: %v\n%s",
@@ -151,7 +179,7 @@ func (p *WebProcess) Stop() {
 	_ = p.cmd.Process.Signal(os.Interrupt)
 	select {
 	case <-p.exited:
-	case <-time.After(5 * time.Second):
+	case <-time.After(processStopTimeout):
 		_ = p.cmd.Process.Kill()
 		<-p.exited
 	}
