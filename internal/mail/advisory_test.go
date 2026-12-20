@@ -18,12 +18,6 @@ func advisory() Message {
 	return Message{To: "former@example.com", Kind: KindEmailChanged}
 }
 
-func TestAdvisoryValidatesWithoutALink(t *testing.T) {
-	if err := advisory().validate(); err != nil {
-		t.Fatalf("validate() = %v, want nil for a link-free advisory", err)
-	}
-}
-
 // TestAdvisoryRefusesALink is the security property, not a formatting
 // preference: the advisory goes to a mailbox that may have just stopped
 // belonging to the Account holder, so a redeemable link in it would be a

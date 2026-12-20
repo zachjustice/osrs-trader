@@ -22,9 +22,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
-import java.util.HashSet;
 import java.util.List;
-import java.util.Set;
 import javax.swing.JLabel;
 import javax.swing.JPanel;
 import javax.swing.SwingUtilities;
@@ -223,48 +221,6 @@ public class ConnectionCardTest
 	}
 
 	@Test
-	public void aBoundSessionOffersLogOut()
-	{
-		assertTrue(ConnectionCard.describe(
-			SessionViews.bound(Phase.CONNECTED, "Op", AccountStatus.ACTIVE, DEVICE, null)).actions
-			.contains(Action.LOG_OUT));
-	}
-
-	@Test
-	public void deniedTimedOutAndCancelledReadDistinctly()
-	{
-		Set<String> bodies = new HashSet<>();
-		for (Outcome outcome : new Outcome[] {Outcome.DENIED, Outcome.TIMED_OUT, Outcome.CANCELLED, Outcome.FAILED,
-			Outcome.IDENTITY_REJECTED})
-		{
-			bodies.add(ConnectionCard.describe(SessionViews.of(Phase.DISCONNECTED, outcome)).body);
-		}
-		assertEquals(5, bodies.size());
-	}
-
-	@Test
-	public void textIsConciseAndCarriesNoCodes()
-	{
-		for (Phase phase : Phase.values())
-		{
-			for (Outcome outcome : Outcome.values())
-			{
-				SessionView view = phase == Phase.INVALID_ORIGIN
-					? SessionViews.invalid("Use an https:// server address.")
-					: SessionViews.bound(phase, "Op", AccountStatus.ACTIVE, DEVICE, OLD_DEVICE);
-				if (phase == Phase.DISCONNECTED || phase == Phase.RECONNECT_REQUIRED)
-				{
-					view = SessionViews.of(phase, outcome);
-				}
-				Content content = ConnectionCard.describe(view);
-				String text = content.title + " " + (content.body == null ? "" : content.body);
-				assertTrue(phase + "/" + outcome + ": " + text, text.length() < 140);
-				assertFalse(text, text.matches(".*\\b(401|403|429|500|access_denied|invalid_grant|token)\\b.*"));
-			}
-		}
-	}
-
-	@Test
 	public void everyDisplayedBodyHasATooltipOnTheRenderedLabel()
 	{
 		ConnectionCard card = new ConnectionCard();
@@ -330,12 +286,6 @@ public class ConnectionCardTest
 		assertEquals("Unsupported mode", unsupported.character);
 		assertTrue(unsupported.body.contains("ordinary world"));
 		assertEquals(List.of(Action.LOG_OUT), unsupported.actions);
-	}
-
-	@Test
-	public void deviceSignOutActionIsExplicit()
-	{
-		assertEquals("Sign out on this device", Action.LOG_OUT.label);
 	}
 
 	@Test

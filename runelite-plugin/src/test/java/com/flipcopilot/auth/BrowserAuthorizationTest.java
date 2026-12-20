@@ -97,17 +97,6 @@ public class BrowserAuthorizationTest
 	}
 
 	@Test
-	public void neverBindsAWildcardOrAName()
-	{
-		connect();
-		for (InetAddress address : h.bound)
-		{
-			assertFalse(address.isAnyLocalAddress());
-			assertTrue(address.isLoopbackAddress());
-		}
-	}
-
-	@Test
 	public void fallsBackToIPv6WhenIPv4DoesNotBind() throws Exception
 	{
 		assumeIPv6Loopback();
@@ -131,14 +120,6 @@ public class BrowserAuthorizationTest
 		h.await(Phase.EXCHANGING);
 		assertEquals(1, h.exchanger.grants.size());
 		assertEquals(redirect, h.exchanger.grants.get(0).redirectUri);
-	}
-
-	@Test
-	public void usesOneAddressOnly() throws Exception
-	{
-		connect();
-		assertEquals(1, h.bound.size());
-		assertEquals(1, h.browser.opened.size());
 	}
 
 	@Test

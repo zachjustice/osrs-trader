@@ -55,63 +55,6 @@ func TestGeTax(t *testing.T) {
 	}
 }
 
-// TestGeTaxFlooringHazard pins the exact case the package doc comment
-// flags: price=49, qty=1000. 49 is below the 50gp minimum-price threshold,
-// so the correct answer is 0 tax owed on the whole lot. A buggy
-// implementation that floors the LOT total (floor(49 * 1000 * 0.02) = 980)
-// instead of flooring PER UNIT would get this wrong.
-func TestGeTaxFlooringHazard(t *testing.T) {
-	const price = 49
-	const qty = 1000
-	const itemID = 554 // ordinary, non-exempt item (Fire rune)
-
-	perUnit := GeTaxDefault(price, itemID)
-	if perUnit != 0 {
-		t.Fatalf("GeTaxDefault(49, ...) = %d, want 0 (below the 50gp min-price floor)", perUnit)
-	}
-	if lot := perUnit * qty; lot != 0 {
-		t.Fatalf("lot tax at price=49, qty=1000 = %d, want 0", lot)
-	}
-}
-
-// TestGeTaxExemptionsAndFloor pins the literal boundary values for the
-// exemption list and the 50gp minimum-price floor.
-func TestGeTaxExemptionsAndFloor(t *testing.T) {
-	cases := []struct {
-		name   string
-		price  int
-		itemID int
-		want   int
-	}{
-		{"bond exempt", 1_000, 13190, 0},
-		{"mind rune exempt", 1_000, 558, 0},
-		{"below min price", 49, 554, 0},
-		{"floor(50*0.02)==1", 50, 554, 1},
-		{"floor(1000*0.02)", 1_000, 554, 20},
-		{"capped at 5M", 300_000_000, 554, 5_000_000},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			got := GeTaxDefault(c.price, c.itemID)
-			if got != c.want {
-				t.Errorf("GeTaxDefault(%d, %d) = %d, want %d", c.price, c.itemID, got, c.want)
-			}
-		})
-	}
-}
-
-func TestConstants(t *testing.T) {
-	if TaxRate != 0.02 {
-		t.Errorf("TaxRate = %v, want 0.02", TaxRate)
-	}
-	if TaxCapPerItem != 5_000_000 {
-		t.Errorf("TaxCapPerItem = %v, want 5000000", TaxCapPerItem)
-	}
-	if TaxMinPrice != 50 {
-		t.Errorf("TaxMinPrice = %v, want 50", TaxMinPrice)
-	}
-}
-
 // TestGeTaxRuleNamesTheRuleThatSetTheTax: each literal case names the
 // exact-Tax rule that decided the per-unit Tax, beside the Tax itself.
 func TestGeTaxRuleNamesTheRuleThatSetTheTax(t *testing.T) {

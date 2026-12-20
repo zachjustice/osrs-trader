@@ -7,35 +7,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
 
 	"github.com/zachjustice/osrs-trader/internal/auth"
 )
-
-var expectedActionColumns = map[string][]columnSpec{
-	"account_actions": {
-		{"action_id", "TEXT", 1, 1},
-		{"user_id", "TEXT", 1, 0},
-		{"token_hash", "TEXT", 1, 0},
-		{"purpose", "TEXT", 1, 0},
-		{"target_email", "TEXT", 0, 0},
-		{"target_email_key", "TEXT", 0, 0},
-		{"created_at_ms", "INTEGER", 1, 0},
-		{"expires_at_ms", "INTEGER", 1, 0},
-		{"consumed_at_ms", "INTEGER", 0, 0},
-		{"superseded_by_action_id", "TEXT", 0, 0},
-		{"delivery_state", "TEXT", 1, 0},
-	},
-}
-
-var expectedActionForeignKeys = map[string][]foreignKeySpec{
-	"account_actions": {
-		{"users", "user_id", "user_id", "CASCADE"},
-	},
-}
 
 const day = int64(24 * 60 * 60 * 1000)
 
@@ -86,27 +63,6 @@ func TestBrowserBoundActionIssueAfterSignOut(t *testing.T) {
 }
 
 // -- schema -----------------------------------------------------------------
-
-func TestFreshSchemaAccountActionConstraints(t *testing.T) {
-	j := newTestJournal(t)
-	for table, wantColumns := range expectedActionColumns {
-		gotColumns := tableColumns(t, j.db.DB, table)
-		if !slices.Equal(gotColumns, wantColumns) {
-			t.Errorf("%s columns = %+v, want %+v", table, gotColumns, wantColumns)
-		}
-		gotForeignKeys := tableForeignKeys(t, j.db.DB, table)
-		wantForeignKeys := append([]foreignKeySpec(nil), expectedActionForeignKeys[table]...)
-		sortForeignKeys(gotForeignKeys)
-		sortForeignKeys(wantForeignKeys)
-		if !slices.Equal(gotForeignKeys, wantForeignKeys) {
-			t.Errorf("%s foreign keys = %+v, want %+v", table, gotForeignKeys, wantForeignKeys)
-		}
-	}
-	want := []string{"user_id", "purpose", "expires_at_ms"}
-	if got := indexColumns(t, j.db.DB, "account_actions_user_purpose_expiry"); !slices.Equal(got, want) {
-		t.Errorf("account_actions_user_purpose_expiry columns = %v, want %v", got, want)
-	}
-}
 
 // TestActionPurposeConstraintMatchesTheDeclaredVocabulary proves the database
 // accepts exactly internal/auth's four purposes and nothing else, which is

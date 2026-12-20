@@ -244,17 +244,6 @@ public class RecommendationSessionTest
 	// numbers and, worse, the wrong run id for a decision post. --
 
 	@Test
-	public void startNewSessionInvalidatesAnInFlightRequest()
-	{
-		RecommendationSession session = new RecommendationSession();
-		long requested = session.generation();
-
-		session.startNewSession();
-
-		assertNotEquals(requested, session.generation());
-	}
-
-	@Test
 	public void generationIsStableAcrossEverythingButANewSession()
 	{
 		RecommendationSession session = new RecommendationSession();

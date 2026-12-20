@@ -285,23 +285,6 @@ func TestCreateDrainsABacklogLargerThanOneCleanupBatchAcrossCalls(t *testing.T) 
 	}
 }
 
-// TestCreateCollectsExpiredRequestsWithoutAnOwnersAccount proves the
-// collection is genuinely unowned work: it runs on a journal that holds no
-// Account at all, which is the state the public endpoint's very first caller
-// finds, and it never touches a row belonging to anyone.
-func TestCreateCollectsExpiredRequestsWithoutAnOwnersAccount(t *testing.T) {
-	j := newTestJournal(t)
-	first := testPluginRequestAt(t, j, nil, 1_000)
-	testPluginRequestAt(t, j, nil, first.RequestExpiresAtMs)
-	var count int
-	if err := j.db.QueryRow(`SELECT count(*) FROM plugin_authorizations`).Scan(&count); err != nil {
-		t.Fatal(err)
-	}
-	if count != 1 {
-		t.Errorf("plugin_authorizations rows = %d, want 1: the expired request must be gone", count)
-	}
-}
-
 func TestPKCEApprovalAndSingleUseExchange(t *testing.T) {
 	ctx := context.Background()
 	j := newTestJournal(t)

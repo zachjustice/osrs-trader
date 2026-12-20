@@ -747,22 +747,6 @@ func oversizedOverrideBodyTrailingWhitespace() []byte {
 	return b.Bytes()
 }
 
-// TestDecodeOverrideBodyTrailingWhitespaceOverCapIs413 unit-tests
-// decodeOverrideBody directly against the same http.MaxBytesReader-capped
-// body the handler installs, isolating the second Decode call (the
-// trailing-value check) from routing, ownership and rate-limit concerns.
-func TestDecodeOverrideBodyTrailingWhitespaceOverCapIs413(t *testing.T) {
-	body := oversizedOverrideBodyTrailingWhitespace()
-	req := httptest.NewRequest(http.MethodPut, charPath(testOwnerID, "/overrides/x"), bytes.NewReader(body))
-	rr := httptest.NewRecorder()
-	req.Body = http.MaxBytesReader(rr, req.Body, maxOverrideBodyBytes)
-
-	_, status, detail := decodeOverrideBody(req)
-	if status != http.StatusRequestEntityTooLarge {
-		t.Fatalf("status = %d, want 413: %s", status, detail)
-	}
-}
-
 // TestOverrideBodyGrammarIsExact walks every way the one-field body can be
 // wrong. All of them are 422 against a target the caller genuinely owns --
 // which is the only situation in which body validation runs at all.

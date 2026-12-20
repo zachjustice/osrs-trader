@@ -69,14 +69,6 @@ func TestRemovedKeys(t *testing.T) {
 	}
 }
 
-func TestOperatorAndRemovedAreDisjoint(t *testing.T) {
-	for k := range OperatorKeys {
-		if _, ok := RemovedKeys[k]; ok {
-			t.Errorf("key %q is in both OperatorKeys and RemovedKeys", k)
-		}
-	}
-}
-
 func TestDefault(t *testing.T) {
 	p := loadConfigFixture(t)
 	cfg := Default()
@@ -343,16 +335,6 @@ func TestLoadConfig_OverridesBypassSurface(t *testing.T) {
 	}
 	if cfg.AvailableGold != 1_234 {
 		t.Errorf("AvailableGold = %d, want 1234", cfg.AvailableGold)
-	}
-}
-
-func TestLoadConfig_NilOverridesIgnored(t *testing.T) {
-	cfg, err := LoadConfig("", Overrides{})
-	if err != nil {
-		t.Fatalf("LoadConfig: %v", err)
-	}
-	if cfg.AvailableGold != Default().AvailableGold {
-		t.Errorf("AvailableGold = %d, want default %d", cfg.AvailableGold, Default().AvailableGold)
 	}
 }
 

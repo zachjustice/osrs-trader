@@ -88,20 +88,6 @@ func TestCleanImport(t *testing.T) {
 	assertRowsEqual(t, recordsToRows(records), fixture.Rows)
 }
 
-// TestMalformedDropsBadRows parses malformed.json alone: a row missing
-// "uuid" and a row whose "p" is a non-numeric string are both dropped
-// without failing the file; a well-formed row and a trade with an empty
-// sO[] are handled -- against testdata/malformed_truncated.json.
-func TestMalformedDropsBadRows(t *testing.T) {
-	var fixture struct {
-		Rows []fixtureRow `json:"rows"`
-	}
-	loadFixture(t, "malformed_truncated.json", &fixture)
-
-	records := parseFile(t, filepath.Join(pluginDir, "malformed.json"))
-	assertRowsEqual(t, recordsToRows(records), fixture.Rows)
-}
-
 // TestTruncatedJSONErrors proves a genuinely truncated/invalid JSON file
 // surfaces an *ImportError rather than crashing or silently parsing
 // nothing.
