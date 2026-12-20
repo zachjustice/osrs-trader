@@ -345,21 +345,8 @@ public class PluginSessionTest
 		h.session.reportForbidden(h.session.authorization());
 		h.work.runAll();
 
-		Thread shutdown = new Thread(h.session::shutdown);
-		h.beforeDelivery = () -> {
-			shutdown.start();
-			long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
-			while (shutdown.isAlive() && shutdown.getState() != Thread.State.BLOCKED
-				&& System.nanoTime() < deadline)
-			{
-				Thread.yield();
-			}
-			assertEquals(Phase.PAUSED, h.session.view().phase());
-		};
-		h.ui.runNext(Duration.ofSeconds(5));
-		h.beforeDelivery = () -> { };
-		shutdown.join(5000);
-		assertFalse(shutdown.isAlive());
+		h.shutdownDuringDelivery(() -> assertEquals(Phase.PAUSED, h.session.view().phase()));
+		assertEquals(Phase.PAUSED, h.last().phase());
 		h.ui.runAll();
 		assertEquals(Phase.STOPPED, h.last().phase());
 	}

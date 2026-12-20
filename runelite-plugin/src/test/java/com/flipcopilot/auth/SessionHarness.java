@@ -581,7 +581,7 @@ final class SessionHarness implements AutoCloseable
 	final LinkedDeviceHints hints;
 	final OkHttpClient http;
 	private final String externalOrigin;
-	Runnable beforeDelivery = () -> { };
+	private Runnable beforeDelivery = () -> { };
 	final List<SessionView> views = new CopyOnWriteArrayList<>();
 	final List<Boolean> viewsOnUi = new CopyOnWriteArrayList<>();
 	final List<java.net.InetAddress> bound = new CopyOnWriteArrayList<>();
@@ -732,6 +732,59 @@ final class SessionHarness implements AutoCloseable
 		session.configure(origin);
 		settle();
 		return session;
+	}
+
+	/** Hold the next listener call until shutdown actually contends with delivery. */
+	void shutdownDuringDelivery(Runnable whileBlocked) throws InterruptedException
+	{
+		CountDownLatch started = new CountDownLatch(1);
+		Thread shutdown = new Thread(() -> {
+			started.countDown();
+			session.shutdown();
+		}, "session shutdown");
+		beforeDelivery = () -> {
+			shutdown.start();
+			try
+			{
+				if (!started.await(WAIT.toMillis(), TimeUnit.MILLISECONDS))
+				{
+					throw new AssertionError("shutdown never started");
+				}
+			}
+			catch (InterruptedException e)
+			{
+				Thread.currentThread().interrupt();
+				throw new AssertionError(e);
+			}
+			// Entering a synchronized block has no callback. Only BLOCKED
+			// proves contention, even when the worker was slow to start.
+			long deadline = System.nanoTime() + WAIT.toNanos();
+			while (shutdown.getState() != Thread.State.BLOCKED)
+			{
+				if (!shutdown.isAlive() || System.nanoTime() >= deadline)
+				{
+					throw new AssertionError("shutdown did not block during delivery");
+				}
+				Thread.onSpinWait();
+			}
+			whileBlocked.run();
+		};
+		try
+		{
+			if (!ui.runNext(WAIT))
+			{
+				throw new AssertionError("no snapshot queued for delivery");
+			}
+		}
+		finally
+		{
+			beforeDelivery = () -> { };
+			shutdown.join(WAIT.toMillis());
+		}
+		if (shutdown.isAlive())
+		{
+			throw new AssertionError("shutdown did not finish after delivery");
+		}
 	}
 
 	private void blocking(String stage)
