@@ -298,26 +298,52 @@ func TestTwoAccountsRacingForOneAddressProduceExactlyOneWinner(t *testing.T) {
 	}
 }
 
-func TestEmailClaimedSeesEveryAccountsAddressAndNothingElse(t *testing.T) {
-	j := newTestJournal(t)
-	seedUser(t, j, "u1", "Taken@example.com", "Owner", "active", "user", 1)
-	accounts := j.Accounts()
+func TestEmailProposalRetiresLinksForAWaitingConfirmation(t *testing.T) {
+	for _, target := range []string{"owner@example.com", "free@example.com"} {
+		t.Run(target, func(t *testing.T) {
+			j := newTestJournal(t)
+			seedUser(t, j, "u1", "owner@example.com", "Owner", "active", "user", 1)
+			actions := j.AccountActions()
+			earlier := mustIssue(t, actions, NewAction{
+				UserID: "u1", Purpose: auth.ActionChangeEmail,
+				Target: verifyTarget(t, "typo@example.com"), NowMs: 1_000,
+			})
+			seedSession(t, j, "u1", "session", 1_000, earlier.ExpiresAtMs+1_000)
+			_, err := actions.RequestEmailChange(t.Context(), EmailProposal{
+				UserID: "u1", BrowserSessionHash: "session",
+				Target: *verifyTarget(t, target), NowMs: earlier.ExpiresAtMs,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Confirmation read its clock before expiry but acquired the lock second.
+			_, err = actions.ConfirmEmailChange(t.Context(), string(earlier.Token), earlier.ExpiresAtMs-1)
+			if !errors.Is(err, ErrInvalidAction) {
+				t.Fatalf("earlier confirmation = %v, want ErrInvalidAction", err)
+			}
+		})
+	}
+}
 
+func TestEmailProposalIssuesOnlyToAnUnclaimedAddress(t *testing.T) {
+	j := newTestJournal(t)
+	seedUser(t, j, "u1", "Owner@example.com", "Owner", "active", "user", 1)
+	seedUser(t, j, "u2", "Taken@example.com", "Other", "pending", "user", 1)
+	seedSession(t, j, "u1", "session", 1_000, 10_000)
 	for _, tc := range []struct {
-		key  string
-		want bool
+		address string
+		issue   bool
 	}{
-		{"taken@example.com", true},
-		{"Taken@example.com", false}, // the lookup key is the normalized form only
-		{"free@example.com", false},
-		{"", false},
+		{"OWNER@example.com", false},
+		{"taken@example.com", false},
+		{"Free@example.com", true},
 	} {
-		got, err := accounts.EmailClaimed(tc.key)
-		if err != nil {
-			t.Fatalf("EmailClaimed(%q): %v", tc.key, err)
-		}
-		if got != tc.want {
-			t.Errorf("EmailClaimed(%q) = %v, want %v", tc.key, got, tc.want)
+		action, err := j.AccountActions().RequestEmailChange(t.Context(), EmailProposal{
+			UserID: "u1", BrowserSessionHash: "session",
+			Target: *verifyTarget(t, tc.address), NowMs: 1_100,
+		})
+		if err != nil || (action != nil) != tc.issue {
+			t.Fatalf("proposal for %s issued = %v, error %v", tc.address, action != nil, err)
 		}
 	}
 }

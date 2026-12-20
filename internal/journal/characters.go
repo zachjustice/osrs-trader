@@ -44,9 +44,9 @@ import (
 //     closes one. The two partial unique indexes are the capacity invariant:
 //     at most one effective assignment per Character and one Character per
 //     slot, whatever the transaction ordering. A retired slot keeps its ended
-//     assignments but refuses an open one (retiredSlotInvariant); retiring
-//     is not checked, because reconciliation retires a slot before ending
-//     its assignment in the same transaction.
+//     assignments but refuses an open one (retiredSlotInvariant), and a slot
+//     with an open assignment refuses retirement (retiringSlotInvariant), so
+//     a write path must end the assignment before it retires the slot.
 //
 // Every relationship is a composite key carrying user_id at both ends, so even
 // hand-written SQL cannot assign one Account's slot to another Account's
@@ -137,7 +137,7 @@ BEGIN
     UPDATE characters SET offer_revision = offer_revision + 1
     WHERE user_id = OLD.user_id AND character_id = OLD.character_id;
 END;
-` + retiredSlotInvariant
+` + retiredSlotInvariant + retiringSlotInvariant
 
 const retiredSlotInvariant = `
 CREATE TRIGGER IF NOT EXISTS character_assignments_insert_retired_slot
@@ -154,6 +154,16 @@ CREATE TRIGGER IF NOT EXISTS character_assignments_update_retired_slot
         WHERE user_id = NEW.user_id AND slot_id = NEW.slot_id AND retired_at_ms IS NOT NULL)
 BEGIN
     SELECT RAISE(ABORT, 'character_assignments: a retired slot takes no open assignment');
+END;
+`
+
+const retiringSlotInvariant = `
+CREATE TRIGGER IF NOT EXISTS character_slots_retire_assigned
+    BEFORE UPDATE OF retired_at_ms ON character_slots
+    WHEN NEW.retired_at_ms IS NOT NULL AND EXISTS (SELECT 1 FROM character_assignments
+        WHERE user_id = NEW.user_id AND slot_id = NEW.slot_id AND ended_at_ms IS NULL)
+BEGIN
+    SELECT RAISE(ABORT, 'character_slots: a slot with an open assignment cannot retire');
 END;
 `
 
@@ -401,11 +411,16 @@ func (c *Characters) List(ctx context.Context, nowMs int64) (CharacterList, erro
 		return CharacterList{}, fmt.Errorf("journal: list characters: %w", err)
 	}
 	defer tx.Rollback()
-	state, err := loadSlotState(ctx, tx, c.userID, nowMs)
+	return listCharacters(ctx, tx, c.userID, nowMs)
+}
+
+// listCharacters is List on the caller's snapshot.
+func listCharacters(ctx context.Context, q rowQuerier, userID auth.UserID, nowMs int64) (CharacterList, error) {
+	state, err := loadSlotState(ctx, q, userID, nowMs)
 	if err != nil {
 		return CharacterList{}, err
 	}
-	characters, err := queryCharacters(ctx, tx, state, ` ORDER BY 6 DESC, c.linked_at_ms, c.character_id`, string(c.userID))
+	characters, err := queryCharacters(ctx, q, state, ` ORDER BY 6 DESC, c.linked_at_ms, c.character_id`, string(userID))
 	if err != nil {
 		return CharacterList{}, err
 	}

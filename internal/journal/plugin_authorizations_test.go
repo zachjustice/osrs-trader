@@ -363,8 +363,8 @@ func TestPluginApprovalReservesSharedSessionCapacity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if room, err := j.Sessions().HasCapacity(context.Background(), "alice", 2_000); err != nil || room {
-		t.Fatalf("login capacity with unexchanged code = %v, %v", room, err)
+	if used, err := countSessionCapacity(context.Background(), j.db, "alice", 2_000); err != nil || used != MaxActiveSessionsPerAccount {
+		t.Fatalf("login capacity with unexchanged code = %d, %v, want full", used, err)
 	}
 	second := testPluginRequest(t, j, nil)
 	if _, err := j.PluginAuthorizations().Approve(context.Background(), ApprovePluginAuthorization{
@@ -378,8 +378,8 @@ func TestPluginApprovalReservesSharedSessionCapacity(t *testing.T) {
 	if _, err := j.PluginCredentials().ExchangeCode(context.Background(), redeemPluginRequest(approved, 3_000)); err != nil {
 		t.Fatalf("exchange reserved code: %v", err)
 	}
-	if room, err := j.Sessions().HasCapacity(context.Background(), "alice", 3_000); err != nil || room {
-		t.Fatalf("login capacity after exchange = %v, %v", room, err)
+	if used, err := countSessionCapacity(context.Background(), j.db, "alice", 3_000); err != nil || used != MaxActiveSessionsPerAccount {
+		t.Fatalf("login capacity after exchange = %d, %v, want full", used, err)
 	}
 }
 
@@ -1258,8 +1258,8 @@ func TestExchangeRechecksSharedSessionCapacity(t *testing.T) {
 		fmt.Sprint("browser", MaxActiveSessionsPerAccount-1)); err != nil {
 		t.Fatal(err)
 	}
-	if room, err := j.Sessions().HasCapacity(ctx, "alice", 3_000); err != nil || room {
-		t.Fatalf("capacity before the exchange = %v, %v, want full", room, err)
+	if used, err := countSessionCapacity(ctx, j.db, "alice", 3_000); err != nil || used != MaxActiveSessionsPerAccount {
+		t.Fatalf("capacity before the exchange = %d, %v, want full", used, err)
 	}
 	if _, err := j.PluginCredentials().ExchangeCode(ctx, redeemPluginRequest(approved, 3_000)); err != nil {
 		t.Fatalf("exchange of the code holding the last slot: %v", err)
@@ -1317,5 +1317,85 @@ func TestExchangeRecordsOneSafeAuditEvent(t *testing.T) {
 	if err := j.db.QueryRow(`SELECT count(*) FROM security_events WHERE event_type = ?`,
 		EventTypePluginAuthorizationDecision).Scan(&decisions); err != nil || decisions != 1 {
 		t.Fatalf("decision events = %d, %v, want exactly the approval's own", decisions, err)
+	}
+}
+
+// TestPluginAuthorizationTimingInvariant pins the stored side of what Approve,
+// Deny and ExchangeCode check: a decision lands strictly before the request
+// expires, and a consumption lands strictly before its code expires. A code
+// decided just before request expiry still consumes after it, inside its own
+// lifetime.
+func TestPluginAuthorizationTimingInvariant(t *testing.T) {
+	j := newTestJournal(t)
+	verifiedPluginAccount(t, j, "alice")
+	if _, err := j.db.Exec(`INSERT INTO plugin_devices (device_id, user_id, name, created_at_ms) VALUES ('d1', 'alice', 'Laptop', 1)`); err != nil {
+		t.Fatal(err)
+	}
+	seq := 0
+	insert := func(status string, decided, codeExpires, consumed any) error {
+		seq++
+		owner := any(nil)
+		device := any(nil)
+		code := any(nil)
+		if codeExpires != nil {
+			owner, device, code = "alice", "d1", fmt.Sprintf("code-%d", seq)
+		}
+		_, err := j.db.Exec(`INSERT INTO plugin_authorizations
+			(request_id, client_id, redirect_uri, code_challenge, scope, state, device_name,
+			 user_id, device_id, status, created_at_ms, request_expires_at_ms, decided_at_ms, code_hash, code_expires_at_ms, consumed_at_ms)
+			VALUES (?, 'flip-runelite', 'http://127.0.0.1/cb', 'challenge', 'trades:read', 'state', 'Laptop',
+			 ?, ?, ?, 1000, 2000, ?, ?, ?, ?)`,
+			fmt.Sprintf("r%d", seq), owner, device, status, decided, code, codeExpires, consumed)
+		return err
+	}
+	for _, c := range []struct {
+		name                           string
+		status                         string
+		decided, codeExpires, consumed any
+		ok                             bool
+	}{
+		{"denied at creation", "denied", 1000, nil, nil, true},
+		{"denied just before request expiry", "denied", 1999, nil, nil, true},
+		{"denied at request expiry", "denied", 2000, nil, nil, false},
+		{"approved just before request expiry, code outliving it", "approved", 1999, 121_999, nil, true},
+		{"approved at request expiry", "approved", 2000, 122_000, nil, false},
+		{"revoked after request expiry", "revoked", 2001, 122_001, nil, false},
+		{"consumed at its decision", "consumed", 1999, 121_999, 1999, true},
+		{"consumed after request expiry inside code lifetime", "consumed", 1999, 121_999, 121_998, true},
+		{"consumed at code expiry", "consumed", 1999, 121_999, 121_999, false},
+		{"consumed after code expiry", "consumed", 1999, 121_999, 122_000, false},
+		{"consumed but decided at request expiry", "consumed", 2000, 122_000, 2001, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if err := insert(c.status, c.decided, c.codeExpires, c.consumed); (err == nil) != c.ok {
+				t.Errorf("insert err = %v, want ok %v", err, c.ok)
+			}
+		})
+	}
+
+	if err := insert("approved", 1500, 1600, nil); err != nil {
+		t.Fatal(err)
+	}
+	approved := fmt.Sprintf("r%d", seq)
+	if err := insert("consumed", 1500, 1600, 1550); err != nil {
+		t.Fatal(err)
+	}
+	consumed := fmt.Sprintf("r%d", seq)
+	for _, c := range []struct {
+		name, stmt, id string
+	}{
+		{"consume at code expiry", `UPDATE plugin_authorizations SET status = 'consumed', consumed_at_ms = 1600 WHERE request_id = ?`, approved},
+		{"shorten a code over its consumption", `UPDATE plugin_authorizations SET code_expires_at_ms = 1550 WHERE request_id = ?`, consumed},
+		{"shorten a request onto its decision", `UPDATE plugin_authorizations SET request_expires_at_ms = 1500 WHERE request_id = ?`, approved},
+		{"move a decision to request expiry", `UPDATE plugin_authorizations SET decided_at_ms = 2000, code_expires_at_ms = 2100 WHERE request_id = ?`, approved},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if _, err := j.db.Exec(c.stmt, c.id); err == nil {
+				t.Error("update succeeded, want the timing invariant to refuse it")
+			}
+		})
+	}
+	if _, err := j.db.Exec(`UPDATE plugin_authorizations SET status = 'consumed', consumed_at_ms = 1599 WHERE request_id = ?`, approved); err != nil {
+		t.Errorf("consume one ms before code expiry: %v", err)
 	}
 }

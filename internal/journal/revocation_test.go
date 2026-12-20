@@ -65,16 +65,23 @@ func (f failingFamily) revokeAll(context.Context, *sql.Conn, auth.UserID, int64)
 	return f.err
 }
 
-// seedSession commits one Browser session for userID and returns its token
-// hash, going through the repository so the row is shaped exactly as login
-// leaves it.
+// These are pre-existing sessions. Some fixtures deliberately have no
+// password credential and cannot sign in to create one.
 func seedSession(t *testing.T, j *Journal, userID auth.UserID, tokenHash string, nowMs, expiresAtMs int64) string {
 	t.Helper()
-	var owner *SessionOwner
-	if userID != "" {
-		owner = &SessionOwner{UserID: userID, AuthenticatedAtMs: nowMs}
+	id, err := newSessionID()
+	if err != nil {
+		t.Fatal(err)
 	}
-	if err := j.Sessions().Commit(context.Background(), tokenHash, []byte("data"), nowMs, expiresAtMs, owner, "Browser"); err != nil {
+	var uid, authenticatedAt any
+	if userID != "" {
+		uid, authenticatedAt = string(userID), nowMs
+	}
+	if _, err := j.db.Exec(`INSERT INTO browser_sessions
+		(session_id, user_id, token_hash, data, created_at_ms, last_seen_at_ms,
+		 expires_at_ms, authenticated_at_ms, user_agent_label)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'Browser')`,
+		id, uid, tokenHash, []byte("data"), nowMs, nowMs, expiresAtMs, authenticatedAt); err != nil {
 		t.Fatalf("seed session %s: %v", tokenHash, err)
 	}
 	return tokenHash
@@ -326,7 +333,7 @@ func TestRevokedSessionsAndActionsSurviveAReopen(t *testing.T) {
 	if _, found, err := reopened.Sessions().Find(ctx, "durable-session", 3_000); err != nil || found {
 		t.Errorf("Find after reopen = found=%v err=%v, want found=false", found, err)
 	}
-	if err := reopened.Sessions().Commit(ctx, "durable-session", []byte("resurrect"), 3_000, farFuture,
+	if err := reopened.Sessions().commitAtRequestTime(ctx, "durable-session", []byte("resurrect"), 3_000, farFuture,
 		&SessionOwner{UserID: "u1", AuthenticatedAtMs: 3_000}, "Browser"); !errors.Is(err, ErrSessionRevoked) {
 		t.Errorf("Commit after reopen = %v, want ErrSessionRevoked", err)
 	}
@@ -380,7 +387,7 @@ func TestAnInFlightSessionSaveCannotSurviveAFamilyRevocation(t *testing.T) {
 		}
 		close(loaded)
 		<-allowSave
-		saveResult <- saver.Sessions().Commit(ctx, "in-flight", []byte("after"), 3_000, farFuture, owner, "Browser")
+		saveResult <- saver.Sessions().commitAtRequestTime(ctx, "in-flight", []byte("after"), 3_000, farFuture, owner, "Browser")
 	}()
 
 	<-loaded

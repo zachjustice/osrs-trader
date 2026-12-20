@@ -23,6 +23,12 @@ player interfaces; command-line tools support internal research and operations.
   and keeping the identity that reads them.
 - [Web UI](web/README.md): frontend-specific development notes.
 
+## Local development worktrees
+
+Local development worktrees use [Clove](https://clove.fast/). Install with
+`brew install pierre-borckmans/tap/clove`, then run `clove init` in the
+main checkout.
+
 ## Internal tools and development
 
 Use `flip --help` and `flip <command> --help` to discover internal commands.
@@ -89,3 +95,37 @@ go generate ./cmd/flip
 # Refresh e2e market fixtures from the live Wiki API; rewrites test data.
 (cd e2e && go run ./tools/capture)
 ```
+
+### Resuming a backtest comparison
+
+Opt in to durable progress for a long comparison by giving it a dedicated
+checkpoint directory:
+
+```sh
+bin/flip backtest compare --manifest comparison.json --json \
+  --checkpoint-dir research/compare-progress --export-dir research/compare-results
+```
+
+After an interruption, repeat the command with the same manifest, configuration,
+market history, mapping and exact binary. Use a frozen copy of market.db.
+All replays in a process share the same pinned mapping snapshot. Resuming
+checks the current mapping and its order against the checkpoint pins.
+The checkpoint checks the resolved manifest, input pins, executable digest,
+format version and whether arm exports were requested. An incompatible or
+corrupt checkpoint fails with an explanation. Start with a new directory if
+the original inputs or binary cannot be restored.
+
+Progress appears on stderr as each arm replay is saved or reused, including
+stress scenarios, reset blocks and item-exclusion reruns. Completed replays
+are committed atomically. An interrupted replay runs again. Only one comparison
+may use a checkpoint directory at a time. The JSON report is printed after
+the complete comparison, and requested exports are published to a separate
+missing or empty directory. If exports were already published, choose a new
+export directory to reproduce them from the completed checkpoint.
+
+A checkpoint is retained after success or failure. Once the final results are
+verified and no comparison is using it, delete the dedicated checkpoint directory
+to reclaim its disk space. A crash may leave temporary checkpoint or export
+staging files, which can be removed when no comparison is running. A missing
+checkpoint header in a nonempty directory is refused. Runs without
+`--checkpoint-dir` retain the usual behavior.

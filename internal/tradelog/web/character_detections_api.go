@@ -149,6 +149,10 @@ func (s *Server) handleCharacterDetection(w http.ResponseWriter, r *http.Request
 	detection.NowMs = nowMS()
 
 	result, err := j.Characters().Detect(r.Context(), detection)
+	var resp characterDetectionResponse
+	if err == nil {
+		resp, err = toCharacterDetectionResponse(result)
+	}
 	if err != nil {
 		// The error names no hash: journal errors never carry one, and
 		// AccountHash formats as a placeholder.
@@ -156,7 +160,7 @@ func (s *Server) handleCharacterDetection(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusInternalServerError, "could not resolve character")
 		return
 	}
-	writeJSON(w, http.StatusOK, toCharacterDetectionResponse(result))
+	writeJSON(w, http.StatusOK, resp)
 }
 
 // decodeCharacterDetection validates the whole body, returning the error code
@@ -210,7 +214,7 @@ func decodeCharacterDetection(body []byte) (journal.CharacterDetection, string, 
 	return d, "", ""
 }
 
-func toCharacterDetectionResponse(result journal.CharacterDetectionResult) characterDetectionResponse {
+func toCharacterDetectionResponse(result journal.CharacterDetectionResult) (characterDetectionResponse, error) {
 	resp := characterDetectionResponse{}
 	switch result.Outcome {
 	case journal.DetectionAssigned:
@@ -231,13 +235,20 @@ func toCharacterDetectionResponse(result journal.CharacterDetectionResult) chara
 		resp.WebsitePath = &path
 	}
 	if result.Character != nil {
-		resp.Character = toCharacterJSON(*result.Character)
+		character, err := toCharacterJSON(*result.Character)
+		if err != nil {
+			return characterDetectionResponse{}, err
+		}
+		resp.Character = character
 	}
-	return resp
+	return resp, nil
 }
 
-func toCharacterJSON(c journal.Character) *characterJSON {
-	contract := decisionForCharacter(c)
+func toCharacterJSON(c journal.Character) (*characterJSON, error) {
+	contract, err := decisionForCharacter(c)
+	if err != nil {
+		return nil, err
+	}
 	out := &characterJSON{
 		AccessDecision:         contract.AccessDecision,
 		BillingNotice:          contract.BillingNotice,
@@ -256,5 +267,5 @@ func toCharacterJSON(c journal.Character) *characterJSON {
 		kind := string(c.SlotKind)
 		out.SlotKind = &kind
 	}
-	return out
+	return out, nil
 }

@@ -153,23 +153,20 @@ type Server struct {
 	logger       *log.Logger
 	taxRules     matching.TaxRules
 
-	// security/policies/csrf back SecureHandler() (policy.go, security.go,
-	// csrf.go): the deployment origin/keys/trusted-proxy configuration, the
-	// per-pattern policy table register() builds, and the constructed
-	// gorilla/csrf middleware. Unused by the raw Handler() this package's
-	// own behavioral tests exercise.
+	// SecureHandler checks the canonical origin and per-pattern policy.
 	security SecurityConfig
 	policies map[string]RoutePolicy
 	// pluginScopes is registerPluginScope's per-pattern record of the one
 	// canonical Plugin scope (journal.PluginScope*) a bearer request must
 	// carry to reach that route -- authorizePlugin's 403 check.
-	pluginScopes map[string]string
-	csrf         func(http.Handler) http.Handler
+	pluginScopes   map[string]string
+	csrfProtection csrfProtection
 	// mail is the lifecycle delivery boundary (Config.Mail). Its zero value
 	// is "not configured", which email_change_api.go answers with a uniform
 	// 503 rather than a half-performed operation whose proof cannot be
 	// delivered.
-	mail mail.Service
+	mail      mail.Service
+	mailQueue *mailQueue
 	// sessions/limiters back the Browser login (sessions.go,
 	// limits.go): the SCS session manager over browser_sessions, and the
 	// bounded login/Account-mutation rate-limiter registries. Both are
@@ -220,6 +217,9 @@ type Server struct {
 	// adviceAfterServe lets tests change the journal after a Quote's or a
 	// Recommendation's transaction commits and before its final access check.
 	adviceAfterServe func()
+	// billingViewRead lets tests commit a change inside GET /api/billing's
+	// snapshot, after its Characters are read and before its plan is.
+	billingViewRead func()
 
 	mux *http.ServeMux
 }
@@ -272,7 +272,8 @@ func NewServer(cfg Config) *Server {
 		gitSHA:                  gitSHA,
 		security:                cfg.Security,
 		mail:                    cfg.Mail,
-		csrf:                    newCSRFMiddleware(cfg.Security.CSRFKey),
+		mailQueue:               newMailQueue(cfg.Mail.MaxConcurrentSends),
+		csrfProtection:          newCSRFProtection(cfg.Security.CSRFKey),
 		limits:                  newLimiters(cfg.Security.CookieHashKey),
 		errorReports:            cfg.ErrorReports,
 		billing:                 cfg.Billing,
@@ -378,11 +379,10 @@ func openRetryCooldown(failures int) time.Duration {
 	return min(d, 5*time.Minute)
 }
 
-// Close shuts down on-demand Quote evaluation -- canceling every in-flight
-// evaluation and waiting until each has released its waiters -- and closes
-// the journal connection pool owned by the server. Call it only after the
-// HTTP server and the generation loader have stopped.
+// Close cancels and joins mail delivery and Quote evaluation before closing
+// the journal. Stop HTTP and the generation loader first.
 func (s *Server) Close() error {
+	s.mailQueue.close()
 	s.quoteEvals.close()
 	s.journalMu.Lock()
 	defer s.journalMu.Unlock()
@@ -431,7 +431,7 @@ func (s *Server) routes() {
 	// Public so an uptime monitor needs no credential; the handler itself
 	// decides whether the caller also gets administrator detail (health.go).
 	s.register("GET "+healthPath, PolicyPublic, s.handleHealth)
-	s.register("GET /api/auth/csrf", PolicyPublic, wrapHandlerFunc(s.csrf, s.handleCSRFToken))
+	s.register("GET /api/auth/csrf", PolicyPublic, s.handleCSRFToken)
 	s.register("POST /api/auth/login", PolicyPublic, wrapHandlerFunc(s.csrf, s.handleLogin))
 	// The loopback PKCE authorization entry point
 	// (authorize_api.go). PolicyPublic and unconditionally so -- it is
@@ -480,12 +480,8 @@ func (s *Server) routes() {
 	// rather than a caller, and the only thing it can produce is a message to
 	// the address a pending Account already holds.
 	s.register("POST /api/auth/email/verification", PolicyPublic, wrapHandlerFunc(s.csrf, s.handleRequestVerification))
-	// The redemption (verification_api.go). PolicyPublic like the
-	// change-confirmation below and for the same reason: whoever opened the
-	// link out of a mailbox is not signed in as anyone, and the redeemed
-	// token -- not a session, a header, or a body field -- is what names the
-	// Account it activates. It creates no session either, so a caller that
-	// DOES hold one is neither required to nor affected by it.
+	// The verification link identifies the pending Account whose credentials
+	// must be replaced before sign-in.
 	s.register("POST /api/auth/email/verify", PolicyPublic, wrapHandlerFunc(s.csrf, s.handleVerifyEmail))
 	// The bearer authentication: POST /api/auth/logout additionally
 	// accepts a Plugin bearer token (PolicyBrowserOrPlugin, any scope --
@@ -743,7 +739,7 @@ func (s *Server) handlePageShell(w http.ResponseWriter, r *http.Request) {
 // serveAuthorizeShell serves the page shell for /authorize under
 // Referrer-Policy: same-origin instead of no-referrer. Its Approve and Deny
 // buttons are plain form POSTs, and under no-referrer a browser sends such a
-// POST with "Origin: null" and no Referer, which gorilla/csrf rejects as a
+// POST with "Origin: null" and no Referer, which CSRF middleware rejects as a
 // foreign origin. same-origin keeps the real Origin on those POSTs and still
 // sends nothing to another origin; the decision's 303 to the loopback callback
 // sets its own no-referrer. The shell's meta tag overrides the header, so it
@@ -847,7 +843,7 @@ func defaultWebDist() string {
 }
 
 // wrapHandlerFunc composes an http.HandlerFunc through a
-// func(http.Handler) http.Handler middleware (gorilla/csrf's shape) and
+// func(http.Handler) http.Handler middleware and
 // returns the result as an http.HandlerFunc, so it can pass through
 // register() like every other route.
 func wrapHandlerFunc(mw func(http.Handler) http.Handler, h http.HandlerFunc) http.HandlerFunc {

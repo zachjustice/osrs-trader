@@ -205,7 +205,7 @@ public final class PersonalRecommendations
 		}
 		catch (IllegalArgumentException e)
 		{
-			log.warn("personal poll not sent: {}", e.getMessage());
+			log.warn("personal poll not sent: invalid input");
 			listener.onUnavailable();
 			return;
 		}
@@ -242,7 +242,7 @@ public final class PersonalRecommendations
 					context.horizonMinutes(), 1));
 				return;
 			}
-			log.debug("decision {} not sent: no connected session", decision.decisionId());
+			log.debug("decision not sent: no connected session");
 			return;
 		}
 		sendDecision(auth, decision, context.generation(), context.horizonMinutes(), 1);
@@ -277,8 +277,7 @@ public final class PersonalRecommendations
 			}
 			else
 			{
-				log.debug("decision {} dropped: the binding or the question changed during renewal",
-					pending.decision.decisionId());
+				log.debug("decision dropped: the binding or the question changed during renewal");
 			}
 		}
 	}
@@ -354,7 +353,7 @@ public final class PersonalRecommendations
 		}
 		if (transport != null && !retryable(transport))
 		{
-			log.warn("personal poll refused: {} ({})", transport.kind(), transport.code());
+			log.warn("personal poll refused: {}", transport.kind());
 			listener.onUnavailable();
 			return;
 		}
@@ -436,7 +435,7 @@ public final class PersonalRecommendations
 			session.reportUnauthorized(auth);
 			if (attempt >= MAX_ATTEMPTS)
 			{
-				log.warn("decision {} not recorded after {} attempts", decision.decisionId(), attempt);
+				log.warn("decision not recorded after {} attempts", attempt);
 				return;
 			}
 			pendingRenewalDecisions.add(new PendingDecision(bindingOf(auth), decision, generation, horizonMinutes,
@@ -456,7 +455,7 @@ public final class PersonalRecommendations
 		if (attempt >= MAX_ATTEMPTS)
 		{
 			if (isRateLimited(transport)) coolDecisions(delayFor(transport, attempt));
-			log.warn("decision {} not recorded after {} attempts", decision.decisionId(), attempt);
+			log.warn("decision not recorded after {} attempts", attempt);
 			return;
 		}
 		if (isRateLimited(transport))

@@ -286,7 +286,7 @@ func TestWebSessionSurvivesRestartWithinLifetime(t *testing.T) {
 }
 
 // TestWebLoginWithoutCSRFIsForbidden proves the compiled server enforces
-// gorilla/csrf on POST /api/auth/login, not just the package-level unit
+// CSRF middleware on POST /api/auth/login, not just the package-level unit
 // tests: no X-CSRF-Token and no CSRF cookie at all.
 func TestWebLoginWithoutCSRFIsForbidden(t *testing.T) {
 	t.Parallel()

@@ -153,7 +153,7 @@ func TestPluginContractPersonalResponsesEncode(t *testing.T) {
 	const user = "f0000000-0000-4000-8000-0000000166a1"
 
 	assertSameJSON(t, "recommendation-response.json", recommendationResponse{
-		AccessDecision: access.Decide(access.Input{Assignment: access.AssignmentFree}).AccessDecision,
+		AccessDecision: mustSucceed[access.Contract](t)(access.Decide(access.Input{Assignment: access.AssignmentFree})).AccessDecision,
 		Allowance:      allowanceOf(&journal.FreeUsage{Uses: 3, WindowEndMs: int64p(1_787_359_402_000)}),
 		CharacterID:    contractCharacter, UserID: user, RecommendationID: 42, ScoreGeneratedAtMs: 1_787_273_002_000, RequestedAtMs: 1_787_273_010_123,
 		HorizonMinutes: 240,
@@ -167,8 +167,8 @@ func TestPluginContractPersonalResponsesEncode(t *testing.T) {
 		SellGuidance:  []sellGuidance{},
 		RemainingGold: 904_000, RemainingSlots: 1, OpenOffers: 4,
 	})
-	exhausted := access.Decide(access.Input{Assignment: access.AssignmentFree,
-		Allowance: allowanceOf(&journal.FreeUsage{Uses: 11, WindowEndMs: int64p(1_787_359_402_000)})})
+	exhausted := mustSucceed[access.Contract](t)(access.Decide(access.Input{Assignment: access.AssignmentFree,
+		Allowance: allowanceOf(&journal.FreeUsage{Uses: 11, WindowEndMs: int64p(1_787_359_402_000)})}))
 	assertSameJSON(t, "recommendation-response-exhausted.json", recommendationResponse{
 		AccessDecision: exhausted.AccessDecision, Allowance: exhausted.Allowance,
 		CharacterID: contractCharacter, UserID: user, RecommendationID: 43, ScoreGeneratedAtMs: 1_787_273_002_000, RequestedAtMs: 1_787_273_010_123,
@@ -179,8 +179,8 @@ func TestPluginContractPersonalResponsesEncode(t *testing.T) {
 		},
 		RemainingGold: 904_000, RemainingSlots: 1, OpenOffers: 4,
 	})
-	spent := access.Decide(access.Input{Assignment: access.AssignmentFree,
-		Allowance: allowanceOf(&journal.FreeUsage{Uses: 10, WindowEndMs: int64p(1_787_359_402_000)})})
+	spent := mustSucceed[access.Contract](t)(access.Decide(access.Input{Assignment: access.AssignmentFree,
+		Allowance: allowanceOf(&journal.FreeUsage{Uses: 10, WindowEndMs: int64p(1_787_359_402_000)})}))
 	assertSameJSON(t, "quote-response-exhausted.json", quoteResponse{CapacityReasons: []capacityReason{},
 		AccessDecision: spent.AccessDecision, Allowance: spent.Allowance,
 		CharacterID: contractCharacter, UserID: user, ScoreGeneratedAtMs: 1_787_273_002_000, ItemID: 555, Name: "Water rune",
@@ -189,7 +189,7 @@ func TestPluginContractPersonalResponsesEncode(t *testing.T) {
 		SellGuidance: &sellGuidance{ItemID: 555, Name: "Water rune", Units: 12_000, Sell: int64p(7)},
 	})
 	assertSameJSON(t, "quote-response.json", quoteResponse{CapacityReasons: []capacityReason{},
-		AccessDecision: access.Decide(access.Input{Assignment: access.AssignmentFree}).AccessDecision,
+		AccessDecision: mustSucceed[access.Contract](t)(access.Decide(access.Input{Assignment: access.AssignmentFree})).AccessDecision,
 		Allowance:      allowanceOf(&journal.FreeUsage{Uses: 3, WindowEndMs: int64p(1_787_359_402_000)}),
 		CharacterID:    contractCharacter, UserID: user, ScoreGeneratedAtMs: 1_787_273_002_000, ItemID: 555, Name: "Water rune",
 		Buy: int64p(4), Sell: int64p(7), Qty: int64p(12_000), NetUnit: float64p(2.5), EProfit: float64p(29_500.5),
@@ -198,7 +198,7 @@ func TestPluginContractPersonalResponsesEncode(t *testing.T) {
 		RemainingGold: 1_000_000, RemainingSlots: 3, OpenOffers: 0, RemainingBuyLimit: 12_000,
 	})
 	assertSameJSON(t, "quote-response-no-plan.json", quoteResponse{CapacityReasons: []capacityReason{},
-		AccessDecision: access.Decide(access.Input{Assignment: access.AssignmentFree}).AccessDecision,
+		AccessDecision: mustSucceed[access.Contract](t)(access.Decide(access.Input{Assignment: access.AssignmentFree})).AccessDecision,
 		CharacterID:    contractCharacter, UserID: user, ScoreGeneratedAtMs: 1_787_273_002_000, ItemID: 11212, Name: "Dragon arrow",
 		Rejected: stringp("history too sparse"), RemainingGold: 1_000_000, RemainingSlots: 3, RemainingBuyLimit: 11_000,
 	})
@@ -234,43 +234,54 @@ func TestPluginContractCharacterDetectionRequestDecodes(t *testing.T) {
 
 func TestPluginContractCharacterDetectionResponsesEncode(t *testing.T) {
 	observed := int64(1_787_273_010_000)
-	assertSameJSON(t, "character-detection-response.json", toCharacterDetectionResponse(journal.CharacterDetectionResult{
+	assertSameJSON(t, "character-detection-response.json", mustSucceed[characterDetectionResponse](t)(toCharacterDetectionResponse(journal.CharacterDetectionResult{
 		Outcome: journal.DetectionAssigned,
 		Character: &journal.Character{
 			CharacterID: "3d0c8a2e-5b1f-4c7a-9e2d-8f6b4a1c0e93", DisplayName: "Zezima", Primary: true,
 			LinkedAtMs: 1_787_273_000_000, Membership: journal.MembershipMember, MembershipObservedAtMs: &observed,
 			Access: journal.AccessActive, SlotKind: journal.SlotFree, FreeUsage: &journal.FreeUsage{}, SlotCapacity: 1,
 		},
-	}))
-	assertSameJSON(t, "character-detection-response-inactive.json", toCharacterDetectionResponse(journal.CharacterDetectionResult{
+	})))
+	assertSameJSON(t, "character-detection-response-inactive.json", mustSucceed[characterDetectionResponse](t)(toCharacterDetectionResponse(journal.CharacterDetectionResult{
 		Outcome: journal.DetectionInactive,
 		Character: &journal.Character{
 			CharacterID: "8a4e2c6f-0d3b-4f1e-a5c7-2b9d6e8f1a04", LinkedAtMs: 1_787_273_000_000,
 			Membership: journal.MembershipUnknown, Access: journal.AccessNoCapacity, SlotCapacity: 1,
 		},
-	}))
+	})))
 	deadline := int64(1_789_865_000_000)
-	assertSameJSON(t, "character-detection-response-cooldown.json", toCharacterDetectionResponse(journal.CharacterDetectionResult{
+	assertSameJSON(t, "character-detection-response-cooldown.json", mustSucceed[characterDetectionResponse](t)(toCharacterDetectionResponse(journal.CharacterDetectionResult{
 		Outcome: journal.DetectionInactive,
 		Character: &journal.Character{
 			CharacterID: "5c7e1a9d-3f2b-4d8e-b6a0-9e4c2f7d1b35", DisplayName: "Alt Operator", LinkedAtMs: 1_787_273_000_000,
 			Membership: journal.MembershipF2P, MembershipObservedAtMs: &observed,
 			Access: journal.AccessCooldown, ReassignmentDeadlineMs: &deadline, SlotCapacity: 3,
 		},
-	}))
+	})))
 	assertSameJSON(t, "character-inactive-response.json", characterInactiveBody{
 		Detail: "This Character needs an assignment to receive advice.", Code: "character_inactive",
-		Character: toCharacterJSON(journal.Character{
+		Character: mustSucceed[*characterJSON](t)(toCharacterJSON(journal.Character{
 			CharacterID: "5c7e1a9d-3f2b-4d8e-b6a0-9e4c2f7d1b35", DisplayName: "Alt Operator", LinkedAtMs: 1_787_273_000_000,
 			Membership: journal.MembershipF2P, MembershipObservedAtMs: &observed,
 			Access: journal.AccessNoCapacity, SlotCapacity: 3, Payment: journal.PaymentPending,
-		}),
+		})),
 	})
 	assertSameJSON(t, "billing-context-response.json", billingContextResponse{CharacterID: "5c7e1a9d-3f2b-4d8e-b6a0-9e4c2f7d1b35",
 		WebsitePath: billingContextWebsitePath + "6f3b2a10-4c8e-4d2f-9a7b-1e5c3d8f0a44",
 	})
-	assertSameJSON(t, "character-detection-response-confirmation.json", toCharacterDetectionResponse(journal.CharacterDetectionResult{
+	assertSameJSON(t, "character-detection-response-confirmation.json", mustSucceed[characterDetectionResponse](t)(toCharacterDetectionResponse(journal.CharacterDetectionResult{
 		Outcome:          journal.DetectionConfirmationNeeded,
 		ConnectionHandle: auth.ConnectionHandle("BwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSY"),
-	}))
+	})))
+}
+
+// mustSucceed returns a constructor's value, failing the test on its error.
+func mustSucceed[T any](t *testing.T) func(T, error) T {
+	return func(v T, err error) T {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
 }

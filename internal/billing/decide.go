@@ -90,6 +90,9 @@ type Decision struct {
 	// Duplicates lists further unended Subscriptions beyond Current, which
 	// the one-open-Checkout rule should make impossible.
 	Duplicates []string
+	// Ended lists IDs explicitly observed in a terminal status, regardless
+	// of Price or quantity. A live Subscription can also be ineligible.
+	Ended []string
 }
 
 // Marker orders Stripe snapshots by the invoice and billing period they
@@ -149,6 +152,7 @@ func Decide(prices Prices, obs Observation) Decision {
 		}
 		if ended(sub.Status) {
 			stage = 3
+			d.Ended = append(d.Ended, sub.ID)
 		}
 		marker := Marker{PeriodEndMs: sub.CurrentPeriodEndMs, InvoiceCreatedUnix: sub.LatestInvoiceCreatedUnix, InvoiceID: sub.LatestInvoiceID, Stage: stage}
 		if marker.Compare(d.Marker) > 0 {

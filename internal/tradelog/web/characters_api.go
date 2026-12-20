@@ -101,7 +101,13 @@ func (s *Server) handleListCharacters(w http.ResponseWriter, r *http.Request) {
 		ReassignmentCooldownMs: journal.ReassignmentCooldownMs,
 	}
 	for _, c := range listed.Characters {
-		response.Characters = append(response.Characters, *toCharacterJSON(c))
+		character, err := toCharacterJSON(c)
+		if err != nil {
+			s.logger.Printf("flip web: list characters: %v", err)
+			writeError(w, http.StatusInternalServerError, "could not list characters")
+			return
+		}
+		response.Characters = append(response.Characters, *character)
 	}
 	writeJSON(w, http.StatusOK, response)
 }

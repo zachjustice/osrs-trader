@@ -97,7 +97,7 @@ func TestExhaustedAllowanceStopsBuyAdviceOnEveryPath(t *testing.T) {
 
 	setNowMs(t, start+1_000)
 	mustUploadAs(t, f.s, token, buyParent("acted", acted.ItemID, 0, 0, "BUYING"))
-	mustUploadAs(t, f.s, token, buyParent("acted", acted.ItemID, 0, 40, "BOUGHT"))
+	mustUploadAs(t, f.s, token, buyParent("acted", acted.ItemID, 0, 40, "CANCELLED_BUY"))
 	seedUses(t, f.s.journalPath, recOwnerA, characterOf(recOwnerA), start, access.FreeAllowanceLimit-1)
 	end := start + access.UsageWindowMs
 	wantAllowance(t, "billing at the limit", billingOf(t, f.a).Allowance, access.FreeAllowanceLimit, &end)
@@ -212,7 +212,7 @@ func TestAllocatedGuidanceCrossesWindowsAndStaysWithItsPortfolio(t *testing.T) {
 	item := rec.Items[0].ItemID
 	setNowMs(t, start+1_000)
 	mustUploadAs(t, f.s, token, buyParent("bought", item, 0, 0, "BUYING"))
-	mustUploadAs(t, f.s, token, buyParent("bought", item, 0, 30, "BOUGHT"))
+	mustUploadAs(t, f.s, token, buyParent("bought", item, 0, 30, "CANCELLED_BUY"))
 
 	next := start + access.UsageWindowMs
 	setNowMs(t, next)

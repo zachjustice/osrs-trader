@@ -9,9 +9,12 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
+import com.flipcopilot.AdviceMode;
 import com.flipcopilot.LiveContext;
 import com.flipcopilot.PersonalQuotes;
+import com.flipcopilot.TradingLog;
 import com.flipcopilot.api.ActiveOffer;
+import com.flipcopilot.api.CharacterAccess;
 import com.flipcopilot.api.FlipApiClient;
 import com.flipcopilot.api.ItemQuote;
 import com.flipcopilot.api.RecommendationRequest;
@@ -26,6 +29,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
 import org.junit.After;
 import org.junit.Before;
@@ -57,6 +61,10 @@ public class PersonalQuotesTest
 	private final AtomicInteger available = new AtomicInteger();
 	private final AtomicInteger exhausted = new AtomicInteger();
 	private volatile Long resetAt;
+	/** The plugin's advice mode, changed as the plugin changes it from each accepted answer. */
+	private volatile AdviceMode mode = AdviceMode.initial();
+	/** The access revisions Quotes and the plugin's other answers share. */
+	private final AtomicLong revisions = new AtomicLong();
 
 	@Before
 	public void setUp() throws Exception
@@ -86,12 +94,21 @@ public class PersonalQuotesTest
 				}
 
 				@Override
-				public void onExhausted(Long resetAtMs)
+				public void onAnswer(CharacterAccess access, boolean exhaustedAnswer, Long resetAtMs, long revision)
 				{
-					resetAt = resetAtMs;
-					exhausted.incrementAndGet();
+					if (!mode.accepts(revision))
+					{
+						return;
+					}
+					AdviceMode before = mode;
+					mode = exhaustedAnswer ? before.exhausted(revision, null, resetAtMs) : before.restored(revision);
+					if (mode.kind() == AdviceMode.Kind.SELL_ONLY && before.kind() != AdviceMode.Kind.SELL_ONLY)
+					{
+						resetAt = resetAtMs;
+						exhausted.incrementAndGet();
+					}
 				}
-			});
+			}, revisions::incrementAndGet, () -> mode);
 	}
 
 	@After
@@ -181,14 +198,17 @@ public class PersonalQuotesTest
 		assertNull("exhausted advice has no fresh buy price", sellOnly.getInstaBuy());
 		assertEquals(Integer.valueOf(7), sellOnly.getSell());
 		assertEquals(Long.valueOf(1_787_359_402_000L), resetAt);
-		late.hold.countDown();
-		pumpUntilQuiet();
-
 		h.server.script(path(556), new Reply(200, exhaustedQuoteJson(556)));
 		h.server.script(path(557), new Reply(200, exhaustedQuoteJson(557)));
 		assertNull("the earlier buy plan is gone", quotes.get(556, HORIZON, live(GOLD, SLOTS)));
-		assertNull("the late buy plan never landed", quotes.get(557, HORIZON, live(GOLD, SLOTS)));
+		assertNull(quotes.get(557, HORIZON, live(GOLD, SLOTS)));
+		late.hold.countDown();
 		pumpUntilQuiet();
+
+		ItemQuote after = quotes.get(557, HORIZON, live(GOLD, SLOTS));
+		assertNotNull(after);
+		assertFalse("the late buy plan never landed; only an answer asked after exhaustion applies", after.hasQuote());
+		assertFalse(quotes.get(556, HORIZON, live(GOLD, SLOTS)).hasQuote());
 		assertEquals("one transition, one notice", 1, exhausted.get());
 	}
 
@@ -203,19 +223,52 @@ public class PersonalQuotesTest
 		quotes.get(557, HORIZON, live(GOLD, SLOTS));
 		h.untilRequested(path(557), 1);
 
-		quotes.exhaust();
-		late.hold.countDown();
-		pumpUntilQuiet();
-
+		mode = mode.exhausted(revisions.incrementAndGet(), List.of(), null);
 		h.server.script(path(556), new Reply(200, exhaustedQuoteJson(556)));
 		h.server.script(path(557), new Reply(200, exhaustedQuoteJson(557)));
 		assertNull(quotes.get(556, HORIZON, live(GOLD, SLOTS)));
-		assertNull(quotes.get(557, HORIZON, live(GOLD, SLOTS)));
+		assertNull("the held reply is dropped and asked again", quotes.get(557, HORIZON, live(GOLD, SLOTS)));
+		late.hold.countDown();
 		pumpUntilQuiet();
+
 		ItemQuote after = quotes.get(557, HORIZON, live(GOLD, SLOTS));
 		assertNotNull(after);
 		assertFalse("only answers asked after exhaustion apply", after.hasQuote());
 		assertEquals("a known exhaustion is not announced again", 0, exhausted.get());
+	}
+
+	@Test
+	public void aRecoveringQuoteServesOnceAcceptedAndAnOlderOneCannotReopenBuyPlans() throws Exception
+	{
+		h.server.script(path(555), new Reply(200, exhaustedQuoteJson(555)));
+		quotes.get(555, HORIZON, live(GOLD, SLOTS));
+		awaitUi(() -> exhausted.get() == 1);
+		Reply older = reply(557, 200);
+		older.hold = new CountDownLatch(1);
+		h.server.script(path(557), older);
+		quotes.get(557, HORIZON, live(GOLD, SLOTS));
+		h.untilRequested(path(557), 1);
+		// A newer exhausted Recommendation applies while the buy plan is in flight.
+		mode = mode.exhausted(revisions.incrementAndGet(), List.of(), null);
+
+		older.hold.countDown();
+		pumpUntilQuiet();
+		assertEquals("the older answer changed nothing", AdviceMode.Kind.SELL_ONLY, mode.kind());
+		h.server.script(path(557), new Reply(200, exhaustedQuoteJson(557)));
+		assertNull("an older buy plan never serves while sell-only", quotes.get(557, HORIZON, live(GOLD, SLOTS)));
+		pumpUntilQuiet();
+		assertEquals("it is asked again", 2, h.server.requests(path(557)).size());
+		assertFalse(quotes.get(557, HORIZON, live(GOLD, SLOTS)).hasQuote());
+
+		script(556, 200);
+		quotes.get(556, HORIZON, live(GOLD, SLOTS));
+		awaitUi(() -> mode.kind() == AdviceMode.Kind.BUY);
+		pumpUntilQuiet();
+		assertTrue("the recovering Quote serves once accepted", quotes.get(556, HORIZON, live(GOLD, SLOTS)).hasQuote());
+		script(555, 200);
+		assertNull("a sell-only answer from before recovery no longer serves", quotes.get(555, HORIZON, live(GOLD, SLOTS)));
+		pumpUntilQuiet();
+		assertTrue(quotes.get(555, HORIZON, live(GOLD, SLOTS)).hasQuote());
 	}
 
 	// --- the 60-second cache ----------------------------------------------
@@ -640,6 +693,42 @@ public class PersonalQuotesTest
 		quotes.get(999, HORIZON, live(GOLD, SLOTS));
 		h.settle();
 		assertEquals(1, h.server.requests(path(999)).size());
+	}
+
+	@Test
+	public void refusedQuoteLogsTheCategoryWithoutTheServerEcho() throws Exception
+	{
+		h.server.script(path(835219), new Reply(404, "{\"code\":\"item_835219\",\"detail\":\"gold 725194638\"}"));
+		try (TradingLog log = new TradingLog())
+		{
+			quotes.get(835219, HORIZON, live(725194638L, SLOTS));
+			untilChanged(1);
+			assertEquals(PersonalQuotes.Failure.REFUSED, quotes.failure(835219, HORIZON));
+			assertTrue(log.text().contains("NOT_FOUND"));
+			log.assertOmits("835219", "725194638");
+		}
+	}
+
+	@Test
+	public void invalidQuotesLogOnlyTheReasonOncePerFailure()
+	{
+		checkInvalidQuote(-835219, 3271, 725194638L, 6, "INVALID_ITEM");
+		checkInvalidQuote(835219, -3271, 725194638L, 6, "INVALID_HORIZON");
+		checkInvalidQuote(835219, 3271, -725194638L, 6, "INVALID_GOLD");
+		checkInvalidQuote(835219, 3271, 725194638L, 1782, "INVALID_SLOTS");
+	}
+
+	private void checkInvalidQuote(int item, int horizon, long gold, int slots, String reason)
+	{
+		try (TradingLog log = new TradingLog())
+		{
+			LiveContext context = live(gold, slots);
+			assertNull(quotes.get(item, horizon, context));
+			assertNull(quotes.get(item, horizon, context));
+			assertEquals(PersonalQuotes.Failure.NOT_ASKABLE, quotes.failure(item, horizon));
+			log.assertOmits("835219", "3271", "725194638", Integer.toString(slots));
+			assertEquals(1, log.text().lines().filter(line -> line.contains("WARN") && line.contains(reason)).count());
+		}
 	}
 
 	@Test
