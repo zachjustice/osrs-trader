@@ -1616,7 +1616,7 @@ inspect_publication() {
   local temp pin="$ROOT_DIR/.scratch/agent-input-previews/ticket-$num/revision" status=0 epic candidates base_status
   [[ "${AGENT_EXCHANGE:-}" != 1 && "$BASE_BRANCH" == main ]] || return 0
   if [[ -d "$wt" ]]; then path="$wt"; checkout="worktree"; fi
-  base_status="$(cd "$path" && RUNNER_TEMP="$LOG_DIR/ticket-$num" node "$SCRIPTS_DIR/ticket-publication.mjs" inspect "$REPO" "$num" "$PR_NUMBER" "$checkout")" || return $?
+  base_status="$(cd "$path" && RUNNER_TEMP="$LOG_DIR/ticket-$num" node "$SCRIPTS_DIR/ticket-publication.mjs" inspect "$REPO" "$num" "$PR_NUMBER" "$checkout" "$NO_MERGE")" || return $?
   if ! open_blockers "$num" || [[ "$OPEN_BLOCKERS" != 0 ]]; then
     echo "ticket has open or unverifiable dependencies" >&2
     return 1

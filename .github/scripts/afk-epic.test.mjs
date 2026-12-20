@@ -436,5 +436,11 @@ test("unattended merging requires strict main protection", context => {
   const [t] = f.state();
   assert.ok(t.hold && !t.merged, result.diagnostics);
   assert.match(result.diagnostics, /main must require branches to be up to date/);
+  const preview = f.run("--requeue", "23", "--dry-run");
+  assert.equal(preview.status, 1, preview.diagnostics);
+  assert.match(preview.output, /main must require branches to be up to date/);
+  const noMerge = f.run("--requeue", "23", "--dry-run", "--no-merge");
+  assert.equal(noMerge.status, 0, noMerge.diagnostics);
+  assert.ok(f.state()[0].hold);
   assert.equal(f.pushes().length, 1);
 });

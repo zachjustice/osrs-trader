@@ -227,7 +227,7 @@ function inspectBase(base, inspect) {
 }
 
 function inspectAuthorization() {
-  const [, , , repository, ticket, pr, checkout] = process.argv;
+  const [, , , repository, ticket, pr, checkout, noMerge] = process.argv;
   requireEvidence(repository === "zachjustice/osrs-trader" && /^[1-9][0-9]*$/.test(ticket), "invalid ticket identity");
   const branch = "refs/heads/ticket/" + ticket;
   const { base, remote } = remoteHeads(repository, branch);
@@ -259,6 +259,7 @@ function inspectAuthorization() {
     }
   });
   requireCurrentBase(repository, ticket, base, remote);
+  if (noMerge !== "1") requireStrictMain(repository);
 }
 
 function guard() {
