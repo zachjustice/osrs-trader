@@ -16,6 +16,7 @@ import (
 	"runtime"
 	"slices"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 )
@@ -125,6 +126,10 @@ func bench(ctx context.Context, o options, log io.Writer) (*Record, error) {
 		if rec.Build.Overlay, err = build(ctx, o.Repo, o.Root, bin); err != nil {
 			return nil, err
 		}
+	}
+	bin, err = filepath.Abs(bin)
+	if err != nil {
+		return nil, err
 	}
 	overlay := rec.Build.Overlay
 	if rec.Build, err = readBuild(bin); err != nil {
@@ -304,7 +309,11 @@ func runOnce(ctx context.Context, bin, workdir, export, wikiURL string, hooked b
 	_ = os.Remove(stats)
 	cmd := exec.CommandContext(ctx, bin, append(slices.Clone(compareArgs), export)...)
 	cmd.Dir = workdir
-	cmd.Env = append(os.Environ(), "FLIP_API_BASE="+wikiURL, "FLIP_NOW="+strconv.FormatInt(benchNow, 10),
+	env := slices.DeleteFunc(os.Environ(), func(entry string) bool {
+		key, _, _ := strings.Cut(entry, "=")
+		return key == "FLIP_CPUPROFILE" || key == "FLIP_MEMPROFILE" || key == "FLIP_MEMSTATS"
+	})
+	cmd.Env = append(env, "FLIP_API_BASE="+wikiURL, "FLIP_NOW="+strconv.FormatInt(benchNow, 10),
 		"HOME="+workdir, "NO_COLOR=1", "TERM=dumb")
 	if hooked {
 		cmd.Env = append(cmd.Env, "FLIP_MEMSTATS="+stats)

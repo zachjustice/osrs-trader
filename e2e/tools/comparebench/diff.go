@@ -8,6 +8,7 @@ import (
 	"io"
 	"io/fs"
 	"math"
+	"math/big"
 	"os"
 	"path/filepath"
 	"slices"
@@ -101,6 +102,9 @@ func diffExports(base, candidate string, tol float64) ([]Difference, error) {
 			if err := dec.Decode(&docs[i]); err != nil {
 				return nil, fmt.Errorf("%s: %w", filepath.Join(dir, name), err)
 			}
+			if dec.Decode(new(json.RawMessage)) != io.EOF {
+				return nil, fmt.Errorf("%s: trailing data", filepath.Join(dir, name))
+			}
 		}
 		walk(name, "", docs[0], docs[1], tol, &diffs)
 	}
@@ -174,6 +178,11 @@ func walk(file, path string, a, b any, tol float64, out *[]Difference) {
 func numbersEqual(a, b json.Number, tol float64) bool {
 	if a == b {
 		return true
+	}
+	if tol == 0 {
+		x, okX := new(big.Rat).SetString(string(a))
+		y, okY := new(big.Rat).SetString(string(b))
+		return okX && okY && x.Cmp(y) == 0
 	}
 	x, err1 := strconv.ParseFloat(string(a), 64)
 	y, err2 := strconv.ParseFloat(string(b), 64)
