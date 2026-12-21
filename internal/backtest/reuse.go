@@ -95,19 +95,27 @@ func (r *armReplays) run(ctx context.Context, u checkpointUnit, arm compareArm, 
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if r.checkpoint != nil {
-		res, err := r.checkpoint.load(u)
-		if err != nil || res != nil {
-			return res, err
-		}
-	}
 	var key reuseKey
-	var res *Result
 	if r.reuse != nil {
 		var err error
 		if key, err = r.reuse.key(u.Replay, arm, terms, export, block, exclude); err != nil {
 			return nil, err
 		}
+	}
+	if r.checkpoint != nil {
+		res, err := r.checkpoint.load(u)
+		if err != nil || res != nil {
+			if err == nil && res != nil && r.reuse != nil && r.reuse.load(u, key, export, len(terms.decisions)) == nil &&
+				reuseResultComplete(res, export, len(terms.decisions)) {
+				if err := r.reuse.save(u, key, res); err != nil {
+					return nil, err
+				}
+			}
+			return res, err
+		}
+	}
+	var res *Result
+	if r.reuse != nil {
 		res = r.reuse.load(u, key, export, len(terms.decisions))
 	}
 	if res == nil {
@@ -282,6 +290,19 @@ func (s *reuseStore) load(u checkpointUnit, key reuseKey, export bool, decisions
 	s.hits++
 	s.report("hit %s %s", u, filepath.Base(key.path))
 	return data.Result
+}
+
+// reuseResultComplete ensures a checkpoint result has the same replay and
+// export evidence required of an artifact before it is shared with another
+// comparison.
+func reuseResultComplete(res *Result, export bool, decisions int) bool {
+	if res == nil || res.UniverseSHA256 == nil || res.Personal == nil {
+		return false
+	}
+	if export {
+		return len(res.Decisions) == decisions && len(res.Conservation) == decisions+1
+	}
+	return len(res.Conservation) == 0 && len(res.Decisions) == 0
 }
 
 func (s *reuseStore) save(u checkpointUnit, key reuseKey, res *Result) error {

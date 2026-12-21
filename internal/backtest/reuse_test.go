@@ -149,6 +149,40 @@ func TestCompareReusesSharedControlAcrossManifests(t *testing.T) {
 	}
 }
 
+// A completed checkpoint is also an eligible source for cross-comparison
+// reuse. Resuming it with an empty reuse store publishes its verified arm
+// results, so a later manifest with the same control can avoid replaying it.
+func TestCompareCheckpointHitSeedsReuseStore(t *testing.T) {
+	cfg := compareFixture(t)
+	checkpoint := t.TempDir()
+	reuse := t.TempDir()
+	first := compareManifest(t)
+
+	if _, _, err := CompareDurable(context.Background(), cfg, first, false, DurableStorage{CheckpointDir: checkpoint}); err != nil {
+		t.Fatal(err)
+	}
+	var resumed bytes.Buffer
+	if _, _, err := CompareDurable(context.Background(), cfg, first, false, DurableStorage{CheckpointDir: checkpoint, ReuseDir: reuse, Progress: &resumed}); err != nil {
+		t.Fatal(err)
+	}
+	seeded := parseReuseLog(t, resumed.String())
+	if seeded.count("saved") != 4 {
+		t.Fatalf("checkpoint resume saved %d reuse artifacts, want 4:\n%s", seeded.count("saved"), &resumed)
+	}
+
+	second := compareManifest(t)
+	second.Variant.Name, second.Variant.Experiment = "wide-grid", "wide-grid"
+	_, _, log := compareReusing(t, cfg, second, false, reuse)
+	for unit, outcome := range log.outcome {
+		if strings.Contains(unit, " control") && outcome != "hit" {
+			t.Errorf("shared control %s was %s, want hit", unit, outcome)
+		}
+	}
+	if log.count("hit") != 2 {
+		t.Fatalf("different manifest reused %d arms, want its two control replays: %+v", log.count("hit"), log)
+	}
+}
+
 // Every effective input of an arm replay keys it: changing one replays
 // the affected arms, and changing only labels or the seed replays none.
 func TestCompareReuseMissesChangedInputs(t *testing.T) {
