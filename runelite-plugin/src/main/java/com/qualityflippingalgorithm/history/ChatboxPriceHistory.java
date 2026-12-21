@@ -83,6 +83,15 @@ public class ChatboxPriceHistory
 		}
 	}
 
+	/** Observe exits between game ticks even when the overlay skips a frame. */
+	public void checkSelection()
+	{
+		if (view.stage != PriceHistoryView.Stage.CLOSED && OfferSetupScreen.selectedItem(client) != view.itemId)
+		{
+			close();
+		}
+	}
+
 	/** Client thread. Discards the view, so any reply still in flight is ignored. */
 	public void close()
 	{
