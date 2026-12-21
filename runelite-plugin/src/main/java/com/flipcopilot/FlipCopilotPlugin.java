@@ -392,8 +392,8 @@ public class FlipCopilotPlugin extends Plugin
 	// deliberately not volatile.
 	private boolean repaintSearchSuggestionNextTick;
 	private final Object taxConfigLock = new Object();
-	private String taxConfigOrigin;
-	private long taxConfigGeneration;
+	// Guarded by taxConfigLock; taxConfigCache mirrors its rules.
+	private TaxRules taxRules = TaxRules.INITIAL;
 	private volatile StatsWindow statsWindow = StatsWindow.SESSION;
 
 	// The round trip every request is priced under, in minutes. Written on
@@ -2055,24 +2055,25 @@ public class FlipCopilotPlugin extends Plugin
 	/**
 	 * Reads the origin under taxConfigLock: a poll that read origin A outside
 	 * the lock and then lost the race to a switch to B would otherwise put A
-	 * back and let A's reply replace B's rules.
+	 * back and let A's reply replace B's rules. Each send is one
+	 * {@link TaxRules.Request}, so overlapping polls of one origin cannot roll
+	 * the rules back either.
 	 */
 	private void fetchTaxConfig(Supplier<String> originSource)
 	{
-		final String rawOrigin;
 		final String origin;
-		final long generation;
+		final TaxRules.Request request;
 		synchronized (taxConfigLock)
 		{
-			rawOrigin = originSource.get();
+			String rawOrigin = originSource.get();
 			origin = rawOrigin == null ? "" : rawOrigin.trim();
-			if (!Objects.equals(origin, taxConfigOrigin))
+			taxRules = taxRules.forOrigin(origin);
+			if (!origin.isEmpty())
 			{
-				taxConfigOrigin = origin;
-				taxConfigGeneration++;
-				taxConfigCache.set(null);
+				taxRules = taxRules.send();
 			}
-			generation = taxConfigGeneration;
+			request = taxRules.lastRequest();
+			taxConfigCache.set(taxRules.config());
 		}
 		FlipApiClient.TaxConfigCallback callback = new FlipApiClient.TaxConfigCallback()
 		{
@@ -2081,20 +2082,22 @@ public class FlipCopilotPlugin extends Plugin
 			{
 				synchronized (taxConfigLock)
 				{
-					if (generation == taxConfigGeneration)
-					{
-						taxConfigCache.set(taxConfig);
-					}
+					taxRules = taxRules.succeeded(request, taxConfig);
+					taxConfigCache.set(taxRules.config());
 				}
 			}
 
 			@Override
 			public void onFailure(IOException e)
 			{
-				// No panel feedback here -- the recommendations fetch (also
-				// started at startup) reports "server unreachable" on its
-				// own cadence, so a second copy of that message would just
-				// be redundant.
+				// Keeps the last good rules. No panel feedback here -- the
+				// recommendations fetch (also started at startup) reports
+				// "server unreachable" on its own cadence, so a second copy
+				// of that message would just be redundant.
+				synchronized (taxConfigLock)
+				{
+					taxRules = taxRules.failed(request);
+				}
 			}
 		};
 		if (origin.isEmpty())
@@ -2162,9 +2165,8 @@ public class FlipCopilotPlugin extends Plugin
 		if (outcome == RecommendationSession.Outcome.DROPPED)
 		{
 			// Never remove the card. Its last known numbers stay
-			// on screen (session.pinnedItem() is untouched by a DROPPED
-			// outcome) while a fresh, on-demand quote is fetched for a
-			// reason -- POST /api/recommendations only ever returns allocated
+			// on screen (a dropped Pin keeps its listed item) while a
+			// fresh, on-demand quote is fetched for a reason -- POST /api/recommendations only ever returns allocated
 			// items, so it can't itself say why one stopped qualifying.
 			applyPersonalPinQuote(session.pinnedItemId());
 		}
@@ -2399,17 +2401,17 @@ public class FlipCopilotPlugin extends Plugin
 	/**
 	 * Repaints the Item Search screen's search-suggestion row with the
 	 * pinned candidate -- a no-op (via GeSearchSuggestion's own check) if
-	 * that screen isn't open right now. Reads session.pinnedItem() directly
-	 * rather than hopping to the EDT: safe from either thread, since
-	 * pinnedItem is `volatile` with a single (EDT) writer -- see
-	 * RecommendationSession's class comment.
+	 * that screen isn't open right now. Reads session.pin() directly
+	 * rather than hopping to the EDT: safe from either thread, since the pin
+	 * is one immutable value behind a `volatile` with a single (EDT) writer
+	 * -- see RecommendationSession's class comment.
 	 */
 	private void showSuggestedSearchItem()
 	{
-		ShortlistItem pinned = session.pinnedItem();
+		RecommendationSession.Pin pinned = session.pin();
 		if (pinned != null)
 		{
-			geSearchSuggestion.show(pinned);
+			geSearchSuggestion.show(pinned.item);
 		}
 	}
 
@@ -2418,7 +2420,7 @@ public class FlipCopilotPlugin extends Plugin
 	 * transitions) -- (re)paints its search-suggestion row with the pinned
 	 * candidate so it shows our recommendation instead of whatever the
 	 * player last actually searched for. Fires on the client thread, same
-	 * as onGameTick, so reading session.pinnedItem() directly here is safe
+	 * as onGameTick, so reading session.pin() directly here is safe
 	 * for the same reason (see RecommendationSession's class comment).
 	 */
 	@Subscribe
@@ -3044,9 +3046,10 @@ public class FlipCopilotPlugin extends Plugin
 		SwingUtilities.invokeLater(() -> {
 			boolean buyOffer = state == GrandExchangeOfferState.BUYING
 				|| state == GrandExchangeOfferState.BOUGHT;
-			if (buyOffer && session.pinnedItemId() == itemId)
+			RecommendationSession.Pin pinned = session.pin();
+			if (buyOffer && pinned != null && pinned.itemId == itemId)
 			{
-				RecommendationSession.PendingDecision pending = session.pendingDecision();
+				RecommendationSession.PendingDecision pending = pinned.pendingDecision();
 				session.accept();
 				reportDecision(pending, "accept");
 				// The pin is gone; the next card comes with the next refresh.
@@ -3210,7 +3213,8 @@ public class FlipCopilotPlugin extends Plugin
 			}
 			return;
 		}
-		if (session.pinnedItemId() == RecommendationSession.NO_ITEM)
+		RecommendationSession.Pin pinned = session.pin();
+		if (pinned == null)
 		{
 			if (sessionPhase != SessionView.Phase.CONNECTED)
 			{
@@ -3228,18 +3232,17 @@ public class FlipCopilotPlugin extends Plugin
 			return;
 		}
 		// Once the pinned item has dropped out of a response, session
-		// carries an on-demand quote for it (fetchPinnedItemQuote) --
+		// carries an on-demand quote for it (applyPersonalPinQuote) --
 		// prefer that over the last known ShortlistItem so the numbers (and
 		// rejection reason) stay as fresh as possible without ever blanking
 		// the card.
-		ItemQuote pinnedQuote = session.pinnedItemQuote();
-		if (pinnedQuote != null)
+		if (pinned.quote != null)
 		{
-			panel.showCandidateFromQuote(pinnedQuote);
+			panel.showCandidateFromQuote(pinned.quote);
 		}
-		else if (session.pinnedItem() != null)
+		else
 		{
-			panel.showCandidate(session.pinnedItem());
+			panel.showCandidate(pinned.item);
 		}
 	}
 

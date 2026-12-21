@@ -69,10 +69,11 @@ public class PluginDtoContractTest
 	}
 
 	@Test
-	public void personalQuoteDeclaresExactlyTheServedResponseInBothVariants() throws Exception
+	public void personalQuoteDeclaresExactlyTheServedResponseInEveryVariant() throws Exception
 	{
 		assertDeclares(PersonalQuote.class, List.of(fixtureObject("quote-response.json"),
-			fixtureObject("quote-response-no-plan.json"), fixtureObject("quote-response-exhausted.json")));
+			fixtureObject("quote-response-no-plan.json"), fixtureObject("quote-response-exhausted.json"),
+			fixtureObject("quote-response-capped-zero.json"), fixtureObject("quote-response-full.json")));
 		assertDeclares(AccessDecision.class,
 			List.of(fixtureObject("quote-response.json").getAsJsonObject("access_decision"),
 				fixtureObject("quote-response-no-plan.json").getAsJsonObject("access_decision")));

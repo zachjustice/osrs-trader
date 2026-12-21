@@ -923,36 +923,17 @@ public class FlipApiClient
 		requireNullableDouble(quote, "e_profit");
 		requireNullableDouble(quote, "score");
 		requireNullableInt(quote, "full_qty");
-		// An exhausted Character's Quote may keep a sell price for its
-		// allocated buys, but never any member of a buy plan.
-		boolean sellOnly = exhausted(quote);
-		boolean hasPlan = !sellOnly && !quote.get("buy").isJsonNull();
-		for (String member : new String[] {"sell", "qty", "net_unit", "e_profit", "score", "full_qty"})
-		{
-			if (sellOnly && member.equals("sell"))
-			{
-				continue;
-			}
-			if (quote.get(member).isJsonNull() == hasPlan)
-			{
-				throw malformed("Invalid quote plan");
-			}
-		}
-		if (sellOnly && !quote.get("buy").isJsonNull())
-		{
-			throw malformed("Invalid quote plan");
-		}
-		JsonElement guidance = quote.get("sell_guidance");
-		if (guidance != null && !guidance.isJsonNull())
-		{
-			validateSellGuidance(guidance);
-		}
 		requireBoolean(quote, "live_capped");
 		JsonElement reasons = quote.get("capacity_reasons");
 		if (reasons == null || !reasons.isJsonArray()) throw malformed("Invalid capacity_reasons");
 		for (JsonElement reason : reasons.getAsJsonArray())
 		{
 			if (!reason.isJsonPrimitive() || !reason.getAsJsonPrimitive().isString()) throw malformed("Invalid capacity reason");
+		}
+		JsonElement guidance = quote.get("sell_guidance");
+		if (guidance != null && !guidance.isJsonNull())
+		{
+			validateSellGuidance(guidance);
 		}
 		requireNullableString(quote, "rejected");
 		requireNullableInt(quote, "insta_buy");
@@ -963,6 +944,79 @@ public class FlipApiClient
 		requireInt(quote, "remaining_slots");
 		requireInt(quote, "open_offers");
 		requireLong(quote, "remaining_buy_limit");
+		validateQuoteVariant(quote);
+	}
+
+	/**
+	 * A Quote is exactly one of the server's variants (quote_api.go's
+	 * {@code checkVariant}). Sell-only, for an exhausted Character: no buy
+	 * plan, rejection, insta_buy, capacity reason or buy limit, and sell and
+	 * insta_sell only beside sell guidance that carries the same sell price.
+	 * No proposal: every plan member null and not live_capped. A proposal:
+	 * every plan member present, 0 <= qty <= full_qty, live_capped exactly when
+	 * qty differs from full_qty, and zero e_profit and score at zero qty. Only
+	 * the sell-only variant has sell guidance; a proposal may name a rejection.
+	 */
+	private static void validateQuoteVariant(JsonObject quote) throws TransportException
+	{
+		boolean liveCapped = quote.get("live_capped").getAsBoolean();
+		boolean hasGuidance = quote.has("sell_guidance") && !quote.get("sell_guidance").isJsonNull();
+		if (exhausted(quote))
+		{
+			for (String member : new String[] {"buy", "qty", "net_unit", "e_profit", "score", "full_qty", "rejected", "insta_buy"})
+			{
+				if (!quote.get(member).isJsonNull())
+				{
+					throw malformed("Invalid quote plan");
+				}
+			}
+			if (liveCapped || quote.getAsJsonArray("capacity_reasons").size() != 0
+				|| quote.get("remaining_buy_limit").getAsLong() != 0)
+			{
+				throw malformed("Invalid quote plan");
+			}
+			if (!hasGuidance && (!quote.get("sell").isJsonNull() || !quote.get("insta_sell").isJsonNull()))
+			{
+				throw malformed("Invalid quote plan");
+			}
+			if (hasGuidance && !quote.get("sell").equals(quote.getAsJsonObject("sell_guidance").get("sell")))
+			{
+				throw malformed("Invalid quote plan");
+			}
+			return;
+		}
+		if (hasGuidance)
+		{
+			throw malformed("Invalid quote plan");
+		}
+		int present = 0;
+		String[] plan = {"buy", "sell", "qty", "net_unit", "e_profit", "score", "full_qty"};
+		for (String member : plan)
+		{
+			if (!quote.get(member).isJsonNull())
+			{
+				present++;
+			}
+		}
+		if (present == 0)
+		{
+			if (liveCapped)
+			{
+				throw malformed("Invalid quote plan");
+			}
+			return;
+		}
+		if (present != plan.length)
+		{
+			throw malformed("Invalid quote plan");
+		}
+		long qty = quote.get("qty").getAsLong();
+		long fullQty = quote.get("full_qty").getAsLong();
+		if (qty < 0 || qty > fullQty || liveCapped != (qty != fullQty)
+			|| (qty == 0 && (quote.get("e_profit").getAsDouble() != 0 || quote.get("score").getAsDouble() != 0)))
+		{
+			throw malformed("Invalid quote plan");
+		}
 	}
 
 	private static JsonObject responseObject(String body, String message) throws TransportException

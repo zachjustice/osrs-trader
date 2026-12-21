@@ -129,10 +129,8 @@ final class SlotReconciliation
 	}
 
 	/**
-	 * The candidate the game Offer in {@code slot} continues, or null. A
-	 * candidate is compatible when slot, item, side, typed price and total
-	 * quantity match and the game's cumulative fill, spend and state do not
-	 * regress it; of those, the one with the furthest progress.
+	 * The candidate the game Offer in {@code slot} continues, or null: of the
+	 * {@link #compatible} candidates, the one with the furthest progress.
 	 */
 	static OfferObservation.ParentOffer furthestCompatible(int slot, GrandExchangeOffer game,
 		List<OfferObservation.ParentOffer> candidates)
@@ -141,6 +139,14 @@ final class SlotReconciliation
 			.max(FURTHEST).orElse(null);
 	}
 
+	/**
+	 * Whether the game Offer in {@code slot} can be the same Offer as
+	 * {@code candidate}, at login and for live callbacks alike: slot, item,
+	 * side, typed price and total quantity match and the game's cumulative
+	 * fill, spend and state do not regress it. A terminal outcome is final,
+	 * so a terminal candidate continues only into its own state, fill and
+	 * spend; any other outcome is another Offer.
+	 */
 	static boolean compatible(int slot, GrandExchangeOffer game, OfferObservation.ParentOffer candidate)
 	{
 		GrandExchangeOfferState state = game.getState();
@@ -149,7 +155,9 @@ final class SlotReconciliation
 			&& candidate.qtyTotal == game.getTotalQuantity()
 			&& game.getQuantitySold() >= candidate.qtyFilled
 			&& (candidate.spent == null || game.getSpent() >= candidate.spent)
-			&& (!terminal(candidate.state) || state.name().equals(candidate.state));
+			&& (!terminal(candidate.state) || (state.name().equals(candidate.state)
+				&& game.getQuantitySold() == candidate.qtyFilled
+				&& (candidate.spent == null || game.getSpent() == candidate.spent)));
 	}
 
 	static boolean buy(GrandExchangeOfferState state)
