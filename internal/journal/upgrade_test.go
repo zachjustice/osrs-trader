@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/zachjustice/osrs-trader/internal/auth"
+	"github.com/zachjustice/osrs-trader/internal/billing"
 )
 
 // The upgrade mechanism is exercised with a schemaSpec one version ahead of
@@ -495,6 +496,7 @@ var upgradeFixtures = map[int]func(t *testing.T, db *sql.DB){
 	53: seedV53Rows,
 	54: seedV53Rows,
 	55: seedV53Rows,
+	56: seedV53Rows,
 }
 
 func seedV53Rows(t *testing.T, db *sql.DB) {
@@ -2249,5 +2251,79 @@ func TestUpgradeToV55RejectsOfferKeyReplacement(t *testing.T) {
 	if got := dumpRows(t, j, `SELECT uuid, pairing, COALESCE(duplicate_of, '-') FROM ge_offers ORDER BY uuid`); got !=
 		"duplicate paired target|fresh none -|other none -|source paired other|target none -" {
 		t.Errorf("offers after refused replacements = %q", got)
+	}
+}
+
+func TestV55PurchaseReplayBindsLiveContext(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "journal.db")
+	raw, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	schema, err := os.ReadFile("testdata/schema_v55.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(string(schema)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`PRAGMA user_version=55`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`INSERT INTO users(user_id,email,email_key,display_name,status,role,email_verified_at_ms,created_at_ms,updated_at_ms) VALUES(?,'a@example.com','a@example.com','Alice','active','user',1,1,1)`, aliceID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`INSERT INTO billing_purchases(purchase_id,user_id,mutation_key,characters,interval,status,created_at_ms,session_id,checkout_url) VALUES('purchase',?,'legacy-key',3,'monthly','pending',100,'cs_old','https://checkout.example/old')`, aliceID); err != nil {
+		t.Fatal(err)
+	}
+	if err := raw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	j, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer j.Close()
+	user, err := j.ForUser(auth.UserID(aliceID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo := user.Billing()
+	plan, _ := billing.ParsePlan(3, "monthly")
+	original, err := repo.PurchaseByMutationKey(t.Context(), "legacy-key")
+	if err != nil || !original.LegacyContext() {
+		t.Fatalf("upgraded purchase = %+v, %v", original, err)
+	}
+	const now = int64(1_700_000_000_000)
+	handle, err := j.CreateBillingContext(t.Context(), BillingContext{Plan: plan}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrong, err := j.CreateBillingContext(t.Context(), BillingContext{Plan: billing.Plan{Characters: 1, Interval: billing.Monthly}}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.StartPurchase(t.Context(), "legacy-key", plan, "", "https://example.com", now, wrong); !errors.Is(err, ErrBillingMutationConflict) {
+		t.Fatalf("wrong context = %v", err)
+	}
+	replay, err := repo.StartPurchase(t.Context(), "legacy-key", plan, "", "https://example.com", now, handle)
+	if err != nil || replay.ID != original.ID || replay.SessionID != original.SessionID || replay.CheckoutURL != original.CheckoutURL || replay.ContextDigest == "" || replay.LegacyContext() {
+		t.Fatalf("replay = %+v, %v", replay, err)
+	}
+	if _, err := repo.StartPurchase(t.Context(), "legacy-key", plan, "", "https://example.com", now+31*60*1000, handle); err != nil {
+		t.Fatalf("bound context replay after expiry: %v", err)
+	}
+	if _, err := repo.StartPurchase(t.Context(), "legacy-key", plan, "", "https://example.com", now, wrong); !errors.Is(err, ErrBillingMutationConflict) {
+		t.Fatalf("changed context = %v", err)
+	}
+	if _, err := j.db.Exec(`UPDATE billing_purchases SET status='abandoned' WHERE purchase_id='purchase'`); err != nil {
+		t.Fatal(err)
+	}
+	direct, err := repo.StartPurchase(t.Context(), "direct-key", plan, "", "https://example.com", now)
+	if err != nil || direct.LegacyContext() {
+		t.Fatalf("direct purchase = %+v, %v", direct, err)
+	}
+	if _, err := repo.StartPurchase(t.Context(), "direct-key", plan, "", "https://example.com", now, handle); !errors.Is(err, ErrBillingMutationConflict) {
+		t.Fatalf("direct context switch = %v", err)
 	}
 }
