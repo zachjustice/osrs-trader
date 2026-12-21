@@ -311,7 +311,7 @@ it('confirms the visible renewal preview after the Account summary refreshes', a
     currency: 'usd',
     renew: false,
   }
-  let submittedRenew: boolean | null = null
+  const writes: unknown[] = []
   const fetcher = vi.fn<typeof fetch>((path, init) => {
     if (path === '/api/me')
       return Promise.resolve(response(getFixture(sessionFixtures, 'me')))
@@ -337,11 +337,7 @@ it('confirms the visible renewal preview after the Account summary refreshes', a
     if (path === '/api/billing/renewal/preview')
       return Promise.resolve(response({ status: 200, body: preview }))
     if (path === '/api/billing/renewal') {
-      submittedRenew = z
-        .object({ renew: z.boolean() })
-        .parse(
-          JSON.parse(typeof init?.body === 'string' ? init.body : ''),
-        ).renew
+      writes.push(JSON.parse(typeof init?.body === 'string' ? init.body : ''))
       return Promise.resolve(response({ status: 200, body: preview }))
     }
     throw new Error('Unexpected request')
@@ -385,13 +381,25 @@ it('confirms the visible renewal preview after the Account summary refreshes', a
   expect(
     await screen.findByRole('button', { name: 'Review resuming renewal' }),
   ).toBeTruthy()
+  // The refreshed summary now offers the opposite choice; the open review
+  // must still submit what it showed, and nothing may be written before then.
+  expect(writes).toEqual([])
   await user.click(screen.getByRole('button', { name: 'Cancel renewal' }))
-  expect(submittedRenew).toBe(false)
-  expect(
-    await screen.findByText(
-      'Renewal will stop at the end of your paid period.',
-    ),
-  ).toBeTruthy()
+  await vi.waitFor(() => {
+    expect(screen.queryByRole('button', { name: 'Cancel renewal' })).toBeNull()
+  })
+  expect(writes).toHaveLength(1)
+  const write = z
+    .object({
+      renew: z.boolean(),
+      revision: z.number(),
+      mutation_key: z.string(),
+    })
+    .strict()
+    .parse(writes[0])
+  expect(write.renew).toBe(preview.renew)
+  expect(write.revision).toBe(preview.revision)
+  expect(write.mutation_key.trim()).not.toBe('')
 })
 
 it('shows a paid Account the prorated increase and keeps current capacity while payment is pending', async () => {
