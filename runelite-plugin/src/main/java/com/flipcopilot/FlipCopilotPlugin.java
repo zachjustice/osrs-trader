@@ -41,6 +41,7 @@ import com.flipcopilot.ui.StatsLedger;
 import com.flipcopilot.ui.StatsView;
 import com.flipcopilot.ui.StatsWindow;
 import com.flipcopilot.ui.TradeHorizonTier;
+import com.google.gson.Gson;
 import com.google.inject.Provides;
 import java.awt.event.KeyEvent;
 import java.io.IOException;
@@ -219,6 +220,9 @@ public class FlipCopilotPlugin extends Plugin
 
 	@Inject
 	private FlipApiClient apiClient;
+
+	@Inject
+	private Gson gson;
 
 	@Inject
 	private TaxConfigCache taxConfigCache;
@@ -983,7 +987,7 @@ public class FlipCopilotPlugin extends Plugin
 			thread.setDaemon(true);
 			return thread;
 		});
-		evidenceDelivery = new EvidenceDelivery(apiClient, pluginSession, authenticatedEvidenceRoot(),
+		evidenceDelivery = new EvidenceDelivery(apiClient, gson, pluginSession, authenticatedEvidenceRoot(),
 			evidenceExecutor, Scheduler.of(evidenceExecutor), SwingUtilities::invokeLater, Clock.systemUTC(),
 			EvidenceDelivery.Limits.SERVER, this::onEvidenceStatus);
 		offerTracker.setEvidenceDelivery(evidenceDelivery);

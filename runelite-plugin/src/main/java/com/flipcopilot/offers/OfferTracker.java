@@ -3,6 +3,7 @@ package com.flipcopilot.offers;
 import com.flipcopilot.api.DetectedCharacter;
 import com.flipcopilot.auth.Scheduler;
 import com.flipcopilot.auth.SessionView;
+import com.google.gson.Gson;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.Arrays;
@@ -77,6 +78,7 @@ import net.runelite.client.game.ItemManager;
 public class OfferTracker
 {
 	private final Client client;
+	private final Gson gson;
 	private final ItemManager itemManager;
 	LongSupplier clock = System::currentTimeMillis;
 
@@ -95,9 +97,10 @@ public class OfferTracker
 	private final GrandExchangeOffer[] liveSlots = new GrandExchangeOffer[SlotReconciliation.SLOTS];
 
 	@Inject
-	public OfferTracker(Client client, ItemManager itemManager)
+	public OfferTracker(Client client, ItemManager itemManager, Gson gson)
 	{
 		this.client = client;
+		this.gson = gson;
 		this.itemManager = itemManager;
 	}
 
@@ -105,7 +108,7 @@ public class OfferTracker
 	public void configureAuthenticated(Path root)
 	{
 		transition(b -> RecordingBinding.DISCONNECTED);
-		authenticatedEvidence = new PartitionedOfferEvidence(root, this::resolveItemName);
+		authenticatedEvidence = new PartitionedOfferEvidence(gson, root, this::resolveItemName);
 		heldBuyPrices = Map.of();
 	}
 

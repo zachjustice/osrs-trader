@@ -1,5 +1,6 @@
 package com.flipcopilot.auth;
 
+import static net.runelite.http.api.RuneLiteAPI.GSON;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
@@ -775,7 +776,7 @@ public class AccessStatesTest
 					runnable.run();
 				}
 			};
-			tracker = new OfferTracker(client, null);
+			tracker = new OfferTracker(client, null, GSON);
 			tracker.configureAuthenticated(evidence);
 			tracker.setSlotReader((origin, userId, deviceId, listener) -> {
 				OfferObservation.SlotsResponse response = new OfferObservation.SlotsResponse();

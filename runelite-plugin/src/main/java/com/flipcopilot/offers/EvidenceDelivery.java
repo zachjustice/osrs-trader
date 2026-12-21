@@ -5,6 +5,7 @@ import com.flipcopilot.api.TransportException;
 import com.flipcopilot.auth.PluginSession;
 import com.flipcopilot.auth.Scheduler;
 import com.flipcopilot.auth.SessionAuthorization;
+import com.google.gson.Gson;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.time.Clock;
@@ -282,6 +283,7 @@ public final class EvidenceDelivery
 	}
 
 	private final FlipApiClient api;
+	private final Gson gson;
 	private final PluginSession session;
 	private final Path root;
 	private final Executor work;
@@ -291,7 +293,7 @@ public final class EvidenceDelivery
 	private final Random random;
 	private final Limits limits;
 	private final Listener listener;
-	private final OfferObservationOutbox outbox = new OfferObservationOutbox();
+	private final OfferObservationOutbox outbox;
 
 	private volatile boolean shutDown;
 	// Confined to `work`.
@@ -318,19 +320,21 @@ public final class EvidenceDelivery
 	 * @param scheduler fires the cadence and request timeouts
 	 * @param ui        the Sidebar's thread
 	 */
-	public EvidenceDelivery(FlipApiClient api, PluginSession session, Path root, Executor work, Scheduler scheduler,
+	public EvidenceDelivery(FlipApiClient api, Gson gson, PluginSession session, Path root, Executor work, Scheduler scheduler,
 		Executor ui, Clock clock, Limits limits, Listener listener)
 	{
-		this(api, session, root, work, scheduler, ui, clock, limits, listener, ThreadLocalRandom.current());
+		this(api, gson, session, root, work, scheduler, ui, clock, limits, listener, ThreadLocalRandom.current());
 	}
 
 	/** Accepts a random source so the ordinary wait can be controlled alongside time. */
-	public EvidenceDelivery(FlipApiClient api, PluginSession session, Path root, Executor work, Scheduler scheduler,
+	public EvidenceDelivery(FlipApiClient api, Gson gson, PluginSession session, Path root, Executor work, Scheduler scheduler,
 		Executor ui, Clock clock, Limits limits, Listener listener, Random random)
 	{
 		this.api = api;
+		this.gson = gson;
 		this.session = session;
 		this.root = root;
+		this.outbox = new OfferObservationOutbox(gson);
 		this.work = work;
 		this.scheduler = scheduler;
 		this.ui = ui;
@@ -438,7 +442,7 @@ public final class EvidenceDelivery
 		List<PartitionedOfferEvidence.Partition> partitions;
 		try
 		{
-			partitions = PartitionedOfferEvidence.selectAll(root, authorization.origin().toString(),
+			partitions = PartitionedOfferEvidence.selectAll(gson, root, authorization.origin().toString(),
 				authorization.identity().userId());
 		}
 		catch (IOException | IllegalArgumentException e)
@@ -518,7 +522,7 @@ public final class EvidenceDelivery
 				end(pass.held != null ? pass.held : Outcome.MORE_PENDING);
 				return;
 			}
-			EvidenceBatch built = EvidenceBatch.build(pending, limits, UUID.randomUUID().toString(), now);
+			EvidenceBatch built = EvidenceBatch.build(gson, pending, limits, UUID.randomUUID().toString(), now);
 			if (!built.oversizedHead())
 			{
 				send(built);

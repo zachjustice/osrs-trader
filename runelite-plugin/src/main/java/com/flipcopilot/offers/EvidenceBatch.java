@@ -19,8 +19,6 @@ import java.util.Map;
  */
 final class EvidenceBatch
 {
-	private static final Gson GSON = new Gson();
-
 	private final OfferObservation.Batch batch;
 	private final List<OfferObservationOutbox.PendingEvent> events;
 	private final int bytes;
@@ -40,7 +38,7 @@ final class EvidenceBatch
 	 * first event is over the byte limit alone, the result holds only that
 	 * event and {@link #oversizedHead()} is true: it can never be sent.
 	 */
-	static EvidenceBatch build(List<OfferObservationOutbox.PendingEvent> pending, EvidenceDelivery.Limits limits,
+	static EvidenceBatch build(Gson gson, List<OfferObservationOutbox.PendingEvent> pending, EvidenceDelivery.Limits limits,
 		String batchId, long sentAtMs)
 	{
 		OfferObservation.Batch envelope = new OfferObservation.Batch();
@@ -48,13 +46,13 @@ final class EvidenceBatch
 		envelope.sentAtMs = sentAtMs;
 		// The empty envelope plus one byte per element and separator is the
 		// exact encoded size, so the whole batch is serialized only once.
-		long size = utf8(GSON.toJson(envelope));
+		long size = utf8(gson.toJson(envelope));
 		Map<String, Integer> parentBytes = new LinkedHashMap<>();
 		List<OfferObservationOutbox.PendingEvent> included = new ArrayList<>();
 		for (OfferObservationOutbox.PendingEvent event : pending)
 		{
-			int observation = utf8(GSON.toJson(event.observation));
-			int parent = utf8(GSON.toJson(event.parent));
+			int observation = utf8(gson.toJson(event.observation));
+			int parent = utf8(gson.toJson(event.parent));
 			Integer replaced = parentBytes.get(event.parent.uuid);
 			long next = size + observation + (included.isEmpty() ? 0 : 1);
 			next += replaced == null ? parent + (parentBytes.isEmpty() ? 0 : 1) : parent - replaced;
@@ -73,14 +71,14 @@ final class EvidenceBatch
 			included.add(event);
 		}
 		populate(envelope, included);
-		int exact = utf8(GSON.toJson(envelope));
+		int exact = utf8(gson.toJson(envelope));
 		// The sum is exact by construction; this only guards the limit if a
 		// serializer change ever made it drift.
 		while (exact > limits.maxBytes && included.size() > 1)
 		{
 			included.remove(included.size() - 1);
 			populate(envelope, included);
-			exact = utf8(GSON.toJson(envelope));
+			exact = utf8(gson.toJson(envelope));
 		}
 		return new EvidenceBatch(envelope, included, exact, exact > limits.maxBytes);
 	}
