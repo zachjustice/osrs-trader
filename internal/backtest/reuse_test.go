@@ -368,6 +368,61 @@ func TestCompareReuseReplacesIncompleteArtifacts(t *testing.T) {
 	}
 }
 
+// A checksummed exported artifact needs evidence for every resolved decision,
+// not merely a nonempty conservation export. Otherwise a truncated decision
+// export could be reused and written into a later comparison's requested
+// exports.
+func TestCompareReuseReplacesArtifactMissingDecisionExports(t *testing.T) {
+	cfg := compareFixture(t)
+	m := compareManifest(t)
+	_, wantExports, err := CompareExporting(context.Background(), cfg, m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	compareReusing(t, cfg, m, true, dir)
+
+	artifacts, err := filepath.Glob(filepath.Join(dir, "*.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	artifacts = slices.DeleteFunc(artifacts, func(p string) bool { return filepath.Base(p) == reuseMarker })
+	if len(artifacts) != 4 {
+		t.Fatalf("%d artifacts, want 4", len(artifacts))
+	}
+	var record checkpointRecord
+	var data reuseRecord
+	raw, err := os.ReadFile(artifacts[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if json.Unmarshal(raw, &record) != nil || json.Unmarshal(record.Data, &data) != nil {
+		t.Fatal("artifact is not a reuse record")
+	}
+	data.Result.Decisions = nil
+	record.Data = mustJSON(t, data)
+	record.SHA256 = checkpointHash(record.Data)
+	if err := os.WriteFile(artifacts[0], mustJSON(t, record), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	_, exports, log := compareReusing(t, cfg, m, true, dir)
+	if got, want := mustJSON(t, exports), mustJSON(t, wantExports); !bytes.Equal(got, want) {
+		t.Fatal("exports after incomplete artifact differ from a clean run")
+	}
+	if log.count("saved") != 1 {
+		t.Fatalf("recomputed %d replays, want only the damaged replay: %+v", log.count("saved"), log)
+	}
+	if len(log.reasons) != 1 {
+		t.Fatalf("misses %v, want one incomplete export evidence miss", log.reasons)
+	}
+	for _, reason := range log.reasons {
+		if reason != "incomplete export evidence" {
+			t.Fatalf("missed for %q, want incomplete export evidence", reason)
+		}
+	}
+}
+
 // A reuse hit is checked like a fresh replay: a stale input pin refuses
 // the comparison before any reuse, and a stale admission pin refuses it
 // after the reused replays report a different admission.

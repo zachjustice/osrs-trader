@@ -108,7 +108,7 @@ func (r *armReplays) run(ctx context.Context, u checkpointUnit, arm compareArm, 
 		if key, err = r.reuse.key(u.Replay, arm, terms, export, block, exclude); err != nil {
 			return nil, err
 		}
-		res = r.reuse.load(u, key, export)
+		res = r.reuse.load(u, key, export, len(terms.decisions))
 	}
 	if res == nil {
 		started := time.Now()
@@ -249,7 +249,9 @@ func (s *reuseStore) key(kind ReplayKind, arm compareArm, terms armTerms, export
 // load returns the stored replay for key, or nil on a miss. An artifact
 // that is incomplete, corrupt, keyed by other inputs or lacking the export
 // evidence key requires is a miss and is replaced when the replay is saved.
-func (s *reuseStore) load(u checkpointUnit, key reuseKey, export bool) *Result {
+// An exported replay has one decision record for each resolved clock instant
+// and one conservation point after each decision plus the accounting boundary.
+func (s *reuseStore) load(u checkpointUnit, key reuseKey, export bool, decisions int) *Result {
 	raw, err := os.ReadFile(key.path)
 	if errors.Is(err, os.ErrNotExist) {
 		s.report("miss %s (no artifact)", u)
@@ -268,7 +270,9 @@ func (s *reuseStore) load(u checkpointUnit, key reuseKey, export bool) *Result {
 		reason = "artifact inputs differ"
 	case data.Result == nil || data.Result.UniverseSHA256 == nil || data.Result.Personal == nil:
 		reason = "incomplete artifact"
-	case export != (len(data.Result.Conservation) > 0) || (!export && len(data.Result.Decisions) > 0):
+	case export && (len(data.Result.Decisions) != decisions || len(data.Result.Conservation) != decisions+1):
+		reason = "incomplete export evidence"
+	case !export && (len(data.Result.Conservation) > 0 || len(data.Result.Decisions) > 0):
 		reason = "artifact export evidence differs"
 	}
 	if reason != "" {
