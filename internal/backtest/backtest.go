@@ -718,8 +718,9 @@ type Options struct {
 
 	// mapping, when supplied, is the decoded input already pinned by a
 	// comparison. The ordinary Run path fetches it lazily.
-	mapping []evaluate.MappingItem
-	shared  *comparisonInputs
+	mapping     []evaluate.MappingItem
+	shared      *comparisonInputs
+	evaluations *scenarioEvaluations
 }
 
 // Run replays cfg's strategy over the universe opts describes and reports
@@ -832,6 +833,7 @@ func Run(ctx context.Context, cfg *config.Config, opts Options) (*Result, error)
 // valuation and the initial Personal context, which Run has validated.
 type replayExports struct {
 	shared       *comparisonInputs
+	evaluations  *scenarioEvaluations
 	decisions    bool
 	conservation bool
 	mark         HoldingMark
@@ -842,6 +844,6 @@ type replayExports struct {
 }
 
 func (o Options) exports() replayExports {
-	return replayExports{shared: o.shared, decisions: o.ExportDecisions, conservation: o.ExportConservation, mark: o.HoldingMark,
+	return replayExports{shared: o.shared, evaluations: o.evaluations, decisions: o.ExportDecisions, conservation: o.ExportConservation, mark: o.HoldingMark,
 		fillRate: o.ReplayFillRate, personal: o.Personal, exclude: o.ExcludeItemIDs}
 }

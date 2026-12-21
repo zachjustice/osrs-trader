@@ -1016,10 +1016,20 @@ func compare(ctx context.Context, cfg *config.Config, m Manifest, export bool, r
 	for _, kind := range m.Replays {
 		rc := ReplayComparison{Replay: kind, Role: kind.Role()}
 		admitted := make([]string, len(arms))
+		// Only resources vary within this loop. Keep each arm's tier,
+		// experiment, pricing and prediction inputs isolated and discard
+		// evaluations before changing replay kind or entering reset blocks.
+		var evaluations [2]*scenarioEvaluations
+		if len(scenarios) > 1 {
+			for i := range arms {
+				evaluations[i] = &scenarioEvaluations{}
+			}
+		}
 		for _, sc := range scenarios {
 			outcomes := make([]ArmOutcome, len(arms))
 			results := make([]*Result, len(arms))
 			for i, a := range arms {
+				a.evaluations = evaluations[i]
 				terms := ct
 				if i == 1 {
 					terms = vt
@@ -1111,13 +1121,14 @@ func compareArmRole(i int) string {
 // compareArm is one arm as Compare replays it: priced under its own tier
 // and experiment, admitted under its own top-N cut.
 type compareArm struct {
-	arm     ManifestArm
-	cfg     *config.Config
-	exp     evaluate.Experiment
-	topN    int
-	profile Profile
-	mapping []evaluate.MappingItem
-	shared  *comparisonInputs
+	arm         ManifestArm
+	cfg         *config.Config
+	exp         evaluate.Experiment
+	topN        int
+	profile     Profile
+	mapping     []evaluate.MappingItem
+	shared      *comparisonInputs
+	evaluations *scenarioEvaluations
 }
 
 // run replays the arm on one DB replay under terms: its decisions, cutoff,
@@ -1135,6 +1146,7 @@ func (a compareArm) run(ctx context.Context, kind ReplayKind, terms armTerms, ex
 		HoldingMark: terms.execution.HoldingMark, ReplayFillRate: terms.execution.ReplayFillRate,
 		Experiment: a.exp, Personal: terms.personal, RankByScore: true, ExcludeItemIDs: exclude,
 		ExportConservation: export, ExportDecisions: export, mapping: a.mapping, shared: a.shared,
+		evaluations: a.evaluations,
 	})
 	if err != nil {
 		return nil, err
