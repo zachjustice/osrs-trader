@@ -18,12 +18,30 @@ import (
 // times, and diff catches a changed result in each compared area while
 // keeping the build's code version as provenance. It asserts no timing.
 func TestComparisonBenchmark(t *testing.T) {
-	t.Parallel()
+	cpu, heap := filepath.Join(t.TempDir(), "cpu"), filepath.Join(t.TempDir(), "heap")
+	t.Setenv("FLIP_CPUPROFILE", cpu)
+	t.Setenv("FLIP_MEMPROFILE", heap)
 	out := filepath.Join(t.TempDir(), "base")
 	var stdout, stderr bytes.Buffer
 	if code := cli(context.Background(), []string{"-out", out, "-cold", "1", "-warm", "1"}, &stdout, &stderr); code != 0 {
 		t.Fatalf("comparebench exited %d\nstdout:\n%s\nstderr:\n%s", code, stdout.String(), stderr.String())
 	}
+	for _, path := range []string{cpu, heap} {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Errorf("inherited profile %s: want no file, stat returned %v", path, err)
+		}
+	}
+	t.Run("relative binary", func(t *testing.T) {
+		if err := os.MkdirAll(filepath.Join(out, "cmd", "flip"), 0755); err != nil {
+			t.Fatal(err)
+		}
+		t.Chdir(out)
+		bin := "./flip"
+		var buf bytes.Buffer
+		if code := cli(context.Background(), []string{"-bin", bin, "-out", t.TempDir(), "-cold", "1", "-warm", "0", "-profile=false"}, &buf, &buf); code != 0 {
+			t.Fatalf("relative binary: %s", buf.String())
+		}
+	})
 	var rec Record
 	readJSON(t, filepath.Join(out, "bench.json"), &rec)
 
@@ -294,5 +312,22 @@ func editJSON(t *testing.T, file, path string, edit func(any) any) {
 	}
 	if err := os.WriteFile(file, b, 0o644); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestExactExportDiff(t *testing.T) {
+	base, candidate := t.TempDir(), t.TempDir()
+	write := func(dir, data string) {
+		if err := os.WriteFile(filepath.Join(dir, "conservation.json"), []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(base, "[9007199254740992]")
+	for data, want := range map[string]int{"[9007199254740993]": 1, "[9007199254740992.0]": 0, "[9007199254740992] {}": 1} {
+		write(candidate, data)
+		var buf bytes.Buffer
+		if got := cli(context.Background(), []string{"diff", base, candidate}, &buf, &buf); got != want {
+			t.Errorf("%s exit %d, want %d: %s", data, got, want, buf.String())
+		}
 	}
 }

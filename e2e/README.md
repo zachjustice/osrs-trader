@@ -207,11 +207,14 @@ go tool pprof -http=: ~/flip-bench/base/flip ~/flip-bench/base/profile/cpu.pprof
 ```
 
 To compare revisions, measure both on the same machine in one session, then
-compare their results:
+compare their results. From `e2e/`, use an existing clean main checkout for
+`BASE` or create a temporary checkout with Clove as shown here.
 
 ```sh
-git worktree add /tmp/flip-main main
-go run ./tools/comparebench -repo /tmp/flip-main -out ~/flip-bench/main
+clove guide
+clove new -b origin/main feature/comparebench-base --json
+BASE=$(clove path feature-comparebench-base)
+go run ./tools/comparebench -repo "$BASE" -out ~/flip-bench/main
 go run ./tools/comparebench -out ~/flip-bench/change
 go run ./tools/comparebench diff ~/flip-bench/main ~/flip-bench/change
 ```
