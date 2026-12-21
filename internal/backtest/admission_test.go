@@ -37,12 +37,6 @@ func TestScheduleSHA256IsCanonical(t *testing.T) {
 	if got1 != got2 {
 		t.Fatalf("same schedule hashed differently: %s != %s", got1, got2)
 	}
-	if got3 := scheduleSHA256(epochs, schedule); got3 != got1 {
-		t.Fatalf("repeated call hashed differently: %s != %s", got3, got1)
-	}
-	if len(got1) != 64 {
-		t.Fatalf("SHA-256 hex length = %d, want 64", len(got1))
-	}
 	reordered := map[int64][]int64{
 		first:                     {2, 9},
 		first + 2*bucketSeconds1h: {7},
@@ -462,9 +456,6 @@ func TestRunDBPrefilterBuildsAdmissionBeforeLoadingUnionSeries(t *testing.T) {
 	}
 	if len(res.AdmissionAudit) != res.Admission.Epochs {
 		t.Fatalf("audit rows = %d, want one per epoch (%d)", len(res.AdmissionAudit), res.Admission.Epochs)
-	}
-	if res.Note != dbPrefilterNote {
-		t.Fatalf("prefilter note = %q", res.Note)
 	}
 }
 

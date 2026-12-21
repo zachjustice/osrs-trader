@@ -58,12 +58,13 @@ func mustUploadAs(t *testing.T, s *Server, token string, parents ...map[string]a
 // One idea is one use whatever accompanies its buy: Skips, polls, replays and
 // Decisions without a buy spend nothing; a Decision before, after or without
 // the evidence gives the same use; fills, repeats, a second device and a
-// paired duplicate never count again; and the window resets after 24 hours.
+// paired duplicate never count again; and the window resets after seven days.
 func TestFreeAllowanceCountsEachActedOnIdeaOnce(t *testing.T) {
+	// Keep the second login within the session store's wall-clock lifetime.
+	start := time.Now().Add(-7 * 24 * time.Hour).UnixMilli()
+	setNowMs(t, start)
 	f := newRecFixture(t)
 	f.tick(t)
-	start := time.Now().UnixMilli()
-	setNowMs(t, start)
 	before := billingOf(t, f.a)
 	if before.Plan != "free" || before.BillingNotice != nil {
 		t.Fatalf("billing before advice = %+v", before)

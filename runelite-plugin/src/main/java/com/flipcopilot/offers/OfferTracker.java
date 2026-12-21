@@ -3,6 +3,7 @@ package com.flipcopilot.offers;
 import com.flipcopilot.api.DetectedCharacter;
 import com.flipcopilot.auth.Scheduler;
 import com.flipcopilot.auth.SessionView;
+import com.google.gson.Gson;
 import java.io.IOException;
 import java.util.Arrays;
 import java.util.concurrent.Executor;
@@ -74,6 +75,7 @@ import net.runelite.client.util.Filepath;
 public class OfferTracker
 {
 	private final Client client;
+	private final Gson gson;
 	private final ItemManager itemManager;
 	LongSupplier clock = System::currentTimeMillis;
 
@@ -92,11 +94,11 @@ public class OfferTracker
 	private final CapturedOffer[] liveSlots = new CapturedOffer[SlotReconciliation.SLOTS];
 
 	@Inject
-	OfferTracker(Client client, ItemManager itemManager, ClientThread clientThread)
+	OfferTracker(Client client, ItemManager itemManager, Gson gson, ClientThread clientThread)
 	{
 		// One FIFO for the singleton's lifetime. Re-enabling must queue behind
 		// writes from before shutdown. The thread exits when the queue stays idle.
-		this(client, itemManager, new ThreadPoolExecutor(0, 1, 30, TimeUnit.SECONDS,
+		this(client, itemManager, gson, new ThreadPoolExecutor(0, 1, 30, TimeUnit.SECONDS,
 			new LinkedBlockingQueue<>(), task -> {
 				Thread thread = new Thread(task, "flip-copilot-recording");
 				thread.setDaemon(true);
@@ -105,14 +107,15 @@ public class OfferTracker
 	}
 
 	/** Synchronous harness for tests that drive one event at a time. */
-	public OfferTracker(Client client, ItemManager itemManager)
+	public OfferTracker(Client client, ItemManager itemManager, Gson gson)
 	{
-		this(client, itemManager, Runnable::run, Runnable::run);
+		this(client, itemManager, gson, Runnable::run, Runnable::run);
 	}
 
-	public OfferTracker(Client client, ItemManager itemManager, Executor worker, Executor clientThread)
+	public OfferTracker(Client client, ItemManager itemManager, Gson gson, Executor worker, Executor clientThread)
 	{
 		this.client = client;
+		this.gson = gson;
 		this.itemManager = itemManager;
 		this.worker = worker;
 		this.clientThread = clientThread;
@@ -277,7 +280,7 @@ public class OfferTracker
 			settled.run();
 			return;
 		}
-		OfferRecording login = new OfferRecording(directory);
+		OfferRecording login = new OfferRecording(gson, directory);
 		RecordingBinding opening = transition(b -> b.opening(login));
 		if (opening.login() != login)
 		{

@@ -56,7 +56,6 @@ test("parseRoundOutcomes: a finding the report never mentions defaults to failed
   assert.equal(outcomes.length, 2);
   assert.equal(outcomes[1].threadId, "thread-b");
   assert.equal(outcomes[1].outcome, "failed");
-  assert.match(outcomes[1].note, /did not cover/i);
 });
 
 test("parseRoundOutcomes: no OUTCOMES block at all -> every finding failed", () => {

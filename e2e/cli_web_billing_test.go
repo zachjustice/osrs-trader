@@ -105,13 +105,13 @@ func TestWebBillingShowsTheFreeAllowanceAcrossBothAdvicePaths(t *testing.T) {
 
 	unopened := billing(a, "unopened")
 	if unopened.Plan != "free" || unopened.Allowance == nil || unopened.Allowance.Uses != 0 ||
-		unopened.Allowance.Limit != 10 || unopened.Allowance.WindowEndMs != nil {
+		unopened.Allowance.Limit != 100 || unopened.Allowance.WindowEndMs != nil {
 		t.Fatalf("billing before advice = %+v", unopened)
 	}
 	const body = `{"active_offers":[],"gold":1000000,"slots":4}`
 	rec := waitForSnapshot(t, a, proc.BaseURL, body)
-	end := recScoreMs + 24*60*60*1000
-	wantEnd := fmt.Sprintf(`{"limit":10,"uses":0,"window_end_ms":%d}`, end)
+	end := recScoreMs + 168*60*60*1000
+	wantEnd := fmt.Sprintf(`{"limit":100,"uses":0,"window_end_ms":%d}`, end)
 	if got, _ := json.Marshal(rec.Allowance); string(got) != wantEnd {
 		t.Fatalf("first Recommendation allowance = %s, want %s", got, wantEnd)
 	}
@@ -152,7 +152,7 @@ func TestWebBillingShowsTheFreeAllowanceAcrossBothAdvicePaths(t *testing.T) {
 		t.Fatalf("billing after assigning purchased Character = %+v", paid)
 	}
 	next := waitForSnapshot(t, a, proc.BaseURL, fmt.Sprintf(`{"active_offers":[],"gold":1000000,"slots":4,"skip":[%d]}`, item))
-	if got, _ := json.Marshal(next.Allowance); string(got) != fmt.Sprintf(`{"limit":10,"uses":1,"window_end_ms":%d}`, end) {
+	if got, _ := json.Marshal(next.Allowance); string(got) != fmt.Sprintf(`{"limit":100,"uses":1,"window_end_ms":%d}`, end) {
 		t.Errorf("next Recommendation allowance = %s", got)
 	}
 	if len(next.Items) == 0 {
@@ -173,7 +173,7 @@ func TestWebBillingShowsTheFreeAllowanceAcrossBothAdvicePaths(t *testing.T) {
 	db.Close()
 	paidUnopened := billing(b, "paid_unopened")
 	if paidUnopened.Plan != "paid" || paidUnopened.Allowance == nil || paidUnopened.Allowance.Uses != 0 ||
-		paidUnopened.Allowance.Limit != 10 || paidUnopened.Allowance.WindowEndMs != nil {
+		paidUnopened.Allowance.Limit != 100 || paidUnopened.Allowance.WindowEndMs != nil {
 		t.Fatalf("paid billing before free advice = %+v", paidUnopened)
 	}
 	live.require(t)

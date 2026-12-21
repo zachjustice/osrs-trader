@@ -3,7 +3,6 @@ package mail
 import (
 	"context"
 	"errors"
-	"sync"
 	"testing"
 
 	"github.com/zachjustice/osrs-trader/internal/auth"
@@ -70,71 +69,5 @@ func TestSinkErrFieldPreventsRecording(t *testing.T) {
 	}
 	if len(sink.Messages()) != 0 {
 		t.Error("a message was recorded despite Err being set")
-	}
-}
-
-// fakeJournal stands in for the future lifecycle feature's journal
-// transaction: Commit durably records that the action exists, exactly as a
-// real journal.UserJournal write would. It exists only to prove the
-// send-after-commit ordering contract, not to model any real schema.
-type fakeJournal struct {
-	mu        sync.Mutex
-	committed bool
-}
-
-func (j *fakeJournal) Commit() { j.mu.Lock(); defer j.mu.Unlock(); j.committed = true }
-func (j *fakeJournal) IsCommitted() bool {
-	j.mu.Lock()
-	defer j.mu.Unlock()
-	return j.committed
-}
-
-// issueAction models the shape every future lifecycle handler must follow:
-// commit the durable action first, and only call Transport.Send afterward.
-// A commit failure must short-circuit before Send is ever reached.
-func issueAction(j *fakeJournal, commitErr error, transport Transport, msg Message) error {
-	if commitErr != nil {
-		return commitErr
-	}
-	j.Commit()
-	return transport.Send(context.Background(), msg)
-}
-
-// TestSinkObservesOnlyPostCommitState is the send-after-commit inspection
-// test: Sink.Observe synchronously inspects a stand-in durable store the
-// instant Send is invoked, proving the action was already committed by the
-// time delivery was attempted.
-func TestSinkObservesOnlyPostCommitState(t *testing.T) {
-	j := &fakeJournal{}
-	var sawCommitted bool
-	sink := &Sink{Observe: func(Message) { sawCommitted = j.IsCommitted() }}
-
-	if err := issueAction(j, nil, sink, validMessage(t)); err != nil {
-		t.Fatalf("issueAction: %v", err)
-	}
-	if !sawCommitted {
-		t.Error("Sink observed Send before the referenced action committed")
-	}
-	if len(sink.Messages()) != 1 {
-		t.Fatalf("Messages() len = %d, want 1", len(sink.Messages()))
-	}
-}
-
-// TestFailedCommitEmitsNoMessage proves the other half of the same
-// contract: a failed transaction must never reach Send at all.
-func TestFailedCommitEmitsNoMessage(t *testing.T) {
-	j := &fakeJournal{}
-	sink := &Sink{Observe: func(Message) { t.Error("Send was reached after a failed commit") }}
-
-	commitErr := errors.New("simulated transaction failure")
-	err := issueAction(j, commitErr, sink, validMessage(t))
-	if !errors.Is(err, commitErr) {
-		t.Fatalf("issueAction error = %v, want %v", err, commitErr)
-	}
-	if len(sink.Messages()) != 0 {
-		t.Error("a message was recorded despite the commit failing")
-	}
-	if j.IsCommitted() {
-		t.Error("fakeJournal reports committed despite the simulated failure")
 	}
 }

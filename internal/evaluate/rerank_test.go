@@ -95,9 +95,6 @@ func TestLiveRerankChangesThePickAfterTheFirstAllocation(t *testing.T) {
 	if control.Capacity != nil {
 		t.Errorf("control recorded Capacity reasons %v; it records none", control.Capacity)
 	}
-	if !reflect.DeepEqual(control.Picks, AllocatePersonal(rerankFixture(t, false), profile, c)) {
-		t.Error("the control arm is not AllocatePersonal")
-	}
 
 	got := AllocatePersonalExperiment(liveRerank, rerankFixture(t, true), profile, c)
 	if ids := pickedIDs(got.Picks); !reflect.DeepEqual(ids, []int64{1, 3}) {

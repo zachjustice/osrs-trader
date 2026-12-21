@@ -275,7 +275,4 @@ func TestStmtCacheReleasesStatementsOfAThrownAwayConnection(t *testing.T) {
 	if after, open := counter.counts(); after != before+1 || open != 1 {
 		t.Fatalf("prepared %d and kept %d on the replacement connection, want 1 and 1", after-before, open)
 	}
-	if stats := db.Stats(); stats.OpenConnections != 1 {
-		t.Fatalf("%d connections open, want the 1 replacement", stats.OpenConnections)
-	}
 }

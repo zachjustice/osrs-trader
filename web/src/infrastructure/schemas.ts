@@ -179,7 +179,7 @@ export const billingNoticeSchema = z
 export const allowanceSchema = z
   .object({
     uses: z.number().int().nonnegative(),
-    limit: z.literal(10),
+    limit: z.literal(100),
     window_end_ms: z.number().int().safe().nullable(),
   })
   .refine((a) => a.window_end_ms !== null || a.uses === 0, {

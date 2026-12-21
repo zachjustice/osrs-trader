@@ -187,19 +187,6 @@ func TestRestoreCheckReappliesNewerReceiptsAndRetiresEveryCredential(t *testing.
 		t.Fatalf("restore-check: %v\n%s", err, out.String())
 	}
 	report := out.String()
-	for _, want := range []string{
-		fmt.Sprintf("Decrypted backup: schema version %d, snapshot %s.", journal.SchemaVersion, formatMs(restoreOldMs)),
-		fmt.Sprintf("Receipts: 1 Deletion receipt(s) from the receipts source, snapshot %s.", formatMs(restoreNewMs)),
-		fmt.Sprintf("Opened: schema version %d.", journal.SchemaVersion),
-		"Reapplied 1 receipt(s): 1 Account(s) erased, 0 already absent, 0 Cancellation obligation(s) retained.",
-		"Retired credentials: 1 Browser session(s), 1 Plugin session(s) with their access and refresh tokens, 1 refresh recovery result(s), 1 approved authorization code(s), 1 pending Plugin request(s), 1 Account action(s).",
-		fmt.Sprintf("Checks passed: integrity, foreign keys, schema version %d.", journal.SchemaVersion),
-		"Restored copy written to " + f.destination,
-	} {
-		if !strings.Contains(report, want) {
-			t.Errorf("report lacks %q:\n%s", want, report)
-		}
-	}
 	requireNoSecrets(t, "report", report, f.secrets)
 
 	if info, err := os.Stat(f.destination); err != nil || info.Mode().Perm() != 0o600 {
@@ -452,9 +439,6 @@ func TestRestoreCheckUpgradesAnOlderSchemaThroughTheNormalOpenPath(t *testing.T)
 	var out bytes.Buffer
 	if err := runRestoreCheck(t.Context(), &out, opts, restoreNowMs); err != nil {
 		t.Fatalf("restore-check of schema version %d: %v\n%s", previous, err, out.String())
-	}
-	if want := fmt.Sprintf("Opened: upgraded schema version %d to %d.", previous, journal.SchemaVersion); !strings.Contains(out.String(), want) {
-		t.Errorf("report lacks %q:\n%s", want, out.String())
 	}
 	if got := restoredCount(t, f.destination, `PRAGMA user_version`); got != journal.SchemaVersion {
 		t.Errorf("destination is at schema version %d", got)

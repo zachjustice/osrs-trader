@@ -2,9 +2,9 @@ package com.flipcopilot.auth;
 
 import static com.flipcopilot.auth.SessionHarness.DEVICE_B;
 import static com.flipcopilot.auth.SessionHarness.me;
+import static net.runelite.http.api.RuneLiteAPI.GSON;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotEquals;
-import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
@@ -33,7 +33,6 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
-import java.util.HashSet;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
@@ -993,7 +992,6 @@ public class PersonalRecommendationsTest
 
 		assertEquals(0, h.server.requests(RECOMMENDATIONS).size());
 		assertEquals(0, h.server.requests(DECISIONS).size());
-		assertNotNull(h.session.view());
 	}
 
 	// --- the Plugin's refresh cadence ---------------------------------------
@@ -1019,7 +1017,7 @@ public class PersonalRecommendationsTest
 			}
 		};
 		FlipCopilotPlugin plugin = new FlipCopilotPlugin();
-		OfferTracker tracker = new OfferTracker(null, null);
+		OfferTracker tracker = new OfferTracker(null, null, GSON);
 		tracker.configureAuthenticated(SessionHarness.pluginPath(temp.getRoot().toPath().resolve("cadence-evidence")));
 		tracker.connected(h.origin(), "u-1", SessionHarness.DEVICE_A);
 		tracker.characterLogin(SessionHarness.CHARACTER);

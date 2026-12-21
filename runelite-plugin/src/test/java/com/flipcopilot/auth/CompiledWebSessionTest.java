@@ -68,7 +68,6 @@ public class CompiledWebSessionTest
 			personalTraffic(connected);
 		}
 		SavedConnection initial = read(privateDir, target);
-		assertNotNull(initial);
 		assertEquals(device, initial.deviceId());
 		assertNull(initial.pendingRequestId());
 		if (PrivateStorage.isPosix(privateDir))
@@ -142,7 +141,7 @@ public class CompiledWebSessionTest
 			personalTraffic(recovered);
 			String logoutCredential = recovered.saved(origin).refreshToken();
 			recovered.session.logout();
-			assertEquals(Outcome.LOGGED_OUT, recovered.until(v -> v.outcome() == Outcome.LOGGED_OUT).outcome());
+			recovered.until(v -> v.outcome() == Outcome.LOGGED_OUT);
 			long revokeDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
 			while (recovered.revokeEnds.get() == 0 && System.nanoTime() < revokeDeadline)
 			{

@@ -1,5 +1,6 @@
 package com.flipcopilot.offers;
 
+import static net.runelite.http.api.RuneLiteAPI.GSON;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
@@ -10,12 +11,12 @@ import org.junit.Test;
 
 public class RecordingBindingTest
 {
-	private static final OfferRecording PASS = new OfferRecording(null);
+	private static final OfferRecording PASS = new OfferRecording(GSON, null);
 
 	@Test
 	public void aLoginBoundUnderAReplacedConnectionPublishesNothing()
 	{
-		OfferRecording replacement = new OfferRecording(null);
+		OfferRecording replacement = new OfferRecording(GSON, null);
 		RecordingBinding current = RecordingBinding.connected("https://example.com", "account-a", "device-a").opening(replacement);
 
 		assertSame(current, current.opened(PASS));
@@ -35,7 +36,7 @@ public class RecordingBindingTest
 		assertSame(connected.partition(), recording.partition());
 		assertSame(PASS, recording.login());
 		assertSame("a second login cannot rebind a recording value", recording,
-			recording.opened(new OfferRecording(null)));
+			recording.opened(new OfferRecording(GSON, null)));
 		RecordingBinding unbound = recording.unbound();
 		assertFalse(unbound.isRecording());
 		assertSame(connected.partition(), unbound.partition());

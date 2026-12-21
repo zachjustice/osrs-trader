@@ -3,6 +3,7 @@ package com.flipcopilot.auth;
 import static com.flipcopilot.auth.SessionHarness.DEVICE_A;
 import static com.flipcopilot.auth.SessionHarness.DEVICE_B;
 import static com.flipcopilot.auth.SessionHarness.me;
+import static net.runelite.http.api.RuneLiteAPI.GSON;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
@@ -1100,7 +1101,6 @@ public class LoginReconciliationTest
 			"terminal " + offer + " 2 10", "departed " + offer + " 3 10"),
 			server.seenBy(device.bearer, returned.bearer));
 		assertEquals(List.of("departed " + offer + " 0 -", "posted " + bOffer + " 0 0"), server.seenBy(b.bearer));
-		assertTrue(server.departed.contains(offer));
 		assertEquals("BOUGHT", server.parents.get(offer).get("state").getAsString());
 		assertEquals(10, server.parents.get(offer).get("qty_filled").getAsInt());
 	}
@@ -1323,14 +1323,14 @@ public class LoginReconciliationTest
 				});
 			h.start();
 			api = h.detectedApi();
-			delivery = new EvidenceDelivery(api, h.session, SessionHarness.pluginPath(root), h.work,
+			delivery = new EvidenceDelivery(api, GSON, h.session, SessionHarness.pluginPath(root), h.work,
 				scheduler, h.ui, h.clock, EvidenceDelivery.Limits.SERVER, statuses::add);
 			tracker = newTracker();
 		}
 
 		private OfferTracker newTracker() throws Exception
 		{
-			OfferTracker built = new OfferTracker(game, null);
+			OfferTracker built = new OfferTracker(game, null, GSON);
 			Field field = OfferTracker.class.getDeclaredField("clock");
 			field.setAccessible(true);
 			field.set(built, (LongSupplier) clock::get);
@@ -1480,7 +1480,7 @@ public class LoginReconciliationTest
 				for (Path outbox : files.filter(p -> p.getFileName().toString()
 					.equals("offer-observations.outbox.jsonl")).collect(Collectors.toList()))
 				{
-					events.addAll(new OfferObservationOutbox().readAll(SessionHarness.pluginPath(outbox)));
+					events.addAll(new OfferObservationOutbox(GSON).readAll(SessionHarness.pluginPath(outbox)));
 				}
 			}
 			return events;

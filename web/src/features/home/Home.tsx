@@ -200,12 +200,19 @@ export function Home() {
         </div>
         <div className="grid gap-4">
           <p className="m-0 text-lg">
-            One Character starts at $1 a month or $10 a year.
+            One character gets 100 free recommendations per week.
+          </p>
+          <p className="m-0">
+            Only buy offers based on a recommendation count. Browsing and
+            skipping are free.
+          </p>
+          <p className="m-0 text-lg">
+            Unlimited recommendations for one character cost $1 a month or $10 a
+            year.
           </p>
           <p className="m-0 text-muted text-sm">
-            Add two Character slots for each extra $1 a month or $10 a year.
-            Choose capacity for 1, 3, 5 or 7 Characters. Your free Character
-            slot is replaced when payment is confirmed.
+            Each extra $1 a month or $10 a year adds two characters, up to
+            seven. Paid membership replaces the free slot.
           </p>
           <div className="flex flex-wrap items-center gap-3">
             <a className="button button-primary" href="/billing">

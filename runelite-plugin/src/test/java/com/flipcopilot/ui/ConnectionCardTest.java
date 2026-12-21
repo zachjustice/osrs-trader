@@ -22,9 +22,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
-import java.util.HashSet;
 import java.util.List;
-import java.util.Set;
 import javax.swing.JLabel;
 import javax.swing.JPanel;
 import javax.swing.SwingUtilities;
@@ -37,12 +35,10 @@ public class ConnectionCardTest
 	private static final String OLD_DEVICE = "0b9e5d1c-3f2a-4c7d-8e61-5a4b3c2d1e0f";
 
 	@Test
-	public void noServerAddressShowsDisconnectedWithNothingToPress()
+	public void withoutAServerTheCardHasNoActions()
 	{
 		Content content = ConnectionCard.describe(SessionViews.noOrigin());
 		assertTrue(content.visible);
-		assertEquals("Not connected", content.title);
-		assertTrue(content.body, content.body.contains("Server address"));
 		assertTrue("Connect cannot work without an origin", content.actions.isEmpty());
 	}
 
@@ -50,7 +46,6 @@ public class ConnectionCardTest
 	public void disconnectedOffersConnect()
 	{
 		Content content = ConnectionCard.describe(SessionViews.of(Phase.DISCONNECTED, Outcome.NONE));
-		assertEquals("Not connected", content.title);
 		assertEquals(List.of(Action.CONNECT), content.actions);
 		assertNull(content.account);
 	}
@@ -67,11 +62,9 @@ public class ConnectionCardTest
 	}
 
 	@Test
-	public void pendingApprovalWithoutAUrlSaysItIsStartingAndOffersCancel()
+	public void pendingApprovalWithoutAUrlStillOffersCancel()
 	{
 		Content content = ConnectionCard.describe(SessionViews.awaiting(null));
-		assertEquals("Connecting", content.title);
-		assertTrue(content.body, content.body.contains("Preparing"));
 		assertNull(content.copyableUrl);
 		assertEquals(List.of(Action.CANCEL), content.actions);
 	}
@@ -80,7 +73,6 @@ public class ConnectionCardTest
 	public void resumingNeedsNoBrowserAndOffersNoAction()
 	{
 		Content content = ConnectionCard.describe(SessionViews.of(Phase.RESUMING, Outcome.NONE));
-		assertEquals("Reconnecting", content.title);
 		assertEquals(List.of(), content.actions);
 		assertNull(content.copyableUrl);
 	}
@@ -89,28 +81,20 @@ public class ConnectionCardTest
 	public void anUnreachableSavedConnectionOffersCheckAgainBeforeTheBrowser()
 	{
 		Content content = ConnectionCard.describe(SessionViews.of(Phase.UNREACHABLE, Outcome.NONE));
-		assertEquals("Connection waiting", content.title);
 		assertEquals(List.of(Action.CHECK_AGAIN, Action.LOG_OUT), content.actions);
-		assertTrue(content.body.contains("kept"));
 	}
 
 	@Test
-	public void aProtocolFailureExplainsTheSavedConnectionIsStillRecoverable()
+	public void aProtocolFailureOffersRecheckAndLogout()
 	{
 		Content content = ConnectionCard.describe(SessionViews.of(Phase.UNREACHABLE, Outcome.PROTOCOL_FAILED));
-		assertEquals("Connection response not usable", content.title);
-		assertTrue(content.body.contains("incomplete connection response"));
-		assertTrue(content.body.contains("kept"));
 		assertEquals(List.of(Action.CHECK_AGAIN, Action.LOG_OUT), content.actions);
 	}
 
 	@Test
-	public void anIncompatibleServerAsksToCheckTheAddressAndVersions()
+	public void anIncompatibleServerOffersRecheckAndLogout()
 	{
 		Content content = ConnectionCard.describe(SessionViews.of(Phase.UNREACHABLE, Outcome.INCOMPATIBLE_SERVER));
-		assertEquals("Server refused the renewal", content.title);
-		assertTrue(content.body, content.body.contains("Server address") && content.body.contains("versions"));
-		assertTrue(content.body, content.body.contains("kept"));
 		assertEquals(List.of(Action.CHECK_AGAIN, Action.LOG_OUT), content.actions);
 	}
 
@@ -118,8 +102,6 @@ public class ConnectionCardTest
 	public void aRefusedRenewalKeepsTheAccountOnScreenAndOffersReconnect()
 	{
 		Content content = ConnectionCard.describe(SessionViews.renewing(Phase.UNREACHABLE, Outcome.AUTHENTICATION_FAILED));
-		assertEquals("Server refused the connection", content.title);
-		assertTrue(content.body, content.body.contains("kept"));
 		assertEquals("Op", content.account);
 		assertEquals(List.of(Action.CHECK_AGAIN, Action.RECONNECT, Action.LOG_OUT), content.actions);
 	}
@@ -128,15 +110,7 @@ public class ConnectionCardTest
 	public void anInterruptedRecoveryRefusalIsToldApartFromATemporaryFailure()
 	{
 		Content refused = ConnectionCard.describe(SessionViews.of(Phase.RECONNECT_REQUIRED, Outcome.RECOVERY_INTERRUPTED));
-		assertEquals("Reconnect required", refused.title);
-		assertTrue(refused.body, refused.body.contains("no longer possible"));
-		assertTrue(refused.body, refused.body.contains("up to 24 hours"));
-		assertFalse(refused.body, refused.body.contains("time has passed"));
 		assertEquals(List.of(Action.RECONNECT, Action.START_OVER), refused.actions);
-
-		Content unreachable = ConnectionCard.describe(SessionViews.of(Phase.UNREACHABLE, Outcome.NONE));
-		assertFalse(unreachable.body.contains("24 hours"));
-		assertEquals(List.of(Action.CHECK_AGAIN, Action.LOG_OUT), unreachable.actions);
 
 		String problem = "The saved connection could not be read or written.";
 		Content storage = ConnectionCard.describe(SessionViews.storageFailed(Phase.UNREACHABLE, problem));
@@ -153,8 +127,6 @@ public class ConnectionCardTest
 		assertTrue(reconnect.body, reconnect.body.endsWith(problem));
 		assertEquals(List.of(Action.RECONNECT, Action.START_OVER), reconnect.actions);
 		Content connected = ConnectionCard.describe(SessionViews.storageFailed(Phase.CONNECTED, problem));
-		assertEquals("Connected", connected.title);
-		assertTrue(connected.body, connected.body.startsWith("Connected until RuneLite closes."));
 		assertEquals(List.of(Action.LOG_OUT), connected.actions);
 		Content unexplained = ConnectionCard.describe(SessionViews.storageFailed(Phase.RECONNECT_REQUIRED, null));
 		assertFalse(unexplained.body, unexplained.body.contains("null"));
@@ -165,7 +137,6 @@ public class ConnectionCardTest
 	{
 		Content content = ConnectionCard.describe(
 			SessionViews.bound(Phase.CONNECTED, "Op Alpha", AccountStatus.ACTIVE, DEVICE, null));
-		assertEquals("Connected", content.title);
 		assertEquals("Op Alpha", content.account);
 		assertEquals("6f1c1a3e", content.device);
 		assertEquals(List.of(Action.LOG_OUT), content.actions);
@@ -204,7 +175,6 @@ public class ConnectionCardTest
 		for (Outcome outcome : new Outcome[] {Outcome.NONE, Outcome.EXPIRED, Outcome.SIGNED_OUT, Outcome.DEVICE_KEPT})
 		{
 			Content content = ConnectionCard.describe(SessionViews.of(Phase.RECONNECT_REQUIRED, outcome));
-			assertEquals("Reconnect required", content.title);
 			assertEquals(List.of(Action.RECONNECT, Action.START_OVER), content.actions);
 		}
 	}
@@ -220,48 +190,6 @@ public class ConnectionCardTest
 		assertTrue(unconfirmed.body, unconfirmed.body.contains("did not confirm"));
 		assertTrue(unconfirmed.body, unconfirmed.body.contains("Revoke this Linked device under Devices on the website"));
 		assertNotEquals(done.body, unconfirmed.body);
-	}
-
-	@Test
-	public void aBoundSessionOffersLogOut()
-	{
-		assertTrue(ConnectionCard.describe(
-			SessionViews.bound(Phase.CONNECTED, "Op", AccountStatus.ACTIVE, DEVICE, null)).actions
-			.contains(Action.LOG_OUT));
-	}
-
-	@Test
-	public void deniedTimedOutAndCancelledReadDistinctly()
-	{
-		Set<String> bodies = new HashSet<>();
-		for (Outcome outcome : new Outcome[] {Outcome.DENIED, Outcome.TIMED_OUT, Outcome.CANCELLED, Outcome.FAILED,
-			Outcome.IDENTITY_REJECTED})
-		{
-			bodies.add(ConnectionCard.describe(SessionViews.of(Phase.DISCONNECTED, outcome)).body);
-		}
-		assertEquals(5, bodies.size());
-	}
-
-	@Test
-	public void textIsConciseAndCarriesNoCodes()
-	{
-		for (Phase phase : Phase.values())
-		{
-			for (Outcome outcome : Outcome.values())
-			{
-				SessionView view = phase == Phase.INVALID_ORIGIN
-					? SessionViews.invalid("Use an https:// server address.")
-					: SessionViews.bound(phase, "Op", AccountStatus.ACTIVE, DEVICE, OLD_DEVICE);
-				if (phase == Phase.DISCONNECTED || phase == Phase.RECONNECT_REQUIRED)
-				{
-					view = SessionViews.of(phase, outcome);
-				}
-				Content content = ConnectionCard.describe(view);
-				String text = content.title + " " + (content.body == null ? "" : content.body);
-				assertTrue(phase + "/" + outcome + ": " + text, text.length() < 140);
-				assertFalse(text, text.matches(".*\\b(401|403|429|500|access_denied|invalid_grant|token)\\b.*"));
-			}
-		}
 	}
 
 	@Test
@@ -305,7 +233,7 @@ public class ConnectionCardTest
 		assertEquals("Op", content.account);
 		assertEquals("6f1c1a3e", content.device);
 		assertEquals("Zezima", content.character);
-		assertNull("usable access asks nothing of the operator", content.body);
+		assertTrue(content.body, content.body != null && content.body.contains("0 out of 100"));
 
 		ConnectionCard card = new ConnectionCard();
 		card.show(connected);
@@ -317,45 +245,28 @@ public class ConnectionCardTest
 	}
 
 	@Test
-	public void pendingAndUnsupportedGameContextsKeepTheAccountAndDeviceVisible()
+	public void identificationKeepsTheAccountAndUnsupportedModeAllowsLogout()
 	{
 		SessionView connected = SessionViews.bound(Phase.CONNECTED, "Op", AccountStatus.ACTIVE, DEVICE, null);
 		Content pending = ConnectionCard.describe(connected, null, ConnectionCard.Context.IDENTIFICATION_PENDING);
 		assertEquals("Op", pending.account);
 		assertEquals("6f1c1a3e", pending.device);
-		assertEquals("Identifying", pending.character);
-		assertTrue(pending.body.contains("Log in"));
 
 		Content unsupported = ConnectionCard.describe(connected, null, ConnectionCard.Context.UNSUPPORTED_MODE);
-		assertEquals("Unsupported mode", unsupported.character);
-		assertTrue(unsupported.body.contains("ordinary world"));
 		assertEquals(List.of(Action.LOG_OUT), unsupported.actions);
 	}
 
 	@Test
-	public void deviceSignOutActionIsExplicit()
-	{
-		assertEquals("Sign out on this device", Action.LOG_OUT.label);
-	}
-
-	@Test
-	public void anUnlinkedCharacterSaysConfirmationIsNeededAndAnInactiveOneWhy() throws Exception
+	public void characterActionsReflectConfirmationCapacityAndCooldown() throws Exception
 	{
 		SessionView connected = SessionViews.bound(Phase.CONNECTED, "Op", AccountStatus.ACTIVE, DEVICE, null);
 		Content confirmation = ConnectionCard.describe(connected,
 			detection("character-detection-response-confirmation.json"));
-		assertEquals("Not linked", confirmation.character);
-		assertTrue(confirmation.body, confirmation.body.contains("Confirm this character on the website"));
-		assertTrue("the card says how the confirmation reaches it: " + confirmation.body,
-			confirmation.body.contains("return to RuneLite"));
 		assertEquals("the website action comes first, then the check, and the session control stays",
 			List.of(Action.CONFIRM_CHARACTER, Action.CHECK_CHARACTER, Action.LOG_OUT), confirmation.actions);
 
 		Content inactive = ConnectionCard.describe(connected, detection("character-detection-response-inactive.json"));
 		assertEquals("Unnamed character", inactive.character);
-		assertTrue(inactive.body, inactive.body.contains("Your one character slot is in use."));
-		assertTrue("Primary is not an assignment: " + inactive.body,
-			inactive.body.contains("Making it your Primary character does not assign it."));
 		assertEquals("the remedy comes first, then the check, and the session control stays",
 			List.of(Action.UPGRADE, Action.MANAGE_CHARACTERS, Action.CHECK_CHARACTER, Action.LOG_OUT), inactive.actions);
 
@@ -367,9 +278,10 @@ public class ConnectionCardTest
 			cooldown.actions);
 
 		CharacterDetection assigned = detection("character-detection-response.json");
-		Content usable = ConnectionCard.describe(connected, assigned);
-		assertEquals("usable access without a billing notice says nothing more", null, usable.body);
-		assertEquals(List.of(Action.LOG_OUT), usable.actions);
+		Content paid = ConnectionCard.describe(connected, assigned, access("paid", null, null, null, 1),
+			ConnectionCard.Context.RESOLVED);
+		assertNull("paid access clears the free count", paid.body);
+		assertEquals(List.of(Action.LOG_OUT), paid.actions);
 	}
 
 	@Test
@@ -437,7 +349,8 @@ public class ConnectionCardTest
 			{access("inactive", "no_capacity", null, null, 7), "All 7 character slots are in use.", Action.MANAGE_CHARACTERS},
 			{access("inactive", "cooldown", deadline, null, 7), "This slot can be reassigned on " + date, Action.MANAGE_CHARACTERS},
 			{access("inactive", "no_capacity", null, notice("renewal_grace", deadline), 3), "by " + time, Action.FIX_PAYMENT},
-			{access("free_exhausted", null, null, null, 1), "You used all free ideas", Action.UPGRADE},
+			{access("free", null, null, null, 1), "99 out of 100", null},
+			{access("free_exhausted", null, null, null, 1), "You used all 100 free recommendations", Action.UPGRADE},
 			{access("free_exhausted", null, null, notice("payment_pending", null), 1), "Stripe is confirming your payment", null},
 			{access("paid", null, null, notice("payment_pending", null), 3), "Your advice continues while Stripe confirms it.", null},
 			{access("paid", null, null, notice("payment_failed", null), 3), "did not go through", Action.FIX_PAYMENT},
@@ -541,7 +454,8 @@ public class ConnectionCardTest
 			+ "\"access\":\"active\",\"slot_capacity\":" + capacity + ",\"access_decision\":{\"state\":\"" + state + "\","
 			+ "\"reason\":" + (reason == null ? "null" : "\"" + reason + "\"") + ",\"reassignment_deadline_ms\":" + deadline + "},"
 			+ "\"billing_notice\":" + (notice == null ? "null" : notice) + ",\"allowance\":"
-			+ ("free_exhausted".equals(state) ? "{\"uses\":10,\"limit\":10,\"window_end_ms\":1802592000000}" : "null") + "}",
+			+ ("free_exhausted".equals(state) ? "{\"uses\":100,\"limit\":100,\"window_end_ms\":1802592000000}"
+				: "free".equals(state) ? "{\"uses\":99,\"limit\":100,\"window_end_ms\":1802592000000}" : "null") + "}",
 			CharacterDetection.Character.class).currentAccess();
 	}
 

@@ -1,6 +1,7 @@
 package com.flipcopilot.offers;
 
 import com.flipcopilot.api.DetectedCharacter;
+import com.google.gson.Gson;
 import java.io.IOException;
 import java.util.Map;
 import net.runelite.api.GameState;
@@ -18,9 +19,9 @@ final class OfferRecording
 	private volatile Map<Integer, Long> holdings = Map.of();
 	private boolean stopped;
 
-	OfferRecording(Filepath root)
+	OfferRecording(Gson gson, Filepath root)
 	{
-		evidence = new PartitionedOfferEvidence(root);
+		evidence = new PartitionedOfferEvidence(gson, root);
 		pass = new SlotReconciliation(evidence);
 	}
 

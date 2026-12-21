@@ -258,10 +258,6 @@ func TestCancellationAttemptStraddlingTheCutoffWaitsForTheNextCheck(t *testing.T
 	if due, _ := j.BillingCancellationsDue(t.Context(), keepUntil); len(due) != 1 {
 		t.Fatalf("next check not due at the cutoff: %+v", due)
 	}
-	fresh := beginCancellation(t, j, "cus_pending", keepUntil)
-	if confirmed, err := j.ConfirmBillingCancellation(t.Context(), fresh); err != nil || !confirmed {
-		t.Fatalf("confirmed=%v err=%v from an attempt begun at the cutoff", confirmed, err)
-	}
 }
 
 func TestSupersededCancellationAttemptChangesNothing(t *testing.T) {

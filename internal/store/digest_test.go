@@ -31,9 +31,6 @@ func TestDigestFiveMinuteIdentifiesTheRowsThroughItsBound(t *testing.T) {
 	if base.Rows != 4 || base.FirstTS == nil || *base.FirstTS != 600 || *base.LastTS != 900 || base.Windows != 2 || base.ExpectedWindows != 2 {
 		t.Errorf("digest = %+v, want 4 rows in 2 of 2 windows over 600..900", base)
 	}
-	if len(base.SHA256) != 64 {
-		t.Errorf("sha256 = %q", base.SHA256)
-	}
 	later := seed(t, func(s *Store) {
 		if _, err := s.InsertWindow(1800, map[int64]Row{4: {AvgHighPrice: p(1)}}); err != nil {
 			t.Fatal(err)

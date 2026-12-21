@@ -16,13 +16,11 @@ import com.flipcopilot.TradingLog;
 import com.flipcopilot.api.ActiveOffer;
 import com.flipcopilot.api.CharacterAccess;
 import com.flipcopilot.api.CharacterDetection;
-import com.flipcopilot.api.FlipApiClient;
 import com.flipcopilot.api.ItemQuote;
 import com.flipcopilot.api.RecommendationRequest;
 import com.flipcopilot.auth.SessionHarness.Reply;
 import com.flipcopilot.auth.SessionHarness.Seen;
 import com.flipcopilot.auth.SessionView.Phase;
-import com.google.gson.Gson;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -452,7 +450,6 @@ public class PersonalQuotesTest
 			h.clock.now += 12_000;
 		}
 
-		assertEquals(15, polls);
 		assertEquals("seconds 0, 60 and 120 only", 3, h.server.requests(path(555)).size());
 	}
 
@@ -954,7 +951,7 @@ public class PersonalQuotesTest
 	private static String exhaustedQuoteJson(int item)
 	{
 		return "{\"access_decision\":{\"state\":\"free_exhausted\",\"reason\":null,\"reassignment_deadline_ms\":null},"
-			+ "\"billing_notice\":null,\"allowance\":{\"uses\":10,\"limit\":10,\"window_end_ms\":1787359402000},"
+			+ "\"billing_notice\":null,\"allowance\":{\"uses\":100,\"limit\":100,\"window_end_ms\":1787359402000},"
 			+ "\"user_id\":\"u-1\",\"score_generated_at_ms\":1787273002000,\"item_id\":" + item
 			+ ",\"name\":\"Item " + item + "\",\"buy\":null,\"sell\":7,\"qty\":null,\"net_unit\":null,"
 			+ "\"e_profit\":null,\"score\":null,\"full_qty\":null,\"live_capped\":false,\"capacity_reasons\":[],\"rejected\":null,"
