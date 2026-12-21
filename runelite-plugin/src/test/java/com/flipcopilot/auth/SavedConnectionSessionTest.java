@@ -334,7 +334,7 @@ public class SavedConnectionSessionTest
 		SavedConnection mine = h.saved(h.origin());
 		// Another RuneLite of this installation rotated the shared credential since.
 		SavedConnection newer = new SavedConnection(mine.origin(), DEVICE_A, h.server.newSecret(), mine.revision() + 5, null);
-		new ConnectionStore(h.connectionsDir).locked(ServerOrigin.parse(h.origin()), Duration.ofSeconds(5), file -> {
+		SessionHarness.store(h.connectionsDir).locked(ServerOrigin.parse(h.origin()), Duration.ofSeconds(5), file -> {
 			file.write(newer);
 			return null;
 		});
@@ -454,12 +454,28 @@ public class SavedConnectionSessionTest
 	}
 
 	@Test
+	public void shutdownDuringLockAcquisitionCancelsTheRefresh() throws Exception
+	{
+		connectAndRestart();
+		h.faults = stage -> {
+			if ("lock".equals(stage))
+			{
+				h.session.shutdown();
+			}
+		};
+		h.start();
+		h.settle();
+		assertTrue(refreshes(h.server).isEmpty());
+		assertNull(h.saved(h.origin()).pendingRequestId());
+	}
+
+	@Test
 	public void aBusyLockDefersWithoutRefreshing() throws Exception
 	{
 		connectAndRestart();
 		h.lockWait = Duration.ofMillis(100);
 		AtomicReference<SessionView> during = new AtomicReference<>();
-		new ConnectionStore(h.connectionsDir).locked(ServerOrigin.parse(h.origin()), Duration.ofSeconds(5), held -> {
+		SessionHarness.store(h.connectionsDir).locked(ServerOrigin.parse(h.origin()), Duration.ofSeconds(5), held -> {
 			h.start();
 			during.set(h.last());
 			return null;
