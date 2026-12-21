@@ -145,6 +145,92 @@ it('changes identity inline and links to billing', async () => {
   ).toBe('/billing')
 })
 
+function renamedMe(displayName: string): Fixture {
+  const me = getFixture(sessionFixtures, 'me')
+  const body = z
+    .object({ user: z.object({}).loose() })
+    .loose()
+    .parse(me.body)
+  return {
+    ...me,
+    body: { ...body, user: { ...body.user, display_name: displayName } },
+  }
+}
+
+it('follows a refreshed display name while pristine and keeps an intentional draft until the user chooses', async () => {
+  let me = getFixture(sessionFixtures, 'me')
+  const fetcher = vi.fn<typeof fetch>((path) => {
+    if (path === '/api/me') return Promise.resolve(response(me))
+    if (path === '/api/auth/csrf')
+      return Promise.resolve(response(getFixture(sessionFixtures, 'csrf')))
+    if (path === '/api/me/profile')
+      return Promise.resolve(response(getFixture(sessionFixtures, 'login')))
+    throw new Error('Unexpected request')
+  })
+  const session = createSession({ fetcher })
+  await session.resolveIdentity()
+  const generation = session.getSnapshot().generation
+  const user = userEvent.setup()
+  const view = (
+    <SessionProvider value={session}>
+      <QueryClientProvider client={session.queryClient}>
+        <Account session={session} identity={session.getSnapshot()} />
+      </QueryClientProvider>
+    </SessionProvider>
+  )
+  const { rerender } = render(view)
+  const refresh = async (displayName: string) => {
+    me = renamedMe(displayName)
+    await act(() => session.resolveIdentity())
+    expect(session.getSnapshot().generation).toBe(generation)
+    rerender(
+      <SessionProvider value={session}>
+        <QueryClientProvider client={session.queryClient}>
+          <Account session={session} identity={session.getSnapshot()} />
+        </QueryClientProvider>
+      </SessionProvider>,
+    )
+  }
+
+  await user.click(screen.getByText('Display name', { selector: 'summary' }))
+  const name = screen.getByLabelText('Display name')
+  await refresh('Elsewhere Operator')
+  expect(inputValue(name)).toBe('Elsewhere Operator')
+
+  await user.clear(name)
+  await user.type(name, 'My Draft')
+  await refresh('Another Device Operator')
+  expect(inputValue(name)).toBe('My Draft')
+  const form = screen.getByLabelText('Account profile update form')
+  expect(within(form).getByRole('status').textContent).toContain(
+    'Another Device Operator',
+  )
+  await user.click(screen.getByRole('button', { name: 'Save display name' }))
+  expect(within(form).getByRole('alert').textContent).toContain(
+    'Keep your draft or use the updated name',
+  )
+  expect(fetcher).not.toHaveBeenCalledWith('/api/me/profile', expect.anything())
+
+  await user.click(screen.getByRole('button', { name: 'Use updated name' }))
+  expect(inputValue(name)).toBe('Another Device Operator')
+  await refresh('Third Operator')
+  expect(inputValue(name)).toBe('Third Operator')
+
+  await user.type(name, ' Draft')
+  await refresh('Fourth Operator')
+  await user.click(screen.getByRole('button', { name: 'Keep my draft' }))
+  expect(inputValue(name)).toBe('Third Operator Draft')
+  expect(screen.queryByRole('button', { name: 'Keep my draft' })).toBeNull()
+  await user.click(screen.getByRole('button', { name: 'Save display name' }))
+  await screen.findByText('Display name saved.')
+  expect(fetcher).toHaveBeenCalledWith(
+    '/api/me/profile',
+    expect.objectContaining({
+      body: JSON.stringify({ display_name: 'Third Operator Draft' }),
+    }),
+  )
+})
+
 it('lists named Browser, Plugin, and Linked-device access and confirms only its selected revocation', async () => {
   let sessions = getFixture(accountSessionsFixtures, 'sessions')
   let devices = getFixture(accountSessionsFixtures, 'devices')

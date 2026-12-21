@@ -514,7 +514,7 @@ final class PartitionedOfferEvidence
 			return;
 		}
 		boolean terminal = terminal(state);
-		boolean replacement = old != null && !old.departed && !old.continuedBy(offer, state);
+		boolean replacement = old != null && !old.departed && !SlotReconciliation.compatible(slot, offer, old.parent);
 		if (replacement)
 		{
 			record(old.parent, OfferObservation.KIND_DEPARTED, atMs, true);
@@ -1063,32 +1063,19 @@ final class PartitionedOfferEvidence
 		boolean departed;
 		@SerializedName("offer_seq")
 		long offerSeq;
-		final boolean terminal;
 
 		KnownOffer(OfferObservation.ParentOffer parent, boolean departed, long offerSeq)
 		{
 			this.parent = parent;
 			this.departed = departed;
 			this.offerSeq = offerSeq;
-			this.terminal = terminal(parent.state);
 		}
 
 		Holdings.Fill fill()
 		{
+			// Terminal is read from the state, never a saved flag that could disagree with it.
 			return Holdings.Fill.of(parent.itemId, parent.uuid, parent.buy, parent.price, parent.qtyFilled,
-				!departed && !terminal, parent.completedAtMs, parent.postedAtMs);
-		}
-
-		boolean matches(GrandExchangeOffer offer, GrandExchangeOfferState state)
-		{
-			return parent.itemId == offer.getItemId() && parent.buy == buy(state)
-				&& parent.price == offer.getPrice() && parent.qtyTotal == offer.getTotalQuantity();
-		}
-
-		/** The slot still holds this Offer: a terminal Offer never becomes active again. */
-		boolean continuedBy(GrandExchangeOffer offer, GrandExchangeOfferState state)
-		{
-			return matches(offer, state) && (!terminal || PartitionedOfferEvidence.terminal(state));
+				!departed && !terminal(parent.state), parent.completedAtMs, parent.postedAtMs);
 		}
 
 		boolean sameCumulative(GrandExchangeOffer offer, GrandExchangeOfferState state)
