@@ -64,11 +64,18 @@ func (f *holdingsFixture) offers(rows ...heldOffer) {
 // keeps it as untrusted evidence.
 func (f *holdingsFixture) observe(eventID, uuid string, seq, observedAt, filled int64, kind, unresolved string) {
 	f.t.Helper()
+	f.observeReceived(eventID, uuid, seq, observedAt, observedAt+1, filled, kind, unresolved)
+}
+
+// observeReceived is observe with the server receipt time stated, for cases
+// where receipt order disagrees with the devices' observed order.
+func (f *holdingsFixture) observeReceived(eventID, uuid string, seq, observedAt, receivedAt, filled int64, kind, unresolved string) {
+	f.t.Helper()
 	reason := sql.NullString{String: unresolved, Valid: unresolved != ""}
 	if _, err := f.j.db.Exec(`INSERT INTO ge_offer_observations
 		(user_id, character_id, event_id, offer_uuid, offer_seq, observed_at_ms, qty_filled, state, kind, unresolved_reason, received_at_ms)
 		VALUES (?, ?, ?, ?, ?, ?, ?, 'BUYING', ?, ?, ?)`,
-		f.owner, mainCharacter(f.owner), eventID, uuid, seq, observedAt, filled, kind, reason, observedAt+1); err != nil {
+		f.owner, mainCharacter(f.owner), eventID, uuid, seq, observedAt, filled, kind, reason, receivedAt); err != nil {
 		f.t.Fatalf("seed observation %s: %v", eventID, err)
 	}
 }
@@ -152,27 +159,30 @@ func TestHoldingsSalesConsumeOnlyEarlierPurchases(t *testing.T) {
 	f.want(map[int64]int64{})
 }
 
+// The sale's IDs sort first and it arrives first, so only the buy-first rule
+// makes the simultaneous purchase available to it.
 func TestHoldingsLetASaleAtTheSameTimeConsumeTheBuy(t *testing.T) {
 	f := newHoldingsFixture(t)
 	f.offers(
-		heldOffer{uuid: "sale", filled: 10, state: "SELLING", postedAt: 1000},
-		heldOffer{uuid: "buy", isBuy: true, filled: 10, state: "BUYING", postedAt: 1000},
+		heldOffer{uuid: "a-sale", filled: 10, state: "SELLING", postedAt: 1000},
+		heldOffer{uuid: "b-buy", isBuy: true, filled: 10, state: "BUYING", postedAt: 1000},
 	)
-	f.observe("sold", "sale", 0, 1000, 10, "fill_change", "")
-	f.observe("bought", "buy", 0, 1000, 10, "fill_change", "")
+	f.observeReceived("a-sold", "a-sale", 0, 1000, 1100, 10, "fill_change", "")
+	f.observeReceived("b-bought", "b-buy", 0, 1000, 1200, 10, "fill_change", "")
 	f.want(map[int64]int64{})
 }
 
 // Ordering uses each device's own clock, as Flip matching does. A sale
 // stamped before the purchase it sold, by a device whose clock runs behind,
-// is an unrelated earlier sale and cannot consume it.
+// is an unrelated earlier sale and cannot consume it, even when the server
+// receives the sale last.
 func TestHoldingsOrderEvidenceByClientTime(t *testing.T) {
 	f := newHoldingsFixture(t)
 	f.offers(
 		heldOffer{uuid: "buy", isBuy: true, filled: 10, state: "BUYING", postedAt: 2000},
 		heldOffer{uuid: "sale", filled: 10, state: "SELLING", postedAt: 1500},
 	)
-	f.observe("bought", "buy", 0, 2000, 10, "fill_change", "")
-	f.observe("sold-behind", "sale", 0, 1500, 10, "fill_change", "")
+	f.observeReceived("sold-behind", "sale", 0, 1500, 3000, 10, "fill_change", "")
+	f.observeReceived("bought", "buy", 0, 2000, 2100, 10, "fill_change", "")
 	f.want(map[int64]int64{561: 10})
 }

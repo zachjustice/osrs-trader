@@ -98,9 +98,22 @@ class Fixture(unittest.TestCase):
             self.assertEqual(worker.git("rev-parse", "HEAD^2"), self.base)
         return worker.collect(job, subprocess.CompletedProcess([], 0, stdout=""))["patch"]
 
+    def assert_patches_apply(self, phase="implement"):
+        for prepared in (False, True):
+            with self.subTest(prepared=prepared):
+                diff = self.edit_patch(prepared, phase)
+                # The source repo stays on the ticket while the worker commits its edit.
+                target = Path(tempfile.mkdtemp(dir=self.root))
+                hello = target / "hello"
+                hello.write_bytes((self.repo / "hello").read_bytes())
+                result = subprocess.run(["git", "apply", "-"], cwd=target, input=diff,
+                                        text=True, capture_output=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(hello.read_text(), "resolution\n")
+
     def test_equal_head_reuses_snapshot_without_bundle(self):
         self.seed()
-        self.assertEqual(self.edit_patch(False), self.edit_patch(True))
+        self.assert_patches_apply()
         self.assertFalse((worker.TASK / "repo.bundle").exists())
         self.assertTrue(Path("web/node_modules/.package-lock.json").is_file())
 
@@ -110,7 +123,7 @@ class Fixture(unittest.TestCase):
         self.base = self.git("rev-parse", "HEAD")
         self.git("switch", "-q", "ticket/42")
         self.seed()
-        self.assertEqual(self.edit_patch(False), self.edit_patch(True))
+        self.assert_patches_apply()
         self.assertFalse((worker.TASK / "repo.bundle").exists())
 
     def test_delta_and_conflict_preserve_patch(self):
@@ -120,7 +133,7 @@ class Fixture(unittest.TestCase):
         self.base = self.git("rev-parse", "HEAD")
         self.git("switch", "-q", "ticket/42")
         self.seed()
-        self.assertEqual(self.edit_patch(False, "conflict"), self.edit_patch(True, "conflict"))
+        self.assert_patches_apply("conflict")
 
     def test_each_changed_manifest_installs_offline(self):
         self.seed()
