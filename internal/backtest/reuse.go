@@ -105,8 +105,11 @@ func (r *armReplays) run(ctx context.Context, u checkpointUnit, arm compareArm, 
 	if r.checkpoint != nil {
 		res, err := r.checkpoint.load(u)
 		if err != nil || res != nil {
-			if err == nil && res != nil && r.reuse != nil && r.reuse.load(u, key, export, len(terms.decisions)) == nil &&
-				reuseResultComplete(res, export, len(terms.decisions)) {
+			if err != nil || r.reuse == nil {
+				return res, err
+			}
+			r.reuse.restored++
+			if reuseResultIssue(res, export, len(terms.decisions)) == "" && r.reuse.load(u, key, export, len(terms.decisions)) == nil {
 				if err := r.reuse.save(u, key, res); err != nil {
 					return nil, err
 				}
@@ -117,6 +120,10 @@ func (r *armReplays) run(ctx context.Context, u checkpointUnit, arm compareArm, 
 	var res *Result
 	if r.reuse != nil {
 		res = r.reuse.load(u, key, export, len(terms.decisions))
+		if res != nil {
+			r.reuse.hits++
+			r.reuse.report("hit %s %s", u, filepath.Base(key.path))
+		}
 	}
 	if res == nil {
 		started := time.Now()
@@ -125,6 +132,7 @@ func (r *armReplays) run(ctx context.Context, u checkpointUnit, arm compareArm, 
 			return nil, err
 		}
 		if r.reuse != nil {
+			r.reuse.computed++
 			r.reuse.replayTime += time.Since(started)
 			if err := r.reuse.save(u, key, res); err != nil {
 				return nil, err
@@ -145,8 +153,8 @@ func (r *armReplays) finish() {
 		return
 	}
 	s := r.reuse
-	fmt.Fprintf(s.progress, "reuse: %d arm replays reused, %d computed; replay time %s, elapsed %s\n",
-		s.hits, s.computed, s.replayTime.Round(time.Millisecond), time.Since(r.started).Round(time.Millisecond))
+	fmt.Fprintf(s.progress, "reuse: %d arm replays reused, %d computed, %d from checkpoint; replay time %s, elapsed %s\n",
+		s.hits, s.computed, s.restored, s.replayTime.Round(time.Millisecond), time.Since(r.started).Round(time.Millisecond))
 }
 
 // armReuseInputs is every effective input of one arm replay. Its JSON is
@@ -186,6 +194,7 @@ type reuseStore struct {
 	base       armReuseInputs
 	hits       int
 	computed   int
+	restored   int
 	replayTime time.Duration
 }
 
@@ -276,33 +285,28 @@ func (s *reuseStore) load(u checkpointUnit, key reuseKey, export bool, decisions
 		reason = "incomplete or corrupt artifact"
 	case !bytes.Equal(data.Inputs, key.inputs):
 		reason = "artifact inputs differ"
-	case data.Result == nil || data.Result.UniverseSHA256 == nil || data.Result.Personal == nil:
-		reason = "incomplete artifact"
-	case export && (len(data.Result.Decisions) != decisions || len(data.Result.Conservation) != decisions+1):
-		reason = "incomplete export evidence"
-	case !export && (len(data.Result.Conservation) > 0 || len(data.Result.Decisions) > 0):
-		reason = "artifact export evidence differs"
+	default:
+		reason = reuseResultIssue(data.Result, export, decisions)
 	}
 	if reason != "" {
 		s.report("miss %s (%s)", u, reason)
 		return nil
 	}
-	s.hits++
-	s.report("hit %s %s", u, filepath.Base(key.path))
 	return data.Result
 }
 
-// reuseResultComplete ensures a checkpoint result has the same replay and
-// export evidence required of an artifact before it is shared with another
-// comparison.
-func reuseResultComplete(res *Result, export bool, decisions int) bool {
-	if res == nil || res.UniverseSHA256 == nil || res.Personal == nil {
-		return false
+// Check checkpoint results and stored artifacts against the same evidence
+// requirements before sharing them across comparisons.
+func reuseResultIssue(res *Result, export bool, decisions int) string {
+	switch {
+	case res == nil || res.UniverseSHA256 == nil || res.Personal == nil:
+		return "incomplete artifact"
+	case export && (len(res.Decisions) != decisions || len(res.Conservation) != decisions+1):
+		return "incomplete export evidence"
+	case !export && (len(res.Conservation) > 0 || len(res.Decisions) > 0):
+		return "artifact export evidence differs"
 	}
-	if export {
-		return len(res.Decisions) == decisions && len(res.Conservation) == decisions+1
-	}
-	return len(res.Conservation) == 0 && len(res.Decisions) == 0
+	return ""
 }
 
 func (s *reuseStore) save(u checkpointUnit, key reuseKey, res *Result) error {
@@ -317,7 +321,6 @@ func (s *reuseStore) save(u checkpointUnit, key reuseKey, res *Result) error {
 	if err := writeCheckpointFile(key.path, raw); err != nil {
 		return fmt.Errorf("reuse: save %s: %w", u, err)
 	}
-	s.computed++
 	s.report("saved %s %s", u, filepath.Base(key.path))
 	return nil
 }
