@@ -2,39 +2,75 @@ package backtest
 
 import "testing"
 
-// TestPortfolioBuyReservationBlocksSecondCycle is the plan's first
-// independent test: one slot, enough gold for one order. At cycle one a
-// buy is opened that stays open past cycle two. At cycle two, another
-// otherwise-valid candidate must be refused, and cash/free-slot counts
-// must stay reserved exactly as cycle one left them.
+// TestPortfolioBuyReservationBlocksSecondCycle holds a 10 x 100 gp buy of
+// item 1 open in one Slot while a 1 gp buy of item 2 is attempted. Only the
+// starting cash and Slots vary, so each refusal has exactly one cause: a
+// case that ran out of both at once could not tell a missing check apart.
 func TestPortfolioBuyReservationBlocksSecondCycle(t *testing.T) {
-	p := NewPortfolio(1000, 1)
+	const limit = 50
+	cases := []struct {
+		name      string
+		cash      int64
+		slots     int
+		wantOpen  bool
+		freeCash  int64 // after the first buy reserves 1000 gp
+		freeSlots int
+	}{
+		{name: "cash alone runs out", cash: 1000, slots: 2, freeCash: 0, freeSlots: 1},
+		{name: "Slots alone run out", cash: 1001, slots: 1, freeCash: 1, freeSlots: 0},
+		{name: "both suffice", cash: 1001, slots: 2, wantOpen: true, freeCash: 1, freeSlots: 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := NewPortfolio(tc.cash, tc.slots)
 
-	b1, ok := p.OpenBuy(1, 10, 100, 0, 5400) // 10 * 100 = 1000, the whole budget
-	if !ok || b1 == nil {
-		t.Fatalf("cycle 1 buy: got ok=%v b1=%v, want a successful open", ok, b1)
-	}
-	if got, want := p.FreeSlots(), 0; got != want {
-		t.Fatalf("FreeSlots after cycle 1 = %d, want %d", got, want)
-	}
-	if got, want := p.FreeCash(), int64(0); got != want {
-		t.Fatalf("FreeCash after cycle 1 = %d, want %d", got, want)
-	}
+			b1, ok := p.OpenBuy(1, 10, 100, 0, 5400)
+			if !ok || b1 == nil || b1.SlotID != 0 {
+				t.Fatalf("cycle 1 buy: got ok=%v b1=%+v, want slot 0", ok, b1)
+			}
+			if got := p.FreeCash(); got != tc.freeCash {
+				t.Fatalf("FreeCash after cycle 1 = %d, want %d", got, tc.freeCash)
+			}
+			if got := p.FreeSlots(); got != tc.freeSlots {
+				t.Fatalf("FreeSlots after cycle 1 = %d, want %d", got, tc.freeSlots)
+			}
 
-	// Cycle two: a trivially cheap candidate (qty=1, price=1) still must be
-	// refused -- the block is the slot, not the cash.
-	b2, ok2 := p.OpenBuy(2, 1, 1, 1000, 6400)
-	if ok2 || b2 != nil {
-		t.Fatalf("cycle 2 buy: got ok=%v b2=%v, want refusal (no free slot)", ok2, b2)
-	}
-	if got, want := p.FreeSlots(), 0; got != want {
-		t.Fatalf("FreeSlots after cycle 2 attempt = %d, want %d (unchanged)", got, want)
-	}
-	if got, want := p.FreeCash(), int64(0); got != want {
-		t.Fatalf("FreeCash after cycle 2 attempt = %d, want %d (unchanged)", got, want)
-	}
-	if p.buys[0] == nil || p.buys[0].ItemID != 1 || p.buys[0].Reserved != 1000 {
-		t.Fatalf("cycle 1 buy offer must remain untouched, got %+v", p.buys[0])
+			b2, ok2 := p.OpenBuy(2, 1, 1, 1000, 6400)
+			if tc.wantOpen {
+				if !ok2 || b2 == nil || b2.SlotID != 1 || b2.ItemID != 2 || b2.Reserved != 1 {
+					t.Fatalf("cycle 2 buy: got ok=%v b2=%+v, want item 2 in slot 1 reserving 1 gp", ok2, b2)
+				}
+				if got := p.FreeCash(); got != 0 {
+					t.Fatalf("FreeCash after cycle 2 = %d, want 0", got)
+				}
+				if got := p.FreeSlots(); got != 0 {
+					t.Fatalf("FreeSlots after cycle 2 = %d, want 0", got)
+				}
+			} else {
+				if ok2 || b2 != nil {
+					t.Fatalf("cycle 2 buy: got ok=%v b2=%+v, want refusal", ok2, b2)
+				}
+				if got := p.FreeCash(); got != tc.freeCash {
+					t.Fatalf("FreeCash after refusal = %d, want %d (unchanged)", got, tc.freeCash)
+				}
+				if got := p.FreeSlots(); got != tc.freeSlots {
+					t.Fatalf("FreeSlots after refusal = %d, want %d (unchanged)", got, tc.freeSlots)
+				}
+				if got := len(p.OpenBuyOffers()); got != 1 {
+					t.Fatalf("open buy offers after refusal = %d, want 1", got)
+				}
+			}
+
+			if !p.ApplyBuyFill(b1.Ref(), 2000, 10) {
+				t.Fatalf("cycle 1 buy fill: want success")
+			}
+			if got, want := p.RemainingBuyLimit(1, limit, 2000), int64(limit-10); got != want {
+				t.Fatalf("item 1 remaining limit = %d, want %d", got, want)
+			}
+			if got, want := p.RemainingBuyLimit(2, limit, 2000), int64(limit); got != want {
+				t.Fatalf("item 2 remaining limit = %d, want %d (no item 2 fill)", got, want)
+			}
+		})
 	}
 }
 
