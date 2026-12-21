@@ -239,7 +239,7 @@ var researchExcludedTables = []string{
 var researchExcludedColumns = map[string][]string{
 	"characters":            {"display_name", "offer_revision"},
 	"plugin_devices":        {"last_seen_at_ms", "revoked_at_ms"},
-	"recommendations":       {"request_key", "request_hash", "response_json"},
+	"recommendations":       {"request_key", "request_hash", "response_json", "served_assignment_id"},
 	"ge_offer_observations": {"submitted_parent"},
 }
 

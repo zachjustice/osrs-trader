@@ -82,24 +82,24 @@ type adviceForbiddenBody struct {
 // adviceDecision is the Character's current access decision, after any
 // expired renewal grace is settled. It writes the refusal itself: 403 for an
 // inactive Character, 404 for one deleted while the request was served.
-func (s *Server) adviceDecision(w http.ResponseWriter, r *http.Request, j *journal.UserJournal, pf *journal.Portfolio) (access.Contract, bool) {
+func (s *Server) adviceDecision(w http.ResponseWriter, r *http.Request, j *journal.UserJournal, pf *journal.Portfolio) (access.Contract, string, bool) {
 	c, err := j.Characters().Find(r.Context(), pf.CharacterID(), nowMS())
 	if err != nil {
 		s.logger.Printf("flip web: check character access: %v", err)
 		writeError(w, http.StatusInternalServerError, "could not check Character access")
-		return access.Contract{}, false
+		return access.Contract{}, "", false
 	}
 	if c == nil {
 		// ownedPortfolio already resolved this Character, so it was deleted
 		// while this request was being served.
 		writeErrorCode(w, http.StatusNotFound, "not_found", "Not found.")
-		return access.Contract{}, false
+		return access.Contract{}, "", false
 	}
 	decision, err := decisionForCharacter(*c)
 	if err != nil {
 		s.logger.Printf("flip web: check character access: %v", err)
 		writeError(w, http.StatusInternalServerError, "could not check Character access")
-		return access.Contract{}, false
+		return access.Contract{}, "", false
 	}
 	if !decision.AllowsAdvice() {
 		character, _ := toCharacterJSON(*c) // the same facts were just decided
@@ -107,20 +107,43 @@ func (s *Server) adviceDecision(w http.ResponseWriter, r *http.Request, j *journ
 			Detail: "This Character needs an assignment to receive advice.", Code: "character_inactive",
 			Character: character,
 		})
-		return decision, false
+		return decision, "", false
 	}
-	return decision, true
+	return decision, c.AssignmentID, true
 }
 
-// gatedDecision is the decision advice is served under. For the free slot it
-// follows the usage the serving transaction read, so no use can land between
-// deciding and serving; for any other Character it is the request's check,
-// which the handler repeats once the advice is committed.
-func gatedDecision(checked access.Contract, gate journal.AdviceGate) (access.Contract, error) {
-	if gate.FreeUsage == nil {
+// gatedDecision is the decision advice is served under. The serving
+// transaction's assignment must be the one the request checked, or the
+// request settles with journal.ErrAdviceAssignmentChanged. For the free slot
+// it follows the usage the serving transaction read, so no use can land
+// between deciding and serving; for a purchased slot it is the request's
+// check, which the handler repeats once the advice is committed.
+func gatedDecision(checked access.Contract, assignmentID string, gate journal.AdviceGate) (access.Contract, error) {
+	if assignmentID == "" || assignmentID != gate.Assignment.ID {
+		return access.Contract{}, journal.ErrAdviceAssignmentChanged
+	}
+	switch checked.AccessDecision.State {
+	case access.StateFree, access.StateFreeExhausted:
+		if gate.Assignment.State != journal.AdviceFree {
+			return access.Contract{}, journal.ErrAdviceAssignmentChanged
+		}
+		return access.Decide(access.Input{
+			Assignment: access.AssignmentFree, Allowance: allowanceOf(gate.FreeUsage), BillingNotice: checked.BillingNotice,
+		})
+	case access.StatePaid:
+		if gate.Assignment.State != journal.AdvicePaid {
+			return access.Contract{}, journal.ErrAdviceAssignmentChanged
+		}
 		return checked, nil
 	}
-	return access.Decide(access.Input{
-		Assignment: access.AssignmentFree, Allowance: allowanceOf(gate.FreeUsage), BillingNotice: checked.BillingNotice,
-	})
+	return access.Contract{}, journal.ErrAdviceAssignmentChanged
+}
+
+// settleAssignmentChanged answers advice whose assignment changed before it
+// was saved: with the Character's current refusal, or 409 when its new
+// assignment still allows advice.
+func (s *Server) settleAssignmentChanged(w http.ResponseWriter, r *http.Request, j *journal.UserJournal, pf *journal.Portfolio) {
+	if _, _, ok := s.adviceDecision(w, r, j, pf); ok {
+		writeErrorCode(w, http.StatusConflict, "access_changed", "Character access changed; request fresh advice.")
+	}
 }
