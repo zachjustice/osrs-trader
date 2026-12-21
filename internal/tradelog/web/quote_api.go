@@ -111,7 +111,7 @@ type quoteResponse struct {
 // @Failure      401  {object}  errorBody
 // @Failure      403  {object}  adviceForbiddenBody  "inactive Character (character_inactive, carrying the Character with its current access_decision, billing_notice, allowance and slot_capacity), or insufficient scope (insufficient_scope, the plain error body)"
 // @Failure      404  {object}  errorBody  "unknown or foreign Character, or unknown item id"
-// @Failure      409  {object}  errorBody  "the Character's access state changed while serving the Quote (access_changed); request fresh advice"
+// @Failure      409  {object}  errorBody  "the Character's access state or assignment changed while serving the Quote (access_changed); request fresh advice"
 // @Failure      422  {object}  errorBody
 // @Failure      429  {object}  errorBody  "Quote allowance exhausted for this Account; Retry-After gives the whole seconds to wait"
 // @Failure      500  {object}  errorBody
@@ -123,9 +123,12 @@ func (s *Server) handleQuote(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	decision, allowed := s.adviceDecision(w, r, j, pf)
+	decision, assignmentID, allowed := s.adviceDecision(w, r, j, pf)
 	if !allowed {
 		return
+	}
+	if s.adviceAfterPreflight != nil {
+		s.adviceAfterPreflight()
 	}
 	req, detail, ok := s.decodeQuoteRequest(r)
 	if !ok {
@@ -208,7 +211,7 @@ func (s *Server) handleQuote(w http.ResponseWriter, r *http.Request) {
 
 	var response quoteResponse
 	usage, err := pf.ServeAdvice(r.Context(), nowMS, func(gate journal.AdviceGate) ([]int64, error) {
-		served, err := gatedDecision(decision, gate)
+		served, err := gatedDecision(decision, assignmentID, gate)
 		if err != nil {
 			return nil, err
 		}
@@ -239,6 +242,10 @@ func (s *Server) handleQuote(w http.ResponseWriter, r *http.Request) {
 		}
 		return nil, nil
 	})
+	if errors.Is(err, journal.ErrAdviceAssignmentChanged) {
+		s.settleAssignmentChanged(w, r, j, pf)
+		return
+	}
 	if err != nil {
 		s.logRecommendationFailure("serve quote", err)
 		writeError(w, http.StatusInternalServerError, "could not quote the item")
@@ -250,11 +257,11 @@ func (s *Server) handleQuote(w http.ResponseWriter, r *http.Request) {
 	}
 	// The Account may have released or reassigned this Character while the
 	// Quote waited for the journal.
-	current, ok := s.adviceDecision(w, r, j, pf)
+	current, currentAssignmentID, ok := s.adviceDecision(w, r, j, pf)
 	if !ok {
 		return
 	}
-	if response.AccessDecision.State != current.AccessDecision.State {
+	if currentAssignmentID != assignmentID || response.AccessDecision.State != current.AccessDecision.State {
 		writeErrorCode(w, http.StatusConflict, "access_changed", "Character access changed; request fresh advice.")
 		return
 	}

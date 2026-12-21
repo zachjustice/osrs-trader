@@ -4820,8 +4820,8 @@ paths:
           schema:
             $ref: '#/definitions/web.errorBody'
         "409":
-          description: the Character's access state changed while serving the Quote
-            (access_changed); request fresh advice
+          description: the Character's access state or assignment changed while serving
+            the Quote (access_changed); request fresh advice
           schema:
             $ref: '#/definitions/web.errorBody'
         "422":
@@ -4961,8 +4961,9 @@ paths:
         "409":
           description: the Idempotency-Key already answered a different request for
             this Account and Character (code idempotency_key_reused; nothing is saved),
-            or the Character's access decision changed since the stored response was
-            committed (code access_changed); start a new logical request under a fresh
+            or the Character's access decision or assignment changed while serving
+            or since the stored response was committed, or the stored assignment is
+            unknown (code access_changed); start a new logical request under a fresh
             Idempotency-Key
           schema:
             $ref: '#/definitions/web.errorBody'
