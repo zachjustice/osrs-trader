@@ -346,7 +346,7 @@ public class CharacterDetectorTest
 		h.server.liveRefresh.put("family-replacement", replacementRefresh);
 		SavedConnection replacement = new SavedConnection(original.origin(), DEVICE_B, replacementRefresh,
 			original.revision() + 1, null);
-		new ConnectionStore(h.connectionsDir).locked(ServerOrigin.parse(h.origin()), Duration.ofSeconds(5), file -> {
+		SessionHarness.store(h.connectionsDir).locked(ServerOrigin.parse(h.origin()), Duration.ofSeconds(5), file -> {
 			file.write(replacement);
 			return null;
 		});

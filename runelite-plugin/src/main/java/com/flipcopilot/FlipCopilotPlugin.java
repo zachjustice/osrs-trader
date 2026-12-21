@@ -102,6 +102,7 @@ import net.runelite.client.plugins.PluginDescriptor;
 import net.runelite.client.ui.ClientToolbar;
 import net.runelite.client.ui.NavigationButton;
 import net.runelite.client.ui.overlay.OverlayManager;
+import net.runelite.client.util.Filepath;
 import net.runelite.client.util.ImageUtil;
 import net.runelite.client.util.LinkBrowser;
 import okhttp3.HttpUrl;
@@ -110,6 +111,7 @@ import okhttp3.OkHttpClient;
 @Slf4j
 @PluginDescriptor(
 	name = "Flip Copilot",
+	internalName = "flip-copilot",
 	description = "Live sidebar and break-even highlighting for the osrs-trader flip strategy",
 	tags = {"grand exchange", "flipping", "trading"}
 )
@@ -656,12 +658,13 @@ public class FlipCopilotPlugin extends Plugin
 	}
 
 	@Override
-	protected void startUp()
+	protected void startUp() throws IOException
 	{
+		Filepath connections = getPluginDirectory().joinSegment("connections");
 		sessionStartMs = System.currentTimeMillis();
 		initializeSidebar();
 		offerTracker.configureAuthenticated(authenticatedEvidenceRoot());
-		startPluginSession();
+		startPluginSession(connections);
 		clientThread.invokeLater(this::readCurrentInventory);
 		// Enabled mid-game: no login transition follows, so this is the login.
 		clientThread.invokeLater(this::armCurrentGameSession);
@@ -726,7 +729,7 @@ public class FlipCopilotPlugin extends Plugin
 	 * server-address setting. Browser, HTTP and hint-file work run on that
 	 * thread; the card is redrawn on the EDT.
 	 */
-	private void startPluginSession()
+	private void startPluginSession(Filepath connections)
 	{
 		sessionExecutor = Executors.newSingleThreadScheduledExecutor(task -> {
 			Thread thread = new Thread(task, "flip-copilot-session");
@@ -735,7 +738,7 @@ public class FlipCopilotPlugin extends Plugin
 		});
 		pluginSession = new PluginSession(okHttpClient, sessionExecutor, SwingUtilities::invokeLater,
 			new LinkedDeviceHints(LinkedDeviceHints.configStorage(configManager, FlipCopilotConfig.GROUP)),
-			savedConnectionsDirectory(), "RuneLite", sessionListener());
+			connections, "RuneLite", sessionListener());
 		shownBinding = null;
 		shownFirstSessionView = false;
 		sessionWasConnected = false;
@@ -943,26 +946,10 @@ public class FlipCopilotPlugin extends Plugin
 		}
 	}
 
-	/**
-	 * Where each server origin's saved connection lives: a private directory in
-	 * the plugin's folder under RuneLite's own directory, never in RuneLite
-	 * configuration or profile sync.
-	 */
-	private static Path savedConnectionsDirectory()
-	{
-		return dataDirectory().resolve("connections");
-	}
-
 	/** Where authenticated Offer evidence is recorded, one partition per Account, Linked device and character. */
 	private static Path authenticatedEvidenceRoot()
 	{
-		return dataDirectory().resolve("authenticated");
-	}
-
-	/** The plugin's folder under RuneLite's own directory; everything it keeps on disk lives below it. */
-	private static Path dataDirectory()
-	{
-		return Paths.get(System.getProperty("user.home"), ".runelite", "flipcopilot");
+		return Paths.get(System.getProperty("user.home"), ".runelite", "flipcopilot", "authenticated");
 	}
 
 	/**

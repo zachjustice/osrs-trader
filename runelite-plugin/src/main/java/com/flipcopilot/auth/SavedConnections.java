@@ -238,11 +238,11 @@ final class SavedConnections
 		return lastFailure;
 	}
 
-	Resume resume(ServerOrigin origin)
+	Resume resume(ServerOrigin origin, BooleanSupplier current)
 	{
 		try
 		{
-			return store.locked(origin, lockWait, file -> {
+			return store.locked(origin, lockWait, current, file -> {
 				SavedConnection saved = file.read();
 				Long logout = file.logoutRevision();
 				boolean loggedOutSince = see(origin, logout);
@@ -323,11 +323,11 @@ final class SavedConnections
 	 * which {@link #save} treats as "no connection to keep" but older than any
 	 * logout.
 	 */
-	Long revision(ServerOrigin origin)
+	Long revision(ServerOrigin origin, BooleanSupplier stillWanted)
 	{
 		try
 		{
-			return store.locked(origin, lockWait, file -> {
+			return store.locked(origin, lockWait, stillWanted, file -> {
 				SavedConnection current = file.read();
 				Long logout = file.logoutRevision();
 				see(origin, logout);
@@ -356,11 +356,7 @@ final class SavedConnections
 	{
 		try
 		{
-			return store.locked(origin, lockWait, file -> {
-				if (!stillWanted.getAsBoolean())
-				{
-					return new Save(Result.SKIPPED, null);
-				}
+			return store.locked(origin, lockWait, stillWanted, file -> {
 				SavedConnection current = null;
 				try
 				{
@@ -396,6 +392,10 @@ final class SavedConnections
 		}
 		catch (ConnectionStore.StoreException e)
 		{
+			if (!stillWanted.getAsBoolean())
+			{
+				return new Save(Result.SKIPPED, null);
+			}
 			lastFailure = e.failure();
 			return new Save(Result.FAILED, null);
 		}
