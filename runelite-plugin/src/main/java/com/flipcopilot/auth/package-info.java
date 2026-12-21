@@ -21,7 +21,9 @@
  * <li>One attempt at a time, each with its own id, and one session generation
  * that connect, cancel, binding, a device change, an origin change, a 401 and
  * expiry all bump. Anything that arrives after its attempt or generation ended
- * does nothing: a late success after cancel or reconnect is ignored.</li>
+ * does nothing: a late success after cancel or reconnect is ignored. An already
+ * verified reply awaiting UI delivery can use the binding epoch, which survives
+ * in-place renewal but changes on a replacement connection.</li>
  * <li>Shutdown is terminal: the session rests in {@code STOPPED} with no
  * credential or binding in its snapshot, and no later action or callback
  * leaves it.</li>
