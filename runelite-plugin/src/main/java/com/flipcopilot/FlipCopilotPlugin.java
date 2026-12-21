@@ -56,6 +56,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.UnaryOperator;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
@@ -292,6 +293,7 @@ public class FlipCopilotPlugin extends Plugin
 	// and uploads never wait behind the session's or RuneLite's executors.
 	private EvidenceDelivery evidenceDelivery;
 	private ScheduledExecutorService evidenceExecutor;
+	private ExecutorService recordingExecutor;
 	private PersonalRecommendations personal;
 	// The Account's on-demand Quotes (Viewing item, pinned item, in-game
 	// highlighters through QuoteCache); null until the session starts.
@@ -959,6 +961,12 @@ public class FlipCopilotPlugin extends Plugin
 	 */
 	private void startEvidenceDelivery()
 	{
+		recordingExecutor = Executors.newSingleThreadExecutor(task -> {
+			Thread thread = new Thread(task, "flip-copilot-recording");
+			thread.setDaemon(true);
+			return thread;
+		});
+		offerTracker.setRecordingExecutors(recordingExecutor, clientThread::invokeLater);
 		evidenceExecutor = Executors.newSingleThreadScheduledExecutor(task -> {
 			Thread thread = new Thread(task, "flip-copilot-evidence");
 			thread.setDaemon(true);
@@ -1869,7 +1877,7 @@ public class FlipCopilotPlugin extends Plugin
 	 * starts into that Character's partition; before detection, or for a
 	 * Character the website has not linked, nothing is recorded. Reads the
 	 * client, not lastGameState, which is null when the plugin started after
-	 * login. Either way the check is settled here, which is what lets
+	 * login. An asynchronous open settles the check on the client thread before
 	 * personal requests go out for the Character.
 	 */
 	private void recordIfInGame(long check)
@@ -1885,7 +1893,8 @@ public class FlipCopilotPlugin extends Plugin
 				&& !offerTracker.isRecording() && detected != null)
 			{
 				log.info("Character detected in the game; starting Offer recording");
-				offerTracker.connectedInGame(detected);
+				offerTracker.connectedInGame(detected, () -> settleCharacter(check));
+				return;
 			}
 			settleCharacter(check);
 		}
@@ -3256,6 +3265,11 @@ public class FlipCopilotPlugin extends Plugin
 		geOverviewHighlighter.unregister(eventBus);
 		overlayManager.remove(shiftedOfferOverlay);
 		offerTracker.unregister(eventBus);
+		if (recordingExecutor != null)
+		{
+			recordingExecutor.shutdown();
+			recordingExecutor = null;
+		}
 		clientToolbar.removeNavigation(navButton);
 		currentItems = Collections.emptyList();
 		session.startNewSession();

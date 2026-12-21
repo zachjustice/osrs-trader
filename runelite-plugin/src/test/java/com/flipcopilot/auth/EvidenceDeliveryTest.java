@@ -139,6 +139,41 @@ public class EvidenceDeliveryTest
 	}
 
 	@Test
+	public void terminalUploadWaitsForTheRecorderAndIncludesItsDurableEvents() throws Exception
+	{
+		immediateDelivery = true;
+		ArrayDeque<Runnable> writes = new ArrayDeque<>();
+		tracker.setRecordingExecutors(writes::add, Runnable::run);
+		change(0, offer(GrandExchangeOfferState.BUYING, 554, 0, 10));
+		change(0, offer(GrandExchangeOfferState.BOUGHT, 554, 10, 10));
+		writes.remove().run();
+		assertNoDelivery();
+		assertEquals(1, queued().size());
+		writes.remove().run();
+		List<String> durable = new ArrayList<>(orderedIds());
+		assertEquals(2, durable.size());
+		assertEquals(Outcome.DELIVERED, nextStatus().outcome());
+		assertEquals(durable, eventIds(h.server.requests(PATH).get(0)));
+	}
+
+	@Test
+	public void failedAppendStopsPendingCompletionEvenWhenStorageRecovers() throws Exception
+	{
+		immediateDelivery = true;
+		ArrayDeque<Runnable> writes = new ArrayDeque<>();
+		tracker.setRecordingExecutors(writes::add, Runnable::run);
+		change(0, offer(GrandExchangeOfferState.BUYING, 554, 0, 10));
+		change(0, offer(GrandExchangeOfferState.BOUGHT, 554, 10, 10));
+		Path path = Files.createDirectory(outbox());
+		writes.remove().run();
+		Files.delete(path);
+		writes.remove().run();
+		assertFalse(tracker.characterVerified());
+		assertTrue(queued().isEmpty());
+		assertNoDelivery();
+	}
+
+	@Test
 	public void postingAndPartialFillsWaitForTheNextOrdinaryCheckWithEveryObservationIntact() throws Exception
 	{
 		immediateDelivery = true;

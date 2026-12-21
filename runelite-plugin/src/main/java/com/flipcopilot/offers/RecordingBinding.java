@@ -8,13 +8,13 @@ import javax.annotation.Nullable;
  * The connected identity's partition and how far this login has bound it, as
  * one immutable value. {@link OfferTracker} publishes each value through one
  * reference, so a reader on any thread sees a partition, its phase and its
- * reconciliation together. Verification is {@link Phase#RECORDING}, never a
+ * login together. Verification is {@link Phase#RECORDING}, never a
  * separate flag, so no reader sees a verified Character without the partition
  * it was verified for.
  *
  * <p>Each {@link #connected} value names a new partition instance. A reply
  * asked under one applies only while the current value holds that instance
- * (and, for a reconciliation step, that pass).
+ * and the same login.
  */
 final class RecordingBinding
 {
@@ -24,6 +24,8 @@ final class RecordingBinding
 		DISCONNECTED,
 		/** Connected; no login has bound the detected Character's partition yet. */
 		CONNECTED,
+		/** The worker is opening the partition. */
+		OPENING,
 		/** This login records into the partition: the Character is verified. */
 		RECORDING,
 		/** Another process was creating the Account's partition marker; the Plugin retries while this login is current. */
@@ -38,19 +40,19 @@ final class RecordingBinding
 	// {origin, userId, deviceId}; null only while disconnected.
 	@Nullable
 	private final String[] partition;
-	// The login's reconciliation while it is in progress; client-thread-only.
+	// Each login owns independent worker state.
 	@Nullable
-	private final SlotReconciliation reconciliation;
+	private final OfferRecording login;
 	// The login's slot read, cancelled by whatever replaces this value.
 	@Nullable
 	private final Scheduler.Cancellable slotRead;
 
 	private RecordingBinding(Phase phase, @Nullable String[] partition,
-		@Nullable SlotReconciliation reconciliation, @Nullable Scheduler.Cancellable slotRead)
+		@Nullable OfferRecording login, @Nullable Scheduler.Cancellable slotRead)
 	{
 		this.phase = phase;
 		this.partition = partition;
-		this.reconciliation = reconciliation;
+		this.login = login;
 		this.slotRead = slotRead;
 	}
 
@@ -71,9 +73,9 @@ final class RecordingBinding
 	}
 
 	@Nullable
-	SlotReconciliation reconciliation()
+	OfferRecording login()
 	{
-		return reconciliation;
+		return login;
 	}
 
 	@Nullable
@@ -87,11 +89,6 @@ final class RecordingBinding
 		return phase == Phase.RECORDING;
 	}
 
-	/** Recording into exactly this partition instance. */
-	boolean isRecordingInto(String[] partition)
-	{
-		return phase == Phase.RECORDING && this.partition == partition;
-	}
 
 	boolean isConnectedAs(String origin, String userId, String deviceId)
 	{
@@ -105,40 +102,29 @@ final class RecordingBinding
 		return partition == null ? DISCONNECTED : new RecordingBinding(Phase.CONNECTED, partition, null, null);
 	}
 
-	/** From the bare connection of {@code partition} only, so a login bound under a replaced identity publishes nothing. */
-	RecordingBinding recording(String[] partition, SlotReconciliation pass)
+	RecordingBinding opening(OfferRecording recording)
 	{
-		return bound(partition, Phase.RECORDING, pass);
+		return partition == null ? this : new RecordingBinding(Phase.OPENING, partition, recording, null);
 	}
 
-	RecordingBinding busy(String[] partition)
+	RecordingBinding opened(OfferRecording recording)
 	{
-		return bound(partition, Phase.BUSY, null);
+		return phase == Phase.OPENING && login == recording
+			? new RecordingBinding(Phase.RECORDING, partition, login, null) : this;
 	}
 
-	RecordingBinding failed(String[] partition)
+	RecordingBinding busy(OfferRecording recording)
 	{
-		return bound(partition, Phase.FAILED, null);
+		return login == recording ? new RecordingBinding(Phase.BUSY, partition, null, null) : this;
 	}
 
-	private RecordingBinding bound(String[] partition, Phase next, @Nullable SlotReconciliation pass)
+	RecordingBinding failed(OfferRecording recording)
 	{
-		if (phase != Phase.CONNECTED || this.partition != partition)
-		{
-			return this;
-		}
-		return new RecordingBinding(next, partition, pass, null);
+		return login == recording ? new RecordingBinding(Phase.FAILED, partition, null, null) : this;
 	}
 
-	/** Attaches {@code read} to the login still recording into {@code partition}. */
-	RecordingBinding withSlotRead(String[] partition, Scheduler.Cancellable read)
+	RecordingBinding withSlotRead(OfferRecording recording, Scheduler.Cancellable read)
 	{
-		return isRecordingInto(partition) ? new RecordingBinding(phase, partition, reconciliation, read) : this;
-	}
-
-	/** {@code pass} completed; recording goes on. */
-	RecordingBinding reconciled(SlotReconciliation pass)
-	{
-		return reconciliation == pass && pass != null ? new RecordingBinding(phase, partition, null, slotRead) : this;
+		return isRecording() && login == recording ? new RecordingBinding(phase, partition, login, read) : this;
 	}
 }
