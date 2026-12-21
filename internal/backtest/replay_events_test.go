@@ -265,7 +265,7 @@ func TestReplayTerminalRoundTripReleasesForCycleTwo(t *testing.T) {
 	if got := len(r.trades); got != 2 {
 		t.Fatalf("trades after cycle two: got %d, want 2 (the released slot was reused)", got)
 	}
-	if got := r.trades[1].buySlot; got != 0 {
+	if got := r.trades[1].buyOffer.SlotID; got != 0 {
 		t.Errorf("cycle-two buy slot: got %d, want 0 (the very slot cycle one gave back)", got)
 	}
 
@@ -359,7 +359,7 @@ func TestReplaySellWaitsForTheBuyToClose(t *testing.T) {
 			if got, want := tr.sellDeadline, evT0+3600; got != want {
 				t.Errorf("sell deadline: got %d, want %d (30 minutes from the buy's close)", got, want)
 			}
-			if got := tr.sellSlot; got != 0 {
+			if got := tr.sellOffer.SlotID; got != 0 {
 				t.Errorf("sell slot: got %d, want 0 (the buy's own, just released)", got)
 			}
 			sells := r.pf.OpenSellOffers()
@@ -650,5 +650,61 @@ func TestReplayBoundarySurfacesUnresolvedInventory(t *testing.T) {
 	}
 	if got := bs.Equity.EquityGP; got == nil || *got != value {
 		t.Errorf("equity: got %v, want %d (no cash, the Holding at its mark)", got, value)
+	}
+}
+
+// TestReplayStaleEventAfterSlotReuseChangesNothing: an event scheduled by
+// cycle one's Offers, applied after cycle two's buy reused their slot, is
+// refused, and neither that buy nor either trade changes.
+func TestReplayStaleEventAfterSlotReuseChangesNothing(t *testing.T) {
+	a := evItem(evItemA, "A", append(append([]evBucket{}, evFullBuy...),
+		evBucket{DT: 600, Ask: 110, AskVol: 100}))
+	b := evItem(evItemB, "B", []evBucket{
+		{DT: 2100, Bid: 100, BidVol: 100},
+		{DT: 2400, Ask: 110, AskVol: 100},
+	})
+	r := newReplayState(evCfg(1000, 1), evGrid())
+	if err := r.openTrade(evT0, &a, evQuote()); err != nil {
+		t.Fatalf("cycle one openTrade: %v", err)
+	}
+	if err := r.drainThrough(evT0 + evHalfHour); err != nil {
+		t.Fatalf("drain to cycle two: %v", err)
+	}
+	if err := r.openTrade(evT0+evHalfHour, &b, evQuote()); err != nil {
+		t.Fatalf("cycle two openTrade: %v", err)
+	}
+	old, cur := r.trades[0], r.trades[1]
+	if old.buyOffer.SlotID != cur.buyOffer.SlotID {
+		t.Fatalf("cycle two took slot %d, want cycle one's slot %d", cur.buyOffer.SlotID, old.buyOffer.SlotID)
+	}
+
+	ts := evT0 + evHalfHour
+	for _, ev := range []replayEvent{
+		{ts: ts, kind: evBuyFill, trade: old, offer: old.buyOffer, qty: 1},
+		{ts: ts, kind: evBuyClose, trade: old, offer: old.buyOffer},
+		{ts: ts, kind: evSellFill, trade: old, offer: old.sellOffer, qty: 1},
+		{ts: ts, kind: evSellClose, trade: old, offer: old.sellOffer},
+		// An event naming the slot's current Offer but carrying the old trade.
+		{ts: ts, kind: evBuyFill, trade: old, offer: cur.buyOffer, qty: 1},
+		{ts: ts, kind: evBuyClose, trade: old, offer: cur.buyOffer},
+	} {
+		oldBefore, curBefore := *old, *cur
+		buysBefore, cashBefore := r.pf.OpenBuyOffers(), r.pf.FreeCash()
+		if err := r.apply(ev); err == nil {
+			t.Errorf("kind %d offer %+v: stale event applied, want an error", ev.kind, ev.offer)
+		}
+		if !reflect.DeepEqual(*old, oldBefore) || !reflect.DeepEqual(*cur, curBefore) {
+			t.Errorf("kind %d offer %+v: a trade changed", ev.kind, ev.offer)
+		}
+		if got := r.pf.OpenBuyOffers(); !reflect.DeepEqual(got, buysBefore) || r.pf.FreeCash() != cashBefore {
+			t.Errorf("kind %d offer %+v: the slot's Offer changed: %+v, want %+v", ev.kind, ev.offer, got, buysBefore)
+		}
+	}
+
+	if err := r.drainThrough(r.boundaryTS); err != nil {
+		t.Fatalf("drain to boundary: %v", err)
+	}
+	if cur.bought != evOrderQty || cur.sold != evOrderQty || cur.status != "sold" {
+		t.Errorf("cycle-two trade: bought %d sold %d status %q, want %d/%d sold", cur.bought, cur.sold, cur.status, evOrderQty, evOrderQty)
 	}
 }

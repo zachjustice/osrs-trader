@@ -213,6 +213,8 @@ type Server struct {
 	recommendationKeys requestKeyLocks
 	renewalLocks       requestKeyLocks
 	increaseLocks      requestKeyLocks
+	// adviceAfterPreflight lets tests change the assignment before the serving gate reads it.
+	adviceAfterPreflight func()
 	// recommendationAbsent is a test seam called each time a Recommendation
 	// is built for a key the journal found uncommitted, outside its write
 	// lock.

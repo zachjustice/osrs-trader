@@ -46,6 +46,57 @@
       "status": "confirmed"
     }
   },
+  "confirmed-assigned-now-inactive": {
+    "status": 200,
+    "body": {
+      "character": {
+        "access": "unassigned",
+        "access_decision": {
+          "reason": "unassigned",
+          "reassignment_deadline_ms": null,
+          "state": "inactive"
+        },
+        "allowance": null,
+        "billing_notice": null,
+        "character_id": "character-bravo",
+        "display_label": "Bravo",
+        "is_primary": false,
+        "linked_at_ms": 1800000000000,
+        "membership": "member",
+        "membership_observed_at_ms": 1800000600000,
+        "reassignment_deadline_ms": null,
+        "slot_capacity": 2,
+        "slot_kind": null
+      },
+      "display_label": "Unnamed character",
+      "expires_at_ms": 1800001800000,
+      "free_slot_character": null,
+      "membership": "unknown",
+      "outcome": "assigned",
+      "reassignment_cooldown_ms": 2592000000,
+      "slot_capacity": 2,
+      "slots": [
+        {
+          "character_id": null,
+          "cooldown_ends_at_ms": null,
+          "holder_label": null,
+          "kind": "free",
+          "last_character_id": "character-bravo",
+          "slot_id": "free-slot"
+        },
+        {
+          "character_id": "character-charlie",
+          "cooldown_ends_at_ms": 1802592000000,
+          "holder_label": "Charlie",
+          "kind": "purchased",
+          "last_character_id": "character-charlie",
+          "slot_id": "paid-slot"
+        }
+      ],
+      "slots_assigned": 1,
+      "status": "confirmed"
+    }
+  },
   "confirmed-inactive": {
     "status": 200,
     "body": {
@@ -86,6 +137,57 @@
         }
       ],
       "slots_assigned": 1,
+      "status": "confirmed"
+    }
+  },
+  "confirmed-inactive-now-active": {
+    "status": 200,
+    "body": {
+      "character": {
+        "access": "active",
+        "access_decision": {
+          "reason": null,
+          "reassignment_deadline_ms": null,
+          "state": "paid"
+        },
+        "allowance": null,
+        "billing_notice": null,
+        "character_id": "character-alt",
+        "display_label": "Alt",
+        "is_primary": false,
+        "linked_at_ms": 1800000000000,
+        "membership": "f2p",
+        "membership_observed_at_ms": 1800000600000,
+        "reassignment_deadline_ms": null,
+        "slot_capacity": 2,
+        "slot_kind": "purchased"
+      },
+      "display_label": "Alt",
+      "expires_at_ms": 1800001800000,
+      "free_slot_character": null,
+      "membership": "f2p",
+      "outcome": "inactive",
+      "reassignment_cooldown_ms": 2592000000,
+      "slot_capacity": 2,
+      "slots": [
+        {
+          "character_id": "character-bravo",
+          "cooldown_ends_at_ms": null,
+          "holder_label": "Bravo",
+          "kind": "free",
+          "last_character_id": "character-bravo",
+          "slot_id": "free-slot"
+        },
+        {
+          "character_id": "character-alt",
+          "cooldown_ends_at_ms": null,
+          "holder_label": "Alt",
+          "kind": "purchased",
+          "last_character_id": "character-alt",
+          "slot_id": "paid-slot"
+        }
+      ],
+      "slots_assigned": 2,
       "status": "confirmed"
     }
   },

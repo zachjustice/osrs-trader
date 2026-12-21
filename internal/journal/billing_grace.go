@@ -135,7 +135,7 @@ func (b *BillingRepository) restored(ctx context.Context, q rowQuerier) (*Restor
 
 // graceDue reports whether an Account's unpaid renewal has passed its grace
 // deadline and still holds paid capacity.
-const graceDue = `SELECT EXISTS(SELECT 1 FROM billing_accounts WHERE user_id=? AND grace_deadline_ms<=? AND grace_expired_at_ms IS NULL AND capacity>0)`
+const graceDue = `SELECT EXISTS(SELECT 1 FROM billing_accounts WHERE user_id=?1 AND grace_deadline_ms<=?2 AND grace_expired_at_ms IS NULL AND capacity>0)`
 
 // ExpireGrace falls back to the Free tier once the grace deadline has
 // passed. It needs no Stripe read, so the deadline takes effect while Stripe

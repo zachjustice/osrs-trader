@@ -292,6 +292,8 @@ type Character struct {
 	Access                 CharacterAccess
 	// SlotKind is the kind of the slot assigned to the Character, "" when inactive.
 	SlotKind SlotKind
+	// AssignmentID is the current assignment record, empty while inactive.
+	AssignmentID string
 	// ReassignmentDeadlineMs is when a running Reassignment cooldown ends: the
 	// held slot's while active, or the earliest slot blocking an inactive
 	// Character's switch while its cooldown runs.
@@ -313,6 +315,8 @@ type Character struct {
 type CharacterSlot struct {
 	SlotID string
 	Kind   SlotKind
+	// AssignmentID is the active assignment record, empty for an open slot.
+	AssignmentID string
 	// CharacterID holds the slot now, "" while it is open.
 	CharacterID string
 	// HolderLabel is the current holder's display label, "" while open.
@@ -638,6 +642,8 @@ func loadSlotState(ctx context.Context, q rowQuerier, userID auth.UserID, nowMs 
 	}
 	out.paidCapacity = billedCapacity > 0
 	rows, err := q.QueryContext(ctx, `SELECT s.slot_id, s.kind,
+			(SELECT a.assignment_id FROM character_assignments a
+				WHERE a.user_id = s.user_id AND a.slot_id = s.slot_id AND a.ended_at_ms IS NULL),
 			(SELECT a.character_id FROM character_assignments a
 				WHERE a.user_id = s.user_id AND a.slot_id = s.slot_id AND a.ended_at_ms IS NULL),
 			(SELECT coalesce(c.display_name, ?3) FROM character_assignments a
@@ -655,12 +661,13 @@ func loadSlotState(ctx context.Context, q rowQuerier, userID auth.UserID, nowMs 
 	for rows.Next() {
 		var slot CharacterSlot
 		var kind string
-		var holder, holderLabel, last sql.NullString
+		var assignmentID, holder, holderLabel, last sql.NullString
 		var cooldown sql.NullInt64
-		if err := rows.Scan(&slot.SlotID, &kind, &holder, &holderLabel, &last, &cooldown); err != nil {
+		if err := rows.Scan(&slot.SlotID, &kind, &assignmentID, &holder, &holderLabel, &last, &cooldown); err != nil {
 			return slotState{}, fmt.Errorf("journal: read character slots: %w", err)
 		}
 		slot.Kind = SlotKind(kind)
+		slot.AssignmentID = assignmentID.String
 		slot.CharacterID, slot.LastCharacterID = holder.String, last.String
 		slot.HolderLabel = holderLabel.String
 		if cooldown.Valid {
@@ -795,6 +802,7 @@ func queryCharacters(ctx context.Context, q rowQuerier, state slotState, suffix 
 		ch.RenewalGrace, ch.Payment, ch.SlotCapacity = state.grace, state.payment, state.capacity()
 		if slot, ok := state.heldBy(ch.CharacterID); ok {
 			ch.SlotKind = slot.Kind
+			ch.AssignmentID = slot.AssignmentID
 			if slot.Kind == SlotFree {
 				usage := state.usage
 				ch.FreeUsage = &usage
