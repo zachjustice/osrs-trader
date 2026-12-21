@@ -341,7 +341,6 @@ func gridBoundaryTS(grid decisionGrid, cfg *config.Config) int64 {
 // admitted is evaluated on its history alone, and every selected Offer
 // stays in the report with the collection evidence behind its outcome.
 type dbEvidence struct {
-	shared      *comparisonInputs
 	evaluations *scenarioEvaluations
 	admission   *AdmissionSummary
 	audit       []AdmissionAuditRow

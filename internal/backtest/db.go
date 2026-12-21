@@ -564,7 +564,7 @@ func collectionEvidence(st *store.Store, cfg *config.Config, grid decisionGrid, 
 	if err != nil {
 		return nil, err
 	}
-	return &dbEvidence{shared: exports.shared, evaluations: exports.evaluations, collected: collected, conservation: exports.conservation, mark: exports.mark,
+	return &dbEvidence{evaluations: exports.evaluations, collected: collected, conservation: exports.conservation, mark: exports.mark,
 		fillRate: exports.fillRate, personal: exports.personal}, nil
 }
 

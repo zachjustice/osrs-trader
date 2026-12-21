@@ -34,3 +34,14 @@ calls fell from 1,266 to 72. Schedules are scoped to one comparison with
 a separate 384 MiB estimated budget. Full rankings and audit rows are
 discarded first when only the smaller schedule fits. A replay that needs
 the discarded export evidence rebuilds it.
+
+## Scenario evaluation reuse in isolation
+
+Measured #903 (5cd83480) against #901 (8e32881e) with the same cold
+workload and settings. Neither build included #902. Median wall time fell
+from 7.170 to 1.964 seconds and CPU time from 8.915 to 2.209 seconds.
+Maximum RSS fell from 72,204,288 to 70,991,872 bytes and median allocated
+bytes from 12,797,207,976 to 2,879,860,568. Total evaluations fell from
+1,836 to 384. Scenario evaluations fell from 1,584 to 132, including
+34 rejections or candidates without a Quote. Reversing scenario execution
+also preserved the report and every arm export.
