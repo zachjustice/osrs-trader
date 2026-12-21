@@ -610,8 +610,8 @@ func seedV19Rows(t *testing.T, db *sql.DB) {
 
 // seedV21Rows is an Account with Plugin credentials and a linked Character
 // that is the Primary character and holds the Account's free slot, and no
-// trading records: the upgrade to v22 needs a legacy mapping for any, and
-// that mapping is rehearsed by hand rather than tested here.
+// trading records: the upgrade to v22 needs a legacy mapping for any, which
+// upgrade_v22_test.go supplies for its own populated journal.
 func seedV21Rows(t *testing.T, db *sql.DB) {
 	t.Helper()
 	seedIdentityRows(t, db)
