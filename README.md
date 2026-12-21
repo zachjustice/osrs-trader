@@ -129,3 +129,39 @@ to reclaim its disk space. A crash may leave temporary checkpoint or export
 staging files, which can be removed when no comparison is running. A missing
 checkpoint header in a nonempty directory is refused. Runs without
 `--checkpoint-dir` retain the usual behavior.
+
+### Reusing arm replays across comparisons
+
+Comparisons that share an arm, such as two variants measured against the
+same control, can share its replays. Opt in by giving each comparison the
+same reuse directory:
+
+```sh
+bin/flip backtest compare --manifest variant-a.json --json --reuse-dir research/arm-replays
+bin/flip backtest compare --manifest variant-b.json --json --reuse-dir research/arm-replays
+```
+
+Each arm replay is stored under a key of all its effective inputs. These are
+the executable digest, code version, the market.db schema and input digest,
+the mapping and its order, the Tax rules and prediction assumptions, the replay
+kind and top-N cut, the arm's profile, the resolved clock and execution, the
+starting resources, and any temporal block boundaries, embargo, excluded item
+and export evidence. Arm names, seeds and the other arm are not inputs. A
+concentration replay is shared only when both comparisons exclude the same
+item. Paired differences, concentration selection and bootstrap intervals
+are always recomputed. Manifest pins are checked before any reuse, and
+admission pins and pairing checks also apply to reused replays.
+
+Stderr reports each replay as `reuse: hit`, `reuse: miss` with the reason, or
+`reuse: saved`, with the artifact's file name. It closes with the number of
+replays reused and computed, the time spent replaying and the elapsed time.
+Each artifact is JSON, and its `data.inputs` records the key, for example
+`jq .data.inputs research/arm-replays/<file>.json`. An incomplete, corrupt or
+mismatched artifact is a miss, and the new replay replaces it.
+
+Delete one artifact to replay its arm next time, or delete the whole directory
+when no comparison is using it. A crash may leave `.partial-*` files, which can
+be removed when no comparison is running. The directory must hold only reuse
+artifacts. A nonempty directory without `reuse.json` is refused. It must be
+separate from `--checkpoint-dir` and `--export-dir`, and it can be combined
+with both.

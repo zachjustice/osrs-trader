@@ -24,7 +24,7 @@ const checkpointVersion = 1
 // dir. The same resolved manifest, input pins, binary and export mode are
 // required. Progress is reported only after a result is committed.
 func CompareCheckpointing(ctx context.Context, cfg *config.Config, m Manifest, export bool, dir string, progress io.Writer) (*Comparison, []ArmExport, error) {
-	return compare(ctx, cfg, m, export, &comparisonCheckpoint{dir: dir, progress: progress})
+	return CompareDurable(ctx, cfg, m, export, DurableStorage{CheckpointDir: dir, Progress: progress})
 }
 
 type comparisonCheckpoint struct {
@@ -43,30 +43,17 @@ type checkpointHeader struct {
 }
 
 func (c *comparisonCheckpoint) open(m Manifest, export bool, mapping []evaluate.MappingItem) error {
-	binary, err := os.Executable()
+	binary, err := executableSHA256()
 	if err != nil {
 		return err
 	}
-	f, err := os.Open(binary)
-	if err != nil {
-		return err
-	}
-	h := sha256.New()
-	_, err = io.Copy(h, f)
-	f.Close()
-	if err != nil {
-		return err
-	}
-	// The report's mapping pin sorts by ID. Admission ties can depend on
-	// the incoming order, so checkpoint compatibility also pins the exact
-	// sequence that every replay in this comparison uses.
-	orderedMapping, err := json.Marshal(mapping)
+	orderedMapping, err := orderedMappingSHA256(mapping)
 	if err != nil {
 		return err
 	}
 	header := checkpointHeader{
-		Version: checkpointVersion, BinarySHA256: hex.EncodeToString(h.Sum(nil)),
-		OrderedMappingSHA256: checkpointHash(orderedMapping), Manifest: m, Export: export,
+		Version: checkpointVersion, BinarySHA256: binary,
+		OrderedMappingSHA256: orderedMapping, Manifest: m, Export: export,
 	}
 	raw, err := json.Marshal(header)
 	if err != nil {
@@ -166,64 +153,92 @@ type checkpointRecord struct {
 	Data   json.RawMessage `json:"data"`
 }
 
-// run uses a completed replay only after its identity and checksum have
-// been verified. Incomplete temporary files are invisible to readers.
-func (c *comparisonCheckpoint) run(ctx context.Context, u checkpointUnit, arm compareArm, terms armTerms, export bool) (*Result, error) {
-	replay := func() (*Result, error) {
-		if u.Exclude != 0 {
-			return arm.run(ctx, u.Replay, terms, export, u.Exclude)
-		}
-		return arm.run(ctx, u.Replay, terms, export)
-	}
-	if c == nil {
-		return replay()
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	key, err := json.Marshal(u)
+// load returns a completed replay only after its identity and checksum
+// have been verified, or nil when u has not completed. Incomplete
+// temporary files are invisible to readers.
+func (c *comparisonCheckpoint) load(u checkpointUnit) (*Result, error) {
+	path, err := c.path(u)
 	if err != nil {
 		return nil, err
 	}
-	path := filepath.Join(c.dir, checkpointHash(key)+".json")
 	raw, err := os.ReadFile(path)
-	if err == nil {
-		var record checkpointRecord
-		var data checkpointResult
-		if json.Unmarshal(raw, &record) != nil || checkpointHash(record.Data) != record.SHA256 ||
-			json.Unmarshal(record.Data, &data) != nil || data.Identity != c.identity || data.Unit != u ||
-			data.Result == nil || data.Result.UniverseSHA256 == nil || data.Result.Personal == nil {
-			return nil, fmt.Errorf("checkpoint: corrupt or mismatched completed unit %s in %s; use a new directory", u, path)
-		}
-		c.report("reused", u)
-		return data.Result, nil
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
 	}
-	if !errors.Is(err, os.ErrNotExist) {
+	if err != nil {
 		return nil, fmt.Errorf("checkpoint: read %s: %w", u, err)
 	}
-	res, err := replay()
+	var record checkpointRecord
+	var data checkpointResult
+	if json.Unmarshal(raw, &record) != nil || checkpointHash(record.Data) != record.SHA256 ||
+		json.Unmarshal(record.Data, &data) != nil || data.Identity != c.identity || data.Unit != u ||
+		data.Result == nil || data.Result.UniverseSHA256 == nil || data.Result.Personal == nil {
+		return nil, fmt.Errorf("checkpoint: corrupt or mismatched completed unit %s in %s; use a new directory", u, path)
+	}
+	c.report("reused", u)
+	return data.Result, nil
+}
+
+func (c *comparisonCheckpoint) save(u checkpointUnit, res *Result) error {
+	path, err := c.path(u)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	data, err := json.Marshal(checkpointResult{Identity: c.identity, Unit: u, Result: res})
 	if err != nil {
-		return nil, fmt.Errorf("checkpoint: encode %s: %w", u, err)
+		return fmt.Errorf("checkpoint: encode %s: %w", u, err)
 	}
-	raw, err = json.Marshal(checkpointRecord{SHA256: checkpointHash(data), Data: data})
+	raw, err := json.Marshal(checkpointRecord{SHA256: checkpointHash(data), Data: data})
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if err := writeCheckpointFile(path, raw); err != nil {
-		return nil, fmt.Errorf("checkpoint: save %s: %w", u, err)
+		return fmt.Errorf("checkpoint: save %s: %w", u, err)
 	}
 	c.report("saved", u)
-	return res, nil
+	return nil
+}
+
+func (c *comparisonCheckpoint) path(u checkpointUnit) (string, error) {
+	key, err := json.Marshal(u)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(c.dir, checkpointHash(key)+".json"), nil
 }
 
 func (c *comparisonCheckpoint) report(action string, u checkpointUnit) {
 	if c.progress != nil {
 		fmt.Fprintf(c.progress, "checkpoint: %s %s\n", action, u)
 	}
+}
+
+func executableSHA256() (string, error) {
+	binary, err := os.Executable()
+	if err != nil {
+		return "", err
+	}
+	f, err := os.Open(binary)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// The report's mapping pin sorts by ID. Admission ties can depend on the
+// incoming order, so durable replays also pin the exact sequence that
+// every replay in a comparison uses.
+func orderedMappingSHA256(mapping []evaluate.MappingItem) (string, error) {
+	raw, err := json.Marshal(mapping)
+	if err != nil {
+		return "", err
+	}
+	return checkpointHash(raw), nil
 }
 
 func checkpointHash(raw []byte) string {
