@@ -4,11 +4,13 @@ status: accepted
 
 # Never auto-fill a GE price or quantity box
 
-The plugin could fill or open a Price/Quantity Prompt automatically the
-moment it has a suggestion ready, which would cut operator friction. We
-reject this: an unattended fill or focus risks placing or mis-setting a
-real Grand Exchange offer without the operator's direct intent, which can
-break the game's GE rules. Fill and Focus run only from a hotkey press; no
-code path opens or writes a box on its own. No Sidebar button fills a box
-either: a button that writes into a live GE box is one stray click from a
-real offer.
+An unattended fill or focus risks placing or mis-setting a real Grand
+Exchange Offer without the player's direct intent. The player opens the
+Price or Quantity Prompt and deliberately fills it by clicking its
+Suggestion line or pressing the optional Fill hotkey. Fill only writes
+the suggested number into that open prompt. The player accepts the number
+and confirms the Offer using the game's own controls.
+
+The search-suggestion row uses the native search click interaction and
+yields to typed results. The plugin does not dispatch Grand Exchange menu
+actions. Sidebar actions address the server, Plugin session and Browser.
