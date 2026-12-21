@@ -200,9 +200,28 @@ public class GameSessionTest
 		assertTrue(lost.check() > s.check());
 		assertEquals("the login keeps its account and coins", HASH_A, lost.accountHash());
 		assertTrue(lost.goldKnown());
-		assertEquals("the world is unchanged", s.contextGeneration(), lost.contextGeneration());
+		assertTrue("personal replies from the retired membership are stale", lost.contextGeneration() > s.contextGeneration());
 		assertEquals("a membership still waiting to settle is lost too", State.LOGGED_IN,
 			s.membershipRead(0).state());
+	}
+
+	@Test
+	public void aSettledMembershipChangeRequiresAFreshDetectionAndCheck()
+	{
+		GameSession free = GameSession.initial().login().accountRead(HASH_A).goldRead();
+		for (int tick = 0; tick < GameSession.MEMBERSHIP_ZERO_WAIT_TICKS; tick++)
+		{
+			free = free.membershipRead(0);
+		}
+		free = free.validate().detected(CharacterDetectionRequest.F2P);
+		free = free.characterSettled(free.check(), true);
+
+		GameSession paid = free.membershipRead(14).validate();
+		assertEquals(State.VALIDATED, paid.state());
+		assertTrue(paid.detectionPending());
+		assertFalse(paid.adviceAllowed());
+		assertEquals(State.VALIDATED, paid.characterSettled(free.check(), true).state());
+		assertTrue(paid.characterSettled(paid.check(), true).adviceAllowed());
 	}
 
 	@Test

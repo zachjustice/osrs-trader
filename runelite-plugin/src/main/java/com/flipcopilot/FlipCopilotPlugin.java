@@ -1835,7 +1835,7 @@ public class FlipCopilotPlugin extends Plugin
 			{
 				return;
 			}
-			verified = offerTracker.characterVerified();
+			verified = apiClient.detectedCharacter() != null && offerTracker.characterVerified();
 			gameSession.updateAndGet(s -> s.characterSettled(check, verified));
 			retry = offerTracker.bindingBusy() && pendingCharacterRetry != check;
 			if (retry)
@@ -2000,7 +2000,25 @@ public class FlipCopilotPlugin extends Plugin
 	private void settleMembershipSignal()
 	{
 		int days = client.getGameState() == GameState.LOGGED_IN ? client.getVarpValue(VarPlayer.MEMBERSHIP_DAYS) : -1;
-		gameSession.updateAndGet(s -> s.membershipRead(days));
+		synchronized (characterCheckLock)
+		{
+			GameSession previous = gameSession.getAndUpdate(s -> s.membershipRead(days));
+			if (previous.isValidated() && !Objects.equals(previous.membership(), gameSession.get().membership()))
+			{
+				// The same login must report its new membership. Until the new
+				// answer names its Character, even an open recording partition
+				// cannot pass this check.
+				if (characterDetector != null)
+				{
+					characterDetector.logout();
+				}
+				else
+				{
+					apiClient.clearDetectedCharacter();
+				}
+				invalidatePersonalContext();
+			}
+		}
 	}
 
 	/**
@@ -2715,9 +2733,8 @@ public class FlipCopilotPlugin extends Plugin
 				newlyValidated = !unvalidated.isValidated() && unvalidated.validate().isValidated();
 			}
 		}
-		// A login revalidated after its membership was lost still records,
-		// so a verified Character settles the new check without a restart.
-		if (newlyValidated && apiClient.detectedCharacter() != null && offerTracker != null)
+		if (newlyValidated && apiClient.detectedCharacter() != null && offerTracker != null
+			&& !offerTracker.characterVerified())
 		{
 			long check = gameSession.get().check();
 			clientThread.invokeLater(() -> recordIfInGame(check));
