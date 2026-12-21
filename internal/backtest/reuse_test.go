@@ -166,6 +166,17 @@ func TestCompareCheckpointHitSeedsReuseStore(t *testing.T) {
 		t.Fatal(err)
 	}
 	seeded := parseReuseLog(t, resumed.String())
+	const summary = "0 arm replays reused, 0 computed, 4 from checkpoint"
+	if !strings.Contains(seeded.summary, summary) {
+		t.Errorf("empty store on resume: %s", seeded.summary)
+	}
+	var again bytes.Buffer
+	if _, _, err := CompareDurable(context.Background(), cfg, first, false, DurableStorage{CheckpointDir: checkpoint, ReuseDir: reuse, Progress: &again}); err != nil {
+		t.Fatal(err)
+	}
+	if log := parseReuseLog(t, again.String()); !strings.Contains(log.summary, summary) || log.count("hit") != 0 || log.count("saved") != 0 {
+		t.Errorf("populated store on resume: %s", &again)
+	}
 	if seeded.count("saved") != 4 {
 		t.Fatalf("checkpoint resume saved %d reuse artifacts, want 4:\n%s", seeded.count("saved"), &resumed)
 	}

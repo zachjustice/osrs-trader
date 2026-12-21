@@ -154,7 +154,9 @@ admission pins and pairing checks also apply to reused replays.
 
 Stderr reports each replay as `reuse: hit`, `reuse: miss` with the reason, or
 `reuse: saved`, with the artifact's file name. It closes with the number of
-replays reused and computed, the time spent replaying and the elapsed time.
+replays reused, computed and restored from checkpoints, the time spent replaying
+and the elapsed time. A checkpoint restore can seed a missing artifact without
+counting as a computation or a reuse hit.
 Each artifact is JSON, and its `data.inputs` records the key, for example
 `jq .data.inputs research/arm-replays/<file>.json`. An incomplete, corrupt or
 mismatched artifact is a miss, and the new replay replaces it.
