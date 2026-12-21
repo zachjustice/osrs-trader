@@ -31,6 +31,8 @@ import com.qualityflippingalgorithm.highlight.LastBuyPriceCache;
 import com.qualityflippingalgorithm.highlight.QuoteCache;
 import com.qualityflippingalgorithm.highlight.SellOfferHighlighter;
 import com.qualityflippingalgorithm.highlight.ShiftedOfferOverlay;
+import com.qualityflippingalgorithm.history.ChatboxPriceHistory;
+import com.qualityflippingalgorithm.history.PriceHistoryOverlay;
 import com.qualityflippingalgorithm.offers.EvidenceDelivery;
 import com.qualityflippingalgorithm.offers.OfferTracker;
 import com.qualityflippingalgorithm.offers.SessionSlotReader;
@@ -96,6 +98,7 @@ import net.runelite.client.events.ConfigChanged;
 import net.runelite.client.game.ItemManager;
 import net.runelite.client.input.KeyListener;
 import net.runelite.client.input.KeyManager;
+import net.runelite.client.input.MouseManager;
 import net.runelite.client.plugins.Plugin;
 import net.runelite.client.plugins.PluginDescriptor;
 import net.runelite.client.ui.ClientToolbar;
@@ -252,6 +255,15 @@ public class QfaPlugin extends Plugin
 
 	@Inject
 	private OfferFiller offerFiller;
+
+	@Inject
+	private ChatboxPriceHistory priceHistory;
+
+	@Inject
+	private PriceHistoryOverlay priceHistoryOverlay;
+
+	@Inject
+	private MouseManager mouseManager;
 
 	@Inject
 	private GeSearchSuggestion geSearchSuggestion;
@@ -685,6 +697,8 @@ public class QfaPlugin extends Plugin
 		buyOfferHighlighter.register(eventBus);
 		geOverviewHighlighter.register(eventBus);
 		overlayManager.add(shiftedOfferOverlay);
+		overlayManager.add(priceHistoryOverlay);
+		mouseManager.registerMouseListener(priceHistoryOverlay.clickGuard());
 		offerTracker.register(eventBus);
 		keyManager.registerKeyListener(hotkeyListener);
 
@@ -2494,6 +2508,9 @@ public class QfaPlugin extends Plugin
 			}
 		}
 
+		// Public Wiki history, independent of the session and access state above.
+		priceHistory.update();
+
 		Widget offerContainer = client.getWidget(GE_GROUP, GE_OFFER_CONTAINER_CHILD);
 		boolean setupScreenOpen = offerContainer != null && !offerContainer.isHidden();
 
@@ -3260,6 +3277,9 @@ public class QfaPlugin extends Plugin
 		buyOfferHighlighter.unregister(eventBus);
 		geOverviewHighlighter.unregister(eventBus);
 		overlayManager.remove(shiftedOfferOverlay);
+		overlayManager.remove(priceHistoryOverlay);
+		mouseManager.unregisterMouseListener(priceHistoryOverlay.clickGuard());
+		clientThread.invokeLater(priceHistory::close);
 		offerTracker.unregister(eventBus);
 		clientToolbar.removeNavigation(navButton);
 		currentItems = Collections.emptyList();

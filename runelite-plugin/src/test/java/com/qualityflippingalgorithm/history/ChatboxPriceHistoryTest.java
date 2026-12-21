@@ -1,0 +1,280 @@
+package com.qualityflippingalgorithm.history;
+
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Deque;
+import java.util.List;
+import java.util.function.Consumer;
+import org.junit.Test;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
+
+public class ChatboxPriceHistoryTest
+{
+	private static final long NOW = 1_700_006_400L;
+
+	private final OfferSetupFixture screen = new OfferSetupFixture();
+	private final List<Request> requests = new ArrayList<>();
+	private final Deque<Runnable> clientThread = new ArrayDeque<>();
+	private PriceHistoryMode mode = PriceHistoryMode.AUTO;
+	private boolean otherGraph;
+	private long now = NOW;
+	private final ChatboxPriceHistory history = new ChatboxPriceHistory(screen.client, () -> mode, () -> otherGraph,
+		(itemId, start, end, done) -> requests.add(new Request(itemId, start, end, done)), clientThread::add, () -> now);
+
+	private static final class Request
+	{
+		final int itemId;
+		final long start;
+		final long end;
+		final Consumer<PriceSnapshot> done;
+
+		Request(int itemId, long start, long end, Consumer<PriceSnapshot> done)
+		{
+			this.itemId = itemId;
+			this.start = start;
+			this.end = end;
+			this.done = done;
+		}
+
+		/** Replies off-thread; it applies once the client thread runs it. */
+		PriceSnapshot reply(int high, int low)
+		{
+			PriceSnapshot snapshot = PriceSnapshot.of(start, end, 300, Arrays.asList(new PricePoint(end - 300, high, low)));
+			done.accept(snapshot);
+			return snapshot;
+		}
+	}
+
+	private void runClientThread()
+	{
+		while (!clientThread.isEmpty())
+		{
+			clientThread.poll().run();
+		}
+	}
+
+	private PriceSnapshot shown()
+	{
+		ChatboxPriceHistory.Frame frame = history.frame();
+		return frame != null ? frame.snapshot : null;
+	}
+
+	@Test
+	public void eligibleSetupRequestsTheTrailingDayOnceAndDrawsTheReplyInTheChatArea()
+	{
+		history.update();
+		history.update();
+
+		assertEquals("one request per offer view, not per tick", 1, requests.size());
+		Request request = requests.get(0);
+		assertEquals(4151, request.itemId);
+		assertEquals(NOW, request.end);
+		assertEquals(NOW - 24 * 60 * 60, request.start);
+
+		ChatboxPriceHistory.Frame loading = history.frame();
+		assertNotNull("the area is claimed while loading", loading);
+		assertNull(loading.snapshot);
+
+		PriceSnapshot snapshot = request.reply(110, 100);
+		assertNull("a reply applies on the client thread only", shown());
+		runClientThread();
+		ChatboxPriceHistory.Frame frame = history.frame();
+		assertSame(snapshot, frame.snapshot);
+		assertEquals("chat tab buttons stay uncovered", OfferSetupFixture.CHATBOX.height - OfferSetupScreen.CHAT_BUTTONS_HEIGHT,
+			frame.area.height);
+		assertEquals(OfferSetupFixture.CHATBOX.y, frame.area.y);
+	}
+
+	@Test
+	public void sellSetupIsEligibleButAnUnresolvedOfferTypeIsNot()
+	{
+		screen.offerType = "";
+		history.update();
+		assertEquals("an opening screen whose type is unknown is not setup yet", 0, requests.size());
+
+		screen.offerType = "Sell offer";
+		history.update();
+		assertEquals(1, requests.size());
+	}
+
+	@Test
+	public void noItemChosenYetSendsNothing()
+	{
+		screen.itemId = -1;
+		history.update();
+		assertEquals(0, requests.size());
+		assertNull(history.frame());
+	}
+
+	@Test
+	public void itemSearchHidesTheGraphAndDefersTheRequestUntilSetupIsVisible()
+	{
+		screen.openItemSearch();
+		history.update();
+		assertEquals("no request while the graph could not show", 0, requests.size());
+		assertNull(history.frame());
+
+		screen.closePrompt();
+		history.update();
+		assertEquals(1, requests.size());
+	}
+
+	@Test
+	public void promptsHideTheGraphAndKeepItsSnapshotWithoutRefetching()
+	{
+		history.update();
+		PriceSnapshot snapshot = requests.get(0).reply(110, 100);
+		runClientThread();
+
+		screen.openPricePrompt();
+		assertNull("hidden on the same frame the prompt opens", history.frame());
+		history.update();
+		screen.openQuantityPrompt();
+		history.update();
+		assertNull(history.frame());
+
+		now += 600;
+		screen.closePrompt();
+		history.update();
+		assertEquals("the fixed snapshot returns with no new request", 1, requests.size());
+		assertSame(snapshot, shown());
+	}
+
+	@Test
+	public void unusableChatboxBoundsHideTheGraphAndSendNothing()
+	{
+		screen.chatboxBounds.height = OfferSetupScreen.CHAT_BUTTONS_HEIGHT + OfferSetupScreen.MIN_HEIGHT - 1;
+		history.update();
+		assertEquals(0, requests.size());
+
+		screen.chatboxBounds.height = OfferSetupScreen.CHAT_BUTTONS_HEIGHT + OfferSetupScreen.MIN_HEIGHT;
+		screen.chatboxBounds.width = OfferSetupScreen.MIN_WIDTH - 1;
+		history.update();
+		assertEquals(0, requests.size());
+
+		screen.chatboxBounds.width = OfferSetupScreen.MIN_WIDTH;
+		screen.chatboxVisible = false;
+		history.update();
+		assertEquals(0, requests.size());
+
+		screen.chatboxVisible = true;
+		history.update();
+		assertEquals("the smallest usable area is enough", 1, requests.size());
+	}
+
+	@Test
+	public void overviewAndLeavingTheGeDiscardTheSnapshot()
+	{
+		history.update();
+		requests.get(0).reply(110, 100);
+		runClientThread();
+
+		screen.showOverview();
+		history.update();
+		assertNull(history.frame());
+		screen.showSetup(4151);
+		history.update();
+		assertEquals("reopening is a new view", 2, requests.size());
+		assertNull("the old snapshot is gone", shown());
+
+		screen.leaveGe();
+		history.update();
+		assertNull(history.frame());
+		screen.showSetup(4151);
+		history.update();
+		assertEquals(3, requests.size());
+	}
+
+	@Test
+	public void itemChangeDiscardsEvenWhileHiddenAndIgnoresTheOldReply()
+	{
+		history.update();
+		Request first = requests.get(0);
+
+		screen.openItemSearch();
+		history.update();
+		screen.itemId = 11802;
+		history.update();
+		first.reply(110, 100);
+		runClientThread();
+		screen.closePrompt();
+		history.update();
+
+		assertEquals(2, requests.size());
+		assertEquals(11802, requests.get(1).itemId);
+		assertNull("the first item's late reply must not show for the second", shown());
+
+		PriceSnapshot second = requests.get(1).reply(500, 490);
+		runClientThread();
+		assertSame(second, shown());
+	}
+
+	@Test
+	public void lateReplyFromAnEarlierViewOfTheSameItemIsIgnored()
+	{
+		history.update();
+		Request first = requests.get(0);
+		screen.showOverview();
+		history.update();
+		screen.showSetup(4151);
+		history.update();
+		Request second = requests.get(1);
+
+		first.reply(110, 100);
+		runClientThread();
+		assertNull(shown());
+
+		PriceSnapshot current = second.reply(120, 115);
+		runClientThread();
+		assertSame(current, shown());
+		first.reply(999, 998);
+		runClientThread();
+		assertSame("a stale reply cannot replace the current snapshot either", current, shown());
+	}
+
+	@Test
+	public void offSendsNothingAndSwitchingModesStartsAFreshView()
+	{
+		mode = PriceHistoryMode.OFF;
+		history.update();
+		assertEquals(0, requests.size());
+		assertNull(history.frame());
+
+		mode = PriceHistoryMode.AUTO;
+		history.update();
+		Request first = requests.get(0);
+
+		mode = PriceHistoryMode.OFF;
+		assertNull("Off hides the graph at once", history.frame());
+		history.update();
+		first.reply(110, 100);
+		runClientThread();
+		mode = PriceHistoryMode.AUTO;
+		history.update();
+		assertEquals(2, requests.size());
+		assertNull("the reply sent before Off is discarded", shown());
+	}
+
+	@Test
+	public void autoYieldsToAnotherGraphWithoutRequestingAndDrawsWhenItIsGone()
+	{
+		otherGraph = true;
+		history.update();
+		assertEquals(0, requests.size());
+		assertNull(history.frame());
+
+		otherGraph = false;
+		history.update();
+		assertEquals(1, requests.size());
+
+		otherGraph = true;
+		history.update();
+		assertNull(history.frame());
+		assertEquals(1, requests.size());
+	}
+}

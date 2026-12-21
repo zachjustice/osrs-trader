@@ -1,0 +1,7 @@
+{
+  "data": [
+    {"timestamp": 1699919700, "avgHighPrice": 999, "avgLowPrice": 1, "highPriceVolume": 3, "lowPriceVolume": 4},
+    {"timestamp": 1699920000, "avgHighPrice": null, "avgLowPrice": null, "highPriceVolume": 0, "lowPriceVolume": 0}
+  ],
+  "itemId": 4151
+}
