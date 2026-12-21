@@ -498,6 +498,7 @@ var upgradeFixtures = map[int]func(t *testing.T, db *sql.DB){
 	55: seedV53Rows,
 	56: seedV53Rows,
 	57: seedV57Rows,
+	58: seedV57Rows,
 }
 
 func seedV57Rows(t *testing.T, db *sql.DB) {
@@ -686,8 +687,18 @@ func seedV24Rows(t *testing.T, db *sql.DB) {
 func seedV25Rows(t *testing.T, db *sql.DB) {
 	t.Helper()
 	seedV24Rows(t, db)
+	var version int
+	if err := db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	end := 86400005
+	if version >= 58 {
+		end = 604800005
+	}
+	if _, err := db.Exec(`INSERT INTO usage_windows (user_id, opened_at_ms, ends_at_ms) VALUES ('u1', 5, ?)`, end); err != nil {
+		t.Fatal(err)
+	}
 	for _, stmt := range []string{
-		`INSERT INTO usage_windows (user_id, opened_at_ms, ends_at_ms) VALUES ('u1', 5, 86400005)`,
 		`INSERT INTO usage_ideas (user_id, window_opened_at_ms, character_id, item_id, first_served_at_ms, last_served_at_ms)
 			VALUES ('u1', 5, 'c1', 561, 10, 10)`,
 		`INSERT INTO usage_uses (user_id, window_opened_at_ms, character_id, item_id, recorded_at_ms) VALUES ('u1', 5, 'c1', 561, 11)`,
@@ -1005,6 +1016,11 @@ func upgradeProblems(t *testing.T, spec schemaSpec) (problems []string) {
 		delete(oldColumns, "user_preferences")
 		oldColumns["recommendations"] = slices.DeleteFunc(oldColumns["recommendations"], func(c string) bool { return c == "preferences_version" })
 	}
+	if from == 57 {
+		for _, table := range []string{"usage_windows", "usage_ideas", "usage_uses", "usage_allocated_buys"} {
+			delete(oldColumns, table)
+		}
+	}
 	before := rowDigest(t, db, oldColumns, nil)
 	beforeSeq := autoincrementCounters(t, db, renames)
 	if err := db.Close(); err != nil {
@@ -1030,6 +1046,9 @@ func upgradeProblems(t *testing.T, spec schemaSpec) (problems []string) {
 	}
 	if afterSeq := autoincrementCounters(t, j.db.DB, nil); afterSeq != beforeSeq {
 		problems = append(problems, fmt.Sprintf("AUTOINCREMENT counters changed:\nbefore: %s\nafter:  %s", beforeSeq, afterSeq))
+	}
+	if from == 57 && countRowsIn(t, j, "usage_windows") != 0 {
+		problems = append(problems, "daily usage survived the weekly cutover")
 	}
 	if after := rowDigest(t, j.db.DB, oldColumns, renames); after != before {
 		problems = append(problems, fmt.Sprintf("rows did not survive the upgrade:\nbefore:\n%s\nafter:\n%s", before, after))
