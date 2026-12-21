@@ -701,3 +701,89 @@ func TestCompareAdmissionProfileAndExportOrder(t *testing.T) {
 		t.Fatal("pinned plain run changed the exported comparison")
 	}
 }
+
+// Each independent comparison starts a new Portfolio and has no other
+// scenario from which to borrow an evaluation. Run them in reverse order
+// so the constrained portfolios are followed by the full declared one.
+func TestStressAllocationsMatchIndependentComparisons(t *testing.T) {
+	cfg := compareFixture(t)
+	m := compareManifest(t)
+	m.Variant.Name, m.Variant.Experiment = "live-rerank", "live-rerank"
+	m.Stress = &StressDeclaration{Items: []int64{1, 2}}
+	got, exports, err := CompareExporting(context.Background(), cfg, m)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	m.Stress = nil
+	for i := len(got.Replays[0].Scenarios) - 1; i >= 0; i-- {
+		m.Personal = got.Replays[0].Scenarios[i].Personal
+		clean, arms, err := CompareExporting(context.Background(), cfg, m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for j, replay := range got.Replays {
+			sc := replay.Scenarios[i]
+			want := clean.Replays[j].Scenarios[0]
+			if !reflect.DeepEqual(sc.Control, want.Control) || !reflect.DeepEqual(sc.Variant, want.Variant) {
+				t.Errorf("%s %s outcomes changed when other scenarios ran", replay.Replay, sc.Name)
+			}
+		}
+		if i == 0 && !bytes.Equal(mustJSON(t, exports), mustJSON(t, arms)) {
+			t.Error("stress scenarios changed the declared Decision or conservation exports")
+		}
+	}
+}
+
+func TestStressComparisonDoesNotCarryEvaluationsAcrossInputs(t *testing.T) {
+	cfg := compareFixture(t)
+	m := compareManifest(t)
+	m.Replays = []ReplayKind{ReplayDBTopVolume}
+	m.Stress = &StressDeclaration{Items: []int64{1}}
+	base, original, err := CompareExporting(context.Background(), cfg, m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pinned := base.Manifest
+	pinned.Pins.Prediction.BuyQueueShare /= 2
+	if _, err := Compare(context.Background(), cfg, pinned); err == nil || !strings.Contains(err.Error(), "prediction") {
+		t.Errorf("changed prediction pin: %v", err)
+	}
+
+	for _, change := range []string{"floor", "history", "tier"} {
+		t.Run(change, func(t *testing.T) {
+			next, settings := m, *cfg
+			previous := original[1]
+			switch change {
+			case "floor":
+				settings.MinProfitPerSlot = 1_000_000_000
+			case "history":
+				settings.DBPath = seedClockStoreHours(t, compareHours, func(r *clockRow) bool {
+					if r.itemID == 1 && r.ts < compareDecisions[0] {
+						r.high, r.low = 1000, 1000
+					}
+					return true
+				})
+			case "tier":
+				previous = original[0]
+				next.Treatment = TreatmentHorizon
+				next.Variant = ManifestArm{Name: "short", HorizonMinutes: 30}
+			}
+			_, got, err := CompareExporting(context.Background(), &settings, next)
+			if err != nil {
+				t.Fatal(err)
+			}
+			next.Stress = nil
+			_, clean, err := CompareExporting(context.Background(), &settings, next)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if reflect.DeepEqual(clean[1].Result.Decisions, previous.Result.Decisions) {
+				t.Fatal("fixture did not change the variant Decisions")
+			}
+			if !bytes.Equal(mustJSON(t, got), mustJSON(t, clean)) {
+				t.Error("stress exports differ from an independent replay of the new inputs")
+			}
+		})
+	}
+}
