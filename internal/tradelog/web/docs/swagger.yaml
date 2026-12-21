@@ -1574,6 +1574,14 @@ definitions:
     type: object
   web.checkoutResponse:
     properties:
+      next:
+        description: |-
+          Next says what URL leads to: the purchase's Checkout while it is live,
+          otherwise the purchase's status page.
+        enum:
+        - checkout
+        - status
+        type: string
       purchase_id:
         type: string
       url:
@@ -3164,11 +3172,13 @@ paths:
       consumes:
       - application/json
       description: 'Verified Browser with CSRF. A mutation key is scoped to the Account
-        and fixed input. A pending intent is saved before redirect; paid access waits
-        for server reconciliation. Clients cannot supply a Stripe Customer, Price,
-        quantity or amount. While a renewal is unpaid, in grace or after it, the answer
-        is 409 payment_overdue: paying the overdue invoice through the portal restores
-        the plan instead.'
+        and fixed input. Replaying a key resumes the same Checkout only while that
+        purchase is pending and its Checkout unexpired; otherwise next is status and
+        url is the purchase''s status page, and no replacement Checkout is created.
+        A pending intent is saved before redirect; paid access waits for server reconciliation.
+        Clients cannot supply a Stripe Customer, Price, quantity or amount. While
+        a renewal is unpaid, in grace or after it, the answer is 409 payment_overdue:
+        paying the overdue invoice through the portal restores the plan instead.'
       parameters:
       - description: Purchase
         in: body

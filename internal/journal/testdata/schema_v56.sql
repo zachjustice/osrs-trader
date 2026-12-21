@@ -62,7 +62,6 @@ CREATE TABLE recommendations (
     request_key           TEXT,
     request_hash          TEXT,
     response_json         TEXT CHECK (response_json IS NULL OR json_valid(response_json)),
-    served_assignment_id  TEXT CHECK (served_assignment_id IS NULL OR request_key IS NOT NULL),
     UNIQUE (user_id, character_id, recommendation_id),
     FOREIGN KEY (user_id, character_id) REFERENCES characters (user_id, character_id)
 );
@@ -437,6 +436,7 @@ CREATE TABLE billing_purchases (
  checkout_origin TEXT NOT NULL DEFAULT '',
  checkout_expires_at_ms INTEGER NOT NULL DEFAULT 0,
  target_superseded INTEGER NOT NULL DEFAULT 0,
+ context_digest TEXT NOT NULL DEFAULT '',
  FOREIGN KEY (user_id,target_character_id) REFERENCES characters(user_id,character_id),
  UNIQUE (user_id,mutation_key)
 );
