@@ -102,8 +102,8 @@ public class GeSearchSuggestion
 		final Widget results;
 		final Widget row;
 		final String name;
-		// Only a row we hid ourselves can be shown again.
-		boolean suppressed;
+		// Only children we hid ourselves can be shown again.
+		final Widget[] hiddenByPlugin = new Widget[4];
 
 		NativeRow(Widget results, Widget row)
 		{
@@ -156,20 +156,12 @@ public class GeSearchSuggestion
 	{
 		if (stillRewritten(results))
 		{
-			boolean allVisible = true;
-			boolean allHidden = true;
 			for (int i = 0; i < 4; i++)
 			{
 				Widget child = results.getChild(i);
-				allVisible &= child != null && !child.isSelfHidden();
-				allHidden &= child != null && child.isSelfHidden();
-			}
-			rewritten.suppressed = allVisible || (rewritten.suppressed && allHidden);
-			for (int i = 0; i < 4; i++)
-			{
-				Widget child = results.getChild(i);
-				if (child != null)
+				if (child != null && !child.isSelfHidden())
 				{
+					rewritten.hiddenByPlugin[i] = child;
 					child.setHidden(true);
 					child.revalidate();
 				}
@@ -301,18 +293,23 @@ public class GeSearchSuggestion
 		{
 			return false;
 		}
-		if (row.isHidden() || label.isHidden() || itemName.isHidden() || icon.isHidden())
+		Widget[] children = {row, label, itemName, icon};
+		for (int i = 0; i < children.length; i++)
 		{
-			if (!stillRewritten(searchResults) || !rewritten.suppressed
-				|| !row.isSelfHidden() || !label.isSelfHidden() || !itemName.isSelfHidden() || !icon.isSelfHidden())
+			Widget child = children[i];
+			if (child.isHidden() && (!stillRewritten(searchResults)
+				|| rewritten.hiddenByPlugin[i] != child || !child.isSelfHidden()))
 			{
 				hideRewrittenRow(searchResults);
 				return true;
 			}
-			row.setHidden(false);
-			label.setHidden(false);
-			itemName.setHidden(false);
-			icon.setHidden(false);
+		}
+		for (Widget child : children)
+		{
+			if (child.isSelfHidden())
+			{
+				child.setHidden(false);
+			}
 		}
 		label.setText(LABEL_TEXT);
 		label.revalidate();

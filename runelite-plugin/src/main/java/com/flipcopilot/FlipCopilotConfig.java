@@ -47,7 +47,7 @@ public interface FlipCopilotConfig extends Config
 	@ConfigItem(
 		keyName = "fillHotkey",
 		name = "Fill hotkey",
-		description = "Fill the suggested value in an open GE price or quantity prompt",
+		description = "Fill the suggested value in an open GE price or quantity prompt (Enter is reserved for accepting the value)",
 		position = 3
 	)
 	default Keybind fillHotkey()

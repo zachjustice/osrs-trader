@@ -241,6 +241,14 @@ public class GeSearchSuggestionTest
 		for (FakeWidget child : results.indexed.values()) assertTrue(child.hidden);
 		suggestion.show(waterRune());
 		for (FakeWidget child : results.indexed.values()) assertTrue(child.hidden);
+
+		// The game reveals its icon without rebuilding the row.
+		results.indexed.get(3).hidden = false;
+		suggestion.show(waterRune());
+
+		for (FakeWidget child : results.indexed.values()) assertFalse(child.hidden);
+		assertEquals("Water rune", results.indexed.get(2).text);
+		assertClickable(results.indexed.get(0), 555);
 	}
 
 	@Test

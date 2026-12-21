@@ -570,7 +570,7 @@ public class FlipCopilotPlugin extends Plugin
 			{
 				skip();
 			}
-			else if (config.fillHotkey().matches(e))
+			else if (fillHotkey().matches(e))
 			{
 				int state = client.getVarcIntValue(VARC_CHATBOX_STATE_INDEX);
 				if ((state == VARC_CHATBOX_STATE_NUMERIC_PROMPT || state == VARC_CHATBOX_STATE_PRICE_PROMPT)
@@ -650,7 +650,7 @@ public class FlipCopilotPlugin extends Plugin
 		tradeHorizonTier = savedTier != null ? savedTier : TradeHorizonTier.M480;
 		panel = new FlipCopilotPanel(this::skip, this::refresh, this::selectStatsWindow,
 			this::selectTradeHorizonTier, this::onPanelOpened, itemManager, taxConfigCache, offerTracker::heldBuyPrice);
-		panel.setHotkeys(hotkeyLabel(config.skipHotkey()), hotkeyLabel(config.fillHotkey()));
+		panel.setHotkeys(hotkeyLabel(config.skipHotkey()), hotkeyLabel(fillHotkey()));
 		panel.setStatsRange(statsWindow);
 		panel.setTier(tradeHorizonTier);
 	}
@@ -2558,7 +2558,7 @@ public class FlipCopilotPlugin extends Plugin
 		ViewingPricing pricing = resolveViewingPricing();
 		if (pricing != null)
 		{
-			String hotkeyLabel = hotkeyLabel(config.fillHotkey());
+			String hotkeyLabel = hotkeyLabel(fillHotkey());
 			if (offerFiller.labelPricePrompt(pricing.buy, pricing.sell, hotkeyLabel)
 				|| offerFiller.labelQuantityPrompt(pricing.qty, hotkeyLabel))
 			{
@@ -2913,6 +2913,13 @@ public class FlipCopilotPlugin extends Plugin
 			return new ViewingPricing(quote.getBuy(), quote.getSell(), quote.getQty());
 		}
 		return null;
+	}
+
+	/** Enter is reserved for accepting the native prompt. */
+	private Keybind fillHotkey()
+	{
+		Keybind keybind = config.fillHotkey();
+		return keybind.getKeyCode() == KeyEvent.VK_ENTER ? Keybind.NOT_SET : keybind;
 	}
 
 	/** The configured keybind's display text (e.g. "E"), or null if it's unset -- drops the "(...)" suffix in the prompt suggestion label. */
