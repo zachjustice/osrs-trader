@@ -476,7 +476,7 @@ type blockRun struct {
 // compareTemporal replays the pair on every block of one replay with
 // counted decisions, pools each validation role and draws its interval.
 func compareTemporal(ctx context.Context, m Manifest, t TemporalDeclaration, blocks []resolvedBlock,
-	arms []compareArm, terms [2]armTerms, kind ReplayKind, checkpoint *comparisonCheckpoint) (TemporalReplay, error) {
+	arms []compareArm, terms [2]armTerms, kind ReplayKind, replays *armReplays) (TemporalReplay, error) {
 	out := TemporalReplay{Replay: kind, Role: kind.Role(), Blocks: []BlockComparison{}, Summaries: []RoleSummary{}}
 	runBlock := func(b resolvedBlock, exclude int64) ([2]*Result, error) {
 		var results [2]*Result
@@ -488,7 +488,8 @@ func compareTemporal(ctx context.Context, m Manifest, t TemporalDeclaration, blo
 				phase = "exclusion"
 			}
 			unit := checkpointUnit{Replay: kind, Phase: phase, Name: b.Name, Arm: compareArmRole(i), Exclude: exclude}
-			res, err := checkpoint.run(ctx, unit, a, bt, false)
+			block := &replayBlock{StartTS: b.StartTS, EndTS: b.EndTS, EmbargoSeconds: t.EmbargoSeconds, StateProtocol: t.StateProtocol}
+			res, err := replays.run(ctx, unit, a, bt, false, block)
 			if err != nil {
 				return results, fmt.Errorf("temporal block %s: %w", b.Name, err)
 			}

@@ -551,3 +551,360 @@ func TestCompareExportingKeepsTheComparisonAndExportsEachArm(t *testing.T) {
 		}
 	}
 }
+
+// The second market has the same extent and IDs, but new prices and a
+// collection gap after the first Decision. Exercise both load orders.
+func TestCompareHistoryMatchesIndependentReplays(t *testing.T) {
+	cfg := compareFixture(t)
+	m := compareManifest(t)
+	var first map[ReplayKind]*Result
+	for snapshot := 0; snapshot < 2; snapshot++ {
+		if snapshot == 1 {
+			cfg.DBPath = seedClockStoreHours(t, compareHours, func(r *clockRow) bool {
+				if r.ts > compareDecisions[0] {
+					r.low *= 2
+					r.high *= 2
+					return r.ts != compareDecisions[0]+600
+				}
+				return true
+			})
+		}
+		tier, err := cfg.TierConfig(60)
+		if err != nil {
+			t.Fatal(err)
+		}
+		independent := make(map[ReplayKind]*Result)
+		for kind, mode := range map[ReplayKind]UniverseMode{ReplayDBPrefilter: UniversePrefilter, ReplayDBTopVolume: UniverseTopVolume} {
+			direct, err := Run(context.Background(), tier, Options{
+				Source: SourceDB, Universe: mode, TopN: 3, RankByScore: true,
+				Schedule:    &Schedule{Decisions: compareDecisions, CutoffTS: compareCutoff, Revisit: &RevisitSchedule{EverySeconds: 1800}},
+				HoldingMark: MarkBid, ReplayFillRate: 0.1, Personal: &m.Personal, ExportConservation: true, ExportDecisions: true,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			independent[kind] = direct
+		}
+		for order := 0; order < 2; order++ {
+			slices.Reverse(m.Replays)
+			_, exports, err := CompareExporting(context.Background(), cfg, m)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, e := range exports {
+				if e.Role != "control" {
+					continue
+				}
+				if !reflect.DeepEqual(e.Result, independent[e.Replay]) {
+					t.Errorf("%s control differs from independent replay on snapshot %d, order %d", e.Replay, snapshot, order)
+				}
+				if first != nil && !reflect.DeepEqual(selectionsThrough(e.Result, compareDecisions[0]), selectionsThrough(first[e.Replay], compareDecisions[0])) {
+					t.Errorf("%s first Decision changed with later prices", e.Replay)
+				}
+			}
+		}
+		first = independent
+	}
+}
+
+// Reset blocks have earlier accounting cutoffs than the full comparison.
+// Replaying one after warming full history must produce the same outcomes
+// and exports even when the later market contains different prices or gaps.
+func TestSharedHistoryHonorsBlockCutoff(t *testing.T) {
+	cfg := compareFixture(t)
+	tier, err := cfg.TierConfig(60)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := compareManifest(t)
+	block := m.Clock.schedule(m.Execution)
+	block.Decisions = block.Decisions[:2]
+	block.CutoffTS = compareDecisions[1] + 1800
+	laterDB := seedClockStoreHours(t, compareHours, func(r *clockRow) bool {
+		if r.ts > block.CutoffTS {
+			r.high *= 10
+			r.low *= 10
+			return r.ts != block.CutoffTS+300
+		}
+		return true
+	})
+	for name, mode := range map[string]UniverseMode{"prefilter": UniversePrefilter, "top-volume": UniverseTopVolume} {
+		t.Run(name, func(t *testing.T) {
+			run := func(dbPath string, schedule *Schedule, shared *comparisonInputs) *Result {
+				t.Helper()
+				settings := *tier
+				settings.DBPath = dbPath
+				result, err := Run(context.Background(), &settings, Options{
+					Source: SourceDB, Universe: mode, TopN: 3, RankByScore: true,
+					Schedule: schedule, Personal: &m.Personal, HoldingMark: MarkBid, ReplayFillRate: 0.1,
+					ExportDecisions: true, ExportConservation: true, shared: shared,
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return result
+			}
+			want := run(tier.DBPath, block, nil)
+			if want.Economics.OccupiedSlotHours == 0 {
+				t.Fatal("block did not exercise Offer outcomes")
+			}
+			for _, dbPath := range []string{tier.DBPath, laterDB} {
+				shared := &comparisonInputs{}
+				run(dbPath, m.Clock.schedule(m.Execution), shared)
+				if got := run(dbPath, block, shared); !reflect.DeepEqual(got, want) {
+					t.Error("block replay with longer cached history differs from the independent block")
+				}
+			}
+		})
+	}
+}
+
+// With three candidates vying for two places, the excluded item's
+// replacement must come from outside the original cut. The single block
+// lets us compare the pooled result with two independent replay totals.
+func TestCompareReplacesExcludedItemBeforeAdmissionCut(t *testing.T) {
+	serveClockMapping(t)
+	cfg := clockCfg(t, seedClockStoreHours(t, 175, nil), 0.5, 0.5)
+	var decisions []int64
+	for ts := compareDecisions[0]; ts < compareDecisions[0]+4*3600; ts += 1800 {
+		decisions = append(decisions, ts)
+	}
+	cutoff := compareDecisions[0] + 6*3600
+	m := compareManifest(t)
+	m.TopN = 2
+	m.Variant.Experiment = "wide-grid"
+	m.Clock = ManifestClock{Decisions: decisions, CutoffTS: cutoff}
+	m.Execution.Revisit = ManifestRevisit{Policy: RevisitZeroDelay}
+	m.Temporal = &TemporalDeclaration{StateProtocol: StateReset, Blocks: []TemporalBlock{{Name: "dev", Role: BlockDevelopment, StartTS: compareDecisions[0], EndTS: cutoff}}}
+	tier, err := cfg.TierConfig(60)
+	if err != nil {
+		t.Fatal(err)
+	}
+	report, _, err := CompareExporting(context.Background(), cfg, m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tr := range report.Temporal.Replays {
+		mode := UniverseTopVolume
+		if tr.Replay == ReplayDBPrefilter {
+			mode = UniversePrefilter
+		}
+		c := tr.Summaries[0].Concentration
+		if c.Without == nil {
+			t.Fatalf("%s: fixture did not trigger concentration", tr.Replay)
+		}
+		var totals [2]Economics
+		for i, arm := range []ManifestArm{m.Control, m.Variant} {
+			exp, _ := evaluate.ParseExperiment(arm.Experiment)
+			direct, err := Run(context.Background(), tier, Options{
+				Source: SourceDB, Universe: mode, TopN: 2, Schedule: &Schedule{Decisions: decisions, CutoffTS: cutoff},
+				HoldingMark: MarkBid, ReplayFillRate: 0.1, Personal: &m.Personal, RankByScore: true,
+				Experiment: exp, ExcludeItemIDs: []int64{c.TopItemID}, ExportDecisions: true,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, d := range direct.Decisions {
+				if d.Admitted != 2 {
+					t.Fatalf("%s: expected two remaining items after excluding %d, got %d", tr.Replay, c.TopItemID, d.Admitted)
+				}
+			}
+			totals[i] = direct.Economics
+		}
+		if c.Without.SoldProfitGP != totals[1].SoldProfitGP-totals[0].SoldProfitGP || c.Without.CapitalGPHours != totals[1].CapitalGPHours-totals[0].CapitalGPHours {
+			t.Errorf("%s exclusion of item %d differs from independent replays: %+v", tr.Replay, c.TopItemID, *c.Without)
+		}
+	}
+}
+
+// A changed profile must be applied even when the market, clock and
+// mapping are unchanged.
+func TestCompareAdmissionProfile(t *testing.T) {
+	cfg := compareFixture(t)
+	m := compareManifest(t)
+	m.Replays = []ReplayKind{ReplayDBPrefilter}
+	m.Clock.Decisions = []int64{compareDecisions[0], compareDecisions[2]}
+	before, _ := mustCompare(t, cfg, m)
+	cfg.BlacklistIDs = []int64{1}
+	after, exports, err := CompareExporting(context.Background(), cfg, m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if before.Replays[0].Scenarios[0].Control.AdmissionSHA256 == after.Replays[0].Scenarios[0].Control.AdmissionSHA256 {
+		t.Fatal("changed blacklist left the admitted universe unchanged")
+	}
+	for _, a := range exports {
+		if a.Result.Admission.Epochs != 3 {
+			t.Fatalf("%s: lost the intervening hourly epoch", a.Arm)
+		}
+		for _, d := range a.Result.Decisions {
+			i := slices.IndexFunc(d.Items, func(item DecisionItem) bool { return item.ItemID == 1 })
+			if i < 0 || d.Items[i].Admission != AdmissionRejected || d.Items[i].AdmissionReason == "" {
+				t.Fatalf("%s: missing rejection for blacklisted item at %d", a.Arm, d.TS)
+			}
+		}
+	}
+}
+
+// Both calls in each order use one comparison's schedule cache. Only
+// exported schedules carry the ranks and reasons needed by Decisions.
+func TestSharedAdmissionExportOrder(t *testing.T) {
+	cfg, err := compareFixture(t).TierConfig(60)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.BlacklistIDs = []int64{1}
+	m := compareManifest(t)
+	for name, mode := range map[string]UniverseMode{"prefilter": UniversePrefilter, "top-volume": UniverseTopVolume} {
+		t.Run(name, func(t *testing.T) {
+			run := func(shared *comparisonInputs, export bool) *Result {
+				t.Helper()
+				result, err := Run(context.Background(), cfg, Options{
+					Source: SourceDB, Universe: mode, TopN: 2, RankByScore: true,
+					Schedule: m.Clock.schedule(m.Execution), ExportDecisions: export, shared: shared,
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return result
+			}
+			plain, exported := run(nil, false), run(nil, true)
+			if len(exported.Decisions) != len(m.Clock.Decisions) {
+				t.Fatal("independent export did not cover the decision clock")
+			}
+			for _, first := range []bool{false, true} {
+				shared := &comparisonInputs{}
+				for _, export := range []bool{first, !first} {
+					got := run(shared, export)
+					want := plain
+					if export {
+						want = exported
+					} else if len(got.Decisions) != 0 {
+						t.Errorf("plain replay exported %d Decisions", len(got.Decisions))
+					}
+					if !reflect.DeepEqual(got, want) {
+						t.Errorf("export first=%t, export=%t: replay differs from independent run", first, export)
+					}
+				}
+			}
+		})
+	}
+}
+
+// Compare runs the declared scenario first. Replay the same scenarios in
+// reverse with one evaluation cache per arm and replay kind, and compare
+// both orders with independent Portfolios and uncached evaluations.
+func TestStressAllocationsMatchIndependentComparisons(t *testing.T) {
+	cfg := compareFixture(t)
+	m := compareManifest(t)
+	m.Variant.Name, m.Variant.Experiment = "live-rerank", "live-rerank"
+	m.Stress = &StressDeclaration{Items: []int64{1, 2}}
+	got, exports, err := CompareExporting(context.Background(), cfg, m)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tier, err := cfg.TierConfig(60)
+	if err != nil {
+		t.Fatal(err)
+	}
+	shared := &comparisonInputs{}
+	evaluations := make([]scenarioEvaluations, len(exports))
+	m.Stress = nil
+	for i := len(got.Replays[0].Scenarios) - 1; i >= 0; i-- {
+		m.Personal = got.Replays[0].Scenarios[i].Personal
+		clean, arms, err := CompareExporting(context.Background(), cfg, m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for j, replay := range got.Replays {
+			sc := replay.Scenarios[i]
+			want := clean.Replays[j].Scenarios[0]
+			if !reflect.DeepEqual(sc.Control, want.Control) || !reflect.DeepEqual(sc.Variant, want.Variant) {
+				t.Errorf("%s %s outcomes changed when other scenarios ran", replay.Replay, sc.Name)
+			}
+		}
+		if i == 0 && !bytes.Equal(mustJSON(t, exports), mustJSON(t, arms)) {
+			t.Error("stress scenarios changed the declared Decision or conservation exports")
+		}
+		for j, independent := range arms {
+			manifestArm := m.Control
+			if independent.Role == "variant" {
+				manifestArm = m.Variant
+			}
+			exp, err := evaluate.ParseExperiment(manifestArm.Experiment)
+			if err != nil {
+				t.Fatal(err)
+			}
+			terms, err := m.terms(manifestArm)
+			if err != nil {
+				t.Fatal(err)
+			}
+			arm := compareArm{arm: manifestArm, cfg: tier, exp: exp, topN: m.TopN,
+				shared: shared, evaluations: &evaluations[j]}
+			reversed, err := arm.run(context.Background(), independent.Replay, terms, i == 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(armOutcome(independent.Arm, reversed), armOutcome(independent.Arm, independent.Result)) {
+				t.Errorf("%s %s scenario %d: reversed shared replay changed arm outcome", independent.Replay, independent.Role, i)
+			}
+			if i == 0 && !bytes.Equal(mustJSON(t, reversed), mustJSON(t, independent.Result)) {
+				t.Errorf("%s %s: reversed scenario order changed declared arm export", independent.Replay, independent.Role)
+			}
+		}
+	}
+}
+
+func TestStressComparisonDoesNotCarryEvaluationsAcrossInputs(t *testing.T) {
+	cfg := compareFixture(t)
+	m := compareManifest(t)
+	m.Replays = []ReplayKind{ReplayDBTopVolume}
+	m.Stress = &StressDeclaration{Items: []int64{1}}
+	base, original, err := CompareExporting(context.Background(), cfg, m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pinned := base.Manifest
+	pinned.Pins.Prediction.BuyQueueShare /= 2
+	if _, err := Compare(context.Background(), cfg, pinned); err == nil || !strings.Contains(err.Error(), "prediction") {
+		t.Errorf("changed prediction pin: %v", err)
+	}
+
+	for _, change := range []string{"floor", "history", "tier"} {
+		t.Run(change, func(t *testing.T) {
+			next, settings := m, *cfg
+			previous := original[1]
+			switch change {
+			case "floor":
+				settings.MinProfitPerSlot = 1_000_000_000
+			case "history":
+				settings.DBPath = seedClockStoreHours(t, compareHours, func(r *clockRow) bool {
+					if r.itemID == 1 && r.ts < compareDecisions[0] {
+						r.high, r.low = 1000, 1000
+					}
+					return true
+				})
+			case "tier":
+				previous = original[0]
+				next.Treatment = TreatmentHorizon
+				next.Variant = ManifestArm{Name: "short", HorizonMinutes: 30}
+			}
+			_, got, err := CompareExporting(context.Background(), &settings, next)
+			if err != nil {
+				t.Fatal(err)
+			}
+			next.Stress = nil
+			_, clean, err := CompareExporting(context.Background(), &settings, next)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if reflect.DeepEqual(clean[1].Result.Decisions, previous.Result.Decisions) {
+				t.Fatal("fixture did not change the variant Decisions")
+			}
+			if !bytes.Equal(mustJSON(t, got), mustJSON(t, clean)) {
+				t.Error("stress exports differ from an independent replay of the new inputs")
+			}
+		})
+	}
+}

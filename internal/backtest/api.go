@@ -52,7 +52,7 @@ type wikiTSRow struct {
 	LowPriceVolume  *float64 `json:"lowPriceVolume"`
 }
 
-// replayMapping returns a checkpointed comparison's decoded input, or
+// replayMapping returns a comparison's decoded input, or
 // fetches the current mapping for an ordinary DB replay.
 func replayMapping(ctx context.Context, cfg *config.Config, pinned []evaluate.MappingItem) ([]evaluate.MappingItem, error) {
 	if pinned != nil {
