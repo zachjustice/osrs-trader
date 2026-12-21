@@ -17,7 +17,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/zachjustice/osrs-trader/internal/journal"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/journal"
 )
 
 func revokeForm(token string) url.Values {

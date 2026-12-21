@@ -10,7 +10,7 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/zachjustice/osrs-trader/internal/experiment/panel"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/experiment/panel"
 )
 
 // TestExportCSV writes the built panel as CSV so it can be analysed

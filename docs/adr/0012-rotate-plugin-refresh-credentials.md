@@ -117,7 +117,7 @@ approval and resumes a pending operation the first left behind. Writes compare
 the local revision, so a stale response cannot overwrite or delete a newer
 connection, and a logout tombstone lets every process see an
 installation-wide Log out. The mechanics are invariants of the Plugin's `auth`
-package (`runelite-plugin/src/main/java/com/flipcopilot/auth/package-info.java`).
+package (`runelite-plugin/src/main/java/com/qualityflippingalgorithm/auth/package-info.java`).
 
 The revision check cannot protect a newer connection from a reauthorization.
 Reauthorization revokes the device's earlier sessions when the Browser approves

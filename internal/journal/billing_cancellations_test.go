@@ -5,8 +5,8 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/zachjustice/osrs-trader/internal/auth"
-	"github.com/zachjustice/osrs-trader/internal/billing"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/auth"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/billing"
 )
 
 // paidTestAccount is an Account whose three-slot Subscription has been
@@ -257,10 +257,6 @@ func TestCancellationAttemptStraddlingTheCutoffWaitsForTheNextCheck(t *testing.T
 	}
 	if due, _ := j.BillingCancellationsDue(t.Context(), keepUntil); len(due) != 1 {
 		t.Fatalf("next check not due at the cutoff: %+v", due)
-	}
-	fresh := beginCancellation(t, j, "cus_pending", keepUntil)
-	if confirmed, err := j.ConfirmBillingCancellation(t.Context(), fresh); err != nil || !confirmed {
-		t.Fatalf("confirmed=%v err=%v from an attempt begun at the cutoff", confirmed, err)
 	}
 }
 

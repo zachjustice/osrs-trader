@@ -53,8 +53,8 @@ import (
 	"sort"
 	"time"
 
-	"github.com/zachjustice/osrs-trader/internal/clock"
-	"github.com/zachjustice/osrs-trader/internal/taxes"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/clock"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/taxes"
 )
 
 // participatingStates are the offer states whose filled quantity is a real,

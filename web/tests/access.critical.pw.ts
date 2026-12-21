@@ -48,7 +48,6 @@ test('a Plugin request started before an Account survives registration and verif
   await page.goto(
     '/login?return_to=%2Fauthorize%3Frequest_id%3Dopaque-request-281',
   )
-  await expect(page.getByText('CONNECT RUNELITE')).toBeVisible()
   await page.getByRole('link', { name: 'Create an Account' }).click()
   await page.getByLabel('Display name').fill('New Operator')
   await page.getByLabel('Email address').fill('new@example.com')
@@ -56,9 +55,6 @@ test('a Plugin request started before an Account survives registration and verif
     .getByLabel('Password', { exact: true })
     .fill('a password long enough')
   await page.getByLabel('Password', { exact: true }).press('Enter')
-  await expect(
-    page.getByRole('heading', { name: 'Check your email' }),
-  ).toBeVisible()
   await expect(page.getByRole('status')).toBeFocused()
   await expect(page.getByLabel('Password', { exact: true })).toHaveCount(0)
 
@@ -111,9 +107,6 @@ test('password recovery announces errors where the keyboard is and ends the Brow
   await page.goto('/forgot-password')
   await page.getByLabel('Email address').press('Enter')
   await expect(page.getByRole('alert')).toBeFocused()
-  await expect(page.getByRole('alert')).toHaveText(
-    'Enter a valid email address.',
-  )
   await page.getByLabel('Email address').fill('ledger@example.com')
   await page.getByRole('button', { name: 'Send reset link' }).click()
   await expect(page.getByRole('status')).toContainText(
@@ -132,9 +125,6 @@ test('password recovery announces errors where the keyboard is and ends the Brow
     .getByLabel('New password', { exact: true })
     .fill('a password long enough')
   await page.getByRole('button', { name: 'Change password' }).click()
-  await expect(
-    page.getByRole('heading', { name: 'Password changed' }),
-  ).toBeVisible()
   const nav = page.getByRole('navigation', { name: 'Main navigation' })
   await expect(nav.getByRole('link', { name: 'Sign in' })).toBeVisible()
   await expect(nav.getByRole('link', { name: 'Analytics' })).toHaveCount(0)

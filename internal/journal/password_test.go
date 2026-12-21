@@ -8,7 +8,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/zachjustice/osrs-trader/internal/auth"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/auth"
 )
 
 func TestChangePasswordAtomicallyReplacesCredentialAndRevokesAccess(t *testing.T) {

@@ -80,13 +80,15 @@ to trading history.
 _Avoid_: trial, F2P
 
 **Recommendation allowance**:
-The number of Suggestions an Account on the Free tier may use to place buy
-Offers during one Usage window. Skips do not consume it.
+An Account can use 100 recommendations per week on its one free Character.
+A buy Offer based on a Suggestion counts once across Browser and Plugin
+sessions. Browsing, Skips, polling and retries are free.
 _Avoid_: request limit, viewing limit
 
 **Usage window**:
-An Account's fixed 24-hour allowance period, starting with its first
-recommendation request after the previous window has expired.
+An Account's fixed seven-day (168-hour) allowance period, starting with its first
+Recommendation or Quote request on the free slot when no window is open.
+Later requests do not extend it.
 _Avoid_: calendar day, sliding window
 
 **Sell guidance**:

@@ -7,9 +7,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/zachjustice/osrs-trader/internal/config"
-	"github.com/zachjustice/osrs-trader/internal/experiment/markout"
-	"github.com/zachjustice/osrs-trader/internal/experiment/panel"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/config"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/experiment/markout"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/experiment/panel"
 )
 
 func setup(t *testing.T) (panel.Settings, *config.Config) {

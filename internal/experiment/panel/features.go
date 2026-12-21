@@ -3,7 +3,7 @@ package panel
 import (
 	"math"
 
-	"github.com/zachjustice/osrs-trader/internal/series"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/series"
 )
 
 // Feature-window constants. These are experiment parameters, fixed here at

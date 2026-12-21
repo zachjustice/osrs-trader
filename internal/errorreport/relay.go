@@ -15,7 +15,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/zachjustice/osrs-trader/internal/tlsprobe"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/tlsprobe"
 )
 
 const (
@@ -147,8 +147,8 @@ func (r *Relay) send(report Report) {
 		return
 	}
 	req.Header.Set("Content-Type", "application/x-sentry-envelope")
-	req.Header.Set("User-Agent", "flip-relay/1")
-	req.Header.Set("X-Sentry-Auth", "Sentry sentry_version=7, sentry_client=flip-relay/1, sentry_key="+r.cfg.key)
+	req.Header.Set("User-Agent", "qfa-relay/1")
+	req.Header.Set("X-Sentry-Auth", "Sentry sentry_version=7, sentry_client=qfa-relay/1, sentry_key="+r.cfg.key)
 	resp, err := r.client.Do(req)
 	if err != nil {
 		if r.ctx.Err() == nil {

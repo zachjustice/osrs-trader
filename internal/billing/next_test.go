@@ -3,7 +3,7 @@ package billing
 import (
 	"testing"
 
-	"github.com/zachjustice/osrs-trader/internal/access"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/access"
 )
 
 func TestNext(t *testing.T) {

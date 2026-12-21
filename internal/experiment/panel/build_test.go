@@ -7,8 +7,8 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/zachjustice/osrs-trader/internal/evaluate"
-	"github.com/zachjustice/osrs-trader/internal/experiment/panel"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/evaluate"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/experiment/panel"
 )
 
 // TestBuildPanel rebuilds the experiment panel from the operator's real

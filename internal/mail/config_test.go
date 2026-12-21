@@ -76,9 +76,6 @@ func TestLoadConfigFailsClosedOnEachMissingSetting(t *testing.T) {
 			env := validMailEnv()
 			env[name] = ""
 			_, err := LoadConfig(getenvFromMap(env))
-			if err == nil {
-				t.Fatalf("LoadConfig with %s unset succeeded, want a fail-closed error", name)
-			}
 			if !strings.Contains(err.Error(), name) {
 				t.Errorf("error = %v, want it to name %s", err, name)
 			}

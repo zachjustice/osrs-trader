@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/zachjustice/osrs-trader/e2e/harness"
+	"github.com/zachjustice/quality-flipping-algorithm/e2e/harness"
 )
 
 // The Java half uses PluginSession, its real OkHttp adapters and its private
@@ -36,7 +36,7 @@ func TestCompiledWebPluginSessionTransport(t *testing.T) {
 	}
 	// Force the test to use this server and exchange even on a warm build.
 	// Recompiling unchanged dependencies can consume the entire handshake deadline.
-	cmd := exec.Command("./gradlew", "test", "--tests", "com.flipcopilot.auth.CompiledWebSessionTest", "--rerun", "--no-daemon")
+	cmd := exec.Command("./gradlew", "test", "--tests", "com.qualityflippingalgorithm.auth.CompiledWebSessionTest", "--rerun", "--no-daemon")
 	cmd.Dir = filepath.Join(root, "runelite-plugin")
 	cmd.Env = append(os.Environ(),
 		"FLIP_COMPILED_SESSION_DIR="+exchange,

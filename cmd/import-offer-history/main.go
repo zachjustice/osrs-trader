@@ -11,7 +11,7 @@
 // -user and -file are required (get the id from `flip accounts list`);
 // -character names the Character to import into when the Account has
 // several, and -journal overrides the journal.db path. The file is parsed
-// with the existing legacy parser (flipcopilot.ParsePluginJSON) and written
+// with the existing legacy parser (legacyoffers.ParsePluginJSON) and written
 // only through the Character-scoped journal repository, as origin=imported Offers with no
 // device, via the same monotonic merge and adoption pairing live uploads
 // use (journal.Offers.MergeImported). A record only ever establishes or
@@ -27,9 +27,9 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/zachjustice/osrs-trader/internal/clock"
-	"github.com/zachjustice/osrs-trader/internal/journal"
-	"github.com/zachjustice/osrs-trader/internal/tradelog/flipcopilot"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/clock"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/journal"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/tradelog/legacyoffers"
 )
 
 func main() {
@@ -48,11 +48,11 @@ func run(journalPath, userID, characterID, file string) error {
 	if file == "" {
 		return fmt.Errorf("-file is required")
 	}
-	raw, err := flipcopilot.LoadPluginFile(file)
+	raw, err := legacyoffers.LoadPluginFile(file)
 	if err != nil {
 		return err
 	}
-	records := flipcopilot.ParsePluginJSON(raw)
+	records := legacyoffers.ParsePluginJSON(raw)
 
 	j, pf, err := journal.OpenPortfolio(journalPath, "-user", userID, "-character", characterID)
 	if err != nil {

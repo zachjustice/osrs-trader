@@ -16,7 +16,7 @@ import (
 	"regexp"
 	"time"
 
-	"github.com/zachjustice/osrs-trader/internal/tlsprobe"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/tlsprobe"
 )
 
 // S3 publishes to an S3-compatible bucket with path-style requests, which

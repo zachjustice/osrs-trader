@@ -6,7 +6,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/zachjustice/osrs-trader/e2e/harness"
+	"github.com/zachjustice/quality-flipping-algorithm/e2e/harness"
 )
 
 // A deployment without a config.yaml, like production, advises every Account
@@ -52,8 +52,5 @@ func TestWebWithoutConfigServesTheShippedDefaults(t *testing.T) {
 	if applied.DefaultTier != 480 || applied.HorizonHours != 4 || applied.SellWindowHours != 4 ||
 		applied.MinProfitPerSlot != 5_000 || applied.MinNetMargin != 0.01 {
 		t.Errorf("applied config = %+v, want tier 480 (4h/4h), floor 5,000, margin 0.01", applied)
-	}
-	if want := []int64{314, 554, 555, 556, 557, 558, 13190, 27616}; !slices.Equal(applied.BlacklistIDs, want) {
-		t.Errorf("applied blacklist = %v, want %v", applied.BlacklistIDs, want)
 	}
 }

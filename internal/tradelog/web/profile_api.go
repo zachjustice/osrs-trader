@@ -18,8 +18,8 @@ import (
 	"unicode/utf16"
 	"unicode/utf8"
 
-	"github.com/zachjustice/osrs-trader/internal/accounts"
-	"github.com/zachjustice/osrs-trader/internal/journal"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/accounts"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/journal"
 )
 
 type updateProfileRequest struct {

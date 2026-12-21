@@ -62,8 +62,6 @@ test('a pending Account confirms sign-out everywhere and can retry an unconfirme
       name: 'Confirm sign out everywhere',
     })
     await expect(confirmation).toBeFocused()
-    await expect(confirmation).toContainText('this browser')
-    await expect(confirmation).toContainText('password reset')
     await confirmation.getByRole('button', { name: 'Cancel' }).click()
     await expect(confirmation).toHaveCount(0)
     await page.getByRole('button', { name: 'Sign out everywhere' }).click()

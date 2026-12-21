@@ -65,7 +65,7 @@ test('Account manages identity and access', async ({
     page.getByRole('link', { name: 'Manage billing' }),
   ).toHaveAttribute('href', '/billing')
   await expect(page.locator('#billing')).toContainText(
-    'Free tier: 10 acted-on ideas per Usage window.',
+    'Free tier: 100 recommendations per week.',
   )
   await expect(page.locator('#billing')).not.toContainText(/\$|£|€/)
 

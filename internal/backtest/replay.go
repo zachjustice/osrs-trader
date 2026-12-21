@@ -4,11 +4,11 @@ import (
 	"fmt"
 	"sort"
 
-	"github.com/zachjustice/osrs-trader/internal/config"
-	"github.com/zachjustice/osrs-trader/internal/estimators"
-	"github.com/zachjustice/osrs-trader/internal/evaluate"
-	"github.com/zachjustice/osrs-trader/internal/series"
-	"github.com/zachjustice/osrs-trader/internal/taxes"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/config"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/estimators"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/evaluate"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/series"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/taxes"
 )
 
 const (
@@ -341,8 +341,9 @@ func gridBoundaryTS(grid decisionGrid, cfg *config.Config) int64 {
 // admitted is evaluated on its history alone, and every selected Offer
 // stays in the report with the collection evidence behind its outcome.
 type dbEvidence struct {
-	admission *AdmissionSummary
-	audit     []AdmissionAuditRow
+	evaluations *scenarioEvaluations
+	admission   *AdmissionSummary
+	audit       []AdmissionAuditRow
 	// collected is the collection record from the first decision through
 	// the boundary (store.CoveredWindows).
 	collected map[int64]struct{}
@@ -402,6 +403,10 @@ func evaluateAt(it *itemSeries, t0 int64, cfg *config.Config, exp evaluate.Exper
 // report unless something is actually outstanding at the boundary.
 func replayOnGridPortfolio(items []itemSeries, cfg *config.Config, grid decisionGrid, trace bool, note string, exp evaluate.Experiment, rankByScore bool, schedule map[int64][]int64, scheduleKey func(int64) int64, universeSize int, db *dbEvidence) (*Result, *Portfolio, error) {
 	horizonS := int64(cfg.HorizonHours * 3600)
+	var cache *scenarioEvaluations
+	if db != nil {
+		cache = db.evaluations
+	}
 	lookbackS := int64(evaluate.LookbackHours * 3600)
 	cycleStarts := grid.CycleStarts
 	lastStart := grid.LastStart
@@ -506,7 +511,7 @@ func replayOnGridPortfolio(items []itemSeries, cfg *config.Config, grid decision
 			if !r.causal && len(sliceLoIncHiExc(it.Buckets5m, t0, t0+horizonS)) == 0 {
 				continue
 			}
-			ev, _ := evaluateAt(it, t0, cfg, exp)
+			ev := cache.evaluate(it, t0, cfg, exp)
 			if failed := ev.Rejected(); failed != nil {
 				evaluated(it.Meta.ID, "rejected", *failed)
 				continue
@@ -639,6 +644,8 @@ func replayOnGridPortfolio(items []itemSeries, cfg *config.Config, grid decision
 		for j := range decisions[i].Items {
 			row := &decisions[i].Items[j]
 			if tr := row.trade; tr != nil {
+				// An exported result must not retain the trade and its market history.
+				row.trade = nil
 				row.Outcome = &DecisionOutcome{
 					Buy: tr.quote.Buy, Sell: tr.quote.Sell, Qty: tr.qty,
 					Bought: tr.bought, Sold: tr.sold, PnL: tr.pnl,

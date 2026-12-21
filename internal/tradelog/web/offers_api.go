@@ -40,7 +40,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/zachjustice/osrs-trader/internal/journal"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/journal"
 )
 
 // -- GET /api/offers ---------------------------------------------------------

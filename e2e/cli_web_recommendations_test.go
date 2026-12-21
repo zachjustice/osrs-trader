@@ -30,7 +30,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/zachjustice/osrs-trader/e2e/harness"
+	"github.com/zachjustice/quality-flipping-algorithm/e2e/harness"
 )
 
 // The frozen 480-minute, 1,000,000-gold shortlist rows the pre-split pipeline

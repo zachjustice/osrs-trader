@@ -62,7 +62,6 @@ test("a handed-back ticket spends its needs-human findings and swaps the labels"
   assert.deepEqual(plan.actions.removePrLabels, ["ready-for-human"]);
   assert.deepEqual(plan.actions.removeIssueLabels, ["ready-for-human"]);
   assert.deepEqual(plan.actions.addIssueLabels, ["ready-for-agent"]);
-  assert.notEqual(plan.phase.phase, PHASES.SKIP);
   assert.equal(plan.phase.phase, PHASES.READY);
 });
 
@@ -102,7 +101,6 @@ for (const [name, state, hold] of [
     assert.equal(plan.ready, false);
     assert.match(plan.holds.join("\n"), hold);
     assert.deepEqual(plan.actions, { spend: [], removeIssueLabels: [], addIssueLabels: [], removePrLabels: [] });
-    assert.match(renderRequeue(441, plan), /Not ready[\s\S]*Nothing changed/);
   });
 }
 

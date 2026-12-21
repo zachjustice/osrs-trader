@@ -19,7 +19,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/zachjustice/osrs-trader/internal/journal"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/journal"
 )
 
 // testTokenVerifier and testAuthorizeChallenge are RFC 7636 Appendix B's own

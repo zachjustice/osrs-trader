@@ -22,7 +22,7 @@ func main() {
 	db, err := sql.Open("sqlite", os.Args[1])
 	if err == nil {
 		defer db.Close()
-		_, err = db.Exec(`INSERT INTO usage_windows (user_id, opened_at_ms, ends_at_ms) VALUES (?1, ?2, ?2 + 86400000)`,
+		_, err = db.Exec(`INSERT INTO usage_windows (user_id, opened_at_ms, ends_at_ms) VALUES (?1, ?2, ?2 + 604800000)`,
 			os.Args[2], now)
 	}
 	if err == nil {

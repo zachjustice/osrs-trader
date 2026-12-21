@@ -299,7 +299,7 @@ jobs:
           seed: ${{ matrix.suite == 'journeys-phone' }}
           cold: ${{ github.event.inputs.cold_browser_setup == 'true' }}
 
-      - name: Build flip
+      - name: Build QFA
         run: go build -o bin/flip ./cmd/flip
 
       # The pinned Caddy release validates deploy/Caddyfile; e2e then runs the

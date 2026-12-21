@@ -17,7 +17,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/zachjustice/osrs-trader/e2e/harness"
+	"github.com/zachjustice/quality-flipping-algorithm/e2e/harness"
 )
 
 const e2eAltCharacterID = "5b0f2a64-3c1d-4e7a-9b88-1f2e3d4c5b6a"

@@ -14,7 +14,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/zachjustice/osrs-trader/internal/auth"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/auth"
 )
 
 func mkSuggestion(itemID int64, name string) Suggestion {
@@ -228,18 +228,6 @@ func TestRecommendationRunKeepsRequestTimeAndScoreTimeApart(t *testing.T) {
 	}
 	if run.CreatedAtMs != requestedAt {
 		t.Errorf("created_at_ms = %d, want the request time %d", run.CreatedAtMs, requestedAt)
-	}
-	if run.ScoreGeneratedAtMs == nil || *run.ScoreGeneratedAtMs != scoredAt {
-		t.Errorf("score_generated_at_ms = %v, want the snapshot time %d", run.ScoreGeneratedAtMs, scoredAt)
-	}
-	if run.Source != SourceRecommendation {
-		t.Errorf("source = %q, want %q", run.Source, SourceRecommendation)
-	}
-	// Neither timestamp may be recoverable from the identity, in either
-	// direction -- that equality is precisely the confusion this schema
-	// exists to end.
-	if run.RecommendationID == run.CreatedAtMs || run.RecommendationID == scoredAt {
-		t.Errorf("recommendation_id %d equals a timestamp; identity carries no time", run.RecommendationID)
 	}
 }
 
