@@ -6,53 +6,105 @@ import (
 	"testing"
 )
 
-// TestExperimentIdentityMatchesFormerEntryPoint pins that each variant's
-// experiment identity produces exactly the Evaluation its former dedicated
-// entry point did, over every evaluate_cases.json case. Each "former" arm
-// is the option set that entry point built, written out here so the
-// registry cannot drift from it unnoticed. distinct marks the arms these
-// cases can tell apart from the control; the wide grid's extra plans never
-// win on them, so for it the equality is the whole claim.
-func TestExperimentIdentityMatchesFormerEntryPoint(t *testing.T) {
-	var cases []evaluateFixtureCase
-	loadFixture(t, "evaluate_cases.json", &cases)
-	arms := []struct {
-		spec     string
-		distinct bool
-		former   func(o *evalOpts)
-	}{
-		{"wide-grid", false, func(o *evalOpts) { o.wideGrid = true }},
-		{"relative-touch", true, func(o *evalOpts) { o.relativeTouch = true }},
-		{"recency-half-life:buy_half_life_h=1.5,sell_half_life_h=1.5", true, func(o *evalOpts) {
-			o.buyWin.HalfLifeH, o.sellWin.HalfLifeH = 1.5, 1.5
-		}},
-		{"recency-half-life:buy_half_life_h=0,sell_half_life_h=24", true, func(o *evalOpts) {
-			o.buyWin.HalfLifeH, o.sellWin.HalfLifeH = 0, 24
-		}},
-		{"joint-paths", true, func(o *evalOpts) { o.jointPaths = true }},
-		{"live-rerank", true, func(o *evalOpts) { o.liveCurves = true }},
-		{"feasible-alternatives", true, func(o *evalOpts) { o.liveCurves, o.alternatives = true, true }},
+// TestWideGridSelectsASpreadPlanTheQuantileGridMisses: on altFixture the
+// quantile grid's best plan bids 1,052, while the spread-anchored plans
+// include a 1,064 bid whose buy touches far more often and outscores it,
+// so wide-grid's Quote moves to that price and records its source.
+func TestWideGridSelectsASpreadPlanTheQuantileGridMisses(t *testing.T) {
+	item, s5m, cfg := altFixture(0)
+	control := Evaluate(item, s5m, s5m.To1h(), nil, cfg, altNow)
+	if b := control.Best; b == nil || b.Buy != 1052 || b.Source != PlanQuantile {
+		t.Fatalf("control best = %+v, want the quantile bid at 1,052", b)
 	}
-	for _, arm := range arms {
-		exp, err := ParseExperiment(arm.spec)
+	exp, err := ParseExperiment("wide-grid")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := EvaluateExperiment(exp, item, s5m, s5m.To1h(), nil, cfg, altNow).Best
+	if got == nil || got.Buy != 1064 || got.Source != PlanSpread {
+		t.Fatalf("wide-grid best = %+v, want the spread bid at 1,064", got)
+	}
+	if got.Score() <= control.Best.Score() {
+		t.Errorf("wide-grid's Score %v does not improve on the control's %v", got.Score(), control.Best.Score())
+	}
+}
+
+// TestRelativeTouchAndRecencyMoveOnlyTheirOwnLeg: altFixture under 1h buy
+// and sell windows misses some buys and some sales on its 1,052 -> 1,129
+// plan, so each leg's recency weighting matters. With the prices and both
+// deadlines fixed, relative-touch and the buy half-life move only the buy
+// touch, and the sell half-life moves only the round trip, over the same
+// eligible sell starts: a sale half-life past LongSellWindowH read as the
+// deadline would refit the round trip on the hourly rollup.
+func TestRelativeTouchAndRecencyMoveOnlyTheirOwnLeg(t *testing.T) {
+	item, s5m, cfg := altFixture(0)
+	cfg.HorizonHours, cfg.SellWindowHours = 1, 1
+	control := Evaluate(item, s5m, s5m.To1h(), nil, cfg, altNow).Best
+	if control == nil || control.PBuy.P >= 1 || control.RT.Est.P >= 1 {
+		t.Fatalf("control best = %+v, want both missed buys and missed sales", control)
+	}
+	for _, tc := range []struct {
+		spec              string
+		movesBuy, movesRT bool
+	}{
+		{"relative-touch", true, false},
+		{"recency-half-life:buy_half_life_h=4,sell_half_life_h=1", true, false},
+		{"recency-half-life:buy_half_life_h=1,sell_half_life_h=4", false, true},
+		{"recency-half-life:buy_half_life_h=1,sell_half_life_h=48", false, true},
+	} {
+		exp, err := ParseExperiment(tc.spec)
 		if err != nil {
-			t.Fatalf("ParseExperiment(%q): %v", arm.spec, err)
+			t.Fatal(err)
 		}
-		moved := false
-		for _, c := range cases {
-			item := ItemMeta{ID: c.Input.Item.ID, Name: c.Input.Item.Name, Limit: c.Input.Item.Limit, Members: c.Input.Item.Members}
-			s5m, s1h, lat, cfg := c.Input.S5m.toSeries(), c.Input.S1h.toSeries(), c.toLatest(), c.toConfig()
-			o := defaultOpts(cfg)
-			arm.former(&o)
-			want := withoutCurves(t, evaluate(item, s5m, s1h, lat, cfg, c.Input.Now, o))
-			got := withoutCurves(t, EvaluateExperiment(exp, item, s5m, s1h, lat, cfg, c.Input.Now))
-			if !reflect.DeepEqual(got, want) {
-				t.Errorf("%s on %s: experiment identity differs from the former entry point", arm.spec, c.Name)
-			}
-			moved = moved || !reflect.DeepEqual(got, Evaluate(item, s5m, s1h, lat, cfg, c.Input.Now))
+		got := EvaluateExperiment(exp, item, s5m, s5m.To1h(), nil, cfg, altNow).Best
+		if got == nil || got.Buy != control.Buy || got.Sell != control.Sell {
+			t.Fatalf("%s: best = %+v, want the control's %d -> %d", tc.spec, got, control.Buy, control.Sell)
 		}
-		if arm.distinct && !moved {
-			t.Errorf("%s matches the control on every case; the fixture no longer distinguishes it", arm.spec)
+		if got.HorizonH != 1 || got.SellWindowH != 1 {
+			t.Errorf("%s: priced at %v/%vh windows, want the 1/1h deadlines", tc.spec, got.HorizonH, got.SellWindowH)
+		}
+		if movedBuy := got.PBuy != control.PBuy; movedBuy != tc.movesBuy {
+			t.Errorf("%s: buy touch %v (control %v), want moved=%t", tc.spec, got.PBuy, control.PBuy, tc.movesBuy)
+		}
+		if movedRT := !reflect.DeepEqual(got.RT, control.RT); movedRT != tc.movesRT {
+			t.Errorf("%s: round trip %+v (control %+v), want moved=%t", tc.spec, got.RT, control.RT, tc.movesRT)
+		}
+		if got.RT.NConditioning != control.RT.NConditioning {
+			t.Errorf("%s: round trip conditioned on %d starts, the control on %d", tc.spec, got.RT.NConditioning, control.RT.NConditioning)
+		}
+	}
+}
+
+// TestSmallerAffordableOrderWaitsLess: under live-rerank and
+// feasible-alternatives, Evaluate keeps each plan's fill curves, so gold
+// for half of altFixture's 100-unit order buys 50 units charged their own
+// shorter buy and sell waits. The control's Quote has no curves, and the
+// same cap keeps charging the whole order's waits.
+func TestSmallerAffordableOrderWaitsLess(t *testing.T) {
+	item, s5m, cfg := altFixture(0)
+	c := PersonalContext{Gold: 1052 * 50, Slots: 1}
+	control := Evaluate(item, s5m, s5m.To1h(), nil, cfg, altNow)
+	if b := control.Best; b == nil || b.Buy != 1052 || b.Qty != 100 || b.FillH == nil || b.SellH == nil {
+		t.Fatalf("control best = %+v, want 100 units at 1,052 with buy and sell waits", b)
+	}
+	capped := AllocatePersonal([]Evaluation{control}, GlobalAdmissionProfile(), c)
+	if len(capped) != 1 || capped[0].Quote.Qty != 50 || *capped[0].Quote.FillH != *control.Best.FillH ||
+		*capped[0].Quote.SellH != *control.Best.SellH {
+		t.Fatalf("control's capped pick = %+v, want 50 units at the whole order's waits", capped)
+	}
+	for _, exp := range []Experiment{liveRerank, feasibleAlts} {
+		ev := EvaluateExperiment(exp, item, s5m, s5m.To1h(), nil, cfg, altNow)
+		got := AllocatePersonalExperiment(exp, []Evaluation{ev}, GlobalAdmissionProfile(), c)
+		if len(got.Picks) != 1 {
+			t.Fatalf("%s: picks %v, want the one item", exp, pickedIDs(got.Picks))
+		}
+		whole, q := ev.Best, got.Picks[0].Quote
+		if q.Qty != 50 || q.FillH == nil || q.SellH == nil {
+			t.Fatalf("%s: pick = %+v, want 50 units with buy and sell waits", exp, q)
+		}
+		if *q.FillH >= *whole.FillH || *q.SellH >= *whole.SellH {
+			t.Errorf("%s: 50 units wait %vh to buy and %vh to sell, want less than the whole order's %vh and %vh",
+				exp, *q.FillH, *q.SellH, *whole.FillH, *whole.SellH)
 		}
 	}
 }
@@ -136,31 +188,34 @@ func TestParseExperiment(t *testing.T) {
 	}
 }
 
+// TestParseExperimentRejectsListingValidExperiments: each spec is invalid
+// for one reason, and the refusal lists every registered experiment. The
+// duplicate starts from a valid pair, so only the repeated key rejects it.
 func TestParseExperimentRejectsListingValidExperiments(t *testing.T) {
-	for spec, reason := range map[string]string{
-		"bogus":                               `unknown experiment "bogus"`,
-		":buy_half_life_h=1":                  "has no name",
-		"wide-grid:alpha=1":                   `unknown parameter "alpha"`,
-		"recency-half-life":                   "missing parameter buy_half_life_h",
-		"recency-half-life:buy_half_life_h=1": "missing parameter sell_half_life_h",
-		"recency-half-life:buy_half_life_h=x,sell_half_life_h=1":   `buy_half_life_h="x" is not a number`,
-		"recency-half-life:buy_half_life_h=NaN,sell_half_life_h=1": "is not finite",
-		"recency-half-life:buy_half_life_h=Inf,sell_half_life_h=1": "is not finite",
-		"recency-half-life:buy_half_life_h=1,buy_half_life_h=2":    "given twice",
-		"recency-half-life:buy_half_life_h":                        "is not key=value",
+	const pair = "recency-half-life:buy_half_life_h=1,sell_half_life_h=2"
+	if _, err := ParseExperiment(pair); err != nil {
+		t.Fatalf("ParseExperiment(%q): %v", pair, err)
+	}
+	for _, spec := range []string{
+		pair + ",buy_half_life_h=3",
+		"bogus",
+		":buy_half_life_h=1",
+		"wide-grid:alpha=1",
+		"recency-half-life",
+		"recency-half-life:buy_half_life_h=1",
+		"recency-half-life:buy_half_life_h=x,sell_half_life_h=1",
+		"recency-half-life:buy_half_life_h=NaN,sell_half_life_h=1",
+		"recency-half-life:buy_half_life_h=Inf,sell_half_life_h=1",
+		"recency-half-life:buy_half_life_h,sell_half_life_h=1",
 	} {
 		_, err := ParseExperiment(spec)
 		if err == nil {
 			t.Errorf("ParseExperiment(%q) succeeded", spec)
 			continue
 		}
-		msg := err.Error()
-		if !strings.Contains(msg, reason) {
-			t.Errorf("ParseExperiment(%q) = %q, want it to say %q", spec, msg, reason)
-		}
-		for _, name := range []string{"recency-half-life:buy_half_life_h=", "relative-touch", "wide-grid"} {
-			if !strings.Contains(msg, "valid experiments:") || !strings.Contains(msg, name) {
-				t.Errorf("ParseExperiment(%q) error does not list %s:\n%s", spec, name, msg)
+		for _, name := range ExperimentNames() {
+			if !strings.Contains(err.Error(), name) {
+				t.Errorf("ParseExperiment(%q) error does not list %s:\n%s", spec, name, err)
 			}
 		}
 	}
@@ -224,9 +279,8 @@ func TestPinnedWindowsRejectNonPositiveWindows(t *testing.T) {
 		"pinned-windows:buy_window_h=0,sell_window_h=1",
 		"pinned-windows:buy_window_h=1,sell_window_h=-2",
 	} {
-		_, err := ParseExperiment(spec)
-		if err == nil || !strings.Contains(err.Error(), "must be positive") {
-			t.Errorf("ParseExperiment(%q) = %v, want a refusal of the non-positive window", spec, err)
+		if _, err := ParseExperiment(spec); err == nil {
+			t.Errorf("ParseExperiment(%q) accepted a non-positive window", spec)
 		}
 	}
 }

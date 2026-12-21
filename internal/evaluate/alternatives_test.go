@@ -485,3 +485,14 @@ func TestFeasibleAlternativesWalkKeepsTheSearchBandWithinAnItem(t *testing.T) {
 		}
 	}
 }
+
+// TestFeasibleAlternativesWalkPlacesBestWithoutAlternatives: an Evaluation
+// that kept no alternative set, as the control's does not, is offered its
+// Best as its only alternative rather than dropped or dereferenced.
+func TestFeasibleAlternativesWalkPlacesBestWithoutAlternatives(t *testing.T) {
+	ev := passingEval(1, 240, rerankQuote(t, 1000, 60, 240, 10, true))
+	got := AllocatePersonalExperiment(feasibleAlts, []Evaluation{ev}, GlobalAdmissionProfile(), PersonalContext{Gold: 1_000_000, Slots: 1})
+	if len(got.Picks) != 1 || got.Picks[0].Quote.Sell != ev.Best.Sell || got.Picks[0].Quote.Qty != 240 || got.Alternative[1] != 1 {
+		t.Errorf("allocation = %+v, want the Best's 240 units as alternative 1", got)
+	}
+}
