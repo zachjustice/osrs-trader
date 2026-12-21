@@ -669,9 +669,8 @@ func TestCompareReplacesExcludedItemBeforeAdmissionCut(t *testing.T) {
 }
 
 // A changed profile must be applied even when the market, clock and
-// mapping are unchanged. Exporting first must not enable a Decision
-// export on plain runs or alter their admission hashes.
-func TestCompareAdmissionProfileAndExportOrder(t *testing.T) {
+// mapping are unchanged.
+func TestCompareAdmissionProfile(t *testing.T) {
 	cfg := compareFixture(t)
 	m := compareManifest(t)
 	m.Replays = []ReplayKind{ReplayDBPrefilter}
@@ -696,9 +695,50 @@ func TestCompareAdmissionProfileAndExportOrder(t *testing.T) {
 			}
 		}
 	}
-	plain, _ := mustCompare(t, cfg, after.Manifest)
-	if !reflect.DeepEqual(plain, after) {
-		t.Fatal("pinned plain run changed the exported comparison")
+}
+
+// Both calls in each order use one comparison's schedule cache. Only
+// exported schedules carry the ranks and reasons needed by Decisions.
+func TestSharedAdmissionExportOrder(t *testing.T) {
+	cfg, err := compareFixture(t).TierConfig(60)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.BlacklistIDs = []int64{1}
+	m := compareManifest(t)
+	for name, mode := range map[string]UniverseMode{"prefilter": UniversePrefilter, "top-volume": UniverseTopVolume} {
+		t.Run(name, func(t *testing.T) {
+			run := func(shared *comparisonInputs, export bool) *Result {
+				t.Helper()
+				result, err := Run(context.Background(), cfg, Options{
+					Source: SourceDB, Universe: mode, TopN: 2, RankByScore: true,
+					Schedule: m.Clock.schedule(m.Execution), ExportDecisions: export, shared: shared,
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return result
+			}
+			plain, exported := run(nil, false), run(nil, true)
+			if len(exported.Decisions) != len(m.Clock.Decisions) {
+				t.Fatal("independent export did not cover the decision clock")
+			}
+			for _, first := range []bool{false, true} {
+				shared := &comparisonInputs{}
+				for _, export := range []bool{first, !first} {
+					got := run(shared, export)
+					want := plain
+					if export {
+						want = exported
+					} else if len(got.Decisions) != 0 {
+						t.Errorf("plain replay exported %d Decisions", len(got.Decisions))
+					}
+					if !reflect.DeepEqual(got, want) {
+						t.Errorf("export first=%t, export=%t: replay differs from independent run", first, export)
+					}
+				}
+			}
+		})
 	}
 }
 
