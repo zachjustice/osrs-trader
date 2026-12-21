@@ -1259,7 +1259,8 @@ public final class PluginSession
 		identity = verified;
 		offeredHint = verified.deviceId();
 		generation++;
-		if (renewalIdentity == null)
+		if (renewalIdentity == null || !verified.userId().equals(renewalIdentity.userId())
+			|| !verified.deviceId().equals(renewalIdentity.deviceId()))
 		{
 			bindingEpoch = generation;
 		}

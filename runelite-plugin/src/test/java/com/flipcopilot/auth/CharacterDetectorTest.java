@@ -332,6 +332,39 @@ public class CharacterDetectorTest
 	}
 
 	@Test
+	public void aQueuedAnswerCannotFollowRenewalOntoAnotherLinkedDevice() throws Exception
+	{
+		SessionHarness.QueueExecutor detectionUi = separateDetectionUi();
+		connect();
+		detectionUi.runAll();
+		detector.observe(new CharacterDetectionRequest(HASH, "Zezima", CharacterDetectionRequest.MEMBER));
+		await(() -> detectionUi.queue.size() == 2, "the original device's reply was not queued");
+
+		// Another RuneLite has installed a connection naming a replacement Linked device.
+		SavedConnection original = h.saved(h.origin());
+		String replacementRefresh = h.server.newSecret();
+		h.server.liveRefresh.put("family-replacement", replacementRefresh);
+		SavedConnection replacement = new SavedConnection(original.origin(), DEVICE_B, replacementRefresh,
+			original.revision() + 1, null);
+		new ConnectionStore(h.connectionsDir).locked(ServerOrigin.parse(h.origin()), Duration.ofSeconds(5), file -> {
+			file.write(replacement);
+			return null;
+		});
+		h.server.byDefault(OkHttpIdentityCheck.ME_PATH, new Reply(200, me("u-1", "Op Alpha", "active", DEVICE_B)));
+		h.server.script(DETECT, new Reply(200, fixture("character-detection-response-confirmation.json")));
+		h.session.reportUnauthorized(h.session.authorization());
+		h.until(view -> view.phase() == Phase.CONNECTED && DEVICE_B.equals(view.deviceId()));
+
+		detectionUi.runAll();
+		assertTrue("the original device's answer does not name a Character on the replacement device",
+			shown.stream().allMatch(c -> c == NONE));
+		views();
+		await(() -> detectionUi.queue.size() == 2, "the replacement device's reply was not queued");
+		detectionUi.runAll();
+		assertEquals(CharacterDetection.CONFIRMATION_NEEDED, last().outcome());
+	}
+
+	@Test
 	public void aQueuedAnswerCannotReachAnotherAccountsCard() throws Exception
 	{
 		SessionHarness.QueueExecutor detectionUi = separateDetectionUi();
