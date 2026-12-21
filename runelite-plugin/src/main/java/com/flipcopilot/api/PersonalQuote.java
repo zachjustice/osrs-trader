@@ -17,7 +17,9 @@ import javax.annotation.Nullable;
  * fits the Account's capacity ({@code live_capped}). A non-null
  * {@code rejected} names the first check the item fails and the price is
  * unvetted. {@code score_generated_at_ms} is the Market Snapshot's own score
- * time in Unix milliseconds.
+ * time in Unix milliseconds. An exhausted Character's Quote is sell-only:
+ * no buy plan, and a sell price only beside its {@code sell_guidance}.
+ * {@link FlipApiClient} refuses a body that mixes these variants.
  *
  * {@link ItemQuote} is the Sidebar's view of one.
  */

@@ -48,7 +48,10 @@ cd e2e && FLIP_BIN=$PWD/../bin/flip go test ./...
 - **Model changes stay auditable** through `evaluate.Evaluate` and `flip explain`.
 - **Comments and docs** hold rationale and non-obvious constraints, tersely;
   change history goes in PR bodies.
-- **Tests** exercise behavior and edge cases, not constants, SQL text or docs.
+- **Tests** Each test and assertion must catch a distinct, plausible regression.
+  Derive expected results independently of production logic. Isolate competing
+  conditions and exercise decision boundaries. Avoid tautologies, duplicated
+  implementation, and assertions on static copy, constants, SQL text or docs.
 - **Contracts** change only deliberately (`-update`): frozen numeric fixtures,
   Plugin DTO goldens, authorize page fixtures. CLI output or filter changes
   need e2e coverage; API changes need regenerated Swagger (`go generate ./cmd/flip`).

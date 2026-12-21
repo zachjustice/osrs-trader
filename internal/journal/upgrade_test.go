@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/zachjustice/osrs-trader/internal/auth"
+	"github.com/zachjustice/osrs-trader/internal/billing"
 )
 
 // The upgrade mechanism is exercised with a schemaSpec one version ahead of
@@ -495,6 +496,16 @@ var upgradeFixtures = map[int]func(t *testing.T, db *sql.DB){
 	53: seedV53Rows,
 	54: seedV53Rows,
 	55: seedV53Rows,
+	56: seedV53Rows,
+	57: seedV57Rows,
+}
+
+func seedV57Rows(t *testing.T, db *sql.DB) {
+	t.Helper()
+	seedV53Rows(t, db)
+	if _, err := db.Exec(`UPDATE recommendations SET served_assignment_id='a1' WHERE request_key='key-1'`); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func seedV53Rows(t *testing.T, db *sql.DB) {
@@ -2249,5 +2260,129 @@ func TestUpgradeToV55RejectsOfferKeyReplacement(t *testing.T) {
 	if got := dumpRows(t, j, `SELECT uuid, pairing, COALESCE(duplicate_of, '-') FROM ge_offers ORDER BY uuid`); got !=
 		"duplicate paired target|fresh none -|other none -|source paired other|target none -" {
 		t.Errorf("offers after refused replacements = %q", got)
+	}
+}
+
+func TestV55PurchaseReplayBindsLiveContext(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "journal.db")
+	raw, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	schema, err := os.ReadFile("testdata/schema_v55.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(string(schema)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`PRAGMA user_version=55`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`INSERT INTO users(user_id,email,email_key,display_name,status,role,email_verified_at_ms,created_at_ms,updated_at_ms) VALUES(?,'a@example.com','a@example.com','Alice','active','user',1,1,1)`, aliceID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`INSERT INTO billing_purchases(purchase_id,user_id,mutation_key,characters,interval,status,created_at_ms,session_id,checkout_url) VALUES('purchase',?,'legacy-key',3,'monthly','pending',100,'cs_old','https://checkout.example/old')`, aliceID); err != nil {
+		t.Fatal(err)
+	}
+	if err := raw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	j, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer j.Close()
+	user, err := j.ForUser(auth.UserID(aliceID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo := user.Billing()
+	plan, _ := billing.ParsePlan(3, "monthly")
+	original, err := repo.PurchaseByMutationKey(t.Context(), "legacy-key")
+	if err != nil || !original.LegacyContext() {
+		t.Fatalf("upgraded purchase = %+v, %v", original, err)
+	}
+	const now = int64(1_700_000_000_000)
+	handle, err := j.CreateBillingContext(t.Context(), BillingContext{Plan: plan}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrong, err := j.CreateBillingContext(t.Context(), BillingContext{Plan: billing.Plan{Characters: 1, Interval: billing.Monthly}}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.StartPurchase(t.Context(), "legacy-key", plan, "", "https://example.com", now, wrong); !errors.Is(err, ErrBillingMutationConflict) {
+		t.Fatalf("wrong context = %v", err)
+	}
+	replay, err := repo.StartPurchase(t.Context(), "legacy-key", plan, "", "https://example.com", now, handle)
+	if err != nil || replay.ID != original.ID || replay.SessionID != original.SessionID || replay.CheckoutURL != original.CheckoutURL || replay.ContextDigest == "" || replay.LegacyContext() {
+		t.Fatalf("replay = %+v, %v", replay, err)
+	}
+	if _, err := repo.StartPurchase(t.Context(), "legacy-key", plan, "", "https://example.com", now+31*60*1000, handle); err != nil {
+		t.Fatalf("bound context replay after expiry: %v", err)
+	}
+	if _, err := repo.StartPurchase(t.Context(), "legacy-key", plan, "", "https://example.com", now, wrong); !errors.Is(err, ErrBillingMutationConflict) {
+		t.Fatalf("changed context = %v", err)
+	}
+	if _, err := j.db.Exec(`UPDATE billing_purchases SET status='abandoned' WHERE purchase_id='purchase'`); err != nil {
+		t.Fatal(err)
+	}
+	direct, err := repo.StartPurchase(t.Context(), "direct-key", plan, "", "https://example.com", now)
+	if err != nil || direct.LegacyContext() {
+		t.Fatalf("direct purchase = %+v, %v", direct, err)
+	}
+	if _, err := repo.StartPurchase(t.Context(), "direct-key", plan, "", "https://example.com", now, handle); !errors.Is(err, ErrBillingMutationConflict) {
+		t.Fatalf("direct context switch = %v", err)
+	}
+}
+
+func TestUpgradeToV57KeepsHistoryButRejectsUnboundReplay(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "journal.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, stmt := range []string{
+		string(readFile(t, goldenPath(56))),
+		`PRAGMA user_version=56`,
+		`INSERT INTO users(user_id,email,email_key,display_name,status,role,email_verified_at_ms,created_at_ms,updated_at_ms)
+			VALUES('u1','a@example.com','a@example.com','A','active','user',1,1,1)`,
+		`INSERT INTO characters(character_id,user_id,account_hash,membership,linked_at_ms) VALUES('c1','u1',1001,'unknown',1)`,
+		`INSERT INTO character_slots(slot_id,user_id,kind,created_at_ms) VALUES('s1','u1','purchased',1)`,
+		`INSERT INTO character_assignments(assignment_id,user_id,slot_id,character_id,assigned_at_ms) VALUES('a1','u1','s1','c1',1)`,
+		fmt.Sprintf(`INSERT INTO recommendations(user_id,character_id,created_at_ms,source,git_sha,semantics,config_json,request_key,request_hash,response_json)
+			VALUES('u1','c1',2,'recommendation','sha',%d,'{}','key-1','hash-1','{"recommendation_id":1}')`, SemanticsServedRecommendation),
+	} {
+		if _, err := db.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	j, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer j.Close()
+	u, err := j.ForUser("u1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	pf, err := u.CharacterPortfolio(ctx, "c1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pf.ServeRecommendation(ctx, "key-1", "hash-1", func() int64 { return 3 }, func(AdviceGate) (ServedRecommendationDraft, error) {
+		t.Fatal("an unbound legacy key must not build advice")
+		return ServedRecommendationDraft{}, nil
+	}); !errors.Is(err, ErrAdviceAssignmentChanged) {
+		t.Fatalf("legacy key replay = %v, want ErrAdviceAssignmentChanged", err)
+	}
+	saved, err := pf.GetRecommendation(1)
+	if err != nil || saved == nil || saved.ResponseJSON == nil || *saved.ResponseJSON != `{"recommendation_id":1}` {
+		t.Fatalf("legacy Recommendation = %+v, %v; want the original response retained in history", saved, err)
 	}
 }
