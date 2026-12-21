@@ -205,7 +205,6 @@ test("the Plugin's upgrade action opens billing for its own Character through si
       .click()
     const checkout = await submitted
     await checkoutCaptured
-    await visitor.unroute('**/api/billing/checkout')
     if (!submittedBody || !submittedHeaders || !started)
       throw new Error('Checkout route did not capture its request and response')
     const body = submittedBody
@@ -219,6 +218,9 @@ test("the Plugin's upgrade action opens billing for its own Character through si
     await expect(
       visitor.getByRole('heading', { name: 'Fake Stripe Checkout' }),
     ).toBeVisible()
+
+    // Removing interception during the redirect can stall Chromium.
+    await visitor.unroute('**/api/billing/checkout')
 
     // The context's purchase is the one Stripe is asked for, in the only
     // Session: the 3-Character plan shown at $2.00 is two $1.00 units.
