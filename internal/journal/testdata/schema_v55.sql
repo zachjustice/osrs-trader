@@ -436,7 +436,6 @@ CREATE TABLE billing_purchases (
  checkout_origin TEXT NOT NULL DEFAULT '',
  checkout_expires_at_ms INTEGER NOT NULL DEFAULT 0,
  target_superseded INTEGER NOT NULL DEFAULT 0,
- context_digest TEXT NOT NULL DEFAULT '',
  FOREIGN KEY (user_id,target_character_id) REFERENCES characters(user_id,character_id),
  UNIQUE (user_id,mutation_key)
 );
@@ -630,6 +629,70 @@ CREATE TRIGGER ge_offers_pairing_set_once
      AND (NEW.pairing IS NOT OLD.pairing OR NEW.duplicate_of IS NOT OLD.duplicate_of)
 BEGIN
     SELECT RAISE(ABORT, 'ge_offers.pairing is set once');
+END;
+
+CREATE TRIGGER ge_offers_insert_pairing_target
+    BEFORE INSERT ON ge_offers
+    WHEN NEW.duplicate_of IS NOT NULL
+     AND (NEW.duplicate_of = NEW.uuid OR EXISTS (SELECT 1 FROM ge_offers t
+         WHERE t.user_id = NEW.user_id AND t.character_id = NEW.character_id
+           AND t.uuid = NEW.duplicate_of AND t.pairing <> 'none'))
+BEGIN
+    SELECT RAISE(ABORT, 'ge_offers.duplicate_of needs a distinct counted Offer');
+END;
+
+CREATE TRIGGER ge_offers_insert_target_stays_counted
+    BEFORE INSERT ON ge_offers
+    WHEN (NEW.pairing <> 'none' OR EXISTS (SELECT 1 FROM ge_offers target
+         WHERE target.user_id = NEW.user_id AND target.character_id = NEW.character_id AND target.uuid = NEW.uuid))
+     AND EXISTS (SELECT 1 FROM ge_offers d
+         WHERE d.user_id = NEW.user_id AND d.character_id = NEW.character_id AND d.duplicate_of = NEW.uuid)
+BEGIN
+    SELECT RAISE(ABORT, 'ge_offers.pairing target stays counted and cannot be replaced');
+END;
+
+CREATE TRIGGER ge_offers_insert_pairing_set_once
+    BEFORE INSERT ON ge_offers
+    WHEN EXISTS (SELECT 1 FROM ge_offers old
+        WHERE old.user_id = NEW.user_id AND old.character_id = NEW.character_id AND old.uuid = NEW.uuid
+          AND old.pairing <> 'none'
+          AND (NEW.pairing IS NOT old.pairing OR NEW.duplicate_of IS NOT old.duplicate_of))
+BEGIN
+    SELECT RAISE(ABORT, 'ge_offers.pairing is set once');
+END;
+
+CREATE TRIGGER ge_offers_update_pairing_target
+    BEFORE UPDATE OF pairing, duplicate_of, user_id, character_id ON ge_offers
+    WHEN NEW.duplicate_of IS NOT NULL
+     AND (OLD.pairing = 'none' OR NEW.user_id <> OLD.user_id OR NEW.character_id <> OLD.character_id)
+     AND (NEW.duplicate_of = NEW.uuid OR EXISTS (SELECT 1 FROM ge_offers t
+         WHERE t.user_id = NEW.user_id AND t.character_id = NEW.character_id
+           AND t.uuid = NEW.duplicate_of AND t.pairing <> 'none'))
+BEGIN
+    SELECT RAISE(ABORT, 'ge_offers.duplicate_of needs a distinct counted Offer');
+END;
+
+CREATE TRIGGER ge_offers_pairing_target_stays_counted
+    BEFORE UPDATE OF pairing, user_id, character_id, uuid ON ge_offers
+    WHEN NEW.pairing <> 'none'
+     AND (OLD.pairing = 'none' OR NEW.user_id <> OLD.user_id
+          OR NEW.character_id <> OLD.character_id OR NEW.uuid <> OLD.uuid)
+     AND EXISTS (SELECT 1 FROM ge_offers d
+         WHERE d.user_id = NEW.user_id AND d.character_id = NEW.character_id AND d.duplicate_of = NEW.uuid)
+BEGIN
+    SELECT RAISE(ABORT, 'ge_offers.pairing target stays counted');
+END;
+
+CREATE TRIGGER ge_offers_update_replace_pairing_guard
+    BEFORE UPDATE OF user_id, character_id, uuid ON ge_offers
+    WHEN (NEW.user_id IS NOT OLD.user_id OR NEW.character_id IS NOT OLD.character_id OR NEW.uuid IS NOT OLD.uuid)
+     AND EXISTS (SELECT 1 FROM ge_offers target
+         WHERE target.user_id = NEW.user_id AND target.character_id = NEW.character_id AND target.uuid = NEW.uuid
+           AND (target.pairing <> 'none' OR EXISTS (SELECT 1 FROM ge_offers d
+               WHERE d.user_id = target.user_id AND d.character_id = target.character_id
+                 AND d.duplicate_of = target.uuid)))
+BEGIN
+    SELECT RAISE(ABORT, 'ge_offers.pairing target or established pair cannot be replaced');
 END;
 
 CREATE TRIGGER ge_offers_first_progress_set_once

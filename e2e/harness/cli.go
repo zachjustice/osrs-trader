@@ -1,6 +1,7 @@
 package harness
 
 import (
+	"bufio"
 	"bytes"
 	"fmt"
 	"os"
@@ -194,6 +195,38 @@ func (w *Workdir) Run(t *testing.T, apiBase string, now float64, args ...string)
 	cmd, stdout, stderr := w.command(t, apiBase, now, args...)
 	cmd.Stdin = bytes.NewReader(nil)
 	return result(t, cmd, cmd.Run(), stdout, stderr)
+}
+
+// InterruptAfter kills a CLI process when it reports the requested progress
+// on stderr, then collects all output emitted before the interruption.
+func (w *Workdir) InterruptAfter(t *testing.T, apiBase string, now float64, marker string, args ...string) Result {
+	t.Helper()
+	cmd, stdout, stderr := w.command(t, apiBase, now, args...)
+	cmd.Stderr = nil
+	pipe, err := cmd.StderrPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	timer := time.AfterFunc(3*time.Minute, func() { _ = cmd.Process.Kill() })
+	defer timer.Stop()
+	found := false
+	scanner := bufio.NewScanner(pipe)
+	for scanner.Scan() {
+		line := scanner.Text()
+		fmt.Fprintln(stderr, line)
+		if !found && strings.Contains(line, marker) {
+			found = true
+			_ = cmd.Process.Kill()
+		}
+	}
+	err = cmd.Wait()
+	if !found || err == nil {
+		t.Fatalf("did not interrupt at %q: %v\n%s", marker, err, stderr)
+	}
+	return result(t, cmd, err, stdout, stderr)
 }
 
 // ownerScopedCommands are the `flip` subcommands that read or write

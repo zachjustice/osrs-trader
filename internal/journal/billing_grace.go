@@ -116,9 +116,13 @@ func readRenewalGrace(ctx context.Context, q rowQuerier, userID auth.UserID) (*R
 // Restored is the plan the last recovery restored, nil when none did since
 // the period last renewed normally.
 func (b *BillingRepository) Restored(ctx context.Context) (*RestoredPlan, error) {
+	return b.restored(ctx, b.db)
+}
+
+func (b *BillingRepository) restored(ctx context.Context, q rowQuerier) (*RestoredPlan, error) {
 	var at sql.NullInt64
 	var ids string
-	err := b.db.QueryRowContext(ctx, `SELECT restored_at_ms,restored_character_ids FROM billing_accounts WHERE user_id=?`, b.userID).Scan(&at, &ids)
+	err := q.QueryRowContext(ctx, `SELECT restored_at_ms,restored_character_ids FROM billing_accounts WHERE user_id=?`, b.userID).Scan(&at, &ids)
 	if errors.Is(err, sql.ErrNoRows) || err == nil && !at.Valid {
 		return nil, nil
 	}

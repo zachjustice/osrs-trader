@@ -163,7 +163,7 @@ func TestCalibrationWindowExcludesSubsecondPostingBucket(t *testing.T) {
 	o := mkOffer(1, true, 100, 1, 1, bucketStart, &completed)
 	postedAtMS := *o.PostedAtMs + 1
 	o.PostedAtMs = &postedAtMS
-	got := classifyOffer(o, pts, coverageFromSeries(pts), 600, nil)
+	got := classifyOffer(o, pts, coverageFromSeries(pts), 600)
 	if got.reason != "" || got.obs.touchedV != 7 {
 		t.Fatalf("classifyOffer = reason %q, touched volume %v; want no discard and 7 with the 1ms-partial posting bucket excluded",
 			got.reason, got.obs.touchedV)
@@ -236,7 +236,7 @@ func TestClassifyOfferCleanVsCensored(t *testing.T) {
 	t.Run("clean: completed inside the window", func(t *testing.T) {
 		completed := posted + 1800 // 30m in, inside the 1h window
 		o := mkOffer(1, true, 100, 50, 100, posted, &completed)
-		c := classifyOffer(o, pts, coverage, horizonSeconds, nil)
+		c := classifyOffer(o, pts, coverage, horizonSeconds)
 		if c.reason != "" {
 			t.Fatalf("unexpected discard reason %q", c.reason)
 		}
@@ -249,7 +249,7 @@ func TestClassifyOfferCleanVsCensored(t *testing.T) {
 		completed := posted + 1800
 		o := mkOffer(1, true, 100, 50, 100, posted, &completed)
 		o.State = "CANCELLED_BUY"
-		c := classifyOffer(o, pts, coverage, horizonSeconds, nil)
+		c := classifyOffer(o, pts, coverage, horizonSeconds)
 		if c.reason != "" || c.kind != cohortCancelledWithin || c.censored {
 			t.Fatalf("got reason=%q kind=%v censored=%v, want early-cancel cohort", c.reason, c.kind, c.censored)
 		}
@@ -258,7 +258,7 @@ func TestClassifyOfferCleanVsCensored(t *testing.T) {
 	t.Run("censored: lifetime exceeds the window", func(t *testing.T) {
 		completed := posted + 2*horizonSeconds // 2h, outran the 1h window
 		o := mkOffer(1, true, 100, 50, 100, posted, &completed)
-		c := classifyOffer(o, pts, coverage, horizonSeconds, nil)
+		c := classifyOffer(o, pts, coverage, horizonSeconds)
 		if c.reason != "" {
 			t.Fatalf("unexpected discard reason %q", c.reason)
 		}
@@ -274,7 +274,7 @@ func TestClassifyOfferCleanVsCensored(t *testing.T) {
 		completed := posted + 2*horizonSeconds
 		o := mkOffer(1, true, 100, 50, 100, posted, &completed)
 		o.State = "CANCELLED_BUY"
-		c := classifyOffer(o, pts, coverage, horizonSeconds, nil)
+		c := classifyOffer(o, pts, coverage, horizonSeconds)
 		if c.reason != "" || c.kind != cohortCancelledAfter || !c.censored {
 			t.Fatalf("got reason=%q kind=%v censored=%v, want late-cancel cohort", c.reason, c.kind, c.censored)
 		}
@@ -282,7 +282,7 @@ func TestClassifyOfferCleanVsCensored(t *testing.T) {
 
 	t.Run("censored: still open, no completed timestamp", func(t *testing.T) {
 		o := mkOffer(1, true, 100, 50, 100, posted, nil)
-		c := classifyOffer(o, pts, coverage, horizonSeconds, nil)
+		c := classifyOffer(o, pts, coverage, horizonSeconds)
 		if c.reason != "" {
 			t.Fatalf("unexpected discard reason %q", c.reason)
 		}
@@ -303,7 +303,7 @@ func TestClassifyOfferUsesExactMillisecondLifecycleBoundary(t *testing.T) {
 	o.CompletedAtMs = &completedMS
 	pts := seriesFullyPresent(posted, posted+store.BucketSeconds, 90, 110, 1000, 1000)
 
-	got := classifyOfferMillis(o, pts, coverageFromSeries(pts), horizonMS, nil)
+	got := classifyOfferMillis(o, pts, coverageFromSeries(pts), horizonMS)
 	if got.reason != "" || got.kind != cohortCompletedAfter || !got.censored {
 		t.Fatalf("completion 1ms after horizon classified as reason=%q kind=%v censored=%v, want completed-after", got.reason, got.kind, got.censored)
 	}
@@ -327,7 +327,7 @@ func TestZeroTouchedVolumeDiscarded(t *testing.T) {
 	pts := seriesFullyPresent(posted, posted+horizonSeconds, 500, 500, 1000, 1000)
 	o := mkOffer(1, true, 100, 10, 100, posted, &completed)
 
-	c := classifyOffer(o, pts, coverageFromSeries(pts), horizonSeconds, nil)
+	c := classifyOffer(o, pts, coverageFromSeries(pts), horizonSeconds)
 	if c.reason != ReasonZeroTouchedVolume {
 		t.Fatalf("reason = %q, want %q", c.reason, ReasonZeroTouchedVolume)
 	}
@@ -343,7 +343,7 @@ func TestClassifyOfferDiscardReasons(t *testing.T) {
 	t.Run("missing posted_at", func(t *testing.T) {
 		o := mkOffer(1, true, 100, 10, 100, posted, &completed)
 		o.PostedAtMs = nil
-		c := classifyOffer(o, fullPts, fullCoverage, horizonSeconds, nil)
+		c := classifyOffer(o, fullPts, fullCoverage, horizonSeconds)
 		if c.reason != ReasonMissingPostedAt {
 			t.Errorf("reason = %q, want %q", c.reason, ReasonMissingPostedAt)
 		}
@@ -351,7 +351,7 @@ func TestClassifyOfferDiscardReasons(t *testing.T) {
 
 	t.Run("invalid qty_total", func(t *testing.T) {
 		o := mkOffer(1, true, 100, 10, 0, posted, &completed)
-		c := classifyOffer(o, fullPts, fullCoverage, horizonSeconds, nil)
+		c := classifyOffer(o, fullPts, fullCoverage, horizonSeconds)
 		if c.reason != ReasonInvalidQty {
 			t.Errorf("reason = %q, want %q", c.reason, ReasonInvalidQty)
 		}
@@ -359,7 +359,7 @@ func TestClassifyOfferDiscardReasons(t *testing.T) {
 
 	t.Run("no market data at all", func(t *testing.T) {
 		o := mkOffer(1, true, 100, 10, 100, posted, &completed)
-		c := classifyOffer(o, nil, marketCoverage{covered: map[int64]struct{}{}}, horizonSeconds, nil)
+		c := classifyOffer(o, nil, marketCoverage{covered: map[int64]struct{}{}}, horizonSeconds)
 		if c.reason != ReasonNoMarketData {
 			t.Errorf("reason = %q, want %q", c.reason, ReasonNoMarketData)
 		}
@@ -369,7 +369,7 @@ func TestClassifyOfferDiscardReasons(t *testing.T) {
 		o := mkOffer(1, true, 100, 10, 100, posted, &completed)
 		// Series only covers a range well before the offer was posted.
 		farPts := seriesFullyPresent(posted-100000, posted-90000, 90, 110, 1000, 1000)
-		c := classifyOffer(o, farPts, coverageFromSeries(farPts), horizonSeconds, nil)
+		c := classifyOffer(o, farPts, coverageFromSeries(farPts), horizonSeconds)
 		if c.reason != ReasonOutsideCoverage {
 			t.Errorf("reason = %q, want %q", c.reason, ReasonOutsideCoverage)
 		}
@@ -383,7 +383,7 @@ func TestClassifyOfferDiscardReasons(t *testing.T) {
 			{Timestamp: posted - 3600, AvgLowPrice: ptrI(90), LowPriceVolume: 1000},
 			{Timestamp: posted + 2*horizonSeconds, AvgLowPrice: ptrI(90), LowPriceVolume: 1000},
 		}
-		c := classifyOffer(o, sparse, coverageFromSeries(sparse), horizonSeconds, nil)
+		c := classifyOffer(o, sparse, coverageFromSeries(sparse), horizonSeconds)
 		if c.reason != ReasonInsufficientCoverage {
 			t.Errorf("reason = %q, want %q", c.reason, ReasonInsufficientCoverage)
 		}
@@ -397,20 +397,31 @@ func TestClassifyOfferDiscardReasons(t *testing.T) {
 		}
 		// Bracket posted_at so this reaches the in-window completeness check.
 		half = append(half, store.SeriesPoint{Timestamp: posted + 2*horizonSeconds, AvgLowPrice: ptrI(90), LowPriceVolume: 1000})
-		c := classifyOffer(o, half, coverageFromSeries(half), horizonSeconds, nil)
+		c := classifyOffer(o, half, coverageFromSeries(half), horizonSeconds)
 		if c.reason != ReasonInsufficientCoverage {
 			t.Errorf("reason = %q, want %q (calibration requires every bucket)", c.reason, ReasonInsufficientCoverage)
 		}
 	})
+}
 
-	t.Run("window exceeds end-ts bound", func(t *testing.T) {
-		o := mkOffer(1, true, 100, 10, 100, posted, &completed)
-		endTS := posted + 10 // far before the window would even close
-		c := classifyOffer(o, fullPts, fullCoverage, horizonSeconds, &endTS)
-		if c.reason != ReasonAfterEndTS {
-			t.Errorf("reason = %q, want %q", c.reason, ReasonAfterEndTS)
-		}
-	})
+func TestSelectionDeadlineIncludesPartialBucketsOnlyInElapsedTime(t *testing.T) {
+	const base int64 = 1_700_001_600
+	start, end := base+30, base+630
+	s := Selection{StartTS: &start, EndTS: &end}
+	o := mkOffer(1, true, 100, 10, 100, start, nil)
+	var counts SelectionCounts
+	if !s.include(o, 600_000, RecommendationContext{}, &counts) {
+		t.Fatal("exact deadline excluded")
+	}
+	// The first and last buckets are partial. Only the middle one contributes.
+	pts := seriesFullyPresent(base, base+900, 90, 110, 100, 100)
+	got := classifyOfferMillis(o, pts, coverageFromSeries(pts), 600_000)
+	if got.obs.touchedV != 100 {
+		t.Fatalf("touched volume = %v, want one complete bucket", got)
+	}
+	if s.include(o, 600_001, RecommendationContext{}, &counts) || counts.AfterEnd != 1 {
+		t.Fatal("deadline one millisecond late must be excluded")
+	}
 }
 
 // TestRunUsesGlobalCoverageAndItemOnlyTouchedVolume is the integration
@@ -455,14 +466,14 @@ func TestRunUsesGlobalCoverageAndItemOnlyTouchedVolume(t *testing.T) {
 	offers := mustTestPortfolio(t, owner).Offers()
 	seedOffers(t, offers, []journal.OfferRecord{{
 		UUID: "global-coverage", ItemID: targetItem, ItemName: "Target", IsBuy: true,
-		Price: 100, QtyFilled: 55, QtyTotal: 100, State: "BOUGHT",
+		Price: 100, QtyFilled: 100, QtyTotal: 100, State: "BOUGHT",
 		PostedAtMs: &postedMs, CompletedAtMs: &completedMs,
 	}}, base*1000)
 	if err := j.Close(); err != nil {
 		t.Fatalf("close journal: %v", err)
 	}
 
-	got, err := Run(&cfg, testPortfolioOwner(testOwnerID), 1, 1, nil)
+	got, err := Run(&cfg, testPortfolioOwner(testOwnerID), 1, 1, Selection{})
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
@@ -473,11 +484,11 @@ func TestRunUsesGlobalCoverageAndItemOnlyTouchedVolume(t *testing.T) {
 		t.Fatalf("insufficient-coverage discards = %d, want 0: %+v", got.Buy.Discards[ReasonInsufficientCoverage], got.Buy.Discards)
 	}
 
-	// Hand oracle: touched V=110, qty=100, realized=55/100, so at c=.5
-	// predicted=min(1, .5*110/100)=.55 and population bias is zero.
+	// Hand oracle: touched V=110, qty=100, realized=100/100, so at
+	// c=100/110 predicted=min(1, c*110/100)=1 and population bias is zero.
 	rate, ok := got.Buy.ZeroBiasRate()
-	if !ok || !almostEqual(rate, 0.5, 1e-12) {
-		t.Fatalf("zero-bias rate = %v, %v; want 0.5 from literal target volume 110", rate, ok)
+	if !ok || !almostEqual(rate, 100.0/110, 1e-12) {
+		t.Fatalf("zero-bias rate = %v, %v; want 100/110 from literal target volume 110", rate, ok)
 	}
 }
 
@@ -509,7 +520,7 @@ func TestRunDoesNotReconstructDiscardedObservedParents(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	got, err := Run(&cfg, testPortfolioOwner(testOwnerID), 1, 1, nil)
+	got, err := Run(&cfg, testPortfolioOwner(testOwnerID), 1, 1, Selection{})
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
@@ -574,7 +585,7 @@ func TestRunIsolatesOverlappingOfferUUIDAcrossAccounts(t *testing.T) {
 	completedMs := postedMs + 10*60*1000
 	seedOffers(t, mustTestPortfolio(t, owner).Offers(), []journal.OfferRecord{{
 		UUID: "shared-uuid", ItemID: 1, ItemName: "Ours", IsBuy: true,
-		Price: 100, QtyFilled: 55, QtyTotal: 100, State: "BOUGHT",
+		Price: 100, QtyFilled: 100, QtyTotal: 100, State: "BOUGHT",
 		PostedAtMs: &postedMs, CompletedAtMs: &completedMs,
 	}}, postedMs)
 	// The SAME uuid, for a DIFFERENT Account, with a wildly different
@@ -582,14 +593,14 @@ func TestRunIsolatesOverlappingOfferUUIDAcrossAccounts(t *testing.T) {
 	// the discard/cohort counts below.
 	seedOffers(t, mustTestPortfolio(t, other).Offers(), []journal.OfferRecord{{
 		UUID: "shared-uuid", ItemID: 1, ItemName: "Theirs", IsBuy: true,
-		Price: 100, QtyFilled: 999, QtyTotal: 1000, State: "BOUGHT",
+		Price: 100, QtyFilled: 1000, QtyTotal: 1000, State: "BOUGHT",
 		PostedAtMs: &postedMs, CompletedAtMs: &completedMs,
 	}}, postedMs)
 	if err := j.Close(); err != nil {
 		t.Fatal(err)
 	}
 
-	got, err := Run(&cfg, testPortfolioOwner(testOwnerID), 1, 1, nil)
+	got, err := Run(&cfg, testPortfolioOwner(testOwnerID), 1, 1, Selection{})
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}

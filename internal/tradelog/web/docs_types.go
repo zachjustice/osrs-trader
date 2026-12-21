@@ -99,7 +99,9 @@ type PushOffersResultDoc struct {
 
 // ParentDoc documents one normalized Parent Offer in POST /api/offers.
 // Every field is required; slot, completed_at_ms and posted_at_ms are
-// present but nullable, and spent may be omitted.
+// present but nullable, and spent may be omitted. BOUGHT and SOLD require
+// qty_filled equal to qty_total; a cancellation may stop at any fill, and an
+// open Parent must have a null completed_at_ms.
 type ParentDoc struct {
 	UUID          string `json:"uuid" minLength:"1" maxLength:"128"`
 	Origin        string `json:"origin" enums:"posted,adopted,imported"`
@@ -124,7 +126,9 @@ type OfferUploadRequestDoc struct {
 // OfferObservationDoc documents one immutable, cumulative Offer Observation
 // in POST /api/offer-observations. qty_filled and spent are cumulative totals,
 // never deltas. kind posted and fill_change require an open state, terminal a
-// terminal one; the state must match the Parent's side. offer_seq is
+// terminal one; the state must match the Parent's side, and any kind but
+// departed with state BOUGHT or SOLD requires qty_filled equal to the
+// Parent's qty_total. offer_seq is
 // device-local: unique per (Account, Linked device, Offer). observed_at_ms is
 // the client's own clock, preserved exactly.
 //

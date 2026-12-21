@@ -214,33 +214,41 @@ func TestWebPluginResponsesMatchThePluginDTOs(t *testing.T) {
 	quotePlan := decodeContractObject(t, "quote-response.json", pluginContractBody(t, "quote-response.json"))
 	quoteNone := decodeContractObject(t, "quote-response-no-plan.json", pluginContractBody(t, "quote-response-no-plan.json"))
 	quoteExhausted := decodeContractObject(t, "quote-response-exhausted.json", pluginContractBody(t, "quote-response-exhausted.json"))
+	quoteCappedZero := decodeContractObject(t, "quote-response-capped-zero.json", pluginContractBody(t, "quote-response-capped-zero.json"))
+	quoteFull := decodeContractObject(t, "quote-response-full.json", pluginContractBody(t, "quote-response-full.json"))
 	// The plan members are all null or all present; each live Quote must be the
-	// variant its item was chosen for, and the two items together must cover both.
+	// variant its item was chosen for, and the items together must cover both.
+	// With no free Slot a proposal stays priced at zero quantity.
 	planMembers := []string{"buy", "sell", "qty", "net_unit", "e_profit", "score", "full_qty"}
 	quotes := []struct {
 		item    int64
+		slots   int
 		variant map[string]any
 	}{
-		{recWater, quotePlan},
-		{quoteDragonArrow, quoteNone},
-		{quoteFeather, quotePlan},
+		{recWater, 3, quotePlan},
+		{quoteDragonArrow, 3, quoteNone},
+		{quoteFeather, 3, quotePlan},
+		{recWater, 0, quoteCappedZero},
 	}
 	var sawPlan, sawNoPlan bool
 	for _, tc := range quotes {
-		what := fmt.Sprintf("quote %d", tc.item)
-		path := scope + fmt.Sprintf("/quote/%d?active_offers=[]&horizon=240&gold=1000000&slots=3", tc.item)
+		what := fmt.Sprintf("quote %d with %d free Slots", tc.item, tc.slots)
+		path := scope + fmt.Sprintf("/quote/%d?active_offers=[]&horizon=240&gold=1000000&slots=%d", tc.item, tc.slots)
 		status, body, _ := getQuotePath(t, nil, proc.BaseURL, path, token)
 		if status != http.StatusOK {
 			t.Fatalf("GET %s = %d: %s", path, status, body)
 		}
 		quote := decodeContractObject(t, what, []byte(body))
-		requireShapeOfFixtures(t, what, quote, quotePlan, quoteNone, quoteExhausted)
+		requireShapeOfFixtures(t, what, quote, quotePlan, quoteNone, quoteExhausted, quoteCappedZero, quoteFull)
 		requireCharacter(what, quote)
 		requireNoRetiredAliases(t, what, quote)
 		for _, member := range planMembers {
 			if live, want := quote[member] == nil, tc.variant[member] == nil; live != want {
 				t.Errorf("%s.%s null = %t, want %t as in its fixture variant", what, member, live, want)
 			}
+		}
+		if tc.slots == 0 && (quote["qty"] != json.Number("0") || quote["live_capped"] != true) {
+			t.Errorf("%s: qty = %v, live_capped = %v; want a proposal capped to zero", what, quote["qty"], quote["live_capped"])
 		}
 		hasPlan := quote["buy"] != nil
 		sawPlan, sawNoPlan = sawPlan || hasPlan, sawNoPlan || !hasPlan
