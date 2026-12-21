@@ -228,7 +228,7 @@ func (s *Server) handleBillingCheckout(w http.ResponseWriter, r *http.Request) {
 				s.writeBillingFailure(w, err)
 				return
 			}
-			if !open {
+			if !open || nowMS() >= p.CheckoutExpiresAtMs {
 				status()
 				return
 			}

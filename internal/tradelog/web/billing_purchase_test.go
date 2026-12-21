@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -601,7 +602,16 @@ func TestAbandonedAndFailedInitialPaymentsLeaveFreeAccess(t *testing.T) {
 func TestCheckoutReplayResumesOnlyLivePurchases(t *testing.T) {
 	fake := stripefake.New(stripefake.Options{SecretKey: "sk_test_flip", WebhookSecret: "whsec_test_flip"})
 	var priceUnavailable atomic.Bool
+	var advanceClockOnLookup atomic.Int64
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/checkout/sessions/") {
+			if deadline := advanceClockOnLookup.Swap(0); deadline != 0 {
+				if err := os.Setenv("FLIP_NOW", strconv.FormatInt(deadline, 10)); err != nil {
+					http.Error(w, err.Error(), http.StatusInternalServerError)
+					return
+				}
+			}
+		}
 		if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/prices/") && priceUnavailable.Load() {
 			http.Error(w, "price unavailable", http.StatusServiceUnavailable)
 			return
@@ -721,11 +731,25 @@ func TestCheckoutReplayResumesOnlyLivePurchases(t *testing.T) {
 
 	// A pending purchase whose Checkout has passed its fixed expiry is not
 	// live, even before reconciliation records the outcome.
+	createdAt = time.Now().Unix()
+	t.Setenv("FLIP_NOW", strconv.FormatInt(createdAt, 10))
 	stale := checkout("stale-purchase")
 	if stale.Next != "checkout" {
 		t.Fatalf("stale checkout = %+v", stale)
 	}
-	t.Setenv("FLIP_NOW", strconv.FormatInt(time.Now().Add(41*time.Minute).Unix(), 10))
+	// Stripe still reports an open Session, but the deadline passes during
+	// the lookup. A replay must use the status destination even then.
+	stored, err = ownerOf(t, s.journalPath).Billing().PurchaseByMutationKey(t.Context(), "stale-purchase")
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadline := stored.CheckoutExpiresAtMs / 1000
+	t.Setenv("FLIP_NOW", strconv.FormatInt(deadline-1, 10))
+	advanceClockOnLookup.Store(deadline)
+	replayEnded("stale-purchase", stale)
+	if advanceClockOnLookup.Load() != 0 {
+		t.Fatal("saved Checkout was not looked up before expiry")
+	}
 	replayEnded("stale-purchase", stale)
 	t.Setenv("FLIP_NOW", "")
 	if err := fake.Pay(fake.Snapshot().Sessions[len(fake.Snapshot().Sessions)-1].ID, stripefake.Paid); err != nil {
