@@ -111,7 +111,7 @@ public final class ConnectionPeer
 		};
 		Duration lockWait = options.containsKey("lock-wait")
 			? Duration.ofMillis(Long.parseLong(options.get("lock-wait"))) : SavedConnections.LOCK_WAIT;
-		SavedConnections connections = new SavedConnections(new ConnectionStore(SessionHarness.connectionsPath(Paths.get(args[0])), null, faults),
+		SavedConnections connections = new SavedConnections(new ConnectionStore(SessionHarness.pluginPath(Paths.get(args[0])), null, faults),
 			refresher, new SecureRandom(), lockWait);
 		BufferedReader in = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8));
 		switch (command)
@@ -162,7 +162,7 @@ public final class ConnectionPeer
 			@Override public void unset(String key) { }
 		});
 		PluginSession session = new PluginSession(new OkHttpClient(), work, Runnable::run, hints,
-			SessionHarness.connectionsPath(connections), "Window", view -> { });
+			SessionHarness.pluginPath(connections), "Window", view -> { });
 		session.configure(origin.toString());
 		long deadline = System.nanoTime() + Duration.ofSeconds(15).toNanos();
 		while (session.view().phase() != SessionView.Phase.CONNECTED && System.nanoTime() < deadline)

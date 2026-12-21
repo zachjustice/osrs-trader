@@ -776,7 +776,7 @@ public class AccessStatesTest
 				}
 			};
 			tracker = new OfferTracker(client, null);
-			tracker.configureAuthenticated(evidence);
+			tracker.configureAuthenticated(SessionHarness.pluginPath(evidence));
 			tracker.setSlotReader((origin, userId, deviceId, listener) -> {
 				OfferObservation.SlotsResponse response = new OfferObservation.SlotsResponse();
 				response.slots = new ArrayList<>();

@@ -157,7 +157,7 @@ public class ConnectionStoreTest
 		write(SessionHarness.store(dir), connection(REFRESH_A, 1, null));
 		for (String stage : List.of("temp", "move"))
 		{
-			ConnectionStore failing = new ConnectionStore(SessionHarness.connectionsPath(dir), null, at -> {
+			ConnectionStore failing = new ConnectionStore(SessionHarness.pluginPath(dir), null, at -> {
 				if (at.equals(stage))
 				{
 					throw new IOException("disk full at " + stage);
@@ -252,7 +252,7 @@ public class ConnectionStoreTest
 		write(SessionHarness.store(dir), connection(REFRESH_A, 1, null));
 		try
 		{
-			new ConnectionStore(SessionHarness.connectionsPath(dir), policy, ConnectionStore.Faults.NONE).locked(origin, WAIT, ConnectionStore.Locked::read);
+			new ConnectionStore(SessionHarness.pluginPath(dir), policy, ConnectionStore.Faults.NONE).locked(origin, WAIT, ConnectionStore.Locked::read);
 			fail("a directory owned by someone else was used");
 		}
 		catch (ConnectionStore.StoreException e)

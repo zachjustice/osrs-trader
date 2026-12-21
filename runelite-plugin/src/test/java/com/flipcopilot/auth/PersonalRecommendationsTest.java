@@ -994,7 +994,7 @@ public class PersonalRecommendationsTest
 		};
 		FlipCopilotPlugin plugin = new FlipCopilotPlugin();
 		OfferTracker tracker = new OfferTracker(null, null);
-		tracker.configureAuthenticated(temp.getRoot().toPath().resolve("cadence-evidence"));
+		tracker.configureAuthenticated(SessionHarness.pluginPath(temp.getRoot().toPath().resolve("cadence-evidence")));
 		tracker.connected(h.origin(), "u-1", SessionHarness.DEVICE_A);
 		tracker.characterLogin(SessionHarness.CHARACTER);
 		setPluginField(plugin, "offerTracker", tracker);

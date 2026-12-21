@@ -715,7 +715,7 @@ final class SessionHarness implements AutoCloseable
 		parts.jitter = () -> 0.25;
 		parts.hints = hints;
 		OkHttpTokenRefresh refresh = new OkHttpTokenRefresh(http);
-		parts.connections = new SavedConnections(new ConnectionStore(connectionsPath(connectionsDir), null, stage -> {
+		parts.connections = new SavedConnections(new ConnectionStore(pluginPath(connectionsDir), null, stage -> {
 			blocking(stage);
 			faults.at(stage);
 		}),
@@ -812,14 +812,14 @@ final class SessionHarness implements AutoCloseable
 		}
 	}
 
-	static Filepath connectionsPath(Path directory)
+	static Filepath pluginPath(Path directory)
 	{
 		return Filepath.Unchecked.getRooted(directory.getParent()).joinSegment(directory.getFileName().toString());
 	}
 
 	static ConnectionStore store(Path directory)
 	{
-		return new ConnectionStore(connectionsPath(directory));
+		return new ConnectionStore(pluginPath(directory));
 	}
 
 	/** The saved connection for {@code origin} as the store holds it, or null. */
