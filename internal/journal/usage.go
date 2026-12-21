@@ -10,7 +10,7 @@ import (
 	"github.com/zachjustice/osrs-trader/internal/auth"
 )
 
-// usageSchema is the Free tier's durable accounting (ADR 0016).
+// usageSchemaV58 is the Free tier's durable accounting (ADR 0016).
 //
 //   - usage_windows holds an Account's Usage windows. A window is named by the
 //     server time that opened it and lasts exactly access.UsageWindowMs; the
@@ -26,7 +26,7 @@ import (
 //     Offer is allocated at most once, and the composite keys keep the Offer,
 //     the use and its idea on one Character of one Account even against
 //     hand-written SQL; the trigger admits only a counted buy of the use's item.
-const usageSchema = `
+const usageSchemaV58 = `
 CREATE TABLE IF NOT EXISTS usage_windows (
     user_id      TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
     opened_at_ms INTEGER NOT NULL CHECK (opened_at_ms >= 0),

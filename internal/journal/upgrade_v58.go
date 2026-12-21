@@ -12,6 +12,6 @@ DROP TABLE usage_allocated_buys;
 DROP TABLE usage_uses;
 DROP TABLE usage_ideas;
 DROP TABLE usage_windows;
-`+usageSchema)
+`+usageSchemaV58)
 	return err
 }

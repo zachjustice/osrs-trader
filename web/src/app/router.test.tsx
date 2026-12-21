@@ -222,10 +222,9 @@ it('offers a purchase path with the published starting price', async () => {
   const pricing = document.getElementById('pricing')
   if (!pricing) throw new Error('missing membership section')
   const section = within(pricing)
+  expect(section.getByText(/100 free recommendations per week/)).toBeTruthy()
   expect(
-    section.getByText(
-      'Unlimited recommendations for one character cost $1 a month or $10 a year.',
-    ),
+    section.getByText(/Unlimited.*\$1 a month or \$10 a year/),
   ).toBeTruthy()
   expect(
     section

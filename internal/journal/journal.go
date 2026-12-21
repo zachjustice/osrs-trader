@@ -1473,7 +1473,7 @@ func createCurrentSchema(ctx context.Context, conn *sql.Conn) error {
 		{"plugin authorization", pluginAuthorizationSchema},
 		{"character", characterSchema},
 		{"character connection", characterConnectionSchema},
-		{"usage", usageSchema},
+		{"usage", usageSchemaV58},
 		{"billing", billingSchema},
 	} {
 		if _, err := conn.ExecContext(ctx, part.sql); err != nil {

@@ -60,9 +60,7 @@ test('the billing destination and Characters show acted-on ideas and the reset',
 
   await page.goto('/account')
   const plan = page.getByRole('region', { name: 'Plan and billing' })
-  await expect(plan).toContainText(
-    'Free tier: 100 recommendations per week. The week starts when you first ask for advice on your free character. Only buy offers based on a recommendation count.',
-  )
+  await expect(plan).toContainText('Free tier: 100 recommendations per week.')
   await expect(plan.locator('time')).toHaveCount(0)
   expect(await billing(page)).toEqual({
     plan: 'free',

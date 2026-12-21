@@ -112,9 +112,11 @@ public final class AccessGuide
 	 */
 	public static AccessGuide exhausted(@Nullable Long resetAtMs, @Nullable String notice)
 	{
-		String used = resetAtMs == null
-			? "You used all 100 free recommendations this week."
-			: "You used all 100 free recommendations this week. Resets " + RESET_TIME.format(Instant.ofEpochMilli(resetAtMs)) + ".";
+		String used = "You used all 100 free recommendations this week. Only buy offers based on a recommendation count.";
+		if (resetAtMs != null)
+		{
+			used += " Resets " + RESET_TIME.format(Instant.ofEpochMilli(resetAtMs)) + ".";
+		}
 		if (CharacterAccess.PAYMENT_PENDING.equals(notice))
 		{
 			return new AccessGuide("Payment pending", used + " Stripe is confirming your payment; advice returns once it does.",
