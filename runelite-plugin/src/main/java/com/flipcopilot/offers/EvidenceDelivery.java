@@ -53,7 +53,9 @@ import org.slf4j.LoggerFactory;
  * queued batch. Failures retry at most three times after 2, 5 and 15 seconds
  * (429 honors Retry-After). Every completed retry or immediate pass restarts
  * the ordinary wait; the ordinary timer yields to a pending retry and never
- * shortens Retry-After. After retry exhaustion, evidence waits for the next
+ * shortens Retry-After. Only the latest scheduled retry may run: a superseded
+ * or canceled retry whose timer still fires changes nothing, so the newest
+ * Retry-After governs. After retry exhaustion, evidence waits for the next
  * ordinary check or an immediate trigger.
  *
  * <b>Fairness.</b> The batch budget is per device, shared by its Characters:
@@ -305,7 +307,8 @@ public final class EvidenceDelivery
 	private String rateLimitedIdentity;
 	private long notBeforeMs;
 	private int retryAttempts;
-	private Scheduler.Cancellable retry;
+	/** The one waiting retry; a callback of any other, superseded or cancelled, does nothing. */
+	private WaitingRetry retry;
 	/** The Character ID of the partition this deliverer last sent a batch for; the next pass starts after it. */
 	private String lastServed;
 
@@ -841,7 +844,10 @@ public final class EvidenceDelivery
 			: RETRY_DELAYS_MS[retryAttempts];
 		retryAttempts++;
 		cancelRetry();
-		retry = scheduler.schedule(() -> hop(() -> {
+		WaitingRetry waiting = new WaitingRetry();
+		waiting.timer = scheduler.schedule(() -> hop(() -> {
+			// A cancel can lose the race with its timer; only the retry still waiting may run or clear.
+			if (shutDown || retry != waiting) return;
 			retry = null;
 			if (session.isCurrent(owner))
 			{
@@ -852,15 +858,22 @@ public final class EvidenceDelivery
 				scheduleCadence();
 			}
 		}), Duration.ofMillis(delay));
+		retry = waiting;
 	}
 
 	private void cancelRetry()
 	{
 		if (retry != null)
 		{
-			retry.cancel();
+			retry.timer.cancel();
 			retry = null;
 		}
+	}
+
+	/** One scheduled retry; its identity, not its timer, decides whether a callback still owns the wait. */
+	private static final class WaitingRetry
+	{
+		Scheduler.Cancellable timer;
 	}
 
 	private void cancelTimeout()

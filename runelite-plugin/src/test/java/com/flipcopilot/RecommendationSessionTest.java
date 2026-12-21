@@ -59,7 +59,7 @@ public class RecommendationSessionTest
 
 		assertEquals(RecommendationSession.Outcome.NEW_PIN, outcome);
 		assertEquals(1, session.pinnedItemId());
-		assertSame(first, session.pinnedItem());
+		assertSame(first, session.pin().item);
 	}
 
 	@Test
@@ -86,7 +86,7 @@ public class RecommendationSessionTest
 
 		assertEquals(RecommendationSession.Outcome.UPDATED_IN_PLACE, outcome);
 		assertEquals(1, session.pinnedItemId());
-		assertSame(refreshed, session.pinnedItem());
+		assertSame(refreshed, session.pin().item);
 	}
 
 	// -- applyResponse: the item on screen survives a response
@@ -106,7 +106,7 @@ public class RecommendationSessionTest
 		// The pin itself, and its last known numbers, are untouched -- the
 		// card must not go blank or jump to item 2 on its own.
 		assertEquals(1, session.pinnedItemId());
-		assertSame(pinned, session.pinnedItem());
+		assertSame(pinned, session.pin().item);
 	}
 
 	@Test
@@ -119,8 +119,8 @@ public class RecommendationSessionTest
 		ItemQuote freshQuote = quote(1, "min_net_margin");
 		session.applyPinQuote(1, freshQuote);
 
-		assertSame(freshQuote, session.pinnedItemQuote());
-		assertEquals("min_net_margin", session.pinnedItemQuote().getRejected());
+		assertSame(freshQuote, session.pin().quote);
+		assertEquals("min_net_margin", session.pin().quote.getRejected());
 		assertEquals(1, session.pinnedItemId());
 	}
 
@@ -133,7 +133,7 @@ public class RecommendationSessionTest
 
 		session.applyPinQuote(1, quote(1, "coverage"));
 
-		assertNull(session.pinnedItemQuote());
+		assertNull(session.pin());
 	}
 
 	// -- skip: a skip adds an ID to the skip set and re-queries --
@@ -209,7 +209,7 @@ public class RecommendationSessionTest
 
 		assertTrue(session.skipIds().isEmpty());
 		assertEquals(RecommendationSession.NO_ITEM, session.pinnedItemId());
-		assertNull(session.pinnedItem());
+		assertNull(session.pin());
 	}
 
 	// -- The trade-horizon tier switch.
@@ -236,7 +236,7 @@ public class RecommendationSessionTest
 
 		assertTrue(session.skipIds().isEmpty());
 		assertEquals(RecommendationSession.NO_ITEM, session.pinnedItemId());
-		assertNull(session.pinnedItem());
+		assertNull(session.pin());
 	}
 
 	// -- The request-generation guard. A response requested under the
@@ -449,5 +449,142 @@ public class RecommendationSessionTest
 		session.clearPin();
 		session.applyResponse(Collections.singletonList(item(1)));
 		assertNull(session.pendingDecision().sourceId);
+	}
+
+	// -- Pin: one immutable value per transition, so a reader that captured
+	// it never mixes one answer's item with another's source or quote --
+
+	@Test
+	public void eachTransitionPublishesOneCompletePin()
+	{
+		RecommendationSession session = new RecommendationSession();
+		ShortlistItem first = item(1);
+		session.applyResponse(Collections.singletonList(first), 42L);
+		RecommendationSession.Pin fresh = session.pin();
+		assertPin(fresh, RecommendationSession.Pin.Stage.LISTED, first, 42L, null);
+
+		ShortlistItem refreshed = item(1);
+		session.applyResponse(Collections.singletonList(refreshed), 43L);
+		RecommendationSession.Pin updated = session.pin();
+		assertPin(updated, RecommendationSession.Pin.Stage.LISTED, refreshed, 43L, null);
+
+		session.applyResponse(Collections.singletonList(item(2)), 44L);
+		RecommendationSession.Pin dropped = session.pin();
+		assertPin(dropped, RecommendationSession.Pin.Stage.DROPPED, refreshed, 43L, null);
+
+		ItemQuote q = quote(1, "coverage");
+		session.applyPinQuote(1, q);
+		RecommendationSession.Pin requoted = session.pin();
+		assertPin(requoted, RecommendationSession.Pin.Stage.REQUOTED, refreshed, 43L, q);
+
+		session.clearPin();
+		assertNull(session.pin());
+		assertEquals(RecommendationSession.NO_ITEM, session.pinnedItemId());
+
+		// Every earlier capture still reads as it was published.
+		assertPin(fresh, RecommendationSession.Pin.Stage.LISTED, first, 42L, null);
+		assertPin(updated, RecommendationSession.Pin.Stage.LISTED, refreshed, 43L, null);
+		assertPin(dropped, RecommendationSession.Pin.Stage.DROPPED, refreshed, 43L, null);
+		assertPin(requoted, RecommendationSession.Pin.Stage.REQUOTED, refreshed, 43L, q);
+	}
+
+	@Test
+	public void aCapturedPinResolvesItsOwnDecisionAcrossLaterUpdates()
+	{
+		RecommendationSession session = new RecommendationSession();
+		session.applyResponse(Collections.singletonList(item(1)), 42L);
+		RecommendationSession.Pin shown = session.pin();
+
+		session.applyResponse(Collections.singletonList(item(2)), 43L);
+		session.applyPinQuote(1, quote(1, "coverage"));
+		session.accept();
+		session.applyResponse(Collections.singletonList(item(2)), 44L);
+
+		RecommendationSession.PendingDecision pending = shown.pendingDecision();
+		assertEquals(1, pending.itemId);
+		assertEquals(100, pending.buy);
+		assertEquals(Long.valueOf(42), pending.sourceId);
+		assertEquals("the session itself moved on to the next answer's item",
+			2, session.pinnedItemId());
+		assertEquals(Long.valueOf(44), session.pendingDecision().sourceId);
+	}
+
+	@Test
+	public void aRequotedPinKeepsTheRecommendationOfItsListedNumbers()
+	{
+		RecommendationSession session = new RecommendationSession();
+		session.applyResponse(Collections.singletonList(item(1)), 42L);
+		session.applyResponse(Collections.singletonList(item(2)), 43L);
+		session.applyPinQuote(1, quote(1, "min_net_margin"));
+
+		RecommendationSession.PendingDecision pending = session.pendingDecision();
+		assertEquals("the Quote's numbers", 90, pending.buy);
+		assertEquals(Long.valueOf(42), pending.sourceId);
+
+		session.applyResponse(Collections.singletonList(item(3)), 44L);
+		assertSame("a further drop keeps the landed Quote",
+			RecommendationSession.Pin.Stage.REQUOTED, session.pin().stage);
+		assertEquals(Long.valueOf(42), session.pendingDecision().sourceId);
+	}
+
+	@Test
+	public void aQuoteLandingAfterThePinIsListedAgainIsDropped()
+	{
+		RecommendationSession session = new RecommendationSession();
+		session.applyResponse(Collections.singletonList(item(1)), 42L);
+		session.applyResponse(Collections.singletonList(item(2)), 43L);
+		ShortlistItem relisted = item(1);
+		session.applyResponse(Collections.singletonList(relisted), 44L);
+
+		session.applyPinQuote(1, quote(1, "coverage"));
+
+		assertPin(session.pin(), RecommendationSession.Pin.Stage.LISTED, relisted, 44L, null);
+		assertEquals(Long.valueOf(44), session.pendingDecision().sourceId);
+	}
+
+	@Test
+	public void aRefreshReplacesARequotedPinWithTheListedNumbers()
+	{
+		RecommendationSession session = new RecommendationSession();
+		session.applyResponse(Collections.singletonList(item(1)), 42L);
+		session.applyResponse(Collections.singletonList(item(2)), 43L);
+		session.applyPinQuote(1, quote(1, "coverage"));
+
+		ShortlistItem relisted = item(1);
+		assertEquals(RecommendationSession.Outcome.UPDATED_IN_PLACE,
+			session.applyResponse(Collections.singletonList(relisted), 45L));
+
+		assertPin(session.pin(), RecommendationSession.Pin.Stage.LISTED, relisted, 45L, null);
+		assertEquals(100, session.pendingDecision().buy);
+	}
+
+	@Test
+	public void skipAcceptAndResetEachClearThePin()
+	{
+		RecommendationSession session = new RecommendationSession();
+		Runnable[] clears = {session::skip, session::accept, session::startNewSession,
+			session::exhaust, session::deactivate, session::clearPin};
+		for (Runnable clear : clears)
+		{
+			session.applyResponse(Collections.singletonList(item(1)), 42L);
+			session.applyResponse(Collections.singletonList(item(2)), 43L);
+			session.applyPinQuote(1, quote(1, "coverage"));
+			assertSame(RecommendationSession.Pin.Stage.REQUOTED, session.pin().stage);
+
+			clear.run();
+
+			assertNull(session.pin());
+			assertNull(session.pendingDecision());
+		}
+	}
+
+	private static void assertPin(RecommendationSession.Pin pin, RecommendationSession.Pin.Stage stage,
+		ShortlistItem item, Long sourceId, ItemQuote quote)
+	{
+		assertSame(stage, pin.stage);
+		assertEquals(item.getItemId(), pin.itemId);
+		assertSame(item, pin.item);
+		assertEquals(sourceId, pin.sourceId);
+		assertSame(quote, pin.quote);
 	}
 }

@@ -19,6 +19,9 @@ outcome **per finding**.
   that finding's note and report it `fixed`. If two findings genuinely cannot
   both be satisfied, fix neither and report both `failed` with the conflict
   named — that is a judgment call for a person.
+- For bug fixes and test coverage gaps, verify the regression test fails for
+  the intended reason against the original defect or a temporarily introduced
+  fault, then passes against correct code.
 - Run this repo's verification for whatever you touched, per `CONTRIBUTING.md`
   and `.github/workflows/pr-ci.yml`: at minimum `gofmt -l .`, `go vet ./...`,
   `go build -o bin/flip ./cmd/flip`, `go test ./internal/... ./cmd/...`, and (if

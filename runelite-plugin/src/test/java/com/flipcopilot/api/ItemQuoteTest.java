@@ -48,6 +48,29 @@ public class ItemQuoteTest
 	}
 
 	@Test
+	public void aProposalCappedToZeroKeepsItsPricesAndFullQuantity() throws Exception
+	{
+		ItemQuote quote = ItemQuote.of(fixture("quote-response-capped-zero.json"));
+
+		assertTrue(quote.hasQuote());
+		assertEquals(Integer.valueOf(4), quote.getBuy());
+		assertEquals(Integer.valueOf(7), quote.getSell());
+		assertEquals(Integer.valueOf(0), quote.getQty());
+		assertEquals(0.0, quote.getEProfit(), 0);
+		assertEquals(Integer.valueOf(20_000), quote.getFullQty());
+	}
+
+	@Test
+	public void aFullProposalBuysItsWholeQuantity() throws Exception
+	{
+		ItemQuote quote = ItemQuote.of(fixture("quote-response-full.json"));
+
+		assertTrue(quote.hasQuote());
+		assertEquals(Integer.valueOf(8_000), quote.getQty());
+		assertEquals(quote.getFullQty(), quote.getQty());
+	}
+
+	@Test
 	public void exhaustedQuoteKeepsSellAndRecordedPricesWithoutFreshBuyPrice() throws Exception
 	{
 		ItemQuote quote = ItemQuote.of(fixture("quote-response-exhausted.json"));
