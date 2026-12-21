@@ -16,7 +16,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/zachjustice/osrs-trader/internal/errorreport"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/errorreport"
 )
 
 // ErrorReports accepts a validated browser failure without waiting for its

@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/zachjustice/osrs-trader/e2e/harness"
+	"github.com/zachjustice/quality-flipping-algorithm/e2e/harness"
 )
 
 // A second device sees reconciled stock without the first device's local files.

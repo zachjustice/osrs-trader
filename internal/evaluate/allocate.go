@@ -3,7 +3,7 @@ package evaluate
 import (
 	"sort"
 
-	"github.com/zachjustice/osrs-trader/internal/config"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/config"
 )
 
 // Pick pairs an Evaluation with the Quote Allocate/AllocateLive chose for

@@ -6,7 +6,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/zachjustice/osrs-trader/e2e/harness"
+	"github.com/zachjustice/quality-flipping-algorithm/e2e/harness"
 )
 
 // A deployment without a config.yaml, like production, advises every Account

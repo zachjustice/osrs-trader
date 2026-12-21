@@ -1,4 +1,4 @@
-module github.com/zachjustice/osrs-trader/e2e
+module github.com/zachjustice/quality-flipping-algorithm/e2e
 
 go 1.25.0
 

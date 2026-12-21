@@ -12,9 +12,9 @@ import (
 
 	_ "modernc.org/sqlite"
 
-	"github.com/zachjustice/osrs-trader/internal/config"
-	"github.com/zachjustice/osrs-trader/internal/evaluate"
-	"github.com/zachjustice/osrs-trader/internal/store"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/config"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/evaluate"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/store"
 )
 
 // newTestStore opens a fresh market.db under t.TempDir().

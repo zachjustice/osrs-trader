@@ -17,9 +17,9 @@ import (
 	"time"
 	"weak"
 
-	"github.com/zachjustice/osrs-trader/internal/config"
-	"github.com/zachjustice/osrs-trader/internal/evaluate"
-	"github.com/zachjustice/osrs-trader/internal/snapshot"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/config"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/evaluate"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/snapshot"
 )
 
 // installed is a Store holding g, judged fresh at the fixture's score time.

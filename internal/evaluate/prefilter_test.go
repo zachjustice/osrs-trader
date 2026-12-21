@@ -9,9 +9,9 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/zachjustice/osrs-trader/internal/config"
-	"github.com/zachjustice/osrs-trader/internal/store"
-	"github.com/zachjustice/osrs-trader/internal/taxes"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/config"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/store"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/taxes"
 )
 
 func parseItemID(t *testing.T, s string) int64 {

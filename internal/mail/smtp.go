@@ -25,7 +25,7 @@ import (
 
 	gomail "github.com/wneessen/go-mail"
 
-	"github.com/zachjustice/osrs-trader/internal/tlsprobe"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/tlsprobe"
 )
 
 // dialTimeout bounds establishing the SMTP connection; sendTimeout bounds

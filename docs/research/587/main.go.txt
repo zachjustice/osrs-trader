@@ -4,7 +4,7 @@ import (
 	"log"
 	"os"
 
-	"github.com/zachjustice/osrs-trader/internal/calibrate"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/calibrate"
 )
 
 func main() {

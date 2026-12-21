@@ -14,7 +14,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/zachjustice/osrs-trader/internal/auth"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/auth"
 )
 
 func mkSuggestion(itemID int64, name string) Suggestion {

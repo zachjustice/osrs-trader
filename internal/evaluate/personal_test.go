@@ -4,7 +4,7 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/zachjustice/osrs-trader/internal/estimators"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/estimators"
 )
 
 func personalQuote() Quote {

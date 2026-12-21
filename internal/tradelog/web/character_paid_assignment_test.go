@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/zachjustice/osrs-trader/internal/journal"
-	"github.com/zachjustice/osrs-trader/internal/journal/journaltest"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/journal"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/journal/journaltest"
 )
 
 func paidReassign(t *testing.T, c *authClient, characterID, slotID, holder string) *httptest.ResponseRecorder {

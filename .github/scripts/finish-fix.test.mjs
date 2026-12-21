@@ -119,7 +119,7 @@ function finding(overrides = {}) {
 
 const batchArgs = {
   prNumber: "42",
-  ownerRepo: "zachjustice/osrs-trader",
+  ownerRepo: "zachjustice/quality-flipping-algorithm",
   model: "gpt-5.6-terra",
   effort: "high",
 };

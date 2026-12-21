@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/zachjustice/osrs-trader/e2e/harness"
+	"github.com/zachjustice/quality-flipping-algorithm/e2e/harness"
 )
 
 const scorerWait = 30 * time.Second

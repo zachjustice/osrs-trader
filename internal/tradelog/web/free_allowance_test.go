@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/zachjustice/osrs-trader/internal/access"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/access"
 )
 
 func billingOf(t *testing.T, c *authClient) billingResponse {

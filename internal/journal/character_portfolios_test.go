@@ -5,7 +5,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/zachjustice/osrs-trader/internal/auth"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/auth"
 )
 
 // One account and another each own two Characters. All four trade the same

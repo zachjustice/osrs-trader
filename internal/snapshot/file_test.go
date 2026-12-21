@@ -3,7 +3,7 @@ package snapshot
 import (
 	"encoding/binary"
 	"errors"
-	"github.com/zachjustice/osrs-trader/internal/config"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/config"
 	"math"
 	"os"
 	"path/filepath"
@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/zachjustice/osrs-trader/internal/evaluate"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/evaluate"
 )
 
 // edgeEvaluation carries the values a careless encoding loses: a pointer to

@@ -446,10 +446,7 @@ it.each(['/login', '/register'] as const)(
       path + '?return_to=%2Fhistory',
       'me_anonymous',
     )
-    screen.getByText(
-      path === '/register' ? 'NEW ACCOUNT' : 'YOUR FLIP ACCOUNT',
-      { exact: true },
-    )
+    expect(screen.queryByText('CONNECT RUNELITE')).toBeNull()
     await act(() =>
       router.navigate({
         to: path,

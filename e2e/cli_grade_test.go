@@ -7,7 +7,7 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/zachjustice/osrs-trader/e2e/harness"
+	"github.com/zachjustice/quality-flipping-algorithm/e2e/harness"
 )
 
 // `flip grade` scores journaled suggestions against collected 5m data

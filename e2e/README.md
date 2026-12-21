@@ -107,7 +107,7 @@ go test . -run TestWebHistoryViews -update   # package . only: other packages re
   `tools/capture`. Never hand-edit them. The Wiki JSON is compact on purpose,
   because pretty-printing cost about 1.9 MB.
 - `testdata/plugin/` holds Offer History Files from earlier Plugin versions.
-  `internal/tradelog/flipcopilot` tests read them, not this suite.
+  `internal/tradelog/legacyoffers` tests read them, not this suite.
 
 ### Re-capturing the Wiki corpus
 

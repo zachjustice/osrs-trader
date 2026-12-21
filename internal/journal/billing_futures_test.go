@@ -5,7 +5,7 @@ import (
 	"database/sql"
 	"testing"
 
-	"github.com/zachjustice/osrs-trader/internal/billing"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/billing"
 )
 
 func TestSetFutureIntervalKeepsQuantityAndRenewal(t *testing.T) {

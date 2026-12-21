@@ -11,8 +11,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/zachjustice/osrs-trader/internal/access"
-	"github.com/zachjustice/osrs-trader/internal/auth"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/access"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/auth"
 )
 
 // seedUses charges n acted-on ideas to owner's window opened at openedMs,

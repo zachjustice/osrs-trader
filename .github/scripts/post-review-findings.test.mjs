@@ -83,7 +83,7 @@ test("buildReviewedComment: names the sha, the provider, and the finding count",
 // From the PR #389 run that handed #381 back over one network blip.
 test("isTransientGhError: a TLS handshake timeout is retried", () => {
   const stderr =
-    'Post "https://api.github.com/repos/zachjustice/osrs-trader/pulls/389/comments": net/http: TLS handshake timeout\n';
+    'Post "https://api.github.com/repos/zachjustice/quality-flipping-algorithm/pulls/389/comments": net/http: TLS handshake timeout\n';
   assert.equal(isTransientGhError("", stderr), true);
 });
 

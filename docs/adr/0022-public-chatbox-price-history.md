@@ -1,10 +1,10 @@
-# Keep Chatbox price history independent of Flip access
+# Keep Chatbox price history independent of QFA access
 
 The RuneLite plugin reads historical averages directly from the OSRS Wiki
 so players can see market history even when disconnected or out of free
 suggestions. Live quotes and recommendations stay under server access
 rules. Direct requests expose the player's IP address and requested item
-to the Wiki and carry no Flip credentials or Character data.
+to the Wiki and carry no QFA credentials or Character data.
 
 ## Consequences
 

@@ -14,7 +14,7 @@ async function expectRequestGuidance(page: Page) {
   await expect(requests).toContainText('confirm that you own')
   await expect(requests).toContainText('remaining Paid access')
   await expect(requests).toContainText('recurring Subscription is canceled')
-  await expect(requests).toContainText('.runelite/flipcopilot')
+  await expect(requests).toContainText('.runelite/plugin-data/flip-copilot')
   await expect(requests).toContainText('locally recorded Offer data')
   await expect(requests).toContainText('saved snapshots')
   await expect(requests).toContainText('observations awaiting upload')

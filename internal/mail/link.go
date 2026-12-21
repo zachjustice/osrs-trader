@@ -12,7 +12,7 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/zachjustice/osrs-trader/internal/auth"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/auth"
 )
 
 // pagePathFor and the fixed page paths it returns live in content.go's

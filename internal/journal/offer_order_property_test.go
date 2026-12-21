@@ -9,7 +9,7 @@ import (
 	"sort"
 	"testing"
 
-	"github.com/zachjustice/osrs-trader/internal/tradelog/matching"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/tradelog/matching"
 )
 
 // offer_order_property_test.go is the order-independence property,

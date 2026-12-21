@@ -14,7 +14,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/zachjustice/osrs-trader/e2e/harness"
+	"github.com/zachjustice/quality-flipping-algorithm/e2e/harness"
 )
 
 var hourlyKey = regexp.MustCompile(`^hourly/flip-journal-20260921T141320Z-[0-9a-f]{12}\.tar\.gz\.age$`)

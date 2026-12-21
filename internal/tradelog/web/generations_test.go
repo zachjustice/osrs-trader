@@ -11,10 +11,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/zachjustice/osrs-trader/internal/clock"
-	"github.com/zachjustice/osrs-trader/internal/config"
-	"github.com/zachjustice/osrs-trader/internal/journal/journaltest"
-	"github.com/zachjustice/osrs-trader/internal/snapshot"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/clock"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/config"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/journal/journaltest"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/snapshot"
 )
 
 // cycler is a test market's tier scoring: the generation a flip scorer cycle

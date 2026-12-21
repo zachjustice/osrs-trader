@@ -1,11 +1,11 @@
 package snapshot
 
 import (
-	"github.com/zachjustice/osrs-trader/internal/config"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/config"
 	"reflect"
 	"testing"
 
-	"github.com/zachjustice/osrs-trader/internal/evaluate"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/evaluate"
 )
 
 func live(p evaluate.Profile, gold int64, slots int, exclude ...int64) Live {

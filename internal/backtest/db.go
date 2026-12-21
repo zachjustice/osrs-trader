@@ -6,10 +6,10 @@ import (
 	"slices"
 	"sort"
 
-	"github.com/zachjustice/osrs-trader/internal/config"
-	"github.com/zachjustice/osrs-trader/internal/evaluate"
-	"github.com/zachjustice/osrs-trader/internal/series"
-	"github.com/zachjustice/osrs-trader/internal/store"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/config"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/evaluate"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/series"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/store"
 )
 
 const dbNote = "Note: 5m-bucket replay from collected data (no staleness check); " +

@@ -14,8 +14,8 @@ import (
 	"path"
 	"strings"
 
-	"github.com/zachjustice/osrs-trader/internal/auth"
-	"github.com/zachjustice/osrs-trader/internal/journal"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/auth"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/journal"
 )
 
 // RoutePolicy is who may reach a route. The zero value (policyUnset) is

@@ -19,7 +19,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/zachjustice/osrs-trader/e2e/harness"
+	"github.com/zachjustice/quality-flipping-algorithm/e2e/harness"
 )
 
 func e2eObservation(eventID, uuid string, seq, observedAt, filled int64, state, kind string, extra ...map[string]any) map[string]any {

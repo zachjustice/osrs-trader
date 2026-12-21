@@ -12,7 +12,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/zachjustice/osrs-trader/internal/httpsverify"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/httpsverify"
 )
 
 // verify-https is the operator's check after a public certificate rollout

@@ -3,8 +3,8 @@ package evaluate
 import (
 	"testing"
 
-	"github.com/zachjustice/osrs-trader/internal/config"
-	"github.com/zachjustice/osrs-trader/internal/estimators"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/config"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/estimators"
 )
 
 // nearCertain is an Estimate whose LCB is extremely close to 1.0 (but not

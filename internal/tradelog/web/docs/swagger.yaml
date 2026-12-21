@@ -2244,7 +2244,7 @@ info:
     at the 20-second deadline may follow a saved Recommendation, which a retry with
     the same Idempotency-Key replays without spending more. Either is safe to retry
     after Retry-After.
-  title: flip trade-log API
+  title: Quality Flipping Algorithm (QFA) trade-log API
   version: "1.0"
 paths:
   /api/auth/authorize:

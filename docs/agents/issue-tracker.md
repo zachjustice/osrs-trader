@@ -1,6 +1,6 @@
 # Issue tracker: GitHub
 
-Issues live in GitHub (`zachjustice/osrs-trader`); use `gh`. "Publish to the
+Issues live in GitHub (`zachjustice/quality-flipping-algorithm`); use `gh`. "Publish to the
 issue tracker" means create an issue. Labels: [`triage-labels.md`](triage-labels.md).
 
 ## Commands
@@ -39,7 +39,7 @@ accurate. When fetching a ticket to assess scope or readiness, read its parent,
 children and blockers too. Read before adding, and add only missing edges:
 
 ```sh
-repo=zachjustice/osrs-trader
+repo=zachjustice/quality-flipping-algorithm
 num_id() { gh api "repos/$repo/issues/$1" --jq .id; }
 
 gh api "repos/$repo/issues/$child/parent"

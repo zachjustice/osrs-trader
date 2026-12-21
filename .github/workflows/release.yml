@@ -113,7 +113,7 @@ jobs:
         with:
           node-version: '22'
 
-      - name: Build flip for the host
+      - name: Build QFA for the host
         if: steps.plan.outputs.skip == 'false'
         env:
           GOOS: linux
@@ -139,7 +139,7 @@ jobs:
         id: upload
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: flip-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
+          name: quality-flipping-algorithm-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
           path: ${{ runner.temp }}/release/
           if-no-files-found: error
           include-hidden-files: true
@@ -221,7 +221,7 @@ jobs:
           unit="flip-deploy-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           echo "Deploying $COMMIT as $unit"
           set +e
-          remote sudo -n systemd-run --unit="$unit" "--description='flip deploy $COMMIT'" \
+          remote sudo -n systemd-run --unit="$unit" "--description='QFA deploy $COMMIT'" \
             --service-type=exec --wait --collect --quiet --property=RuntimeMaxSec=40min \
             /bin/bash "$upload/deploy-release.sh" "$upload" "$COMMIT"
           status=$?

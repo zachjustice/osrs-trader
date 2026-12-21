@@ -12,7 +12,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/zachjustice/osrs-trader/e2e/harness"
+	"github.com/zachjustice/quality-flipping-algorithm/e2e/harness"
 )
 
 func TestWebExhaustedAllowanceKeepsOnlyAllocatedSellGuidance(t *testing.T) {

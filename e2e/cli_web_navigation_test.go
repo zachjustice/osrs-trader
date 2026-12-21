@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/zachjustice/osrs-trader/e2e/harness"
+	"github.com/zachjustice/quality-flipping-algorithm/e2e/harness"
 )
 
 func isolatedWebClient(t *testing.T, proc *harness.WebProcess) *http.Client {
@@ -56,6 +56,15 @@ func e2eLoginWithClient(t *testing.T, proc *harness.WebProcess, client *http.Cli
 	got := readAndClose(t, resp)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("login %s = %d: %s", email, resp.StatusCode, got)
+	}
+}
+
+func TestWebCommandDiscoverableWithoutAccount(t *testing.T) {
+	t.Parallel()
+	w := harness.NewWorkdir(t)
+	root := w.RunRaw(t, "", 0, "--help")
+	if root.ExitCode != 0 || !regexp.MustCompile(`(?m)^ +web +`).MatchString(root.Stdout) {
+		t.Fatalf("web command not discoverable without an Account: exit=%d stdout=%q stderr=%q", root.ExitCode, root.Stdout, root.Stderr)
 	}
 }
 

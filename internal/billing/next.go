@@ -1,6 +1,6 @@
 package billing
 
-import "github.com/zachjustice/osrs-trader/internal/access"
+import "github.com/zachjustice/quality-flipping-algorithm/internal/access"
 
 // State is where an Account stands between paid capacity and renewal grace.
 // It is derived from the billing row, never stored.

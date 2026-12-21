@@ -10,7 +10,7 @@ package web
 import (
 	"context"
 
-	"github.com/zachjustice/osrs-trader/internal/evaluate"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/evaluate"
 )
 
 // Market is the on-demand item path: cmd/flip implements it over one item's

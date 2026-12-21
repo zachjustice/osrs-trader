@@ -73,7 +73,7 @@ function epic(t, tickets) {
   `);
   stub("git", `
 case " $* " in
-  *" remote get-url "*" origin ") echo git@github.com:zachjustice/osrs-trader.git; exit 0 ;;
+  *" remote get-url "*" origin ") echo git@github.com:zachjustice/quality-flipping-algorithm.git; exit 0 ;;
   *" push "*) echo "$*" >> "$EPIC_STATE.pushes" ;;
   *" fetch --quiet origin +refs/heads/main:refs/remotes/origin/main "*)
     if [ -e "$HOME/advance-on-fetch" ] && [ ! -e "$HOME/fetch-advanced" ]; then

@@ -4,8 +4,8 @@ import (
 	"cmp"
 	"slices"
 
-	"github.com/zachjustice/osrs-trader/internal/journal"
-	"github.com/zachjustice/osrs-trader/internal/snapshot"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/journal"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/snapshot"
 )
 
 // sellGuidance is the only advice a free_exhausted Character receives: how

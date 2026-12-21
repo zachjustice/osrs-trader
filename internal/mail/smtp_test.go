@@ -12,8 +12,8 @@ import (
 
 	gomail "github.com/wneessen/go-mail"
 
-	"github.com/zachjustice/osrs-trader/internal/auth"
-	"github.com/zachjustice/osrs-trader/internal/tlsprobe"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/auth"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/tlsprobe"
 )
 
 func testSMTPConfig(t *testing.T, maxConcurrent int) Config {
