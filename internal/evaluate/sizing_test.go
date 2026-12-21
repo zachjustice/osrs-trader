@@ -4,8 +4,8 @@ import (
 	"math"
 	"testing"
 
-	"github.com/zachjustice/osrs-trader/internal/estimators"
-	"github.com/zachjustice/osrs-trader/internal/series"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/estimators"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/series"
 )
 
 // sizeQtyFixture is a shared per-item cleaned-series map (avoids repeating

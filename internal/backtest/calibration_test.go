@@ -1,44 +1,46 @@
 package backtest
 
 import (
+	"math"
 	"testing"
 
-	"github.com/zachjustice/osrs-trader/internal/config"
-	"github.com/zachjustice/osrs-trader/internal/evaluate"
-	"github.com/zachjustice/osrs-trader/internal/series"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/config"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/evaluate"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/series"
 )
+
+// approxFinite fails a NaN or infinite mean, which approxEqual's tolerance
+// comparison would otherwise accept.
+func approxFinite(t *testing.T, got, want float64, msg string) {
+	t.Helper()
+	if math.IsNaN(got) || math.IsInf(got, 0) {
+		t.Errorf("%s: got %v, want finite %v", msg, got, want)
+		return
+	}
+	approxEqual(t, got, want, 1e-12, msg)
+}
 
 // A selection whose buy never touched says nothing about the conditional
 // sell-touch probability, so its quote must not move the predicted sell mean.
+// Two buy-touched selections with different sell quotes make the mean depend
+// on every eligible quote, not just the first.
 func TestTouchCalibrationConditionsSellOnBuyTouch(t *testing.T) {
 	var c touchCalibration
 	c.observe(0.60, 0.90, false, false) // no buy touch
 	c.observe(0.40, 0.20, true, false)  // bought, sell never touched
-
-	if got := len(c.predBuy); got != 2 {
-		t.Errorf("buy observations: got %d, want 2", got)
-	}
-	if got := len(c.realBuy); got != 2 {
-		t.Errorf("realized buy observations: got %d, want 2", got)
-	}
-	if got := len(c.predSell); got != 1 {
-		t.Fatalf("sell observations: got %d, want 1", got)
-	}
-	if got := len(c.realSell); got != 1 {
-		t.Fatalf("realized sell observations: got %d, want 1", got)
-	}
+	c.observe(0.20, 0.40, true, true)   // bought and sold
 
 	var res Result
 	c.report(&res)
 	if !res.HasBuyTouch || !res.HasSellTouch {
 		t.Fatalf("HasBuyTouch=%v HasSellTouch=%v, want both true", res.HasBuyTouch, res.HasSellTouch)
 	}
-	approxEqual(t, res.PredBuyTouch, 0.50, 1e-12, "PredBuyTouch")
-	approxEqual(t, res.RealBuyTouch, 0.50, 1e-12, "RealBuyTouch")
-	approxEqual(t, res.PredSellTouch, 0.20, 1e-12, "PredSellTouch")
-	approxEqual(t, res.RealSellTouch, 0.0, 1e-12, "RealSellTouch")
-	if res.sellTouchN != 1 {
-		t.Errorf("sell denominator: got %d, want 1", res.sellTouchN)
+	approxFinite(t, res.PredBuyTouch, (0.60+0.40+0.20)/3, "PredBuyTouch")
+	approxFinite(t, res.RealBuyTouch, 2.0/3, "RealBuyTouch")
+	approxFinite(t, res.PredSellTouch, (0.20+0.40)/2, "PredSellTouch")
+	approxFinite(t, res.RealSellTouch, 0.5, "RealSellTouch")
+	if res.sellTouchN != 2 {
+		t.Errorf("sell denominator: got %d, want 2", res.sellTouchN)
 	}
 }
 
@@ -52,8 +54,13 @@ func TestTouchCalibrationNoBuyTouchHasNoSellTouch(t *testing.T) {
 	if !res.HasBuyTouch {
 		t.Error("HasBuyTouch: got false, want true")
 	}
+	approxFinite(t, res.PredBuyTouch, 0.45, "PredBuyTouch")
+	approxFinite(t, res.RealBuyTouch, 0, "RealBuyTouch")
 	if res.HasSellTouch {
 		t.Errorf("HasSellTouch: got true with no buy touch (PredSellTouch=%v)", res.PredSellTouch)
+	}
+	if res.sellTouchN != 0 {
+		t.Errorf("sell denominator: got %d, want 0", res.sellTouchN)
 	}
 }
 

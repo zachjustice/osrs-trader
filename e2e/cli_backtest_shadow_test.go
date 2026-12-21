@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/zachjustice/osrs-trader/e2e/harness"
+	"github.com/zachjustice/quality-flipping-algorithm/e2e/harness"
 )
 
 // The shadow-audit market: 174 hours of five-minute rows, enough for the

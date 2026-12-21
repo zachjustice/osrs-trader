@@ -13,12 +13,12 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/zachjustice/osrs-trader/internal/artifactstore"
-	"github.com/zachjustice/osrs-trader/internal/billing"
-	"github.com/zachjustice/osrs-trader/internal/errorreport"
-	"github.com/zachjustice/osrs-trader/internal/mail"
-	"github.com/zachjustice/osrs-trader/internal/tlsprobe"
-	tlweb "github.com/zachjustice/osrs-trader/internal/tradelog/web"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/artifactstore"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/billing"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/errorreport"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/mail"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/tlsprobe"
+	tlweb "github.com/zachjustice/quality-flipping-algorithm/internal/tradelog/web"
 )
 
 // tls-readiness is the provider half of the post-quantum readiness check

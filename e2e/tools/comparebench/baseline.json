@@ -1,0 +1,284 @@
+{
+  "workload": "paired-compare-v1",
+  "started": "2026-12-21T00:15:40.723447266Z",
+  "machine": {
+    "os": "linux",
+    "arch": "arm64",
+    "kernel": "Linux 6.8.0-117-generic",
+    "logical_cpus": 2,
+    "memory_bytes": 4094451712
+  },
+  "build": {
+    "binary": "/tmp/bench-base/flip",
+    "sha256": "7e9a353fa243fdca0d180d495bb9fb9c0865107b845b3704e8bd3b3b325d3f12",
+    "go_version": "go1.26.12",
+    "vcs_revision": "d2162a332a79bbfc861867088c506a87e0f04c40",
+    "vcs_time": "2026-12-21T00:15:37Z",
+    "vcs_modified": false,
+    "tags": "pprof",
+    "source": "/tmp/work",
+    "source_revision": "d2162a332a79bbfc861867088c506a87e0f04c40"
+  },
+  "settings": {
+    "cold": 5,
+    "warm": 5,
+    "profile": true,
+    "command": [
+      "flip",
+      "backtest",
+      "compare",
+      "--manifest",
+      "manifest.json",
+      "--json",
+      "--export-dir",
+      "DIR"
+    ],
+    "env": {
+      "GODEBUG": "",
+      "GOGC": "",
+      "GOMAXPROCS": "",
+      "GOMEMLIMIT": ""
+    }
+  },
+  "code_version": "d2162a332a79bbfc861867088c506a87e0f04c40",
+  "runs": [
+    {
+      "phase": "cold",
+      "wall_seconds": 9.536928034,
+      "user_seconds": 10.470279,
+      "sys_seconds": 0.17046,
+      "max_rss_bytes": 71487488,
+      "allocations": {
+        "total_alloc_bytes": 13295302392,
+        "mallocs": 36431162,
+        "frees": 36330354,
+        "heap_sys_bytes": 37289984,
+        "sys_bytes": 45394200,
+        "num_gc": 1139,
+        "pause_total_ns": 37994925
+      }
+    },
+    {
+      "phase": "cold",
+      "wall_seconds": 9.557899947,
+      "user_seconds": 10.324819,
+      "sys_seconds": 0.178996,
+      "max_rss_bytes": 84627456,
+      "allocations": {
+        "total_alloc_bytes": 13295303704,
+        "mallocs": 36431130,
+        "frees": 36330385,
+        "heap_sys_bytes": 49872896,
+        "sys_bytes": 58304792,
+        "num_gc": 1098,
+        "pause_total_ns": 42821922
+      }
+    },
+    {
+      "phase": "cold",
+      "wall_seconds": 9.445111032,
+      "user_seconds": 10.34682,
+      "sys_seconds": 0.186248,
+      "max_rss_bytes": 88162304,
+      "allocations": {
+        "total_alloc_bytes": 13295331328,
+        "mallocs": 36431347,
+        "frees": 36329895,
+        "heap_sys_bytes": 54034432,
+        "sys_bytes": 62298376,
+        "num_gc": 1142,
+        "pause_total_ns": 35275659
+      }
+    },
+    {
+      "phase": "cold",
+      "wall_seconds": 9.456048425,
+      "user_seconds": 10.401517,
+      "sys_seconds": 0.153509,
+      "max_rss_bytes": 71163904,
+      "allocations": {
+        "total_alloc_bytes": 13295380296,
+        "mallocs": 36432157,
+        "frees": 36331212,
+        "heap_sys_bytes": 37289984,
+        "sys_bytes": 45324552,
+        "num_gc": 1148,
+        "pause_total_ns": 37043599
+      }
+    },
+    {
+      "phase": "cold",
+      "wall_seconds": 9.478552607,
+      "user_seconds": 10.409992,
+      "sys_seconds": 0.179551,
+      "max_rss_bytes": 71266304,
+      "allocations": {
+        "total_alloc_bytes": 13295821520,
+        "mallocs": 36431069,
+        "frees": 36349501,
+        "heap_sys_bytes": 37322752,
+        "sys_bytes": 45324552,
+        "num_gc": 1141,
+        "pause_total_ns": 36433662
+      }
+    },
+    {
+      "phase": "warm",
+      "wall_seconds": 9.364473936,
+      "user_seconds": 10.263851,
+      "sys_seconds": 0.169691,
+      "max_rss_bytes": 70561792,
+      "allocations": {
+        "total_alloc_bytes": 13295345016,
+        "mallocs": 36432083,
+        "frees": 36326309,
+        "heap_sys_bytes": 37355520,
+        "sys_bytes": 45066520,
+        "num_gc": 1136,
+        "pause_total_ns": 36701997
+      }
+    },
+    {
+      "phase": "warm",
+      "wall_seconds": 9.459917102,
+      "user_seconds": 10.357881,
+      "sys_seconds": 0.171097,
+      "max_rss_bytes": 70930432,
+      "allocations": {
+        "total_alloc_bytes": 13295339968,
+        "mallocs": 36432027,
+        "frees": 36330821,
+        "heap_sys_bytes": 37355520,
+        "sys_bytes": 45328664,
+        "num_gc": 1138,
+        "pause_total_ns": 37537029
+      }
+    },
+    {
+      "phase": "warm",
+      "wall_seconds": 9.626793281,
+      "user_seconds": 10.518779,
+      "sys_seconds": 0.177451,
+      "max_rss_bytes": 71307264,
+      "allocations": {
+        "total_alloc_bytes": 13295836784,
+        "mallocs": 36431548,
+        "frees": 36350082,
+        "heap_sys_bytes": 41549824,
+        "sys_bytes": 49588504,
+        "num_gc": 1131,
+        "pause_total_ns": 36366175
+      }
+    },
+    {
+      "phase": "warm",
+      "wall_seconds": 9.426453265,
+      "user_seconds": 10.305064,
+      "sys_seconds": 0.197847,
+      "max_rss_bytes": 70860800,
+      "allocations": {
+        "total_alloc_bytes": 13295343832,
+        "mallocs": 36432013,
+        "frees": 36331412,
+        "heap_sys_bytes": 41549824,
+        "sys_bytes": 49518856,
+        "num_gc": 1143,
+        "pause_total_ns": 35481752
+      }
+    },
+    {
+      "phase": "warm",
+      "wall_seconds": 9.530296207,
+      "user_seconds": 10.418281,
+      "sys_seconds": 0.183604,
+      "max_rss_bytes": 70770688,
+      "allocations": {
+        "total_alloc_bytes": 13295295312,
+        "mallocs": 36431345,
+        "frees": 36330101,
+        "heap_sys_bytes": 37355520,
+        "sys_bytes": 44996872,
+        "num_gc": 1147,
+        "pause_total_ns": 35015118
+      }
+    },
+    {
+      "phase": "profile",
+      "wall_seconds": 9.373483304,
+      "user_seconds": 10.231932,
+      "sys_seconds": 0.162284,
+      "max_rss_bytes": 80834560,
+      "allocations": {
+        "total_alloc_bytes": 13302263824,
+        "mallocs": 36449796,
+        "frees": 36332744,
+        "heap_sys_bytes": 49807360,
+        "sys_bytes": 57977112,
+        "num_gc": 1049,
+        "pause_total_ns": 33497218
+      },
+      "profiles": [
+        "/tmp/bench-base/profile/cpu.pprof",
+        "/tmp/bench-base/profile/heap.pprof"
+      ]
+    }
+  ],
+  "summary": {
+    "cold": {
+      "runs": 5,
+      "wall_seconds": [
+        9.445111032,
+        9.478552607,
+        9.557899947
+      ],
+      "cpu_seconds": [
+        10.503815,
+        10.555026,
+        10.640739
+      ],
+      "max_rss_bytes": [
+        71163904,
+        71487488,
+        88162304
+      ],
+      "total_alloc_bytes": [
+        13295302392,
+        13295331328,
+        13295821520
+      ],
+      "mallocs": [
+        36431069,
+        36431162,
+        36432157
+      ]
+    },
+    "warm": {
+      "runs": 5,
+      "wall_seconds": [
+        9.364473936,
+        9.459917102,
+        9.626793281
+      ],
+      "cpu_seconds": [
+        10.433542000000001,
+        10.528978,
+        10.69623
+      ],
+      "max_rss_bytes": [
+        70561792,
+        70860800,
+        71307264
+      ],
+      "total_alloc_bytes": [
+        13295295312,
+        13295343832,
+        13295836784
+      ],
+      "mallocs": [
+        36431345,
+        36432013,
+        36432083
+      ]
+    }
+  }
+}

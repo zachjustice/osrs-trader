@@ -21,9 +21,9 @@ import (
 	"github.com/google/uuid"
 	"golang.org/x/time/rate"
 
-	"github.com/zachjustice/osrs-trader/internal/auth"
-	"github.com/zachjustice/osrs-trader/internal/ratelimit"
-	"github.com/zachjustice/osrs-trader/internal/snapshot"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/auth"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/ratelimit"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/snapshot"
 )
 
 func TestRecommendationsRequireExactlyOneIdempotencyKeyUUID(t *testing.T) {

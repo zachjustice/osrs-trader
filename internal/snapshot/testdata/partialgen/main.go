@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/zachjustice/osrs-trader/internal/snapshot"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/snapshot"
 )
 
 func main() {

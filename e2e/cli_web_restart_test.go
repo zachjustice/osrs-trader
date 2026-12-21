@@ -11,13 +11,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/zachjustice/osrs-trader/e2e/harness"
+	"github.com/zachjustice/quality-flipping-algorithm/e2e/harness"
 )
 
 // Ten cold Quotes from one Account hold all eight work slots and queue two
 // more, and on-demand evaluation runs two at a time, so the last answers
 // several seconds after SIGTERM: longer than the drain flip web used to cap
-// at 5 s. Every one of them, waiting for a slot or running, is answered.
+// at 5 s. Every one of them, waiting for a slot or running, is answered with
+// its own item's Quote.
 func TestWebAnswersEveryRequestInFlightAtSIGTERM(t *testing.T) {
 	t.Parallel()
 	w := seedRecommendationsWorkdir(t)
@@ -25,7 +26,9 @@ func TestWebAnswersEveryRequestInFlightAtSIGTERM(t *testing.T) {
 	clock := harness.NewMutableClock(t, w, marketFixtureNow)
 	proc := startQuoteCacheWeb(t, w, fw, clock, map[string]string{"FLIP_LOG_WORK_ADMISSIONS": "1"})
 	a := loginFollowing(t, proc, recEmailA)
-	waitForQuoteSnapshot(t, a, proc.BaseURL)
+	// Readiness is read from /health rather than a Quote, so every Quote
+	// admission in the log, however late it is read, is one of the ten.
+	waitForHealth(t, a, proc.BaseURL, http.StatusOK)
 
 	cold := coldQuoteItems(t, fw)
 	if len(cold) < 10 {
@@ -34,8 +37,6 @@ func TestWebAnswersEveryRequestInFlightAtSIGTERM(t *testing.T) {
 	cold = cold[:10]
 	fw.SetTimeseriesDelay(600 * time.Millisecond)
 
-	// waitForQuoteSnapshot's own Quotes logged before these.
-	before := len(proc.Stderr())
 	replies := make(chan []quoteReply, 1)
 	go func() { replies <- quoteAllAtOnce(t, a, proc.BaseURL, cold, quoteOpen) }()
 	// SIGTERM waits until flip web reports every Quote in a work slot or
@@ -43,7 +44,7 @@ func TestWebAnswersEveryRequestInFlightAtSIGTERM(t *testing.T) {
 	// Shutdown begins is dropped unanswered, however completely the client
 	// wrote it, so only the server can say a Quote was admitted.
 	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
-		running, queued := quoteAdmissions(proc.Stderr()[before:])
+		running, queued := quoteAdmissions(proc.Stderr())
 		if running == 8 && queued == 2 {
 			break
 		}
@@ -57,8 +58,8 @@ func TestWebAnswersEveryRequestInFlightAtSIGTERM(t *testing.T) {
 	}
 
 	for i, reply := range <-replies {
-		if reply.status != http.StatusOK {
-			t.Errorf("Quote for item %d in flight at SIGTERM = %d: %s", cold[i], reply.status, reply.raw)
+		if q := decodeQuote(t, reply.status, reply.raw, reply.header); q.ItemID != cold[i] || q.UserID != recUserA {
+			t.Errorf("Quote for item %d in flight at SIGTERM = %+v", cold[i], q)
 		}
 	}
 	if answered := time.Since(signaled); answered <= 5*time.Second {

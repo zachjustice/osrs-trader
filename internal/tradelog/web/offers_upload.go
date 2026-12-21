@@ -19,7 +19,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/zachjustice/osrs-trader/internal/journal"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/journal"
 )
 
 const (

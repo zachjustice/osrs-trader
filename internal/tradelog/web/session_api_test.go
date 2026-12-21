@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/zachjustice/osrs-trader/internal/auth"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/auth"
 )
 
 func (c *authClient) deleteCSRF(path string) *httptest.ResponseRecorder {

@@ -16,8 +16,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/zachjustice/osrs-trader/internal/auth"
-	"github.com/zachjustice/osrs-trader/internal/config"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/auth"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/config"
 )
 
 // Distinctive source Account ids: every identifying value populatedAccount
@@ -1140,51 +1140,257 @@ func TestResearchExportCancelsWhileWaitingForLock(t *testing.T) {
 	}
 }
 
-func TestResearchExportSyncsManifestBeforeDatabaseLink(t *testing.T) {
-	source := researchFixture(t)
-	out := filepath.Join(t.TempDir(), "research.db")
-	oldSync := researchExportSyncDir
-	defer func() {
-		researchExportSyncDir = oldSync
-		researchExportStageHook = nil
-	}()
-	syncs := 0
-	researchExportSyncDir = func(dir string) error {
-		if err := oldSync(dir); err != nil {
-			return err
-		}
-		syncs++
-		return nil
+// researchDirSync is one successful sync through researchExportSyncDir:
+// whether the directory synced was the export's destination, and the names it
+// held when the sync returned.
+type researchDirSync struct {
+	destination bool
+	names       map[string]bool
+}
+
+// researchSyncRecorder observes directory syncs during an export to out. It
+// identifies the destination by inode, so a staging directory holding the
+// same basenames does not pass for it.
+type researchSyncRecorder struct {
+	t     *testing.T
+	out   string
+	dest  os.FileInfo
+	syncs []researchDirSync
+	calls int
+	// redirect, when set, picks the directory the nth seam call really syncs,
+	// standing in for a publication that syncs the wrong one; "" skips it.
+	redirect func(call int, dir string) string
+	sync     func(string) error
+}
+
+func recordResearchSyncs(t *testing.T, out string) *researchSyncRecorder {
+	t.Helper()
+	dest, err := os.Stat(filepath.Dir(out))
+	if err != nil {
+		t.Fatal(err)
 	}
-	researchExportStageHook = func(s researchExportStage) error {
-		if s != researchStageManifestPublished {
+	r := &researchSyncRecorder{t: t, out: out, dest: dest, sync: researchExportSyncDir}
+	t.Cleanup(func() { researchExportSyncDir = r.sync })
+	researchExportSyncDir = func(dir string) error {
+		r.calls++
+		if r.redirect != nil {
+			if dir = r.redirect(r.calls, dir); dir == "" {
+				return nil
+			}
+		}
+		return r.syncAndObserve(dir)
+	}
+	return r
+}
+
+func (r *researchSyncRecorder) syncAndObserve(dir string) error {
+	if err := r.sync(dir); err != nil {
+		return err
+	}
+	info, err := os.Stat(dir)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	names := map[string]bool{}
+	for _, e := range entries {
+		names[e.Name()] = true
+	}
+	r.syncs = append(r.syncs, researchDirSync{destination: os.SameFile(info, r.dest), names: names})
+	return nil
+}
+
+// stagingDir is the export's private staging directory beside out.
+func (r *researchSyncRecorder) stagingDir() string {
+	found, _ := filepath.Glob(filepath.Join(filepath.Dir(r.out), ".research-export-*"))
+	if len(found) != 1 {
+		r.t.Fatalf("staging directories = %v, want one", found)
+	}
+	return found[0]
+}
+
+// manifestBoundary is the index of the first destination sync that saw the
+// manifest without the database, or -1 when no such sync preceded every
+// destination sync that saw the database.
+func (r *researchSyncRecorder) manifestBoundary() int {
+	db, manifest := filepath.Base(r.out), filepath.Base(ResearchManifestPath(r.out))
+	for i, s := range r.syncs {
+		switch {
+		case !s.destination:
+		case s.names[db]:
+			return -1
+		case s.names[manifest]:
+			return i
+		}
+	}
+	return -1
+}
+
+// publicationError explains why the recorded syncs do not make the pair
+// durable in order: the manifest's entry before the database is linked, then
+// both entries before the export reports success.
+func (r *researchSyncRecorder) publicationError() error {
+	i := r.manifestBoundary()
+	if i < 0 {
+		return errors.New("no destination sync saw the manifest before the database was linked")
+	}
+	db, manifest := filepath.Base(r.out), filepath.Base(ResearchManifestPath(r.out))
+	for _, s := range r.syncs[i+1:] {
+		if s.destination && s.names[db] && s.names[manifest] {
 			return nil
 		}
-		if syncs != 1 {
-			t.Errorf("directory synced %d times before database link, want 1", syncs)
+	}
+	return errors.New("no later destination sync saw both the manifest and the database")
+}
+
+// researchCollidingBasenames include the staging directory's own file names,
+// so a sync of staging would show the same names as the destination.
+var researchCollidingBasenames = []string{"research.db", "export.db", "build.db"}
+
+// requireReadableResearchPair checks that the pair at out verifies against m
+// and opens as a journal holding every Account.
+func requireReadableResearchPair(t *testing.T, out string, m ResearchManifest) {
+	t.Helper()
+	got, err := VerifyResearchExport(out)
+	if err != nil || got.DatabaseSHA256 != m.DatabaseSHA256 {
+		t.Fatalf("VerifyResearchExport = %+v, %v; exported %+v", got, err, m)
+	}
+	if n := countWhere(t, openExport(t, out), `SELECT count(*) FROM users`); n != len(m.Accounts) || n == 0 {
+		t.Fatalf("export holds %d Accounts, manifest lists %v", n, m.Accounts)
+	}
+}
+
+// These tests observe the order of directory entries at each sync; they do
+// not simulate power loss.
+func TestResearchExportSyncsManifestThenPairInTheDestination(t *testing.T) {
+	source := researchFixture(t)
+	for _, base := range researchCollidingBasenames {
+		for _, extra := range []bool{false, true} {
+			name := base
+			if extra {
+				name += "/extra-syncs"
+			}
+			t.Run(name, func(t *testing.T) {
+				out := filepath.Join(t.TempDir(), base)
+				r := recordResearchSyncs(t, out)
+				if extra {
+					// Syncs of the destination before its manifest exists and
+					// of staging are harmless and must not confuse the check.
+					researchExportStageHook = func(s researchExportStage) error {
+						if s != researchStagePublicationWrite {
+							return nil
+						}
+						return errors.Join(r.syncAndObserve(filepath.Dir(out)), r.syncAndObserve(r.stagingDir()))
+					}
+					t.Cleanup(func() { researchExportStageHook = nil })
+				}
+				m, err := ExportResearch(context.Background(), source, out, 1)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := r.publicationError(); err != nil {
+					t.Fatal(err)
+				}
+				requireReadableResearchPair(t, out, m)
+			})
 		}
-		if _, err := os.Lstat(ResearchManifestPath(out)); err != nil {
-			t.Errorf("manifest missing before database link: %v", err)
+	}
+}
+
+func TestResearchExportInterruptedAfterManifestSyncRetries(t *testing.T) {
+	source := researchFixture(t)
+	for _, base := range researchCollidingBasenames {
+		t.Run(base, func(t *testing.T) {
+			out := filepath.Join(t.TempDir(), base)
+			r := recordResearchSyncs(t, out)
+			reached := false
+			researchExportStageHook = func(s researchExportStage) error {
+				if s != researchStageManifestPublished {
+					return nil
+				}
+				reached = true
+				if r.manifestBoundary() < 0 {
+					t.Error("manifest was not synced in the destination before the interruption")
+				}
+				if _, err := os.Lstat(out); !os.IsNotExist(err) {
+					t.Errorf("database exists before its link: %v", err)
+				}
+				return context.Canceled
+			}
+			t.Cleanup(func() { researchExportStageHook = nil })
+			if _, err := ExportResearch(context.Background(), source, out, 1); !errors.Is(err, context.Canceled) {
+				t.Fatalf("interrupted export error = %v, want cancellation", err)
+			}
+			if !reached {
+				t.Fatal("manifest boundary was never reached")
+			}
+			researchPairAbsent(t, out)
+
+			researchExportStageHook = nil
+			r.syncs = nil
+			m, err := ExportResearch(context.Background(), source, out, 2)
+			if err != nil {
+				t.Fatalf("retry: %v", err)
+			}
+			if err := r.publicationError(); err != nil {
+				t.Fatalf("retry: %v", err)
+			}
+			requireReadableResearchPair(t, out, m)
+		})
+	}
+}
+
+// TestResearchExportSyncCheckRejectsMisdirectedSyncs runs real exports whose
+// boundary syncs are moved, and shows the recorder refuses each.
+func TestResearchExportSyncCheckRejectsMisdirectedSyncs(t *testing.T) {
+	source := researchFixture(t)
+	for _, base := range researchCollidingBasenames {
+		for _, tc := range []struct {
+			name string
+			// call is the boundary sync moved: 1 after the manifest link,
+			// 2 after the database link.
+			call      int
+			toStaging bool
+		}{
+			{"staging-at-manifest", 1, true},
+			{"staging-at-pair", 2, true},
+			{"before-manifest", 1, false},
+		} {
+			t.Run(base+"/"+tc.name, func(t *testing.T) {
+				out := filepath.Join(t.TempDir(), base)
+				r := recordResearchSyncs(t, out)
+				r.redirect = func(call int, dir string) string {
+					switch {
+					case call != tc.call:
+						return dir
+					case tc.toStaging:
+						return r.stagingDir()
+					default:
+						return ""
+					}
+				}
+				if !tc.toStaging {
+					// The destination is synced while the marker is written,
+					// before the manifest is linked, instead of after it.
+					researchExportStageHook = func(s researchExportStage) error {
+						if s == researchStagePublicationWrite {
+							return r.syncAndObserve(filepath.Dir(out))
+						}
+						return nil
+					}
+					t.Cleanup(func() { researchExportStageHook = nil })
+				}
+				if _, err := ExportResearch(context.Background(), source, out, 1); err != nil {
+					t.Fatal(err)
+				}
+				if err := r.publicationError(); err == nil {
+					t.Fatal("accepted a misdirected sync")
+				}
+			})
 		}
-		if _, err := os.Lstat(out); !os.IsNotExist(err) {
-			t.Errorf("database exists before its link: %v", err)
-		}
-		return context.Canceled
-	}
-	if _, err := ExportResearch(context.Background(), source, out, 1); err == nil {
-		t.Fatal("interrupted publish succeeded")
-	}
-	researchPairAbsent(t, out)
-	researchExportStageHook = nil
-	syncs = 0
-	if _, err := ExportResearch(context.Background(), source, out, 2); err != nil {
-		t.Fatalf("retry: %v", err)
-	}
-	if syncs != 2 {
-		t.Errorf("directory synced %d times for successful publish, want 2", syncs)
-	}
-	if _, err := VerifyResearchExport(out); err != nil {
-		t.Fatal(err)
 	}
 }
 

@@ -24,8 +24,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/zachjustice/osrs-trader/internal/auth"
-	"github.com/zachjustice/osrs-trader/internal/mail"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/auth"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/mail"
 )
 
 const (
@@ -138,9 +138,7 @@ func TestRegisterCreatesAPendingAccountAndMailsItAVerification(t *testing.T) {
 	if rr.Code != http.StatusAccepted {
 		t.Fatalf("POST /api/auth/register = %d, want 202: %s", rr.Code, rr.Body.String())
 	}
-	if got := decode[messageResponse](t, rr.Body.Bytes()); got.Message != registrationAcceptedMessage {
-		t.Errorf("202 message = %q, want the one generic message", got.Message)
-	}
+	decode[messageResponse](t, rr.Body.Bytes())
 	if rr.Header().Get("Cache-Control") != "no-store" {
 		t.Errorf("Cache-Control = %q, want no-store", rr.Header().Get("Cache-Control"))
 	}

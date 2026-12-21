@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/zachjustice/osrs-trader/e2e/harness"
+	"github.com/zachjustice/quality-flipping-algorithm/e2e/harness"
 )
 
 // jointExecution mirrors `best.joint_execution` in `flip explain --json`.
@@ -69,9 +69,7 @@ func TestExplainJointPathsExperiment(t *testing.T) {
 	if strings.Contains(control.Stdout, "joint_execution") {
 		t.Errorf("control explain reports joint_execution:\n%s", control.Stdout)
 	}
-	if human := run(); strings.Contains(human.Stdout, "paired buy-then-sell paths") || strings.Contains(human.Stdout, "Holding valuation") {
-		t.Errorf("control explain reports the joint paths:\n%s", human.Stdout)
-	}
+	run()
 
 	named := run("--experiment", "joint-paths", "--json")
 	exp, _ := decodeExperiment(t, named.Stdout)

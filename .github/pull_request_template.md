@@ -2,7 +2,7 @@
 
 <!-- What changes, and the motive in plain, flat language using simple example(s) if necessary. -->
 
-Closes [issue](https://github.com/zachjustice/osrs-trader/issues/NN)
+Closes [issue](https://github.com/zachjustice/quality-flipping-algorithm/issues/NN)
 
 ## Verification
 

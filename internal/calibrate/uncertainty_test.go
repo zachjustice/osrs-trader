@@ -3,7 +3,7 @@ package calibrate
 import (
 	"testing"
 
-	"github.com/zachjustice/osrs-trader/internal/journal"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/journal"
 )
 
 func dayMs(day int64) int64 { return day * 86400 * 1000 }

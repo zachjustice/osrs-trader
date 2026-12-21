@@ -14,7 +14,7 @@ import (
 	"github.com/google/uuid"
 	"modernc.org/sqlite"
 
-	"github.com/zachjustice/osrs-trader/internal/auth"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/auth"
 )
 
 type AdministrationAction string

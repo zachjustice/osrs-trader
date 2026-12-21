@@ -5,10 +5,11 @@ import (
 	"errors"
 	"math"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
-	"github.com/zachjustice/osrs-trader/internal/auth"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/auth"
 )
 
 // decisionFor is a Decision matching mkSuggestion exactly (buy 100, sell
@@ -48,19 +49,43 @@ func TestRecordDecisionIsIdempotentPerAccount(t *testing.T) {
 	j := newTestJournal(t)
 	alice := newTestAccount(t, j, "alice")
 	bob := newTestAccount(t, j, "bob")
+	seedDevice(t, j, "alice", "dev-1")
 	aliceRun := mustRecordRecommendation(t, alice, mkRun(1_000), mkSuggestion(554, "Fire rune"))
 	bobRun := mustRecordRecommendation(t, bob, mkRun(1_000), mkSuggestion(554, "Fire rune"))
 	ctx := context.Background()
 
 	d := decisionFor(aliceRun, 554, "same-id", "skip")
+	dev := "dev-1"
+	d.DeviceID = &dev
 	if recorded, err := portfolioOf(t, alice).RecordDecision(ctx, d); err != nil || !recorded {
 		t.Fatalf("first = %v, %v; want recorded", recorded, err)
 	}
+	original, err := portfolioOf(t, alice).AllDecisions()
+	if err != nil {
+		t.Fatalf("AllDecisions after first: %v", err)
+	}
+	if len(original) != 1 || original[0].DecidedAtMs != d.DecidedAtMs {
+		t.Fatalf("after first, alice holds %+v; want one Decision at %d", original, d.DecidedAtMs)
+	}
+	// The whole stored row, so any column a retry or refusal rewrites shows up.
+	assertOriginalKept := func(after string) {
+		t.Helper()
+		rows, err := portfolioOf(t, alice).AllDecisions()
+		if err != nil {
+			t.Fatalf("AllDecisions after %s: %v", after, err)
+		}
+		if !reflect.DeepEqual(rows, original) {
+			t.Errorf("after %s alice holds %+v, want exactly the original %+v", after, rows, original)
+		}
+	}
+
 	retry := d
 	retry.DecidedAtMs += 5_000 // provenance never makes a retry a different payload.
 	if recorded, err := portfolioOf(t, alice).RecordDecision(ctx, retry); err != nil || recorded {
 		t.Fatalf("identical retry = %v, %v; want recorded=false", recorded, err)
 	}
+	assertOriginalKept("the identical retry")
+
 	for name, change := range map[string]func(*Decision){
 		"action": func(d *Decision) { d.Action = "accept" },
 		"qty":    func(d *Decision) { d.Qty = 3 },
@@ -76,9 +101,7 @@ func TestRecordDecisionIsIdempotentPerAccount(t *testing.T) {
 	if _, err := portfolioOf(t, alice).RecordDecision(ctx, changedRun); !errors.Is(err, ErrDecisionIDConflict) {
 		t.Errorf("reuse for another Recommendation = %v, want ErrDecisionIDConflict", err)
 	}
-	if rows, _ := portfolioOf(t, alice).AllDecisions(); len(rows) != 1 {
-		t.Errorf("alice holds %d decisions, want exactly the first", len(rows))
-	}
+	assertOriginalKept("conflicting reuse")
 
 	// The same id is Bob's own.
 	if recorded, err := portfolioOf(t, bob).RecordDecision(ctx, decisionFor(bobRun, 554, "same-id", "accept")); err != nil || !recorded {

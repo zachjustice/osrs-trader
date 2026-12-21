@@ -13,7 +13,7 @@
     "n_slots": 8,
     "sell_window_hours": 4,
     "shortlist_size": 10,
-    "user_agent": "flip-research/1.0 - contact: claude@zachjustice.dev",
+    "user_agent": "quality-flipping-algorithm/1.0 - contact: claude@zachjustice.dev",
     "trade_horizon_minutes": [
       30,
       60,

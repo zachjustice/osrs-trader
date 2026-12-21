@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/zachjustice/osrs-trader/internal/auth"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/auth"
 )
 
 // ErrNoOwner is ForUser's error for a missing Account identity.
@@ -208,7 +208,7 @@ func (u *UserJournal) SelectCharacter(ctx context.Context, flagName, raw string)
 	switch len(list.Characters) {
 	case 0:
 		return nil, fmt.Errorf("account %s has no Characters yet, so it has no trading records to read or write. "+
-			"Connect one through RuneLite: sign in to the flip Plugin and log into the game, and the first Character it detects is linked.", u.userID)
+			"Connect one through RuneLite: sign in to the QFA Plugin and log into the game, and the first Character it detects is linked.", u.userID)
 	case 1:
 		return u.CharacterPortfolio(ctx, list.Characters[0].CharacterID)
 	default:

@@ -15,7 +15,7 @@ package web
 import (
 	"net/http"
 
-	"github.com/zachjustice/osrs-trader/internal/journal"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/journal"
 )
 
 // slotOccupancyJSON is one slot's entry; offers is always an array.

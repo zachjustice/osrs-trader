@@ -63,7 +63,7 @@ var allowedPersonalSQL = []sqlException{
 type usedExceptions map[sqlException]bool
 
 func (used usedExceptions) violation(path, literal string) string {
-	if literal == "github.com/zachjustice/osrs-trader/internal/journal/journaltest" {
+	if literal == "github.com/zachjustice/quality-flipping-algorithm/internal/journal/journaltest" {
 		return "import of test-only journal fixtures"
 	}
 	if filepath.Dir(path) == filepath.Join("internal", "journal") {
@@ -201,7 +201,7 @@ func TestJournalSQLDetection(t *testing.T) {
 		{"internal/journal/helper/queries.go", "SELECT * FROM users"},
 		{"internal/journal/journaltest/slots.go", "UPDATE character_slots SET kind = ?; SELECT * FROM users"},
 		{"internal/store/store.go", "DROP TABLE IF EXISTS suggestions; SELECT * FROM users"},
-		{"cmd/flip/main.go", "github.com/zachjustice/osrs-trader/internal/journal/journaltest"},
+		{"cmd/flip/main.go", "github.com/zachjustice/quality-flipping-algorithm/internal/journal/journaltest"},
 	} {
 		if used.violation(filepath.FromSlash(forbidden.path), forbidden.literal) == "" {
 			t.Errorf("missed %s: %q", forbidden.path, forbidden.literal)

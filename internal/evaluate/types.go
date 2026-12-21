@@ -3,7 +3,7 @@ package evaluate
 import (
 	"math"
 
-	"github.com/zachjustice/osrs-trader/internal/estimators"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/estimators"
 )
 
 // ItemMeta is the static identity of one tradeable item: its id, display

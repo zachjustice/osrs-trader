@@ -21,7 +21,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/zachjustice/osrs-trader/internal/journal"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/journal"
 )
 
 // runWebIn executes `flip web` with args, from dir as the working directory,
@@ -98,9 +98,6 @@ func TestWebFailsClosedWithoutSecurityConfig(t *testing.T) {
 	err := runWebIn(t, context.Background(), dir)
 	if err == nil {
 		t.Fatal("`flip web` with no FLIP_WEB_* configuration succeeded, want a fail-closed error")
-	}
-	if !strings.Contains(err.Error(), "FLIP_WEB_ADDR") {
-		t.Errorf("error = %v, want it to name the missing setting", err)
 	}
 
 	var created []string

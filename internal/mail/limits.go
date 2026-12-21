@@ -16,7 +16,7 @@ import (
 
 	"golang.org/x/time/rate"
 
-	"github.com/zachjustice/osrs-trader/internal/ratelimit"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/ratelimit"
 )
 
 // sendAddrLimiterConfig and sendEmailLimiterConfig are the fixed, reviewed

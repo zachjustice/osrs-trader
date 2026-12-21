@@ -3,7 +3,7 @@ package web
 import (
 	"context"
 
-	"github.com/zachjustice/osrs-trader/internal/journal"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/journal"
 )
 
 // endAccessForDeletion is the billing half of Account deletion: the journal

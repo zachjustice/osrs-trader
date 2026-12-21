@@ -3,7 +3,7 @@ package estimators
 import (
 	"math"
 
-	"github.com/zachjustice/osrs-trader/internal/series"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/series"
 )
 
 // TouchWithin estimates P(a passive offer at level on side is touched

@@ -42,7 +42,7 @@ import (
 
 	_ "modernc.org/sqlite"
 
-	"github.com/zachjustice/osrs-trader/internal/estimators"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/estimators"
 )
 
 // BucketSeconds is the width of one five_minute row's time bucket.

@@ -3,8 +3,8 @@ package web
 import (
 	"net/http"
 
-	"github.com/zachjustice/osrs-trader/internal/access"
-	"github.com/zachjustice/osrs-trader/internal/journal"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/access"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/journal"
 )
 
 // decisionForCharacter uses the same policy for lists, detection and advice.

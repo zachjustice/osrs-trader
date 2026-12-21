@@ -13,11 +13,11 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/zachjustice/osrs-trader/internal/config"
-	"github.com/zachjustice/osrs-trader/internal/estimators"
-	"github.com/zachjustice/osrs-trader/internal/evaluate"
-	"github.com/zachjustice/osrs-trader/internal/store"
-	"github.com/zachjustice/osrs-trader/internal/taxes"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/config"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/estimators"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/evaluate"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/store"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/taxes"
 )
 
 // Paired comparison from a pinned manifest.
@@ -880,7 +880,7 @@ func CompareExporting(ctx context.Context, cfg *config.Config, m Manifest) (*Com
 	return compare(ctx, cfg, m, true, nil)
 }
 
-func compare(ctx context.Context, cfg *config.Config, m Manifest, export bool, checkpoint *comparisonCheckpoint) (*Comparison, []ArmExport, error) {
+func compare(ctx context.Context, cfg *config.Config, m Manifest, export bool, replays *armReplays) (*Comparison, []ArmExport, error) {
 	var exports []ArmExport
 	if err := m.validate(); err != nil {
 		return nil, nil, err
@@ -938,7 +938,7 @@ func compare(ctx context.Context, cfg *config.Config, m Manifest, export bool, c
 		}
 	}
 
-	pins, mapping, err := pinInputs(ctx, cfg, ct.cutoff, checkpoint != nil)
+	pins, mapping, err := pinInputs(ctx, cfg, ct.cutoff, replays.durable())
 	if err != nil {
 		return nil, nil, err
 	}
@@ -962,12 +962,12 @@ func compare(ctx context.Context, cfg *config.Config, m Manifest, export bool, c
 		}
 	}
 
-	// Every checkpointed arm must use the same mapping as its input pin,
-	// even if another process refreshes the Wiki cache during the run.
-	if checkpoint != nil {
-		for i := range arms {
-			arms[i].mapping = mapping
-		}
+	// Keep all replay inputs scoped to these pins, even if the mapping
+	// cache is refreshed by another process during the comparison.
+	shared := &comparisonInputs{}
+	for i := range arms {
+		arms[i].mapping = mapping
+		arms[i].shared = shared
 	}
 
 	scenarios := []scenario{{name: "declared", personal: ct.personal}}
@@ -997,10 +997,15 @@ func compare(ctx context.Context, cfg *config.Config, m Manifest, export bool, c
 	if m.Temporal != nil {
 		pinned.Temporal = &resolved
 	}
-	if checkpoint != nil {
-		defer checkpoint.close()
-		if err := checkpoint.open(pinned, export, mapping); err != nil {
+	if replays != nil && replays.checkpoint != nil {
+		defer replays.checkpoint.close()
+		if err := replays.checkpoint.open(pinned, export, mapping); err != nil {
 			return nil, nil, fmt.Errorf("checkpoint: %w", err)
+		}
+	}
+	if replays != nil && replays.reuse != nil {
+		if err := replays.reuse.open(pins, mapping); err != nil {
+			return nil, nil, fmt.Errorf("reuse: %w", err)
 		}
 	}
 
@@ -1011,10 +1016,20 @@ func compare(ctx context.Context, cfg *config.Config, m Manifest, export bool, c
 	for _, kind := range m.Replays {
 		rc := ReplayComparison{Replay: kind, Role: kind.Role()}
 		admitted := make([]string, len(arms))
+		// Only resources vary within this loop. Keep each arm's tier,
+		// experiment, pricing and prediction inputs isolated and discard
+		// evaluations before changing replay kind or entering reset blocks.
+		var evaluations [2]*scenarioEvaluations
+		if len(scenarios) > 1 {
+			for i := range arms {
+				evaluations[i] = &scenarioEvaluations{}
+			}
+		}
 		for _, sc := range scenarios {
 			outcomes := make([]ArmOutcome, len(arms))
 			results := make([]*Result, len(arms))
 			for i, a := range arms {
+				a.evaluations = evaluations[i]
 				terms := ct
 				if i == 1 {
 					terms = vt
@@ -1023,7 +1038,7 @@ func compare(ctx context.Context, cfg *config.Config, m Manifest, export bool, c
 				exporting := export && !sc.stress
 				role := compareArmRole(i)
 				unit := checkpointUnit{Replay: kind, Phase: "scenario", Name: sc.name, Arm: role}
-				res, err := checkpoint.run(ctx, unit, a, terms, exporting)
+				res, err := replays.run(ctx, unit, a, terms, exporting, nil)
 				if err != nil {
 					return nil, nil, err
 				}
@@ -1083,7 +1098,7 @@ func compare(ctx context.Context, cfg *config.Config, m Manifest, export bool, c
 			LabelSpans: spans, EmbargoSeconds: resolved.EmbargoSeconds, MinBlocks: MinResampleBlocks,
 			Method: ResampleMethod, Separation: SeparationNote}
 		for _, kind := range m.Replays {
-			tr, err := compareTemporal(ctx, m, resolved, blocks, arms, [2]armTerms{ct, vt}, kind, checkpoint)
+			tr, err := compareTemporal(ctx, m, resolved, blocks, arms, [2]armTerms{ct, vt}, kind, replays)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -1092,6 +1107,7 @@ func compare(ctx context.Context, cfg *config.Config, m Manifest, export bool, c
 		out.Temporal = tc
 	}
 	out.Manifest = pinned
+	replays.finish()
 	return out, exports, nil
 }
 
@@ -1105,12 +1121,14 @@ func compareArmRole(i int) string {
 // compareArm is one arm as Compare replays it: priced under its own tier
 // and experiment, admitted under its own top-N cut.
 type compareArm struct {
-	arm     ManifestArm
-	cfg     *config.Config
-	exp     evaluate.Experiment
-	topN    int
-	profile Profile
-	mapping []evaluate.MappingItem
+	arm         ManifestArm
+	cfg         *config.Config
+	exp         evaluate.Experiment
+	topN        int
+	profile     Profile
+	mapping     []evaluate.MappingItem
+	shared      *comparisonInputs
+	evaluations *scenarioEvaluations
 }
 
 // run replays the arm on one DB replay under terms: its decisions, cutoff,
@@ -1127,7 +1145,8 @@ func (a compareArm) run(ctx context.Context, kind ReplayKind, terms armTerms, ex
 		Schedule:    terms.schedule(),
 		HoldingMark: terms.execution.HoldingMark, ReplayFillRate: terms.execution.ReplayFillRate,
 		Experiment: a.exp, Personal: terms.personal, RankByScore: true, ExcludeItemIDs: exclude,
-		ExportConservation: export, ExportDecisions: export, mapping: a.mapping,
+		ExportConservation: export, ExportDecisions: export, mapping: a.mapping, shared: a.shared,
+		evaluations: a.evaluations,
 	})
 	if err != nil {
 		return nil, err
@@ -1152,8 +1171,8 @@ func pinnedArm(a ManifestArm, p Profile) ManifestArm {
 }
 
 // pinInputs computes the run's input pins and returns the decoded mapping
-// used for stress scenarios and checkpointed replays.
-func pinInputs(ctx context.Context, cfg *config.Config, cutoffTS int64, checkpointing bool) (*Pins, []evaluate.MappingItem, error) {
+// used for stress scenarios and all arm replays.
+func pinInputs(ctx context.Context, cfg *config.Config, cutoffTS int64, durable bool) (*Pins, []evaluate.MappingItem, error) {
 	st, err := store.Open(cfg.DBPath)
 	if err != nil {
 		return nil, nil, err
@@ -1164,7 +1183,7 @@ func pinInputs(ctx context.Context, cfg *config.Config, cutoffTS int64, checkpoi
 		return nil, nil, err
 	}
 	if digest.Rows == 0 {
-		if checkpointing {
+		if durable {
 			return nil, nil, fmt.Errorf("checkpoint: no collected data in %s at or before accounting cutoff %d", cfg.DBPath, cutoffTS)
 		}
 		return nil, nil, &InsufficientDataError{fmt.Sprintf(
@@ -1172,8 +1191,8 @@ func pinInputs(ctx context.Context, cfg *config.Config, cutoffTS int64, checkpoi
 	}
 	// A missing cutoff bucket can be supported by a later collected row.
 	// The through-cutoff digest intentionally excludes that row, but a
-	// resumed replay must still satisfy controlledGrid's extent check.
-	if checkpointing && *digest.LastTS < cutoffTS {
+	// resumed or reused replay must still satisfy controlledGrid's extent check.
+	if durable && *digest.LastTS < cutoffTS {
 		_, last, err := st.CoveredWindowBounds(0)
 		if err != nil {
 			return nil, nil, err
