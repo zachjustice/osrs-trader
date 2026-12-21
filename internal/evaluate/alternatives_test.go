@@ -456,6 +456,9 @@ func TestFeasibleAlternativesReproduces(t *testing.T) {
 	if !reflect.DeepEqual(withoutCurves(t, a), withoutCurves(t, b)) {
 		t.Error("two evaluations under one identity differ")
 	}
+	if a.Alternatives == nil || len(a.Alternatives.Retained) == 0 {
+		t.Fatalf("no retained alternatives to re-read (Best %+v, rejected %s)", a.Best, derefStr(a.Rejected()))
+	}
 	// Each alternative's curves still answer what the search read at its
 	// own size, so a re-read in allocation starts from the same facts.
 	for _, alt := range a.Alternatives.Retained {
