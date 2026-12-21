@@ -126,14 +126,26 @@ type Config struct {
 	Billing      *billing.Client
 }
 
+// journalLifecycle is guarded by journalMu. Opening is synchronous under
+// that lock, so it cannot be observed as a separate state by other callers.
+type journalLifecycle uint8
+
+const (
+	journalUnopened journalLifecycle = iota
+	journalBackoff
+	journalReady
+	journalClosed
+)
+
 // Server is one running (or not-yet-started) `flip web` instance. Every
 // exported method is safe for concurrent use: net/http serves each request
 // on its own goroutine. The installed generation's record is guarded by mu.
 type Server struct {
-	journalPath string
-	webDist     string
-	journalMu   sync.Mutex
-	journal     *journal.Journal
+	journalPath  string
+	webDist      string
+	journalMu    sync.Mutex
+	journalState journalLifecycle
+	journal      *journal.Journal
 	// openJournal mirrors journal for GET /health, which must not wait on
 	// journalMu while an Open or upgrade holds it.
 	openJournal atomic.Pointer[journal.Journal]
@@ -348,11 +360,17 @@ func (s *Server) rawJournal() (*journal.Journal, error) {
 // openJournalLocked opens the pool on first use and caches it on s.journal.
 // Callers must hold s.journalMu.
 func (s *Server) openJournalLocked() (*journal.Journal, error) {
-	if s.journal != nil {
+	switch s.journalState {
+	case journalClosed:
+		return nil, errServerClosed
+	case journalReady:
 		return s.journal, nil
-	}
-	if s.openErr != nil && time.Since(s.openErrAt) < openRetryCooldown(s.openFailures) {
-		return nil, s.openErr
+	case journalBackoff:
+		if time.Since(s.openErrAt) < openRetryCooldown(s.openFailures) {
+			return nil, s.openErr
+		}
+	case journalUnopened:
+		// Open for the first time below.
 	}
 	opened, err := journal.Open(s.journalPath)
 	if err != nil {
@@ -361,13 +379,19 @@ func (s *Server) openJournalLocked() (*journal.Journal, error) {
 		// (possibly unauthenticated) request that reaches the journal.
 		s.openErr, s.openErrAt = err, time.Now()
 		s.openFailures++
+		s.journalState = journalBackoff
 		return nil, err
 	}
-	s.openErr, s.openFailures = nil, 0
+	s.openErr, s.openErrAt, s.openFailures = nil, time.Time{}, 0
 	s.journal = opened
+	s.journalState = journalReady
 	s.openJournal.Store(opened)
 	return opened, nil
 }
+
+// errServerClosed refuses a journal Open after Close, including one from a
+// handler still running past its response deadline.
+var errServerClosed = errors.New("web: server is closed")
 
 // openRetryCooldown is how long a failed lazy journal Open is remembered
 // before the next request may try again: 5 seconds after the first failure,
@@ -382,13 +406,17 @@ func openRetryCooldown(failures int) time.Duration {
 }
 
 // Close cancels and joins mail delivery and Quote evaluation before closing
-// the journal. Stop HTTP and the generation loader first.
+// the journal. Stop HTTP and the generation loader first. Close is terminal
+// and idempotent: the journal stays closed.
 func (s *Server) Close() error {
 	s.mailQueue.close()
 	s.quoteEvals.close()
 	s.journalMu.Lock()
 	defer s.journalMu.Unlock()
-	if s.journal == nil {
+	previous := s.journalState
+	s.journalState = journalClosed
+	s.openErr, s.openErrAt, s.openFailures = nil, time.Time{}, 0
+	if previous != journalReady {
 		return nil
 	}
 	s.openJournal.Store(nil)
