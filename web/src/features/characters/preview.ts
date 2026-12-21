@@ -51,6 +51,58 @@ export function connectionChoices(
   return choices
 }
 
+// The replacement the user reviewed, bound to the slot and the Character it
+// would displace. A refresh that names another holder invalidates the review.
+export type ConnectionSelection =
+  | { choice: 'outcome' }
+  | { choice: 'invalidated' }
+  | { choice: 'free_replace'; holderID: string }
+  | { choice: 'paid'; slotID: string; holderID: string | null }
+
+export function selectFreeReplacement(
+  connection: Connection,
+): ConnectionSelection {
+  const holder = connection.free_slot_character
+  return holder
+    ? { choice: 'free_replace', holderID: holder.character_id }
+    : { choice: 'outcome' }
+}
+
+export function selectPaidSlot(
+  connection: Connection,
+  slotID: string,
+): ConnectionSelection {
+  const slot = connection.slots.find((value) => value.slot_id === slotID)
+  return slot
+    ? { choice: 'paid', slotID, holderID: slot.character_id }
+    : { choice: 'outcome' }
+}
+
+// The choice confirming may send: the reviewed one while the connection still
+// offers it with the same holder, otherwise the previewed outcome.
+export function reviewedChoice(
+  connection: Connection,
+  selection: ConnectionSelection,
+  nowMs: number,
+): ConnectionChoice {
+  const choices = connectionChoices(connection, nowMs)
+  if (selection.choice === 'free_replace')
+    return choices.includes('free_replace') &&
+      connection.free_slot_character?.character_id === selection.holderID
+      ? 'free_replace'
+      : 'outcome'
+  if (selection.choice === 'paid') {
+    const option = paidChoice(selection.slotID)
+    const slot = connection.slots.find(
+      (value) => value.slot_id === selection.slotID,
+    )
+    return choices.includes(option) && slot?.character_id === selection.holderID
+      ? option
+      : 'outcome'
+  }
+  return 'outcome'
+}
+
 export function connectionEffect(
   connection: Connection,
   choice: ConnectionChoice,
@@ -73,4 +125,25 @@ export function connectionEffect(
   return connection.outcome === 'assigned'
     ? 'It is linked and takes an open Character slot, so it can receive recommendations.'
     : `It is linked and stays Inactive: ${slots(connection)}. Its trades are still recorded, and it can receive recommendations once it has a slot.`
+}
+
+// A confirmed connection records what the confirmation did; its Character
+// carries the access it has now, which later assignments and releases change.
+// Present-tense guidance follows the current access only.
+export function confirmedGuidance(
+  access: NonNullable<Connection['character']>['access'],
+  connection: Connection,
+) {
+  const inactive =
+    'Its trades are still recorded. Return to RuneLite to see this in the flip panel.'
+  switch (access) {
+    case 'active':
+      return 'It can receive recommendations. Return to RuneLite: the flip panel checks again when its window is active.'
+    case 'unassigned':
+      return `It is not assigned to a Character slot, so it cannot receive recommendations until you assign one. ${inactive}`
+    case 'cooldown':
+      return `It is waiting for a purchased Character slot cooldown, so it cannot receive recommendations yet. ${inactive}`
+    case 'no_capacity':
+      return `${slots(connection)}, so it has no Character slot and cannot receive recommendations yet. ${inactive}`
+  }
 }

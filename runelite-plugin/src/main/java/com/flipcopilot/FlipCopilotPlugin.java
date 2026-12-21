@@ -22,11 +22,8 @@ import com.flipcopilot.auth.ServerOrigin;
 import com.flipcopilot.auth.SessionAuthorization;
 import com.flipcopilot.auth.SessionView;
 import com.flipcopilot.fill.ChatInput;
-import com.flipcopilot.fill.GeOfferConfirmer;
-import com.flipcopilot.fill.GeOfferTypeClicker;
 import com.flipcopilot.fill.GeSearchSuggestion;
 import com.flipcopilot.fill.OfferFiller;
-import com.flipcopilot.fill.OfferFocuser;
 import com.flipcopilot.fill.WidgetDumper;
 import com.flipcopilot.highlight.BuyOfferHighlighter;
 import com.flipcopilot.highlight.GeOverviewHighlighter;
@@ -253,16 +250,7 @@ public class FlipCopilotPlugin extends Plugin
 	private OfferFiller offerFiller;
 
 	@Inject
-	private OfferFocuser offerFocuser;
-
-	@Inject
 	private GeSearchSuggestion geSearchSuggestion;
-
-	@Inject
-	private GeOfferTypeClicker geOfferTypeClicker;
-
-	@Inject
-	private GeOfferConfirmer geOfferConfirmer;
 
 	@Inject
 	private OfferTracker offerTracker;
@@ -392,8 +380,8 @@ public class FlipCopilotPlugin extends Plugin
 	// deliberately not volatile.
 	private boolean repaintSearchSuggestionNextTick;
 	private final Object taxConfigLock = new Object();
-	private String taxConfigOrigin;
-	private long taxConfigGeneration;
+	// Guarded by taxConfigLock; taxConfigCache mirrors its rules.
+	private TaxRules taxRules = TaxRules.INITIAL;
 	private volatile StatsWindow statsWindow = StatsWindow.SESSION;
 
 	// The round trip every request is priced under, in minutes. Written on
@@ -567,20 +555,6 @@ public class FlipCopilotPlugin extends Plugin
 				widgetDumper.dump("F9");
 				return;
 			}
-			if (config.selectPreviousSearchHotkey().matches(e))
-			{
-				// Deliberately checked BEFORE the isNonNumericPromptOpen()
-				// guard below, not after: this hotkey exists specifically
-				// FOR the Item Search screen, one of the "other in-game
-				// text box" states that guard exists to protect against.
-				// The default (Tab) can't collide with typed item-name
-				// characters the way a letter or spacebar would, and
-				// geSearchSuggestion.selectPrevious() no-ops on its own
-				// unless that screen is actually open with a row to
-				// select -- so checking it unconditionally, on every
-				// keypress, is still safe.
-				geSearchSuggestion.selectPrevious();
-			}
 			if (isNonNumericPromptOpen() || isTypingInChat())
 			{
 				// Some other in-game text box (e.g. the Item Search
@@ -596,41 +570,14 @@ public class FlipCopilotPlugin extends Plugin
 			{
 				skip();
 			}
-			else if (config.fillHotkey().matches(e))
+			else if (fillHotkey().matches(e))
 			{
-				// Exactly one of the two is ever open at a time (they're
-				// mutually exclusive prompts), and both fillPrice()/
-				// fillQuantity() already no-op via OfferFiller's own
-				// isPricePromptOpen()/isQuantityPromptOpen() checks when
-				// their prompt isn't the one showing -- so firing both here
-				// is safe and needs no extra "which one is open" branch.
-				fillPrice();
-				fillQuantity();
-			}
-			else if (config.confirmOfferHotkey().matches(e))
-			{
-				// GeOfferConfirmer no-ops on its own unless the "Set up
-				// offer" screen is open with no price/quantity prompt
-				// showing -- see its class doc comment -- so this hotkey is
-				// never effective while either prompt is open, matching the
-				// default binding of Enter without colliding with it.
-				geOfferConfirmer.confirm();
-			}
-			else if (config.focusPriceHotkey().matches(e))
-			{
-				offerFocuser.focusPrice();
-			}
-			else if (config.focusQuantityHotkey().matches(e))
-			{
-				offerFocuser.focusQuantity();
-			}
-			else if (config.buyHotkey().matches(e))
-			{
-				geOfferTypeClicker.clickBuy();
-			}
-			else if (config.sellHotkey().matches(e))
-			{
-				geOfferTypeClicker.clickSell();
+				int state = client.getVarcIntValue(VARC_CHATBOX_STATE_INDEX);
+				if ((state == VARC_CHATBOX_STATE_NUMERIC_PROMPT || state == VARC_CHATBOX_STATE_PRICE_PROMPT)
+					&& offerFiller.fillSuggestion())
+				{
+					e.consume();
+				}
 			}
 			else if (config.openWikiHotkey().matches(e))
 			{
@@ -703,7 +650,7 @@ public class FlipCopilotPlugin extends Plugin
 		tradeHorizonTier = savedTier != null ? savedTier : TradeHorizonTier.M480;
 		panel = new FlipCopilotPanel(this::skip, this::refresh, this::selectStatsWindow,
 			this::selectTradeHorizonTier, this::onPanelOpened, itemManager, taxConfigCache, offerTracker::heldBuyPrice);
-		panel.setHotkeys(hotkeyLabel(config.skipHotkey()), hotkeyLabel(config.fillHotkey()));
+		panel.setHotkeys(hotkeyLabel(config.skipHotkey()), hotkeyLabel(fillHotkey()));
 		panel.setStatsRange(statsWindow);
 		panel.setTier(tradeHorizonTier);
 	}
@@ -1243,7 +1190,7 @@ public class FlipCopilotPlugin extends Plugin
 				{
 					return applyInactiveAccess(character, revision);
 				}
-			}, accessRevision::incrementAndGet, () -> adviceMode);
+			}, accessRevision::incrementAndGet, () -> adviceMode, () -> gameSession.get().contextGeneration());
 		quoteCache.setPersonalSource(new QuoteCache.PersonalSource()
 		{
 			@Override
@@ -1268,9 +1215,9 @@ public class FlipCopilotPlugin extends Plugin
 	private void startCharacterDetector()
 	{
 		characterDetector = new CharacterDetector(apiClient, pluginSession, SwingUtilities::invokeLater,
-			Scheduler.of(sessionExecutor), detection -> {
+			Scheduler.of(sessionExecutor), (detection, checkedBinding) -> {
 			shownDetection = detection;
-			shownDetectionBinding = detection == null ? null : bindingOf(pluginSession.view());
+			shownDetectionBinding = checkedBinding;
 				if (panel != null)
 				{
 					panel.showCharacter(detection);
@@ -1644,6 +1591,10 @@ public class FlipCopilotPlugin extends Plugin
 		session.startNewSession();
 		adviceMode = adviceMode.newSession();
 		geSearchSuggestion.clear();
+		if (offerFiller != null)
+		{
+			clientThread.invokeLater(offerFiller::clearSuggestion);
+		}
 		if (personal != null)
 		{
 			personal.reset();
@@ -1835,7 +1786,7 @@ public class FlipCopilotPlugin extends Plugin
 			{
 				return;
 			}
-			verified = offerTracker.characterVerified();
+			verified = apiClient.detectedCharacter() != null && offerTracker.characterVerified();
 			gameSession.updateAndGet(s -> s.characterSettled(check, verified));
 			retry = offerTracker.bindingBusy() && pendingCharacterRetry != check;
 			if (retry)
@@ -2000,7 +1951,25 @@ public class FlipCopilotPlugin extends Plugin
 	private void settleMembershipSignal()
 	{
 		int days = client.getGameState() == GameState.LOGGED_IN ? client.getVarpValue(VarPlayer.MEMBERSHIP_DAYS) : -1;
-		gameSession.updateAndGet(s -> s.membershipRead(days));
+		synchronized (characterCheckLock)
+		{
+			GameSession previous = gameSession.getAndUpdate(s -> s.membershipRead(days));
+			if (previous.isValidated() && !Objects.equals(previous.membership(), gameSession.get().membership()))
+			{
+				// The same login must report its new membership. Until the new
+				// answer names its Character, even an open recording partition
+				// cannot pass this check.
+				if (characterDetector != null)
+				{
+					characterDetector.logout();
+				}
+				else
+				{
+					apiClient.clearDetectedCharacter();
+				}
+				invalidatePersonalContext();
+			}
+		}
 	}
 
 	/**
@@ -2055,24 +2024,25 @@ public class FlipCopilotPlugin extends Plugin
 	/**
 	 * Reads the origin under taxConfigLock: a poll that read origin A outside
 	 * the lock and then lost the race to a switch to B would otherwise put A
-	 * back and let A's reply replace B's rules.
+	 * back and let A's reply replace B's rules. Each send is one
+	 * {@link TaxRules.Request}, so overlapping polls of one origin cannot roll
+	 * the rules back either.
 	 */
 	private void fetchTaxConfig(Supplier<String> originSource)
 	{
-		final String rawOrigin;
 		final String origin;
-		final long generation;
+		final TaxRules.Request request;
 		synchronized (taxConfigLock)
 		{
-			rawOrigin = originSource.get();
+			String rawOrigin = originSource.get();
 			origin = rawOrigin == null ? "" : rawOrigin.trim();
-			if (!Objects.equals(origin, taxConfigOrigin))
+			taxRules = taxRules.forOrigin(origin);
+			if (!origin.isEmpty())
 			{
-				taxConfigOrigin = origin;
-				taxConfigGeneration++;
-				taxConfigCache.set(null);
+				taxRules = taxRules.send();
 			}
-			generation = taxConfigGeneration;
+			request = taxRules.lastRequest();
+			taxConfigCache.set(taxRules.config());
 		}
 		FlipApiClient.TaxConfigCallback callback = new FlipApiClient.TaxConfigCallback()
 		{
@@ -2081,20 +2051,22 @@ public class FlipCopilotPlugin extends Plugin
 			{
 				synchronized (taxConfigLock)
 				{
-					if (generation == taxConfigGeneration)
-					{
-						taxConfigCache.set(taxConfig);
-					}
+					taxRules = taxRules.succeeded(request, taxConfig);
+					taxConfigCache.set(taxRules.config());
 				}
 			}
 
 			@Override
 			public void onFailure(IOException e)
 			{
-				// No panel feedback here -- the recommendations fetch (also
-				// started at startup) reports "server unreachable" on its
-				// own cadence, so a second copy of that message would just
-				// be redundant.
+				// Keeps the last good rules. No panel feedback here -- the
+				// recommendations fetch (also started at startup) reports
+				// "server unreachable" on its own cadence, so a second copy
+				// of that message would just be redundant.
+				synchronized (taxConfigLock)
+				{
+					taxRules = taxRules.failed(request);
+				}
 			}
 		};
 		if (origin.isEmpty())
@@ -2208,6 +2180,10 @@ public class FlipCopilotPlugin extends Plugin
 		if (geSearchSuggestion != null)
 		{
 			geSearchSuggestion.clear();
+		}
+		if (offerFiller != null)
+		{
+			clientThread.invokeLater(offerFiller::clearSuggestion);
 		}
 		currentItems = Collections.emptyList();
 		currentRemainingSlots = Integer.MAX_VALUE;
@@ -2405,16 +2381,24 @@ public class FlipCopilotPlugin extends Plugin
 	 */
 	private void showSuggestedSearchItem()
 	{
+		if (geSearchSuggestion == null)
+		{
+			return;
+		}
 		RecommendationSession.Pin pinned = session.pin();
 		if (pinned != null)
 		{
 			geSearchSuggestion.show(pinned.item);
 		}
+		else
+		{
+			geSearchSuggestion.clear();
+		}
 	}
 
 	/**
-	 * Fires the moment the Item Search screen opens (among other varc-5
-	 * transitions) -- (re)paints its search-suggestion row with the pinned
+	 * Clears the previous numeric Suggestion line on a prompt transition.
+	 * When Item Search opens, repaints its search-suggestion row with the pinned
 	 * candidate so it shows our recommendation instead of whatever the
 	 * player last actually searched for. Fires on the client thread, same
 	 * as onGameTick, so reading session.pin() directly here is safe
@@ -2423,12 +2407,19 @@ public class FlipCopilotPlugin extends Plugin
 	@Subscribe
 	public void onVarClientIntChanged(VarClientIntChanged event)
 	{
-		if (event.getIndex() != VARC_CHATBOX_STATE_INDEX
-			|| client.getVarcIntValue(VARC_CHATBOX_STATE_INDEX) != VARC_CHATBOX_STATE_ITEM_SEARCH_PROMPT)
+		if (event.getIndex() != VARC_CHATBOX_STATE_INDEX)
 		{
 			return;
 		}
-		showSuggestedSearchItem();
+		offerFiller.clearSuggestion();
+		if (client.getVarcIntValue(VARC_CHATBOX_STATE_INDEX) == VARC_CHATBOX_STATE_ITEM_SEARCH_PROMPT)
+		{
+			showSuggestedSearchItem();
+		}
+		else
+		{
+			geSearchSuggestion.clear();
+		}
 	}
 
 	/**
@@ -2473,15 +2464,9 @@ public class FlipCopilotPlugin extends Plugin
 	 * resumes right where it left off once they close the screen (handled by
 	 * the "neither screen open" branch below).
 	 *
-	 * Every tick starts by clearing any existing suggestion line
-	 * (OfferFiller.clearSuggestion), then, only if the "Set up offer" screen
-	 * is open for a shortlisted item, re-shows it via
-	 * OfferFiller.labelPricePrompt/labelQuantityPrompt -- mirroring
-	 * SellOfferHighlighter's own per-tick recolor, cheap and idempotent.
-	 * Both label calls are no-ops unless their own prompt (price vs.
-	 * quantity) is the one currently showing, so calling both
-	 * unconditionally is safe. The "Offer status" screen has no
-	 * price/quantity prompt of its own, so it skips this step entirely.
+	 * Each tick refreshes the Suggestion line for an open numeric prompt.
+	 * Clear it when the screen, prompt or pricing is unavailable. A redraw
+	 * of unchanged advice preserves an in-flight Fill keypress.
 	 */
 	@Subscribe
 	public void onGameTick(GameTick event)
@@ -2523,14 +2508,6 @@ public class FlipCopilotPlugin extends Plugin
 			}
 		}
 
-		// Unconditional, not gated on either screen-open check below:
-		// guarantees a stale suggestion from a previous prompt/candidate
-		// never lingers into an unrelated chatbox use (bank, shop, an
-		// unmatched item's own price prompt, ...). labelPricePrompt/
-		// labelQuantityPrompt re-show it further down this same tick when
-		// it's actually applicable.
-		offerFiller.clearSuggestion();
-
 		Widget offerContainer = client.getWidget(GE_GROUP, GE_OFFER_CONTAINER_CHILD);
 		boolean setupScreenOpen = offerContainer != null && !offerContainer.isHidden();
 
@@ -2539,6 +2516,7 @@ public class FlipCopilotPlugin extends Plugin
 
 		if (!setupScreenOpen && !detailsScreenOpen)
 		{
+			offerFiller.clearSuggestion();
 			if (viewingItemId != NO_ITEM)
 			{
 				viewingItemId = NO_ITEM;
@@ -2550,6 +2528,7 @@ public class FlipCopilotPlugin extends Plugin
 
 		if (detailsScreenOpen)
 		{
+			offerFiller.clearSuggestion();
 			// Offer status screen for an already-placed offer -- show its
 			// item's recommendation in the sidebar the same way as the "Set
 			// up offer" screen below, minus the price/quantity prompt
@@ -2568,6 +2547,7 @@ public class FlipCopilotPlugin extends Plugin
 		boolean isSellOffer = SELL_OFFER_LABEL.equals(typeText);
 		if (!isBuyOffer && !isSellOffer)
 		{
+			offerFiller.clearSuggestion();
 			// Screen is still opening/animating and the type label hasn't
 			// resolved yet -- try again next tick rather than guess.
 			return;
@@ -2578,10 +2558,14 @@ public class FlipCopilotPlugin extends Plugin
 		ViewingPricing pricing = resolveViewingPricing();
 		if (pricing != null)
 		{
-			String hotkeyLabel = hotkeyLabel(config.fillHotkey());
-			offerFiller.labelPricePrompt(pricing.buy, pricing.sell, hotkeyLabel);
-			offerFiller.labelQuantityPrompt(pricing.qty, hotkeyLabel);
+			String hotkeyLabel = hotkeyLabel(fillHotkey());
+			if (offerFiller.labelPricePrompt(pricing.buy, pricing.sell, hotkeyLabel)
+				|| offerFiller.labelQuantityPrompt(pricing.qty, hotkeyLabel))
+			{
+				return;
+			}
 		}
+		offerFiller.clearSuggestion();
 	}
 
 	/**
@@ -2912,12 +2896,8 @@ public class FlipCopilotPlugin extends Plugin
 	}
 
 	/**
-	 * Resolves the numbers to use for whatever's open in the offer screen: the
-	 * matched shortlist candidate if viewingItemId is one, else the on-demand
-	 * viewingQuote if it holds a viable Quote for the current key, else null. Called from both
-	 * the client thread (onGameTick) and the EDT (fillPrice/fillQuantity) --
-	 * safe from either, like findCandidateByItemId, since it only reads
-	 * volatile fields.
+	 * Resolves the open offer's numbers from the matched shortlist candidate
+	 * or a viable Quote for the Viewing item. Client-thread-only.
 	 */
 	@Nullable
 	private ViewingPricing resolveViewingPricing()
@@ -2935,6 +2915,13 @@ public class FlipCopilotPlugin extends Plugin
 		return null;
 	}
 
+	/** Enter is reserved for accepting the native prompt. */
+	private Keybind fillHotkey()
+	{
+		Keybind keybind = config.fillHotkey();
+		return keybind.getKeyCode() == KeyEvent.VK_ENTER ? Keybind.NOT_SET : keybind;
+	}
+
 	/** The configured keybind's display text (e.g. "E"), or null if it's unset -- drops the "(...)" suffix in the prompt suggestion label. */
 	@Nullable
 	private static String hotkeyLabel(Keybind keybind)
@@ -2943,7 +2930,7 @@ public class FlipCopilotPlugin extends Plugin
 	}
 
 	// Called from both the client thread (onGameTick above) and the EDT
-	// (renderCurrentCandidate, fillPrice, fillQuantity below) -- safe from
+	// (renderCurrentCandidate) -- safe from
 	// either since it only reads the volatile currentItems field, no Client
 	// access.
 	@Nullable
@@ -3047,6 +3034,7 @@ public class FlipCopilotPlugin extends Plugin
 			{
 				RecommendationSession.PendingDecision pending = pinned.pendingDecision();
 				session.accept();
+				showSuggestedSearchItem();
 				reportDecision(pending, "accept");
 				// The pin is gone; the next card comes with the next refresh.
 				adviceRefreshPending.set(true);
@@ -3054,37 +3042,9 @@ public class FlipCopilotPlugin extends Plugin
 		});
 	}
 
-	// Fills only the numeric prompt the player already has open (see
-	// OfferFiller's doc comment), using the open offer's own item -- not the
-	// pinned candidate, which can point at a different item than what's
-	// actually on screen. Reads viewingItemId/currentItems, so like skip()
-	// they're funneled through the EDT even though button clicks and
-	// hotkey presses already arrive there.
-	private void fillPrice()
-	{
-		SwingUtilities.invokeLater(() -> {
-			ViewingPricing pricing = resolveViewingPricing();
-			if (pricing != null)
-			{
-				offerFiller.fillPrice(pricing.buy, pricing.sell);
-			}
-		});
-	}
-
-	private void fillQuantity()
-	{
-		SwingUtilities.invokeLater(() -> {
-			ViewingPricing pricing = resolveViewingPricing();
-			if (pricing != null)
-			{
-				offerFiller.fillQuantity(pricing.qty);
-			}
-		});
-	}
-
 	// Opens the sidebar's currently displayed item's OSRS Wiki price page in
 	// the system's default browser via LinkBrowser -- reads viewingItemId/
-	// currentItems, so like fillPrice()/fillQuantity() this is funneled
+	// currentItems, so this is funneled
 	// through the EDT.
 	private void openWiki()
 	{
@@ -3308,6 +3268,8 @@ public class FlipCopilotPlugin extends Plugin
 			taxConfigPollTask = null;
 		}
 		keyManager.unregisterKeyListener(hotkeyListener);
+		geSearchSuggestion.clear();
+		clientThread.invokeLater(offerFiller::clearSuggestion);
 		sellOfferHighlighter.unregister(eventBus);
 		buyOfferHighlighter.unregister(eventBus);
 		geOverviewHighlighter.unregister(eventBus);

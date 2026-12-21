@@ -382,8 +382,9 @@ func serveGate(t *testing.T, pf *Portfolio, atMs int64, ideas ...int64) (AdviceG
 func TestServeAdviceGatesOnUsageReadInItsTransaction(t *testing.T) {
 	f := newUsageFixture(t)
 	gate, usage := serveGate(t, f.main, 1_000, 561)
-	if gate.FreeUsage == nil || gate.FreeUsage.Uses != 0 || gate.FreeUsage.WindowEndMs != nil || gate.ServedAtMs != 1_000 {
-		t.Fatalf("first gate = %+v, want no window yet", gate.FreeUsage)
+	if gate.FreeUsage == nil || gate.FreeUsage.Uses != 0 || gate.FreeUsage.WindowEndMs != nil || gate.ServedAtMs != 1_000 ||
+		gate.Assignment != (AdviceAssignment{State: AdviceFree, ID: "alice-main-slot"}) {
+		t.Fatalf("first gate = %+v, want the free assignment with no window yet", gate)
 	}
 	if usage == nil || usage.WindowEndMs == nil || *usage.WindowEndMs != 1_000+day {
 		t.Fatalf("usage after = %+v, want the window it opened", usage)
@@ -392,7 +393,12 @@ func TestServeAdviceGatesOnUsageReadInItsTransaction(t *testing.T) {
 	if gate, _ := serveGate(t, f.main, 3_000); gate.FreeUsage.Uses != 1 {
 		t.Errorf("gate after a use = %+v", gate.FreeUsage)
 	}
-	if gate, usage := serveGate(t, portfolioOf(t, f.bob), 3_000, 561); gate.FreeUsage != nil || usage != nil {
-		t.Errorf("paid gate = %+v, usage %+v, want ungated", gate.FreeUsage, usage)
+	if gate, usage := serveGate(t, portfolioOf(t, f.bob), 3_000, 561); gate.FreeUsage != nil || usage != nil ||
+		gate.Assignment != (AdviceAssignment{State: AdvicePaid, ID: "bob-main-slot"}) {
+		t.Errorf("paid gate = %+v, usage %+v, want ungated on its assignment", gate, usage)
+	}
+	if gate, usage := serveGate(t, f.alt, 3_000, 561); gate.FreeUsage != nil || usage != nil ||
+		gate.Assignment != (AdviceAssignment{State: AdviceInactive}) {
+		t.Errorf("inactive gate = %+v, usage %+v, want ungated without an assignment", gate, usage)
 	}
 }

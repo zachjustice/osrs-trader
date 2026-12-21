@@ -1213,7 +1213,7 @@
                         "BrowserSession": []
                     }
                 ],
-                "description": "Verified Browser with CSRF. A mutation key is scoped to the Account and fixed input. A pending intent is saved before redirect; paid access waits for server reconciliation. Clients cannot supply a Stripe Customer, Price, quantity or amount. While a renewal is unpaid, in grace or after it, the answer is 409 payment_overdue: paying the overdue invoice through the portal restores the plan instead.",
+                "description": "Verified Browser with CSRF. A mutation key is scoped to the Account and fixed input. Replaying a key resumes the same Checkout only while that purchase is pending and its Checkout unexpired; otherwise next is status and url is the purchase's status page, and no replacement Checkout is created. A pending intent is saved before redirect; paid access waits for server reconciliation. Clients cannot supply a Stripe Customer, Price, quantity or amount. While a renewal is unpaid, in grace or after it, the answer is 409 payment_overdue: paying the overdue invoice through the portal restores the plan instead.",
                 "consumes": [
                     "application/json"
                 ],
@@ -1754,7 +1754,7 @@
                         "BrowserSession": []
                     }
                 ],
-                "description": "Verified Browser. No query or body. {handle} is the opaque connection_handle a detection returned to the Plugin. Returns the detected Character's display label and membership, and the capacity outcome: while pending, whether confirming now would assign an open Character slot (\"assigned\") or leave the Character linked and Inactive (\"inactive\"); once confirmed, what the confirmation did, with the linked Character. While confirming would leave it Inactive, free_slot_character names the Character holding the free slot, which a free replacement would make Inactive; it is null otherwise. slots lists the Account's assignable slots as GET /api/characters does, so a reassignment of a named purchased slot can be previewed: whether it would start the slot's Reassignment cooldown (reassignment_cooldown_ms long) or is refused while one runs. A reached renewal grace deadline falls back to the Free tier before this preview reads capacity. A handle that is unknown, malformed, expired (30 minutes after detection) or another Account's is 404 connection_unavailable, byte-identical in every case. A pending connection whose identity is already linked to the Account is 409 connection_conflict. The account hash never appears. Every response is Cache-Control: no-store.",
+                "description": "Verified Browser. No query or body. {handle} is the opaque connection_handle a detection returned to the Plugin. Returns the detected Character's display label and membership, and the capacity outcome: while pending, whether confirming now would assign an open Character slot (\"assigned\") or leave the Character linked and Inactive (\"inactive\"); once confirmed, what the confirmation did, with the linked Character as it stands now: its access follows later assignments and releases, while outcome stays the recorded result. While confirming would leave it Inactive, free_slot_character names the Character holding the free slot, which a free replacement would make Inactive; it is null otherwise. slots lists the Account's assignable slots as GET /api/characters does, so a reassignment of a named purchased slot can be previewed: whether it would start the slot's Reassignment cooldown (reassignment_cooldown_ms long) or is refused while one runs. A reached renewal grace deadline falls back to the Free tier before this preview reads capacity. A handle that is unknown, malformed, expired (30 minutes after detection) or another Account's is 404 connection_unavailable, byte-identical in every case. A pending connection whose identity is already linked to the Account is 409 connection_conflict. The account hash never appears. Every response is Cache-Control: no-store.",
                 "produces": [
                     "application/json"
                 ],
@@ -3163,7 +3163,7 @@
                         }
                     },
                     "409": {
-                        "description": "the Character's access state changed while serving the Quote (access_changed); request fresh advice",
+                        "description": "the Character's access state or assignment changed while serving the Quote (access_changed); request fresh advice",
                         "schema": {
                             "$ref": "#/definitions/web.errorBody"
                         }
@@ -3279,7 +3279,7 @@
                         }
                     },
                     "409": {
-                        "description": "the Idempotency-Key already answered a different request for this Account and Character (code idempotency_key_reused; nothing is saved), or the Character's access decision changed since the stored response was committed (code access_changed); start a new logical request under a fresh Idempotency-Key",
+                        "description": "the Idempotency-Key already answered a different request for this Account and Character (code idempotency_key_reused; nothing is saved), or the Character's access decision or assignment changed while serving or since the stored response was committed, or the stored assignment is unknown (code access_changed); start a new logical request under a fresh Idempotency-Key",
                         "schema": {
                             "$ref": "#/definitions/web.errorBody"
                         }
@@ -6206,7 +6206,7 @@
             ],
             "properties": {
                 "character": {
-                    "description": "The linked Character once confirmed; null while pending.",
+                    "description": "The linked Character once confirmed, with its current access; null\nwhile pending.",
                     "allOf": [
                         {
                             "$ref": "#/definitions/web.characterJSON"
@@ -6239,7 +6239,7 @@
                     ]
                 },
                 "outcome": {
-                    "description": "While pending, what confirming now would do; once confirmed, what it did.",
+                    "description": "While pending, what confirming now would do; once confirmed, what it\ndid, which later assignments and releases never rewrite.",
                     "type": "string",
                     "enum": [
                         "assigned",
@@ -6504,6 +6504,14 @@
         "web.checkoutResponse": {
             "type": "object",
             "properties": {
+                "next": {
+                    "description": "Next says what URL leads to: the purchase's Checkout while it is live,\notherwise the purchase's status page.",
+                    "type": "string",
+                    "enum": [
+                        "checkout",
+                        "status"
+                    ]
+                },
                 "purchase_id": {
                     "type": "string"
                 },

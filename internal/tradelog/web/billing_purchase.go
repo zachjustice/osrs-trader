@@ -102,11 +102,14 @@ type checkoutRequest struct {
 }
 type checkoutResponse struct {
 	PurchaseID string `json:"purchase_id"`
-	URL        string `json:"url"`
+	// Next says what URL leads to: the purchase's Checkout while it is live,
+	// otherwise the purchase's status page.
+	Next string `json:"next" enums:"checkout,status"`
+	URL  string `json:"url"`
 }
 
 // @Summary Start hosted Stripe Checkout
-// @Description Verified Browser with CSRF. A mutation key is scoped to the Account and fixed input. A pending intent is saved before redirect; paid access waits for server reconciliation. Clients cannot supply a Stripe Customer, Price, quantity or amount. While a renewal is unpaid, in grace or after it, the answer is 409 payment_overdue: paying the overdue invoice through the portal restores the plan instead.
+// @Description Verified Browser with CSRF. A mutation key is scoped to the Account and fixed input. Replaying a key resumes the same Checkout only while that purchase is pending and its Checkout unexpired; otherwise next is status and url is the purchase's status page, and no replacement Checkout is created. A pending intent is saved before redirect; paid access waits for server reconciliation. Clients cannot supply a Stripe Customer, Price, quantity or amount. While a renewal is unpaid, in grace or after it, the answer is 409 payment_overdue: paying the overdue invoice through the portal restores the plan instead.
 // @Tags billing
 // @Accept json
 // @Produce json
@@ -132,40 +135,58 @@ func (s *Server) handleBillingCheckout(w http.ResponseWriter, r *http.Request) {
 	if !decodeExactJSONObject(w, r, 1<<10, "Body must name characters, interval and mutation_key, with optional target_character_id.", &req) {
 		return
 	}
-	plan, err := billing.ParsePlan(req.Characters, req.Interval)
-	if req.Context != "" {
-		raw, rawErr := s.rawJournal()
-		if rawErr != nil {
-			s.writeBillingFailure(w, rawErr)
-			return
-		}
-		choice, readErr := raw.ReadBillingContext(r.Context(), req.Context, nowMS())
-		if readErr != nil {
-			writeErrorCode(w, http.StatusNotFound, "context_unavailable", "Purchase context is unavailable.")
-			return
-		}
-		if req.Characters != 0 || req.Interval != "" || req.TargetCharacterID != "" {
-			writeError(w, http.StatusUnprocessableEntity, "context cannot be combined with plan input")
-			return
-		}
-		plan, err = choice.Plan, nil
-		req.TargetCharacterID = choice.TargetCharacterID
-	}
-	if err != nil || len(req.MutationKey) < 8 || len(req.MutationKey) > 128 || strings.TrimSpace(req.MutationKey) != req.MutationKey || strings.ContainsAny(req.MutationKey, "\r\n") {
+	if len(req.MutationKey) < 8 || len(req.MutationKey) > 128 || strings.TrimSpace(req.MutationKey) != req.MutationKey || strings.ContainsAny(req.MutationKey, "\r\n") {
 		writeError(w, http.StatusUnprocessableEntity, "choose a valid plan and mutation key")
 		return
 	}
-	if err := s.billing.VerifyPrice(r.Context(), plan.Interval); err != nil {
-		s.logger.Printf("flip web: verify billing price: %v", err)
-		writeError(w, http.StatusServiceUnavailable, "billing price is unavailable")
+	repo := j.Billing()
+	saved, lookupErr := repo.PurchaseByMutationKey(r.Context(), req.MutationKey)
+	if lookupErr != nil && !errors.Is(lookupErr, sql.ErrNoRows) {
+		s.writeBillingFailure(w, lookupErr)
 		return
 	}
-	repo := j.Billing()
+	if req.Context != "" && (req.Characters != 0 || req.Interval != "" || req.TargetCharacterID != "") {
+		writeError(w, http.StatusUnprocessableEntity, "context cannot be combined with plan input")
+		return
+	}
+	plan, err := billing.ParsePlan(req.Characters, req.Interval)
+	if req.Context != "" {
+		if saved.ID != "" && saved.ContextDigest != "" && !saved.LegacyContext() {
+			plan = billing.Plan{Characters: saved.Characters, Interval: saved.Interval}
+			req.TargetCharacterID = saved.TargetCharacterID
+			err = nil
+		} else {
+			raw, rawErr := s.rawJournal()
+			if rawErr != nil {
+				s.writeBillingFailure(w, rawErr)
+				return
+			}
+			choice, readErr := raw.ReadBillingContext(r.Context(), req.Context, nowMS())
+			if readErr != nil {
+				writeErrorCode(w, http.StatusNotFound, "context_unavailable", "Purchase context is unavailable.")
+				return
+			}
+			plan, req.TargetCharacterID, err = choice.Plan, choice.TargetCharacterID, nil
+		}
+	}
+	if err != nil {
+		writeError(w, http.StatusUnprocessableEntity, "choose a valid plan and mutation key")
+		return
+	}
+	// A saved key has fixed input and a durable outcome even if its Price
+	// can no longer be read. Only a new purchase needs Price verification here.
+	if saved.ID == "" {
+		if err := s.billing.VerifyPrice(r.Context(), plan.Interval); err != nil {
+			s.logger.Printf("flip web: verify billing price: %v", err)
+			writeError(w, http.StatusServiceUnavailable, "billing price is unavailable")
+			return
+		}
+	}
 	origin := s.security.Origin
 	if origin == "" {
 		origin = "https://example.com"
 	}
-	p, err := repo.StartPurchase(r.Context(), req.MutationKey, plan, req.TargetCharacterID, origin, nowMS())
+	p, err := repo.StartPurchase(r.Context(), req.MutationKey, plan, req.TargetCharacterID, origin, nowMS(), req.Context)
 	switch {
 	case errors.Is(err, journal.ErrCharacterNotFound):
 		writeErrorCode(w, http.StatusNotFound, "not_found", "Character not found.")
@@ -187,16 +208,58 @@ func (s *Server) handleBillingCheckout(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "could not start purchase")
 		return
 	}
+	status := func() {
+		origin := p.CheckoutOrigin
+		if origin == "" {
+			origin = s.security.Origin
+		}
+		writeJSON(w, http.StatusOK, checkoutResponse{PurchaseID: p.ID, Next: "status", URL: origin + "/billing?purchase=" + p.ID})
+	}
+	// A finished purchase, or one whose Session has passed its fixed expiry,
+	// has a dead Checkout. Send the replay to the purchase's outcome instead.
+	if p.Status != "pending" || (p.SessionID != "" && nowMS() >= p.CheckoutExpiresAtMs) {
+		status()
+		return
+	}
 	if p.CheckoutURL != "" {
-		writeJSON(w, http.StatusOK, checkoutResponse{PurchaseID: p.ID, URL: p.CheckoutURL})
+		if p.SessionID != "" {
+			open, err := s.billing.CheckoutOpen(r.Context(), p.SessionID)
+			if err != nil {
+				s.writeBillingFailure(w, err)
+				return
+			}
+			if !open || nowMS() >= p.CheckoutExpiresAtMs {
+				status()
+				return
+			}
+		}
+		writeJSON(w, http.StatusOK, checkoutResponse{PurchaseID: p.ID, Next: "checkout", URL: p.CheckoutURL})
 		return
 	}
 	checkout, err := s.ensureBillingCheckout(r.Context(), j, p)
+	if errors.Is(err, journal.ErrBillingPurchaseUnavailable) {
+		updated, lookupErr := repo.PurchaseByMutationKey(r.Context(), req.MutationKey)
+		if lookupErr == nil && updated.Status != "pending" {
+			status()
+			return
+		}
+	}
 	if err != nil {
 		s.writeBillingFailure(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, checkoutResponse{PurchaseID: p.ID, URL: checkout.URL})
+	// Recovery can find a Session that completed or expired before its ID
+	// was persisted. Check Stripe before presenting its URL as live.
+	open, err := s.billing.CheckoutOpen(r.Context(), checkout.ID)
+	if err != nil {
+		s.writeBillingFailure(w, err)
+		return
+	}
+	if !open || nowMS() >= p.CheckoutExpiresAtMs {
+		status()
+		return
+	}
+	writeJSON(w, http.StatusOK, checkoutResponse{PurchaseID: p.ID, Next: "checkout", URL: checkout.URL})
 }
 
 func (s *Server) ensureBillingCheckout(ctx context.Context, j *journal.UserJournal, p journal.BillingPurchase) (billing.Checkout, error) {
@@ -251,6 +314,9 @@ func (s *Server) ensureBillingCheckout(ctx context.Context, j *journal.UserJourn
 			// existing creation can still finish and be recovered.
 			return billing.Checkout{}, journal.ErrBillingPurchaseUnavailable
 		} else {
+			if err := s.billing.VerifyPrice(ctx, p.Interval); err != nil {
+				return billing.Checkout{}, err
+			}
 			plan := billing.Plan{Characters: p.Characters, Interval: p.Interval}
 			origin := p.CheckoutOrigin
 			if origin == "" {
