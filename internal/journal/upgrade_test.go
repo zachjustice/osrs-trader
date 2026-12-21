@@ -2251,3 +2251,53 @@ func TestUpgradeToV55RejectsOfferKeyReplacement(t *testing.T) {
 		t.Errorf("offers after refused replacements = %q", got)
 	}
 }
+
+func TestUpgradeToV56KeepsHistoryButRejectsUnboundReplay(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "journal.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, stmt := range []string{
+		string(readFile(t, goldenPath(55))),
+		`PRAGMA user_version=55`,
+		`INSERT INTO users(user_id,email,email_key,display_name,status,role,email_verified_at_ms,created_at_ms,updated_at_ms)
+			VALUES('u1','a@example.com','a@example.com','A','active','user',1,1,1)`,
+		`INSERT INTO characters(character_id,user_id,account_hash,membership,linked_at_ms) VALUES('c1','u1',1001,'unknown',1)`,
+		`INSERT INTO character_slots(slot_id,user_id,kind,created_at_ms) VALUES('s1','u1','purchased',1)`,
+		`INSERT INTO character_assignments(assignment_id,user_id,slot_id,character_id,assigned_at_ms) VALUES('a1','u1','s1','c1',1)`,
+		fmt.Sprintf(`INSERT INTO recommendations(user_id,character_id,created_at_ms,source,git_sha,semantics,config_json,request_key,request_hash,response_json)
+			VALUES('u1','c1',2,'recommendation','sha',%d,'{}','key-1','hash-1','{"recommendation_id":1}')`, SemanticsServedRecommendation),
+	} {
+		if _, err := db.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	j, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer j.Close()
+	u, err := j.ForUser("u1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	pf, err := u.CharacterPortfolio(ctx, "c1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pf.ServeRecommendation(ctx, "key-1", "hash-1", func() int64 { return 3 }, func(AdviceGate) (ServedRecommendationDraft, error) {
+		t.Fatal("an unbound legacy key must not build advice")
+		return ServedRecommendationDraft{}, nil
+	}); !errors.Is(err, ErrAdviceAssignmentChanged) {
+		t.Fatalf("legacy key replay = %v, want ErrAdviceAssignmentChanged", err)
+	}
+	saved, err := pf.GetRecommendation(1)
+	if err != nil || saved == nil || saved.ResponseJSON == nil || *saved.ResponseJSON != `{"recommendation_id":1}` {
+		t.Fatalf("legacy Recommendation = %+v, %v; want the original response retained in history", saved, err)
+	}
+}

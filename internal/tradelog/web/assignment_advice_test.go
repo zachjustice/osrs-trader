@@ -494,24 +494,10 @@ func TestAdviceRejectsPaidSlotChangeBeforeGateRead(t *testing.T) {
 		t.Run(route, func(t *testing.T) {
 			f := newRecFixture(t)
 			f.tick(t)
-			endAssignments(t, f, recOwnerA)
-			db := openJournalFile(t, f.s.journalPath)
-			for _, slot := range []string{"paid-a", "paid-b"} {
-				if _, err := db.Exec(`INSERT INTO character_slots (slot_id, user_id, kind, created_at_ms) VALUES (?, ?, 'purchased', 3)`, slot, string(recOwnerA)); err != nil {
-					t.Fatal(err)
-				}
-			}
-			if _, err := db.Exec(`INSERT INTO character_assignments (assignment_id, user_id, slot_id, character_id, assigned_at_ms) VALUES ('assignment-a', ?, 'paid-a', ?, 3)`, string(recOwnerA), characterOf(recOwnerA)); err != nil {
-				t.Fatal(err)
-			}
+			reassign := paidSlotReassignment(t, f)
 			f.s.adviceAfterPreflight = func() {
 				f.s.adviceAfterPreflight = nil
-				if _, err := db.Exec(`UPDATE character_assignments SET ended_at_ms = 4 WHERE assignment_id = 'assignment-a'`); err != nil {
-					t.Fatal(err)
-				}
-				if _, err := db.Exec(`INSERT INTO character_assignments (assignment_id, user_id, slot_id, character_id, assigned_at_ms) VALUES ('assignment-b', ?, 'paid-b', ?, 5)`, string(recOwnerA), characterOf(recOwnerA)); err != nil {
-					t.Fatal(err)
-				}
+				reassign()
 			}
 			key := uuid.NewString()
 			send := func() *httptest.ResponseRecorder {
@@ -540,5 +526,79 @@ func TestAdviceRejectsPaidSlotChangeBeforeGateRead(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// paidSlotReassignment prepares a Character on a purchased slot and returns
+// the transition to a different purchased slot.
+func paidSlotReassignment(t *testing.T, f *recFixture) func() {
+	t.Helper()
+	endAssignments(t, f, recOwnerA)
+	db := openJournalFile(t, f.s.journalPath)
+	for _, slot := range []string{"paid-a", "paid-b"} {
+		if _, err := db.Exec(`INSERT INTO character_slots (slot_id, user_id, kind, created_at_ms) VALUES (?, ?, 'purchased', 3)`, slot, string(recOwnerA)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.Exec(`INSERT INTO character_assignments (assignment_id, user_id, slot_id, character_id, assigned_at_ms) VALUES ('assignment-a', ?, 'paid-a', ?, 3)`, string(recOwnerA), characterOf(recOwnerA)); err != nil {
+		t.Fatal(err)
+	}
+	return func() {
+		t.Helper()
+		if _, err := db.Exec(`UPDATE character_assignments SET ended_at_ms = 4 WHERE assignment_id = 'assignment-a'`); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec(`INSERT INTO character_assignments (assignment_id, user_id, slot_id, character_id, assigned_at_ms) VALUES ('assignment-b', ?, 'paid-b', ?, 5)`, string(recOwnerA), characterOf(recOwnerA)); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestAdviceRejectsPaidSlotChangeAfterServing(t *testing.T) {
+	for _, route := range []string{"Recommendation", "Quote"} {
+		t.Run(route, func(t *testing.T) {
+			f := newRecFixture(t)
+			f.tick(t)
+			reassign := paidSlotReassignment(t, f)
+			f.s.adviceAfterServe = func() {
+				f.s.adviceAfterServe = nil
+				reassign()
+			}
+			var rr *httptest.ResponseRecorder
+			if route == "Recommendation" {
+				rr = postRecs(f.a, adviceBody)
+			} else {
+				rr = getQuote(f.a, recFree, adviceQuery)
+			}
+			if rr.Code != http.StatusConflict || decode[errorBody](t, rr.Body.Bytes()).Code != "access_changed" {
+				t.Fatalf("response = %d %s, want 409 access_changed", rr.Code, rr.Body.String())
+			}
+		})
+	}
+}
+
+func TestRecommendationReplayRejectsAnotherPaidAssignment(t *testing.T) {
+	f := newRecFixture(t)
+	f.tick(t)
+	reassign := paidSlotReassignment(t, f)
+	key := uuid.NewString()
+	first := postRecsKeyed(f.a, key, adviceBody)
+	if first.Code != http.StatusOK {
+		t.Fatalf("first = %d %s", first.Code, first.Body.String())
+	}
+	replay := postRecsKeyed(f.a, key, adviceBody)
+	if replay.Code != http.StatusOK || replay.Body.String() != first.Body.String() {
+		t.Fatalf("same-assignment replay = %d %s, want stored bytes", replay.Code, replay.Body.String())
+	}
+	reassign()
+	replay = postRecsKeyed(f.a, key, adviceBody)
+	if replay.Code != http.StatusConflict || decode[errorBody](t, replay.Body.Bytes()).Code != "access_changed" {
+		t.Fatalf("replay under another paid assignment = %d %s, want 409 access_changed", replay.Code, replay.Body.String())
+	}
+	if n := countRows(t, f.s.journalPath, "recommendations"); n != 1 {
+		t.Fatalf("Recommendations = %d, want only the first commit", n)
+	}
+	if fresh := postRecs(f.a, adviceBody); fresh.Code != http.StatusOK {
+		t.Fatalf("fresh request under current assignment = %d %s", fresh.Code, fresh.Body.String())
 	}
 }

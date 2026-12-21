@@ -154,7 +154,7 @@ type recommendationItem struct {
 // @Failure      401  {object}  errorBody
 // @Failure      403  {object}  adviceForbiddenBody  "inactive Character (character_inactive, carrying the Character with its current access_decision, billing_notice, allowance and slot_capacity), or insufficient scope (insufficient_scope, the plain error body)"
 // @Failure      404  {object}  errorBody  "unknown or foreign Character (indistinguishable)"
-// @Failure      409  {object}  errorBody  "the Idempotency-Key already answered a different request for this Account and Character (code idempotency_key_reused; nothing is saved), or the Character's access decision changed since the stored response was committed, or its assignment changed while the Recommendation was built and nothing was saved (code access_changed); start a new logical request under a fresh Idempotency-Key"
+// @Failure      409  {object}  errorBody  "the Idempotency-Key already answered a different request for this Account and Character (code idempotency_key_reused; nothing is saved), or the Character's access decision or assignment changed while serving or since the stored response was committed, or the stored assignment is unknown (code access_changed); start a new logical request under a fresh Idempotency-Key"
 // @Failure      413  {object}  errorBody
 // @Failure      422  {object}  errorBody
 // @Failure      429  {object}  errorBody  "more than 60 new requests per minute (burst 24) for this Account across all of its sessions; allowance is checked without charge before the work queue and charged after admission, where a concurrent request can win the last token; Retry-After gives the whole seconds to wait, nothing is saved, and a retry of an already answered key is never limited"
@@ -211,9 +211,10 @@ func (s *Server) handleRecommendations(w http.ResponseWriter, r *http.Request) {
 
 	// The callback runs outside the journal write lock, only after the key
 	// read absent, so a request beyond the allowance is refused without
-	// waiting for that lock or a work slot. No snapshot or allowance is consulted for a
-	// key already committed. The journal may call it again when the
-	// AdviceGate moved before the commit; the allowance is charged once.
+	// waiting for that lock or a work slot. For a key already committed,
+	// the journal rechecks the assignment without consulting the snapshot
+	// or allowance. It may call build again when usage changes before
+	// commit; the allowance is charged once.
 	var reject func()
 	charged := false
 	workAcquired := false
@@ -360,7 +361,7 @@ func (s *Server) handleRecommendations(w http.ResponseWriter, r *http.Request) {
 	}
 	// The transaction and any cross-process replay may have waited while the
 	// Account released or reassigned this Character.
-	current, _, ok := s.adviceDecision(w, r, j, pf)
+	current, currentAssignmentID, ok := s.adviceDecision(w, r, j, pf)
 	if !ok {
 		return
 	}
@@ -372,7 +373,8 @@ func (s *Server) handleRecommendations(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "could not create recommendations")
 		return
 	}
-	if committed.AccessDecision.State == "" || committed.AccessDecision.State != current.AccessDecision.State {
+	if served.AssignmentID == nil || *served.AssignmentID != currentAssignmentID || assignmentID != currentAssignmentID ||
+		committed.AccessDecision.State == "" || committed.AccessDecision.State != current.AccessDecision.State {
 		writeErrorCode(w, http.StatusConflict, "access_changed", "Character access changed; request fresh advice.")
 		return
 	}

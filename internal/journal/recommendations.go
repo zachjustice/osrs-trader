@@ -398,12 +398,15 @@ var ErrRequestKeyRequired = errors.New("journal: a served recommendation needs a
 var ErrRequestKeyConflict = errors.New("journal: request key already answers a different request")
 
 // ServedRecommendation is the committed answer to one idempotent request:
-// the Recommendation it created, the request hash it was keyed with, and
-// the exact response bytes stored with it.
+// the Recommendation it created, the request hash and assignment it was
+// committed under, and the exact response bytes
+// stored with it.
 type ServedRecommendation struct {
 	RecommendationID int64
 	RequestHash      string
-	Response         []byte
+	// AssignmentID is nil for records written before assignment binding.
+	AssignmentID *string
+	Response     []byte
 	// Replayed is true when RecordServedRecommendation found the key
 	// already committed with the same hash and wrote nothing: Response is
 	// the earlier commit's, not the caller's render.
@@ -429,8 +432,10 @@ type ServedRecommendationDraft struct {
 }
 
 // ServeRecommendation answers one idempotent request: a key already
-// committed with requestHash is replayed and build is never called; a key
-// committed with another hash is ErrRequestKeyConflict.
+// committed with requestHash is replayed while its assignment holds,
+// and build is never called; a key committed with another hash is
+// ErrRequestKeyConflict. A different or unknown committed assignment
+// settles with ErrAdviceAssignmentChanged.
 //
 // For an absent key, build runs OUTSIDE the journal's write lock, against
 // the AdviceGate read just before it, so scoring never holds back the
@@ -456,7 +461,7 @@ func (u *Portfolio) ServeRecommendation(ctx context.Context, requestKey, request
 			return ServedRecommendation{}, err
 		}
 		if prior != nil {
-			return replayed(prior, requestHash)
+			return replayed(prior, requestHash, gate.Assignment)
 		}
 		draft, err := build(gate)
 		if err != nil {
@@ -474,8 +479,9 @@ func (u *Portfolio) ServeRecommendation(ctx context.Context, requestKey, request
 // built under is no longer current; nothing was written.
 var errAdviceGateMoved = errors.New("journal: advice gate changed while the recommendation was built")
 
-// readServeState reads requestKey's committed answer and, when it has none,
-// the AdviceGate at nowMs, without the write lock.
+// readServeState reads requestKey's committed answer with its current
+// assignment, or the full AdviceGate at nowMs for an absent key, without
+// the write lock.
 func (u *Portfolio) readServeState(ctx context.Context, requestKey string, nowMs func() int64) (*ServedRecommendation, AdviceGate, error) {
 	conn, err := u.j.db.Conn(ctx)
 	if err != nil {
@@ -483,16 +489,23 @@ func (u *Portfolio) readServeState(ctx context.Context, requestKey string, nowMs
 	}
 	defer conn.Close()
 	prior, err := u.servedForKey(ctx, conn, requestKey)
-	if err != nil || prior != nil {
-		return prior, AdviceGate{}, err
+	if err != nil {
+		return nil, AdviceGate{}, err
+	}
+	if prior != nil {
+		assignment, err := readAdviceAssignment(ctx, conn, u.userID, u.characterID)
+		return prior, AdviceGate{Assignment: assignment}, err
 	}
 	gate, err := readAdviceGate(ctx, conn, u.userID, u.characterID, nowMs())
 	return nil, gate, err
 }
 
-func replayed(prior *ServedRecommendation, requestHash string) (ServedRecommendation, error) {
+func replayed(prior *ServedRecommendation, requestHash string, assignment AdviceAssignment) (ServedRecommendation, error) {
 	if prior.RequestHash != requestHash {
 		return ServedRecommendation{}, ErrRequestKeyConflict
+	}
+	if prior.AssignmentID == nil || *prior.AssignmentID != assignment.ID {
+		return ServedRecommendation{}, ErrAdviceAssignmentChanged
 	}
 	prior.Replayed = true
 	return *prior, nil
@@ -521,7 +534,14 @@ func (u *Portfolio) commitServed(ctx context.Context, requestKey, requestHash st
 			return err
 		}
 		if prior != nil {
-			served, err = replayed(prior, requestHash)
+			assignment, err := readAdviceAssignment(ctx, conn, u.userID, u.characterID)
+			if err != nil {
+				return err
+			}
+			served, err = replayed(prior, requestHash, assignment)
+			if err == nil && assignment != builtUnder.Assignment {
+				return ErrAdviceAssignmentChanged
+			}
 			return err
 		}
 		gate, err := readAdviceGate(ctx, conn, u.userID, u.characterID, nowMs())
@@ -544,7 +564,7 @@ func (u *Portfolio) commitServed(ctx context.Context, requestKey, requestHash st
 			return errors.New("journal: a served recommendation draft needs a renderer")
 		}
 		recommendationID, err := u.insertRecommendation(ctx, conn, draft.Record, cfgJSON,
-			&servedKey{key: requestKey, hash: requestHash})
+			&servedKey{key: requestKey, hash: requestHash, assignmentID: gate.Assignment.ID})
 		if err != nil {
 			return err
 		}
@@ -573,7 +593,7 @@ func (u *Portfolio) commitServed(ctx context.Context, requestKey, requestHash st
 		if n, err := res.RowsAffected(); err != nil || n != 1 {
 			return fmt.Errorf("journal: store recommendation %d response: %d rows, %v", recommendationID, n, err)
 		}
-		served = ServedRecommendation{RecommendationID: recommendationID, RequestHash: requestHash, Response: response}
+		served = ServedRecommendation{RecommendationID: recommendationID, RequestHash: requestHash, AssignmentID: &gate.Assignment.ID, Response: response}
 		// The row is read back the way a replay will read it, on this
 		// transaction's own view of the draft: a commit that a later retry
 		// could not replay byte for byte rolls back instead.
@@ -582,7 +602,7 @@ func (u *Portfolio) commitServed(ctx context.Context, requestKey, requestHash st
 			return err
 		}
 		if stored == nil || stored.RecommendationID != recommendationID || stored.RequestHash != requestHash ||
-			!bytes.Equal(stored.Response, response) {
+			stored.AssignmentID == nil || *stored.AssignmentID != gate.Assignment.ID || !bytes.Equal(stored.Response, response) {
 			return fmt.Errorf("journal: recommendation %d does not replay as committed", recommendationID)
 		}
 		return nil
@@ -610,9 +630,10 @@ func (u *Portfolio) commitServed(ctx context.Context, requestKey, requestHash st
 //
 // rec.RequestKey and rec.RequestHash are required and resolved again inside
 // the BEGIN IMMEDIATE transaction that writes, before anything is written. A key this
-// Account already committed with the same hash returns that commit's stored
-// response with Replayed set and writes nothing; render is not called. The
-// same key with a different hash is ErrRequestKeyConflict. Because the write
+// Account already committed with the same hash under its current assignment
+// returns that commit's stored response with Replayed set and writes nothing;
+// render is not called. The same key with a different hash is
+// ErrRequestKeyConflict. Because the write
 // lock is taken before the key is read, concurrent first attempts with one
 // key serialize: exactly one inserts, and every later one -- in this process
 // or another on the same journal -- reads its commit instead of reaching the
@@ -659,11 +680,12 @@ func (u *Portfolio) servedForKey(ctx context.Context, conn *sql.Conn, requestKey
 	var id, semantics int64
 	var source string
 	var hash, response sql.NullString
+	var assignmentID *string
 	err := conn.QueryRowContext(ctx,
-		`SELECT recommendation_id, source, semantics, request_hash, response_json FROM recommendations
+		`SELECT recommendation_id, source, semantics, request_hash, response_json, served_assignment_id FROM recommendations
 		 WHERE user_id = ? AND character_id = ? AND request_key = ?`,
 		string(u.userID), u.characterID, requestKey,
-	).Scan(&id, &source, &semantics, &hash, &response)
+	).Scan(&id, &source, &semantics, &hash, &response, &assignmentID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -677,7 +699,7 @@ func (u *Portfolio) servedForKey(ctx context.Context, conn *sql.Conn, requestKey
 		return nil, fmt.Errorf("journal: integrity error: recommendation %d holds a request key on source %q semantics %d",
 			id, source, semantics)
 	}
-	return &ServedRecommendation{RecommendationID: id, RequestHash: hash.String, Response: []byte(response.String)}, nil
+	return &ServedRecommendation{RecommendationID: id, RequestHash: hash.String, AssignmentID: assignmentID, Response: []byte(response.String)}, nil
 }
 
 // validRecommendationRecord checks rec's facts and returns its config_json.
@@ -709,26 +731,26 @@ func validServedRecord(rec RecommendationRecord) (string, error) {
 }
 
 // servedKey is the request identity a served draft is inserted under.
-type servedKey struct{ key, hash string }
+type servedKey struct{ key, hash, assignmentID string }
 
 // insertRecommendation writes rec's row on conn's open transaction and
 // returns the identity the database allocated for it. Only served, a
 // draft's request identity, reaches the replay columns: an offline row
-// (served nil) stores none, and a served draft stores its key and hash with
-// no response until commitServed renders one.
+// (served nil) stores none, and a served draft stores its key, hash and
+// assignment with no response until commitServed renders one.
 func (u *Portfolio) insertRecommendation(ctx context.Context, conn *sql.Conn, rec RecommendationRecord, cfgJSON string,
 	served *servedKey) (int64, error) {
-	var key, hash *string
+	var key, hash, assignmentID *string
 	if served != nil {
-		key, hash = &served.key, &served.hash
+		key, hash, assignmentID = &served.key, &served.hash, &served.assignmentID
 	}
 	res, err := conn.ExecContext(ctx,
 		`INSERT INTO recommendations (user_id, character_id, created_at_ms, score_generated_at_ms, source,
 		                   git_sha, semantics, config_json, request_key, request_hash,
-		                   response_json)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		                   response_json, served_assignment_id)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		string(u.userID), u.characterID, rec.CreatedAtMs, rec.ScoreGeneratedAtMs, rec.Source,
-		rec.GitSHA, rec.Semantics, cfgJSON, key, hash, nil,
+		rec.GitSHA, rec.Semantics, cfgJSON, key, hash, nil, assignmentID,
 	)
 	if err != nil {
 		return 0, fmt.Errorf("journal: insert recommendation: %w", err)

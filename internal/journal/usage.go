@@ -145,8 +145,8 @@ type AdviceGate struct {
 	FreeUsage  *FreeUsage
 }
 
-// ErrAdviceAssignmentChanged reports advice built under an assignment that
-// no longer holds; nothing was saved or metered.
+// ErrAdviceAssignmentChanged reports a changed or unknown assignment on
+// a build or replay. No new advice is saved or metered.
 var ErrAdviceAssignmentChanged = errors.New("journal: character assignment changed while advice was served")
 
 // ServeAdvice runs serve inside one immediate transaction: it reads the gate,

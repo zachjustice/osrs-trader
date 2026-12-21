@@ -1203,3 +1203,46 @@ func TestServeRecommendationReplaysUnderTheSameAssignment(t *testing.T) {
 		t.Errorf("usage ideas = %d, want the first commit's only", n)
 	}
 }
+
+func TestConcurrentRecommendationReplayRejectsChangedAssignment(t *testing.T) {
+	for _, changedBeforeWinner := range []bool{false, true} {
+		t.Run(fmt.Sprintf("changed before winner=%v", changedBeforeWinner), func(t *testing.T) {
+			f := newUsageFixture(t)
+			pf := portfolioOf(t, f.bob)
+			ctx := context.Background()
+			now := func() int64 { return 5_000 }
+			reassign := func() {
+				t.Helper()
+				if _, err := f.j.db.Exec(`UPDATE character_assignments SET ended_at_ms = 4000 WHERE character_id = 'bob-main';
+					INSERT INTO character_slots (slot_id, user_id, kind, created_at_ms) VALUES ('bob-second', 'bob', 'purchased', 4000);
+					INSERT INTO character_assignments (assignment_id, user_id, slot_id, character_id, assigned_at_ms)
+					VALUES ('bob-second', 'bob', 'bob-second', 'bob-main', 4000)`); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_, err := pf.ServeRecommendation(ctx, "k", "h", now, func(gate AdviceGate) (ServedRecommendationDraft, error) {
+				if changedBeforeWinner {
+					reassign()
+				}
+				// A concurrent first attempt commits while the outer build is
+				// outside the write lock.
+				_, err := pf.ServeRecommendation(ctx, "k", "h", now, func(winnerGate AdviceGate) (ServedRecommendationDraft, error) {
+					return servedDraft(5_000, winnerGate), nil
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !changedBeforeWinner {
+					reassign()
+				}
+				return servedDraft(5_000, gate), nil
+			})
+			if !errors.Is(err, ErrAdviceAssignmentChanged) {
+				t.Fatalf("outer request = %v, want ErrAdviceAssignmentChanged", err)
+			}
+			if n := countRowsIn(t, f.j, "recommendations"); n != 1 {
+				t.Fatalf("Recommendations = %d, want only the concurrent commit", n)
+			}
+		})
+	}
+}

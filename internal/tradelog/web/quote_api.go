@@ -111,7 +111,7 @@ type quoteResponse struct {
 // @Failure      401  {object}  errorBody
 // @Failure      403  {object}  adviceForbiddenBody  "inactive Character (character_inactive, carrying the Character with its current access_decision, billing_notice, allowance and slot_capacity), or insufficient scope (insufficient_scope, the plain error body)"
 // @Failure      404  {object}  errorBody  "unknown or foreign Character, or unknown item id"
-// @Failure      409  {object}  errorBody  "the Character's access state changed while serving the Quote (access_changed); request fresh advice"
+// @Failure      409  {object}  errorBody  "the Character's access state or assignment changed while serving the Quote (access_changed); request fresh advice"
 // @Failure      422  {object}  errorBody
 // @Failure      429  {object}  errorBody  "Quote allowance exhausted for this Account; Retry-After gives the whole seconds to wait"
 // @Failure      500  {object}  errorBody
@@ -257,11 +257,11 @@ func (s *Server) handleQuote(w http.ResponseWriter, r *http.Request) {
 	}
 	// The Account may have released or reassigned this Character while the
 	// Quote waited for the journal.
-	current, _, ok := s.adviceDecision(w, r, j, pf)
+	current, currentAssignmentID, ok := s.adviceDecision(w, r, j, pf)
 	if !ok {
 		return
 	}
-	if response.AccessDecision.State != current.AccessDecision.State {
+	if currentAssignmentID != assignmentID || response.AccessDecision.State != current.AccessDecision.State {
 		writeErrorCode(w, http.StatusConflict, "access_changed", "Character access changed; request fresh advice.")
 		return
 	}
