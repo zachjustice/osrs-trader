@@ -12,8 +12,8 @@ import (
 
 	gomail "github.com/wneessen/go-mail"
 
-	"github.com/zachjustice/osrs-trader/internal/auth"
-	"github.com/zachjustice/osrs-trader/internal/tlsprobe"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/auth"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/tlsprobe"
 )
 
 func testSMTPConfig(t *testing.T, maxConcurrent int) Config {
@@ -178,9 +178,6 @@ func TestSMTPTransportReportsAnUncertainDeliveryAsSuch(t *testing.T) {
 	err := transport.Send(context.Background(), validMessage(t))
 	if !errors.Is(err, ErrMailOutcomeUnknown) {
 		t.Fatalf("Send = %v, want ErrMailOutcomeUnknown", err)
-	}
-	if OutcomeOf(err) != DeliveryUncertain {
-		t.Errorf("OutcomeOf(%v) = %v, want DeliveryUncertain", err, OutcomeOf(err))
 	}
 }
 

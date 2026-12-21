@@ -59,12 +59,12 @@ export function Shell() {
           referrerPolicy="no-referrer"
           reloadDocument={crossesAuthorizationBoundary(location.pathname, '/')}
           className="brand"
-          aria-label="flip Home"
+          aria-label="QFA Home"
         >
           <span className="brand-mark" aria-hidden="true">
-            ƒ
+            Q
           </span>
-          flip<span className="brand-caption">FOR RUNELITE</span>
+          QFA<span className="brand-caption">FOR RUNELITE</span>
         </Link>
         <nav className="site-nav" aria-label="Main navigation">
           {location.pathname === '/' &&
@@ -160,7 +160,7 @@ export function Shell() {
         )}
       </main>
       <footer className="site-footer">
-        <span>flip · Grand Exchange research</span>
+        <span>Quality Flipping Algorithm (QFA)</span>
         <span>Manual offers only</span>
         <span>No automated play</span>
       </footer>

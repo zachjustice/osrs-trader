@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/zachjustice/osrs-trader/internal/billing"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/billing"
 )
 
 func seedBillingContexts(t *testing.T, j *Journal, count int, expires int64) {

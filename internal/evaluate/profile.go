@@ -3,7 +3,7 @@ package evaluate
 import (
 	"fmt"
 
-	"github.com/zachjustice/osrs-trader/internal/config"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/config"
 )
 
 // The four configurable checks, by the name every audit reports them

@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"sort"
 
-	"github.com/zachjustice/osrs-trader/internal/config"
-	"github.com/zachjustice/osrs-trader/internal/evaluate"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/config"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/evaluate"
 )
 
 // The replay's Personal context, and the production policy it constrains.

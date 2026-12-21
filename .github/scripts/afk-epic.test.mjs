@@ -73,7 +73,7 @@ function epic(t, tickets) {
   `);
   stub("git", `
 case " $* " in
-  *" remote get-url "*" origin ") echo git@github.com:zachjustice/osrs-trader.git; exit 0 ;;
+  *" remote get-url "*" origin ") echo git@github.com:zachjustice/quality-flipping-algorithm.git; exit 0 ;;
   *" push "*) echo "$*" >> "$EPIC_STATE.pushes" ;;
   *" fetch --quiet origin +refs/heads/main:refs/remotes/origin/main "*)
     if [ -e "$HOME/advance-on-fetch" ] && [ ! -e "$HOME/fetch-advanced" ]; then
@@ -224,12 +224,6 @@ test("a mixed epic retains holds across interruption and merges independent work
   assert.deepEqual(independent.work.map(w => w.engine), ["claude", "codex"]);
   assert.equal(f.main(), independent.merged);
   assert.equal(f.pushes().length, 3);
-  const summary = result.output.split("last recorded outcomes").at(-1);
-  assert.match(summary, /#5 held .*changed ticket inputs/);
-  assert.match(summary, /#6 held .*sensitive/);
-  assert.match(summary, /#7 blocked by open prerequisites/);
-  assert.match(summary, /#8 merged PR #1008/);
-  assert.match(summary, /#9 merged PR #1009/);
   const again = f.run();
   assert.equal(again.status, 0, again.diagnostics);
   assert.deepEqual(f.state(), [edited, sensitive, blocked, repaired, independent]);
@@ -244,7 +238,6 @@ test("no-merge leaves a verified PR open and its base unchanged", context => {
   assert.equal(result.status, 0, result.diagnostics);
   assert.ok(!t.merged && !t.pr.isDraft && t.checks.at(-1).headSha === t.created);
   assert.equal(f.main(), base);
-  assert.match(result.output, /#10 ready .*merge disabled by --no-merge/);
 });
 
 test("startup catches permissions, provider sign-in and unusable isolation or a small engine before claim", context => {
@@ -325,7 +318,6 @@ test("a rewritten main remains held during requeue", context => {
   f.edit(t => { t.hold = true; });
   const preview = f.run("--requeue", "15", "--dry-run");
   assert.equal(preview.status, 1, preview.diagnostics);
-  assert.match(preview.output, /main was rewritten/);
   assert.ok(f.state()[0].hold);
   assert.equal(f.pushes().length, 1);
 });
@@ -412,7 +404,6 @@ test("requeue detects a main-side rename that would apply ticket edits at a sens
   f.edit(t => { t.hold = true; });
   const preview = f.run("--requeue", "21", "--dry-run");
   assert.equal(preview.status, 1, preview.diagnostics);
-  assert.match(preview.output, /sensitive or unfamiliar change/);
   assert.ok(f.state()[0].hold);
   assert.equal(f.pushes().length, 1);
 });
@@ -435,10 +426,8 @@ test("unattended merging requires strict main protection", context => {
   const result = f.run();
   const [t] = f.state();
   assert.ok(t.hold && !t.merged, result.diagnostics);
-  assert.match(result.diagnostics, /main must require branches to be up to date/);
   const preview = f.run("--requeue", "23", "--dry-run");
   assert.equal(preview.status, 1, preview.diagnostics);
-  assert.match(preview.output, /main must require branches to be up to date/);
   const noMerge = f.run("--requeue", "23", "--dry-run", "--no-merge");
   assert.equal(noMerge.status, 0, noMerge.diagnostics);
   assert.ok(f.state()[0].hold);

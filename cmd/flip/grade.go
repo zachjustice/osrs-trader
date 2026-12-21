@@ -10,8 +10,8 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/zachjustice/osrs-trader/internal/clock"
-	"github.com/zachjustice/osrs-trader/internal/grade"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/clock"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/grade"
 )
 
 type jsonGradedRow struct {

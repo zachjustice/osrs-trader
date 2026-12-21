@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/zachjustice/osrs-trader/internal/backtest"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/backtest"
 )
 
 func TestResolveBacktestSchedule(t *testing.T) {

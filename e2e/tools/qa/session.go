@@ -44,7 +44,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/zachjustice/osrs-trader/e2e/harness/hermetic"
+	"github.com/zachjustice/quality-flipping-algorithm/e2e/harness/hermetic"
 )
 
 // options is what a caller may choose about a QA session. Every zero value
@@ -592,7 +592,7 @@ func randomHexKey() (string, error) {
 }
 
 // findRepoRoot walks up from the working directory looking for a directory
-// containing cmd/flip -- the osrs-trader root, whose `e2e/` module this tool
+// containing cmd/flip -- the quality-flipping-algorithm root, whose `e2e/` module this tool
 // lives in.
 func findRepoRoot() (string, error) {
 	dir, err := os.Getwd()

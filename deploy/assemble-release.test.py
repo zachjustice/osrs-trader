@@ -35,7 +35,7 @@ class Handoff(unittest.TestCase):
     def run_release(self, *, entries=None, metadata=None, source=None, env=None, tamper=False, ok=False):
         data = artifact(self.files if entries is None else entries)
         digest = hashlib.sha256(data).hexdigest()
-        info = {"id": 99, "name": f"flip-123-2-{COMMIT}", "expired": False,
+        info = {"id": 99, "name": f"quality-flipping-algorithm-123-2-{COMMIT}", "expired": False,
                 "digest": "sha256:" + digest, "size_in_bytes": len(data),
                 "workflow_run": {"id": 123, "repository_id": 7, "head_repository_id": 7,
                                  "head_branch": "main", "head_sha": COMMIT, **(source or {})},
@@ -83,7 +83,7 @@ esac
         for field in ["ARTIFACT_ID", "ARTIFACT_DIGEST", "GITHUB_SHA"]:
             with self.subTest(field=field):
                 self.run_release(env={field: ""})
-        for field, value in [("id", 42), ("name", f"flip-123-1-{COMMIT}"), ("expired", True),
+        for field, value in [("id", 42), ("name", f"quality-flipping-algorithm-123-1-{COMMIT}"), ("expired", True),
                              ("digest", "sha256:" + "b" * 64), ("workflow_run", None)]:
             with self.subTest(field=field):
                 self.run_release(metadata={field: value})

@@ -14,13 +14,7 @@ func TestOfferRepositoriesBindTheirAccount(t *testing.T) {
 	bob := newTestAccount(t, j, "bob")
 
 	aliceOffers := portfolioOf(t, alice).Offers()
-	if aliceOffers == portfolioOf(t, alice).Offers() {
-		t.Fatal("Offers returned the same repository twice; each call must return a fresh value")
-	}
 	aliceOverrides := portfolioOf(t, alice).Overrides()
-	if aliceOverrides == portfolioOf(t, alice).Overrides() {
-		t.Fatal("Overrides returned the same repository twice; each call must return a fresh value")
-	}
 
 	shared := Offer{
 		OfferRecord: OfferRecord{

@@ -21,7 +21,7 @@ import (
 	"net"
 	"net/url"
 
-	"github.com/zachjustice/osrs-trader/e2e/harness/hermetic"
+	"github.com/zachjustice/quality-flipping-algorithm/e2e/harness/hermetic"
 )
 
 const (

@@ -4,8 +4,9 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/zachjustice/osrs-trader/internal/config"
-	"github.com/zachjustice/osrs-trader/internal/evaluate"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/config"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/evaluate"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/series"
 )
 
 // rerankReplay replays the personal fixture's one decision under exp from
@@ -110,10 +111,17 @@ func TestReplayLiveRerankExportsItsAllocation(t *testing.T) {
 		if (p.Qty < p.FullQty) != (row.CapacityReasons != nil) {
 			t.Errorf("item %d: placed %d of %d with Capacity reasons %v", row.ItemID, p.Qty, p.FullQty, row.CapacityReasons)
 		}
-		spent += int64(q.Buy) * int64(q.Qty)
+		// Priced from the exported Offer itself, never the allocator's Quote,
+		// so an export at the wrong side's price or size shows here.
+		spent += int64(row.Outcome.Buy) * int64(row.Outcome.Qty)
 	}
-	if allocated != len(want.Picks) || allocated > ctx.Slots || spent > ctx.Gold {
-		t.Errorf("allocated %d (want %d) spending %d of %d gold in %d Slots", allocated, len(want.Picks), spent, ctx.Gold, ctx.Slots)
+	if allocated != len(want.Picks) || allocated > ctx.Slots {
+		t.Errorf("allocated %d (want %d) in %d Slots", allocated, len(want.Picks), ctx.Slots)
+	}
+	// The four Offers this fixture exports: 49,355 of 554 at 4 gp and of 555
+	// at 5 gp, one 562 at 104 gp and 15,973 of 12934 at 160 gp.
+	if want := int64(4*49_355 + 5*49_355 + 104 + 160*15_973); spent != want || spent > ctx.Gold {
+		t.Errorf("exported Offers cost %d gp, want %d within %d", spent, want, ctx.Gold)
 	}
 }
 
@@ -171,5 +179,97 @@ func TestReplayFeasibleAlternativesExportsTheAlternativePlaced(t *testing.T) {
 	}
 	if allocated != len(want.Picks) {
 		t.Errorf("allocated %d, want %d", allocated, len(want.Picks))
+	}
+}
+
+// The decision whose item 562 (Chaos rune) history the alternative-order
+// test replays: there Evaluate retains two alternatives, both selling at
+// 106 gp -- the first bidding 103 gp, the second 102 gp -- each proposing
+// the item's 18,000 limit.
+const chaosRuneDecision = int64(1787239800)
+
+// chaosRuneAt is item 562's fixture history moved, every bucket by the same
+// offset, so that chaosRuneDecision falls on personalDecision.
+func chaosRuneAt(t *testing.T, items []itemSeries) itemSeries {
+	t.Helper()
+	for _, it := range items {
+		if it.Meta.ID != personalOpenItem {
+			continue
+		}
+		shift := personalDecision - chaosRuneDecision
+		b5 := make([]series.Row, len(it.Buckets5m))
+		for i, r := range it.Buckets5m {
+			r.Timestamp += shift
+			b5[i] = r
+		}
+		return itemSeries{Meta: it.Meta, Buckets5m: b5}
+	}
+	t.Fatalf("item %d is not in the fixture", personalOpenItem)
+	return itemSeries{}
+}
+
+// TestReplayExportsTheAffordableAlternativeOrder: with one Slot and gold
+// for at most one unit, feasible-alternatives places the alternative that
+// gold affords -- the second bid at 102 gp, the first at 103 gp -- at the
+// single unit, and nothing at 101 gp; live-rerank, which only has the first
+// bid, places nothing at 102 gp. The plan names the rank placed and the
+// outcome the Offer's own price, size, fills and profit.
+func TestReplayExportsTheAffordableAlternativeOrder(t *testing.T) {
+	items, cfg := personalFixture(t)
+	chaos := []itemSeries{chaosRuneAt(t, items)}
+	alts, err := evaluate.NewExperiment("feasible-alternatives", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	live, err := evaluate.NewExperiment("live-rerank", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A sale at 106 gp loses floor(2% of 106) = 2 gp to tax.
+	const sell, proceeds = 106, 104
+	for _, c := range []struct {
+		name string
+		exp  evaluate.Experiment
+		gold int64
+		// rank is the alternative placed; 0 places nothing.
+		rank, buy int
+	}{
+		{"alternatives at 101 gp", alts, 101, 0, 0},
+		{"alternatives at 102 gp", alts, 102, 2, 102},
+		{"alternatives at 103 gp", alts, 103, 1, 103},
+		{"live-rerank at 102 gp", live, 102, 0, 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			d := rerankReplay(t, chaos, cfg, &PersonalContext{Gold: c.gold, Slots: 1}, c.exp)
+			row := d.Items[0]
+			if row.Evaluation != "quoted" {
+				t.Fatalf("item %d %s (%s), want quoted", row.ItemID, row.Evaluation, row.EvaluationReason)
+			}
+			if c.rank == 0 {
+				if row.Allocation != "not-allocated" || row.Plan != nil || row.Outcome != nil {
+					t.Errorf("%s with plan %+v outcome %+v, want not-allocated with neither", row.Allocation, row.Plan, row.Outcome)
+				}
+				return
+			}
+			p, o := row.Plan, row.Outcome
+			if row.Allocation != "allocated" || p == nil || o == nil {
+				t.Fatalf("%s with plan %+v outcome %+v, want an allocated Offer", row.Allocation, p, o)
+			}
+			if p.Alternative != c.rank {
+				t.Errorf("plan placed alternative %d, want %d", p.Alternative, c.rank)
+			}
+			if p.Qty != 1 || o.Qty != 1 {
+				t.Errorf("plan qty %d, outcome qty %d of a %d proposal, want the 1 unit %d gp affords", p.Qty, o.Qty, p.FullQty, c.gold)
+			}
+			if o.Buy != c.buy || o.Sell != sell {
+				t.Errorf("Offer buys at %d and sells at %d, want %d and %d", o.Buy, o.Sell, c.buy, sell)
+			}
+			if o.Bought != 1 || o.Sold != 1 {
+				t.Errorf("filled %d bought, %d sold, want 1 and 1", o.Bought, o.Sold)
+			}
+			if want := float64(proceeds - c.buy); o.PnL != want {
+				t.Errorf("profit %v, want %v", o.PnL, want)
+			}
+		})
 	}
 }

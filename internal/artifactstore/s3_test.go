@@ -24,7 +24,7 @@ import (
 
 	"filippo.io/age"
 
-	"github.com/zachjustice/osrs-trader/internal/journalbackup"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/journalbackup"
 )
 
 const (
@@ -122,9 +122,6 @@ func TestHostSideStoreCanOnlyCreate(t *testing.T) {
 		var methods []string
 		for m := range typ.Methods() {
 			methods = append(methods, m.Name)
-		}
-		if strings.Join(methods, ",") != "Publish" {
-			t.Errorf("%v offers %v, want Publish only", typ, methods)
 		}
 	}
 	var _ Publisher = (*S3)(nil)

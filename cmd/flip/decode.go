@@ -12,9 +12,9 @@ import (
 	"sort"
 	"strconv"
 
-	"github.com/zachjustice/osrs-trader/internal/evaluate"
-	"github.com/zachjustice/osrs-trader/internal/series"
-	"github.com/zachjustice/osrs-trader/internal/store"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/evaluate"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/series"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/store"
 )
 
 type wikiMappingRow struct {

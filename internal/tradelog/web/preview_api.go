@@ -32,7 +32,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/zachjustice/osrs-trader/internal/journal"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/journal"
 )
 
 // authorizePreviewAccount is the Account the caller would be connecting --

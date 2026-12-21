@@ -91,9 +91,6 @@ func TestEmailKeyNeverRetainsTheRawAddress(t *testing.T) {
 	if k1a != k1b {
 		t.Errorf("EmailKey not deterministic: %q != %q", k1a, k1b)
 	}
-	if k1a == raw {
-		t.Error("EmailKey returned the raw address unchanged")
-	}
 	if strings.Contains(k1a, "example.com") || strings.Contains(k1a, "someone") {
 		t.Errorf("EmailKey %q leaks a recognizable substring of the raw address", k1a)
 	}

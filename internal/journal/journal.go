@@ -26,7 +26,7 @@
 //
 // Repositories return only typed, Account-bound repositories, never a
 // connection pool, so no other package holds a *sql.DB over this file
-// (internal/tradelog/flipcopilot parses plugin files and hands records here).
+// (internal/tradelog/legacyoffers parses plugin files and hands records here).
 // Five unscoped repositories exist because they run before an Account is
 // known: Journal.Accounts (identity), Journal.Sessions and
 // Journal.AccountActions (resolve a presented credential),
@@ -118,7 +118,7 @@ const DefaultJournalPath = "data/journal.db"
 // SchemaVersion is the current journal schema. New databases are created at
 // this version and older ones are upgraded to it on open. Every merged schema
 // change bumps it and adds an upgrade step; see upgrade.go.
-const SchemaVersion = 57
+const SchemaVersion = 58
 
 // MaxSafeInteger is the largest integer a JSON number can carry without
 // losing precision in a JavaScript client (2^53 - 1). Database-generated
@@ -1473,7 +1473,7 @@ func createCurrentSchema(ctx context.Context, conn *sql.Conn) error {
 		{"plugin authorization", pluginAuthorizationSchema},
 		{"character", characterSchema},
 		{"character connection", characterConnectionSchema},
-		{"usage", usageSchema},
+		{"usage", usageSchemaV58},
 		{"billing", billingSchema},
 	} {
 		if _, err := conn.ExecContext(ctx, part.sql); err != nil {

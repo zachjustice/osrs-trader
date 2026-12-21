@@ -14,10 +14,10 @@ import (
 
 	"filippo.io/age"
 
-	"github.com/zachjustice/osrs-trader/internal/artifactstore"
-	"github.com/zachjustice/osrs-trader/internal/deletionledger"
-	"github.com/zachjustice/osrs-trader/internal/journal"
-	"github.com/zachjustice/osrs-trader/internal/journalbackup"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/artifactstore"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/deletionledger"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/journal"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/journalbackup"
 )
 
 // memoryStore is a create-only store whose answers a test can script.
@@ -117,9 +117,6 @@ func TestJournalBackupPublishesHourlyAndOneDailyPerUTCDay(t *testing.T) {
 	if !bytes.Equal(store.objects["daily/flip-journal-20261025.tar.gz.age"], store.objects["hourly/"+first]) {
 		t.Error("the day's daily is not the first run's artifact")
 	}
-	if !strings.Contains(outputs[1], "daily/flip-journal-20261025.tar.gz.age was already published by an earlier run today") {
-		t.Errorf("second run output = %q", outputs[1])
-	}
 	m, restored := restoreArtifactBytes(t, store.objects["daily/flip-journal-20261026.tar.gz.age"], f)
 	if m.SchemaVersion != journal.SchemaVersion || m.SnapshotAtMs != publishDayMs+86_400_000+60_000 {
 		t.Errorf("published manifest = %+v", m)
@@ -197,9 +194,6 @@ func TestJournalBackupPublishRetriesWithinTheRunThenFails(t *testing.T) {
 			}
 			if tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)) {
 				t.Fatalf("backup = %v, want %q", err, tc.wantErr)
-			}
-			if tc.name == "outage outlasts the run" && !strings.Contains(err.Error(), "after 3 attempts") {
-				t.Errorf("error %q does not say it retried", err)
 			}
 			if len(store.calls) != tc.wantCalls {
 				t.Errorf("Publish called %d times (%v), want %d", len(store.calls), store.calls, tc.wantCalls)

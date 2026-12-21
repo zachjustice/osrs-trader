@@ -30,7 +30,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/zachjustice/osrs-trader/e2e/harness"
+	"github.com/zachjustice/quality-flipping-algorithm/e2e/harness"
 )
 
 // tokenTestVerifier is RFC 7636 Appendix B's published verifier, whose S256

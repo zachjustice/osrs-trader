@@ -132,6 +132,16 @@ The game's single reusable dialog. The plugin reads its title text to tell
 which job — Price Prompt, Quantity Prompt, bank entry, shop entry — it is
 currently performing.
 
+**Price History graph**:
+The Chatbox chart of an item's market prices over a selected period.
+It shows what players paid to buy immediately (insta-buy) and received
+for selling immediately (insta-sell), in GP per item.
+
+**Price History mode**:
+The player's preference for which graph occupies the Chatbox. Off keeps
+QFA's graph hidden, Auto gives another plugin's graph priority, and
+Override gives QFA's graph priority.
+
 **Price Prompt**:
 The Chatbox titled "Set a price for each item:", for both a buy and a sell
 offer.

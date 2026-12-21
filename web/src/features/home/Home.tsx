@@ -20,7 +20,7 @@ const steps = [
 
 const questions: { id?: string; question: string; answer: ReactNode }[] = [
   {
-    question: 'Does flip place offers for me?',
+    question: 'Does QFA place offers for me?',
     answer:
       'No. Every offer is yours to place. The Plugin never opens, fills or confirms a Grand Exchange box by itself; any hotkey you set acts only when you press it.',
   },
@@ -72,13 +72,13 @@ const questions: { id?: string; question: string; answer: ReactNode }[] = [
           Deletion removes your data from our server, not from your computer. A
           copy of your data you already received stays wherever you saved it, so
           delete it yourself. The RuneLite Plugin keeps its files in the{' '}
-          <code>.runelite/flipcopilot</code> folder in your home folder:{' '}
-          <code>connections</code> holds its saved sign-in and{' '}
-          <code>authenticated</code> holds locally recorded Offer data,
-          including saved snapshots and observations awaiting upload. To remove
-          them, close RuneLite and delete only the <code>flipcopilot</code>{' '}
-          folder. That also removes the Plugin files of any other flip Account
-          on that computer.
+          <code>.runelite/plugin-data/flip-copilot</code> folder in your home
+          folder: <code>connections</code> holds its saved sign-in and{' '}
+          <code>offers</code> holds locally recorded Offer data, including saved
+          snapshots and observations awaiting upload. To remove them, close
+          RuneLite and delete only the <code>flip-copilot</code> folder. That
+          also removes the Plugin files of any other QFA Account on that
+          computer.
         </p>
         <p>
           Copies of our database made before your deletion, such as the backup
@@ -89,7 +89,7 @@ const questions: { id?: string; question: string; answer: ReactNode }[] = [
     ),
   },
   {
-    question: 'Is flip affiliated with Jagex or RuneLite?',
+    question: 'Is QFA affiliated with Jagex or RuneLite?',
     answer:
       'No. Old School RuneScape and its item artwork belong to Jagex, and RuneLite is a separate project.',
   },
@@ -100,13 +100,15 @@ export function Home() {
     <div className="home">
       <section className="hero" aria-labelledby="home-title">
         <div className="hero-copy">
-          <p className="eyebrow">FLIP FOR RUNELITE</p>
+          <p className="eyebrow">
+            Quality Flipping Algorithm (QFA) for RuneLite
+          </p>
           <h1 id="home-title">
             Your next <em>good flip.</em>
           </h1>
           <p className="text-muted">
-            Start with one opportunity. Keep the plan right beside your Grand
-            Exchange offers.
+            $1 a month or 100 free recommendations a week. Get prices and
+            quantities beside your Grand Exchange offers.
           </p>
         </div>
         <OpportunityShowcase />
@@ -135,7 +137,7 @@ export function Home() {
             A plan in RuneLite. <em>The offers are yours.</em>
           </h2>
           <p className="text-muted">
-            flip never plays for you. It does not open, fill or confirm a Grand
+            QFA never plays for you. It does not open, fill or confirm a Grand
             Exchange offer on its own, so you choose, set up and confirm each
             one. The Plugin acts only when you press a hotkey or button.
           </p>
@@ -163,10 +165,10 @@ export function Home() {
         <p className="eyebrow">YOUR NEXT SESSION</p>
         <h2 id="install-title">Install the Plugin</h2>
         <div className="notice">
-          <strong>No official download yet.</strong> The Plugin, Flip Copilot,
-          is not listed on the RuneLite Plugin Hub and has no confirmed public
-          release, so there is no install link here. One will be added when an
-          official distribution is confirmed.
+          <strong>No official download yet.</strong> The Plugin, QFA, is not
+          listed on the RuneLite Plugin Hub and has no confirmed public release,
+          so there is no install link here. One will be added when an official
+          distribution is confirmed.
         </div>
         <h3>How it is installed today</h3>
         <ol className="list-decimal pl-6 grid gap-2 text-sm">
@@ -200,12 +202,19 @@ export function Home() {
         </div>
         <div className="grid gap-4">
           <p className="m-0 text-lg">
-            One Character starts at $1 a month or $10 a year.
+            One character gets 100 free recommendations per week.
+          </p>
+          <p className="m-0">
+            Only buy offers based on a recommendation count. Browsing and
+            skipping are free.
+          </p>
+          <p className="m-0 text-lg">
+            Unlimited recommendations for one character cost $1 a month or $10 a
+            year.
           </p>
           <p className="m-0 text-muted text-sm">
-            Add two Character slots for each extra $1 a month or $10 a year.
-            Choose capacity for 1, 3, 5 or 7 Characters. Your free Character
-            slot is replaced when payment is confirmed.
+            Each extra $1 a month or $10 a year adds two characters, up to
+            seven. Paid membership replaces the free slot.
           </p>
           <div className="flex flex-wrap items-center gap-3">
             <a className="button button-primary" href="/billing">

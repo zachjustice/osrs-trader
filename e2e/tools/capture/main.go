@@ -28,7 +28,7 @@ import (
 )
 
 const baseURL = "https://prices.runescape.wiki/api/v1/osrs"
-const userAgent = "osrs-trader-e2e-capture/1.0 (github.com/zachjustice/osrs-trader; contact: claude@zachjustice.dev)"
+const userAgent = "quality-flipping-algorithm-e2e-capture/1.0 (github.com/zachjustice/quality-flipping-algorithm; contact: claude@zachjustice.dev)"
 
 // The hand-picked item ids, each special one chosen to exercise one
 // evaluate/tax/prefilter path. Comments mark WHY each special one is here;

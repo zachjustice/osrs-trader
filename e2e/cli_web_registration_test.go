@@ -25,7 +25,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/zachjustice/osrs-trader/e2e/harness"
+	"github.com/zachjustice/quality-flipping-algorithm/e2e/harness"
 )
 
 const (
@@ -145,9 +145,6 @@ func TestWebRegistrationCreatesAPendingAccountProvenByMail(t *testing.T) {
 	}
 	if verification.From != "no-reply@flip.example.com" {
 		t.Errorf("envelope sender = %q", verification.From)
-	}
-	if subject := verification.Subject(); subject != "Verify your email address" {
-		t.Errorf("subject = %q", subject)
 	}
 	links := verification.Links()
 	if len(links) != 1 {

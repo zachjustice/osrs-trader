@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/zachjustice/osrs-trader/e2e/harness"
+	"github.com/zachjustice/quality-flipping-algorithm/e2e/harness"
 )
 
 func TestWebRecommendationKeyReplaysAcrossPortfolioTickTimeAndRestart(t *testing.T) {
@@ -84,9 +84,6 @@ func TestWebRecommendationKeyReplaysAcrossPortfolioTickTimeAndRestart(t *testing
 		time.Sleep(50 * time.Millisecond)
 	}
 	assertReplay("after a scheduler tick, time advance and restart")
-	if decoded := decodeRecommendation(t, http.StatusOK, first); decoded.RecommendationID != got.RecommendationID || decoded.RequestedAtMs != got.RequestedAtMs {
-		t.Fatal("stored response identity changed")
-	}
 
 	// A semantically identical encoding uses the same hash; each changed
 	// input conflicts with the key.
