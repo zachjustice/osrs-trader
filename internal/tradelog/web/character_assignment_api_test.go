@@ -8,7 +8,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/zachjustice/osrs-trader/internal/auth"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/auth"
 )
 
 // Assignment and Primary changes over one real journal shared by two server

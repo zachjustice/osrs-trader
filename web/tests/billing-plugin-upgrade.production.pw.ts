@@ -51,6 +51,27 @@ async function nextAdvice(
   return { status: answer.status(), body: await answer.text() }
 }
 
+const errorSchema = z.object({ code: z.string(), detail: z.string() }).strict()
+
+// Settlement reaches advice asynchronously, so refusals may repeat until it
+// does. The first answer past the refusal is the one returned: a 500 or a
+// server_busy 503 there is a failed upgrade even if a retry would succeed.
+async function firstAdviceAfterRefusal(
+  request: APIRequestContext,
+  bearer: string,
+  character: string,
+) {
+  const deadline = Date.now() + 15_000
+  for (;;) {
+    const answer = await nextAdvice(request, bearer, character)
+    if (answer.status !== 403) return answer
+    refusalSchema.parse(JSON.parse(answer.body))
+    if (Date.now() > deadline)
+      throw new Error('advice was still refused after settlement')
+    await new Promise((resolve) => setTimeout(resolve, 250))
+  }
+}
+
 async function signIn(page: Page) {
   await page.getByLabel('Email address').fill(email)
   await page.getByLabel('Password', { exact: true }).fill(password)
@@ -142,25 +163,100 @@ test("the Plugin's upgrade action opens billing for its own Character through si
     await expect(visitor.getByText('$2.00 each month')).toBeVisible()
   })
 
-  await test.step('a pending payment offers the Plugin no second upgrade', async () => {
+  await test.step('Checkout carries the Plugin purchase context under its own operation key', async () => {
     await visitor
       .getByRole('button', { name: 'Review purchase', exact: true })
       .click()
+    let submittedBody: { mutation_key: string; context: string } | undefined
+    let submittedHeaders: Record<string, string> | undefined
+    let started:
+      { purchase_id: string; next: 'checkout'; url: string } | undefined
+    let capturedCheckout: () => void
+    const checkoutCaptured = new Promise<void>((resolve) => {
+      capturedCheckout = resolve
+    })
+    await visitor.route('**/api/billing/checkout', async (route) => {
+      const checkout = route.request()
+      submittedBody = z
+        .object({ mutation_key: z.uuid(), context: z.string() })
+        .strict()
+        .parse(checkout.postDataJSON())
+      submittedHeaders = await checkout.allHeaders()
+      const answer = await route.fetch()
+      expect(answer.status()).toBe(200)
+      const responseBody = await answer.body()
+      started = z
+        .object({
+          purchase_id: z.uuid(),
+          next: z.literal('checkout'),
+          url: z.url(),
+        })
+        .parse(JSON.parse(responseBody.toString()))
+      await route.fulfill({ response: answer, body: responseBody })
+      capturedCheckout()
+    })
+    const submitted = visitor.waitForRequest(
+      (sent) =>
+        sent.method() === 'POST' &&
+        new URL(sent.url()).pathname === '/api/billing/checkout',
+    )
     await visitor
       .getByRole('button', { name: 'Continue to Stripe Checkout' })
       .click()
+    const checkout = await submitted
+    await checkoutCaptured
+    await visitor.unroute('**/api/billing/checkout')
+    if (!submittedBody || !submittedHeaders || !started)
+      throw new Error('Checkout route did not capture its request and response')
+    const body = submittedBody
+    const headers = submittedHeaders
+    expect(body.context).toBe(
+      new URL(context.website_path, 'https://flip.invalid').searchParams.get(
+        'purchase_context',
+      ),
+    )
+    expect(body.mutation_key).not.toBe(body.context)
     await expect(
       visitor.getByRole('heading', { name: 'Fake Stripe Checkout' }),
     ).toBeVisible()
+
+    // The context's purchase is the one Stripe is asked for, in the only
+    // Session: the 3-Character plan shown at $2.00 is two $1.00 units.
+    const state = z
+      .object({
+        sessions: z.array(z.object({ url: z.string(), quantity: z.number() })),
+      })
+      .parse(await (await request.get(stripeURL + '/_fake/state')).json())
+    expect(state.sessions).toEqual([
+      expect.objectContaining({ url: started.url, quantity: 2 }),
+    ])
+    // The operation key names that purchase: sending it again resumes the
+    // same purchase and Checkout instead of starting another.
+    const replayed = await visitor.request.post('/api/billing/checkout', {
+      headers: Object.fromEntries(
+        ['content-type', 'x-csrf-token', 'origin', 'referer'].flatMap((name) =>
+          headers[name] ? [[name, headers[name]]] : [],
+        ),
+      ),
+      data: checkout.postData(),
+    })
+    expect(replayed.status()).toBe(200)
+    expect(await replayed.json()).toEqual(started)
+  })
+
+  await test.step('a pending payment still refuses advice and offers the Plugin no second upgrade', async () => {
     await visitor
       .getByRole('button', { name: 'Pay with a delayed bank payment' })
       .click()
     await expect(visitor.getByText(/Payment pending/)).toBeVisible()
     const refused = await nextAdvice(request, bearer, alt.character_id)
     expect(refused.status).toBe(403)
-    expect(
-      refusalSchema.parse(JSON.parse(refused.body)).character.billing_notice,
-    ).toEqual({ kind: 'payment_pending', deadline_ms: null })
+    const { character } = refusalSchema.parse(JSON.parse(refused.body))
+    expect(character.access_decision.state).toBe('inactive')
+    expect(character.billing_notice).toEqual({
+      kind: 'payment_pending',
+      deadline_ms: null,
+    })
   })
 
   await test.step('the confirmed payment assigns the Character on the next request', async () => {
@@ -177,14 +273,17 @@ test("the Plugin's upgrade action opens billing for its own Character through si
     )
     expect(settled.status()).toBe(200)
     await expect(visitor.getByText(/Your payment is confirmed/)).toBeVisible()
-    // The QA deployment has no market, so allowed advice is unavailable
-    // rather than refused.
-    await expect
-      .poll(
-        async () =>
-          (await nextAdvice(request, bearer, alt.character_id)).status,
-      )
-      .not.toBe(403)
+    // The QA deployment has no market, so allowed advice reaches the
+    // snapshot lookup and finds none.
+    const allowed = await firstAdviceAfterRefusal(
+      request,
+      bearer,
+      alt.character_id,
+    )
+    expect(allowed.status).toBe(503)
+    const unavailable = errorSchema.parse(JSON.parse(allowed.body))
+    expect(unavailable.code).toBe('unavailable')
+    expect(unavailable.detail).toMatch(/market snapshot/i)
     const detected = await request.post('/api/character-detections', {
       headers: { Authorization: `Bearer ${bearer}` },
       data: {

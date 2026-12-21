@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/zachjustice/osrs-trader/internal/auth"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/auth"
 )
 
 // testAccountHashes is n copies of one fresh hash: each call is a new

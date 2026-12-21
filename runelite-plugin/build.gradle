@@ -58,12 +58,12 @@ test {
 	}
 }
 
-// Launches a full RuneLite client with FlipCopilotPlugin loaded, for manual
-// in-client testing during development. See src/test/.../FlipCopilotPluginTest.
+// Launches a full RuneLite client with QfaPlugin loaded, for manual
+// in-client testing during development. See src/test/.../QfaPluginTest.
 task runClient(type: JavaExec) {
 	group = 'application'
-	description = 'Runs a dev RuneLite client with FlipCopilotPlugin sideloaded'
-	mainClass = 'com.flipcopilot.FlipCopilotPluginTest'
+	description = 'Runs a dev RuneLite client with QfaPlugin sideloaded'
+	mainClass = 'com.qualityflippingalgorithm.QfaPluginTest'
 	classpath = sourceSets.test.runtimeClasspath
 	jvmArgs = ['-ea']
 }
@@ -71,7 +71,7 @@ task runClient(type: JavaExec) {
 // Dev-only: renders the Sidebar to a PNG for layout review. See PanelPreview.
 task panelPreview(type: JavaExec) {
 	group = 'application'
-	mainClass = 'com.flipcopilot.ui.PanelPreview'
+	mainClass = 'com.qualityflippingalgorithm.ui.PanelPreview'
 	classpath = sourceSets.test.runtimeClasspath
 	args = [project.findProperty('out') ?: 'panel-preview.png', project.findProperty('mode') ?: 'candidate']
 }

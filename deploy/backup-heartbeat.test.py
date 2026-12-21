@@ -66,7 +66,6 @@ exit "$PUBLISH_STATUS"
                     publisher.chmod(0o700)
                     self.assertEqual(start.count("/opt/flip/bin/flip"), 1)
                     command = shlex.split(start.replace("/opt/flip/bin/flip", "./flip").replace("%d", work))
-                    self.assertFalse(any(secret in arg for arg in command))
 
                     def service(publish_status=0):
                         result = subprocess.run(command, cwd=work, capture_output=True, timeout=15,

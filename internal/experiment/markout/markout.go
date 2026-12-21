@@ -34,8 +34,8 @@ import (
 	"math"
 	"sort"
 
-	"github.com/zachjustice/osrs-trader/internal/config"
-	"github.com/zachjustice/osrs-trader/internal/experiment/panel"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/config"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/experiment/panel"
 )
 
 // MinStuckRows is the fewest buy_only training rows a per-quintile

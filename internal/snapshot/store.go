@@ -6,7 +6,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/zachjustice/osrs-trader/internal/evaluate"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/evaluate"
 )
 
 // MaxAgeIntervals is how many scheduler intervals a generation stays

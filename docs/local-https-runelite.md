@@ -34,7 +34,7 @@ HOST=localhost
 # CA (valid ~2 years). ca.key can sign certificates for any name: keep it
 # here, never copy it to RuneLite, a repo or a shared drive.
 openssl genrsa -out ca.key 4096
-openssl req -x509 -new -key ca.key -sha256 -days 825 -subj "/CN=Flip local CA" \
+openssl req -x509 -new -key ca.key -sha256 -days 825 -subj "/CN=QFA local CA" \
   -addext "basicConstraints=critical,CA:TRUE" \
   -addext "keyUsage=critical,keyCertSign,cRLSign" -out ca.pem
 
@@ -151,7 +151,7 @@ if it has one, its JVM child by PID/PPID:
 ```sh
 ps -axo pid,ppid,command | grep -Ei '[R]une[Ll]ite|[J]ava'
 # Select the PID for the RuneLite window or its child, not a row such as
-# .../openjdk/.../bin/java ... com.flipcopilot.FlipCopilotPluginTest.
+# .../openjdk/.../bin/java ... com.qualityflippingalgorithm.QfaPluginTest.
 PID=12345                         # replace with the selected RuneLite PID
 ps -p "$PID" -o pid=,ppid=,command=
 ```
@@ -220,7 +220,7 @@ and use it with a test client, as in step 6.
 
 ## 5. Point the Plugin at the origin (*operator step*)
 
-In RuneLite's Flip Copilot settings set **Server address** to exactly
+In RuneLite's QFA settings set **Server address** to exactly
 `https://localhost:8443` (the `serverOrigin` setting; scheme, host and port
 only, no path or credentials, and plain `http` is accepted only for
 `127.0.0.1`/`[::1]`). Restart RuneLite after the keystore import so the JVM

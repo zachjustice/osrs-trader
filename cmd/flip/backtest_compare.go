@@ -15,7 +15,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/zachjustice/osrs-trader/internal/backtest"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/backtest"
 )
 
 func newBacktestCompareCmd() *cobra.Command {
@@ -24,6 +24,7 @@ func newBacktestCompareCmd() *cobra.Command {
 	var jsonOutput bool
 	var exportDir string
 	var checkpointDir string
+	var reuseDir string
 
 	cmd := &cobra.Command{
 		Use:   "compare",
@@ -35,7 +36,8 @@ func newBacktestCompareCmd() *cobra.Command {
 			"held-out blocks, each replayed as its own pair under an embargo, with a paired block-bootstrap " +
 			"interval per role, or insufficient evidence when there are too few blocks. --export-dir writes the " +
 			"pinned manifest, the comparison and, per replay and arm, the declared scenario's result, " +
-			"conservation trace and decision export.",
+			"conservation trace and decision export. --reuse-dir shares verified arm replays across comparisons, " +
+			"so a control another comparison already replayed under identical inputs is not replayed again.",
 		Args: cobra.NoArgs,
 	}
 	cmd.Flags().StringVarP(&configPath, "config", "c", "", "YAML config file (default: config.yaml if present)")
@@ -44,6 +46,7 @@ func newBacktestCompareCmd() *cobra.Command {
 	cmd.Flags().StringVar(&exportDir, "export-dir", "", "Also write manifest.json, comparison.json and <replay>/<control|variant>/{result,conservation,decisions}.json here (must be missing or empty)")
 
 	cmd.Flags().StringVar(&checkpointDir, "checkpoint-dir", "", "Save completed arm replays here and resume with the same manifest, inputs, binary and export mode")
+	cmd.Flags().StringVar(&reuseDir, "reuse-dir", "", "Share arm replays here across comparisons, reusing one only when every effective input matches")
 
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
 		if manifestPath == "" {
@@ -72,14 +75,21 @@ func newBacktestCompareCmd() *cobra.Command {
 		}
 		var c *backtest.Comparison
 		var exports []backtest.ArmExport
-		if checkpointDir != "" {
-			if exportDir != "" {
-				if err := requireSeparateCompareDirs(checkpointDir, exportDir); err != nil {
-					fmt.Fprintln(os.Stderr, err)
-					os.Exit(1)
+		if checkpointDir != "" || reuseDir != "" {
+			dirs := []struct{ flag, path string }{{"--reuse-dir", reuseDir}, {"--checkpoint-dir", checkpointDir}, {"--export-dir", exportDir}}
+			for i, a := range dirs {
+				for _, b := range dirs[i+1:] {
+					if a.path == "" || b.path == "" {
+						continue
+					}
+					if err := requireSeparateCompareDirs(a.flag, a.path, b.flag, b.path); err != nil {
+						fmt.Fprintln(os.Stderr, err)
+						os.Exit(1)
+					}
 				}
 			}
-			c, exports, err = backtest.CompareCheckpointing(cmd.Context(), cfg, *m, exportDir != "", checkpointDir, os.Stderr)
+			c, exports, err = backtest.CompareDurable(cmd.Context(), cfg, *m, exportDir != "",
+				backtest.DurableStorage{CheckpointDir: checkpointDir, ReuseDir: reuseDir, Progress: os.Stderr})
 		} else if exportDir == "" {
 			c, err = backtest.Compare(context.Background(), cfg, *m)
 		} else {
@@ -132,8 +142,10 @@ func canonicalComparePath(path string) (string, error) {
 	return resolved, err
 }
 
-func requireSeparateCompareDirs(checkpoint, export string) error {
-	paths := []string{checkpoint, export}
+// requireSeparateCompareDirs refuses two durable directories that are the
+// same or nested, and creates the first.
+func requireSeparateCompareDirs(firstFlag, first, secondFlag, second string) error {
+	paths := []string{first, second}
 	for i, path := range paths {
 		var err error
 		paths[i], err = canonicalComparePath(path)
@@ -141,7 +153,7 @@ func requireSeparateCompareDirs(checkpoint, export string) error {
 			return err
 		}
 	}
-	overlap := fmt.Errorf("--checkpoint-dir and --export-dir must be separate directories")
+	overlap := fmt.Errorf("%s and %s must be separate directories", firstFlag, secondFlag)
 	for i, path := range paths {
 		rel, err := filepath.Rel(path, paths[1-i])
 		if err != nil {
@@ -151,7 +163,7 @@ func requireSeparateCompareDirs(checkpoint, export string) error {
 			return overlap
 		}
 	}
-	// Creating the checkpoint directory lets us also check identities on
+	// Creating the first directory lets us also check identities on
 	// case-insensitive filesystems, even when neither path existed yet.
 	if err := os.MkdirAll(paths[0], 0o700); err != nil {
 		return err

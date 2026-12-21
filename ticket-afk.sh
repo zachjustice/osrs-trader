@@ -39,7 +39,7 @@ Usage: ./ticket-afk.sh [epic-number] [options]
   ./ticket-afk.sh 783 --no-merge  Stop at the first mergeable PR
 
 One-time setup
-  Use a trusted driver checkout of zachjustice/osrs-trader with origin set to
+  Use a trusted driver checkout of zachjustice/quality-flipping-algorithm with origin set to
   that repository. Configure Git name, email and push access. Install Bash,
   Git, gh, jq, tar, Node.js 22+, a Linux Docker engine with 2 CPUs and 4 GiB
   memory, Claude Code with --restricted and Codex with --ignore-user-config.
@@ -120,7 +120,7 @@ EOF
 # quietly fails, main() never runs, and the module exits 0 having printed
 # nothing -- which reads here as "derive_phase produced no phase".
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
-REPO="zachjustice/osrs-trader"
+REPO="zachjustice/quality-flipping-algorithm"
 SCRIPTS_DIR="$ROOT_DIR/.github/scripts"
 PROMPTS_DIR="$ROOT_DIR/.github/prompts"
 TOOL="claude"

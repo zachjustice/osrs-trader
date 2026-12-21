@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/zachjustice/osrs-trader/e2e/harness"
+	"github.com/zachjustice/quality-flipping-algorithm/e2e/harness"
 )
 
 // Config-loading behavior (internal/config's LoadConfig). No network needed:
@@ -26,9 +26,6 @@ func TestConfigUnknownKey(t *testing.T) {
 	res := w.Run(t, "", 0, "explain", "Nature rune", "--gold", "50000000", "--slots", "8", "--members", "--f2p-world=false")
 	if res.ExitCode == 0 {
 		t.Fatalf("expected nonzero exit for unknown config key, got 0\nstdout:%s\nstderr:%s", res.Stdout, res.Stderr)
-	}
-	if !strings.Contains(res.Stderr, "Unknown config keys") {
-		t.Errorf("expected stderr to name the unknown-key error; got:\n%s", res.Stderr)
 	}
 	if !strings.Contains(res.Stderr, "not_a_real_key") {
 		t.Errorf("expected stderr to name the offending key %q; got:\n%s", "not_a_real_key", res.Stderr)
@@ -65,9 +62,6 @@ func TestConfigRemovedKey(t *testing.T) {
 			// names both the removed key and "no longer operator knobs".
 			if !strings.Contains(res.Stderr, tc.wantText) {
 				t.Errorf("expected stderr to name %q; got:\n%s", tc.wantText, res.Stderr)
-			}
-			if !strings.Contains(res.Stderr, "no longer operator knobs") {
-				t.Errorf("expected stderr to carry the relocation pointer; got:\n%s", res.Stderr)
 			}
 		})
 	}

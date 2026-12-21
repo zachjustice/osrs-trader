@@ -1,6 +1,6 @@
 package web
 
-import "github.com/zachjustice/osrs-trader/internal/config"
+import "github.com/zachjustice/quality-flipping-algorithm/internal/config"
 
 // horizonTiers is the server's configured trade_horizon_minutes.
 func (s *Server) horizonTiers() []int {

@@ -18,7 +18,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/zachjustice/osrs-trader/internal/auth"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/auth"
 )
 
 // Config is every deployment setting SMTPTransport and the send-attempt

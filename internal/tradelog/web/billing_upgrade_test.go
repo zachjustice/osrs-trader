@@ -8,10 +8,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/zachjustice/osrs-trader/internal/auth"
-	"github.com/zachjustice/osrs-trader/internal/billing"
-	"github.com/zachjustice/osrs-trader/internal/billing/stripefake"
-	"github.com/zachjustice/osrs-trader/internal/journal/journaltest"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/auth"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/billing"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/billing/stripefake"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/journal/journaltest"
 )
 
 func TestPaidAccountPreviewsAndConfirmsPackIncrease(t *testing.T) {

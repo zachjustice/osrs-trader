@@ -52,7 +52,7 @@ import (
 
 	"filippo.io/age"
 
-	"github.com/zachjustice/osrs-trader/internal/deletionledger"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/deletionledger"
 )
 
 // Format names the payload layout in every manifest, so a reader can refuse

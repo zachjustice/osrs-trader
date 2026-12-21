@@ -81,9 +81,9 @@
         "state": "free"
       },
       "allowance": {
-        "limit": 10,
+        "limit": 100,
         "uses": 0,
-        "window_end_ms": 1787359402000
+        "window_end_ms": 1787877802000
       },
       "billing_notice": null,
       "buy": 5,
@@ -128,9 +128,9 @@
         "state": "free"
       },
       "allowance": {
-        "limit": 10,
+        "limit": 100,
         "uses": 0,
-        "window_end_ms": 1787359402000
+        "window_end_ms": 1787877802000
       },
       "billing_notice": null,
       "buy": 5,
@@ -170,9 +170,9 @@
         "state": "free"
       },
       "allowance": {
-        "limit": 10,
+        "limit": 100,
         "uses": 0,
-        "window_end_ms": 1787359402000
+        "window_end_ms": 1787877802000
       },
       "billing_notice": null,
       "buy": null,
@@ -217,9 +217,9 @@
         "state": "free"
       },
       "allowance": {
-        "limit": 10,
+        "limit": 100,
         "uses": 0,
-        "window_end_ms": 1787359402000
+        "window_end_ms": 1787877802000
       },
       "billing_notice": null,
       "buy": 5,
@@ -269,9 +269,9 @@
         "state": "free"
       },
       "allowance": {
-        "limit": 10,
+        "limit": 100,
         "uses": 0,
-        "window_end_ms": 1787359402000
+        "window_end_ms": 1787877802000
       },
       "billing_notice": null,
       "buy": 2,
@@ -316,9 +316,9 @@
         "state": "free"
       },
       "allowance": {
-        "limit": 10,
+        "limit": 100,
         "uses": 0,
-        "window_end_ms": 1787359402000
+        "window_end_ms": 1787877802000
       },
       "billing_notice": null,
       "character_id": "ca7d0157-0e5f-59d6-9444-29ed102640fd",
@@ -408,9 +408,9 @@
         "state": "free"
       },
       "allowance": {
-        "limit": 10,
+        "limit": 100,
         "uses": 0,
-        "window_end_ms": 1787359402000
+        "window_end_ms": 1787877802000
       },
       "billing_notice": null,
       "character_id": "ca7d0157-0e5f-59d6-9444-29ed102640fd",

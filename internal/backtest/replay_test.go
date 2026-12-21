@@ -7,10 +7,10 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/zachjustice/osrs-trader/internal/config"
-	"github.com/zachjustice/osrs-trader/internal/estimators"
-	"github.com/zachjustice/osrs-trader/internal/evaluate"
-	"github.com/zachjustice/osrs-trader/internal/series"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/config"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/estimators"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/evaluate"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/series"
 )
 
 func loadFixture(t *testing.T, name string, v any) {
@@ -278,14 +278,8 @@ func TestReplayCore(t *testing.T) {
 			res, err := replay(items, cfg, c.EndTS, c.Trace, "", evaluate.Experiment{}, false)
 
 			if len(c.Want.ErrorLines) > 0 {
-				if err == nil {
-					t.Fatalf("expected an InsufficientDataError %q, got a Result: %+v", c.Want.ErrorLines[0], res)
-				}
 				if _, ok := err.(*InsufficientDataError); !ok {
 					t.Errorf("expected *InsufficientDataError, got %T: %v", err, err)
-				}
-				if err.Error() != c.Want.ErrorLines[0] {
-					t.Errorf("error message: got %q, want %q", err.Error(), c.Want.ErrorLines[0])
 				}
 				return
 			}

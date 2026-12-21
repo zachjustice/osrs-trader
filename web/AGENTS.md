@@ -2,7 +2,7 @@
 
 Read [the frontend ADR](../docs/adr/0013-account-scoped-typescript-frontend.md)
 before changing dependencies, data lifetime, routing or import boundaries.
-[Issue #230](https://github.com/zachjustice/osrs-trader/issues/230) is the
+[Issue #230](https://github.com/zachjustice/quality-flipping-algorithm/issues/230) is the
 product and reference authority; the feature ticket sets delivery scope.
 
 ## Implementing a slice

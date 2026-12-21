@@ -13,8 +13,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/zachjustice/osrs-trader/internal/clock"
-	"github.com/zachjustice/osrs-trader/internal/snapshot"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/clock"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/snapshot"
 )
 
 // MarketSnapshotIntervalSeconds is the scorer's cycle cadence

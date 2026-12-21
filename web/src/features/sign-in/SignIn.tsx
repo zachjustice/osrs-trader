@@ -122,7 +122,7 @@ export function SignIn({
     return (
       <Page
         title="Sign in"
-        eyebrow={connecting ? 'CONNECT RUNELITE' : 'YOUR FLIP ACCOUNT'}
+        eyebrow={connecting ? 'CONNECT RUNELITE' : 'YOUR QFA ACCOUNT'}
       >
         <div ref={formRef} className="form-panel">
           <Notice
@@ -150,7 +150,7 @@ export function SignIn({
   return (
     <Page
       title="Sign in"
-      eyebrow={connecting ? 'CONNECT RUNELITE' : 'YOUR FLIP ACCOUNT'}
+      eyebrow={connecting ? 'CONNECT RUNELITE' : 'YOUR QFA ACCOUNT'}
     >
       <p className="page-intro">
         {connecting
@@ -213,7 +213,7 @@ export function SignIn({
         </p>
       </form>
       <p className="form-followup">
-        New to flip? <a href={'/register' + returnContext}>Create an Account</a>
+        New to QFA? <a href={'/register' + returnContext}>Create an Account</a>
       </p>
       <p className="form-followup">
         Can’t sign in? <a href="/#help">Get help</a>

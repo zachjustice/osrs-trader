@@ -4,7 +4,7 @@ import (
 	"math"
 	"testing"
 
-	"github.com/zachjustice/osrs-trader/internal/series"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/series"
 )
 
 // flatSeries builds a raw 1h-bucket series from bid levels, every bucket

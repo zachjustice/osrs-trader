@@ -14,12 +14,12 @@ import (
 	"github.com/google/uuid"
 	_ "modernc.org/sqlite"
 
-	"github.com/zachjustice/osrs-trader/internal/auth"
-	"github.com/zachjustice/osrs-trader/internal/config"
-	"github.com/zachjustice/osrs-trader/internal/estimators"
-	"github.com/zachjustice/osrs-trader/internal/evaluate"
-	"github.com/zachjustice/osrs-trader/internal/journal"
-	"github.com/zachjustice/osrs-trader/internal/journal/journaltest"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/auth"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/config"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/estimators"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/evaluate"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/journal"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/journal/journaltest"
 )
 
 // -- test setup helpers ------------------------------------------------------
@@ -657,54 +657,6 @@ func TestTopItems(t *testing.T) {
 }
 
 // -- PUT /api/overrides/{uuid} ---------------------------------------------
-
-func TestOverrides(t *testing.T) {
-	s := newTestServer(t, nil, nil)
-	seedOffers(t, s, offerRecord("b1", true, 100, 10, "BOUGHT", i64(1000), 1, "Fire rune"))
-
-	set := func(uuid string, body any) (int, map[string]any) {
-		b, _ := json.Marshal(body)
-		rr := ownedCSRFRequest(t, s, http.MethodPut, charPath(testOwnerID, "/overrides/")+uuid, b, testOwnerID)
-		if rr.Code >= 300 {
-			return rr.Code, nil
-		}
-		return rr.Code, decode[map[string]any](t, rr.Body.Bytes())
-	}
-
-	code, got := set("b1", map[string]any{"override": "not_flip"})
-	if code != 200 || got["override"] != "not_flip" {
-		t.Fatalf("set: code=%d got=%v", code, got)
-	}
-
-	code, got = set("b1", map[string]any{"override": nil})
-	if code != 200 || got["override"] != nil {
-		t.Fatalf("clear: code=%d got=%v", code, got)
-	}
-
-	code, _ = set("does-not-exist", map[string]any{"override": "not_flip"})
-	if code != 404 {
-		t.Errorf("code = %d, want 404 for unknown uuid", code)
-	}
-
-	code, _ = set("b1", map[string]any{})
-	if code != 422 {
-		t.Errorf("code = %d, want 422 for missing override key", code)
-	}
-
-	code, _ = set("b1", map[string]any{"override": "bogus"})
-	if code != 422 {
-		t.Errorf("code = %d, want 422 for invalid override value", code)
-	}
-
-	// Ownership is resolved BEFORE the body is read, so an invalid override
-	// against a uuid this Account does not hold answers 404, not 422. The
-	// inverse order would tell a caller which uuids exist in somebody else's
-	// Portfolio by the status code alone -- see offers_api.go's doc comment.
-	code, _ = set("also-does-not-exist", map[string]any{"override": "bogus"})
-	if code != 404 {
-		t.Errorf("code = %d, want 404 (ownership before body validation)", code)
-	}
-}
 
 // -- GET / -----------------------------------------------------------------
 

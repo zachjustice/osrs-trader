@@ -18,7 +18,7 @@ import (
 	"github.com/google/uuid"
 	"golang.org/x/time/rate"
 
-	"github.com/zachjustice/osrs-trader/internal/ratelimit"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/ratelimit"
 )
 
 // decisionFixture is a recFixture whose Account A already holds one served

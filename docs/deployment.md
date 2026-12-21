@@ -183,7 +183,7 @@ Before merging the release workflow change, complete these steps in order.
 3. After merge, verify the job sequence and environment assignments in Actions.
    If the comparison skips deployment, use the manual dispatch above for an
    authorized rollout. Check the installed revision and public `/health` and
-   record the sanitized outcome in [#764](https://github.com/zachjustice/osrs-trader/issues/764).
+   record the sanitized outcome in [#764](https://github.com/zachjustice/quality-flipping-algorithm/issues/764).
 
 If verification fails, leave the running release in place. Fix the cause
 and rerun all jobs or dispatch a fresh release on `main`. Retrying only

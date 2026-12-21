@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/zachjustice/osrs-trader/e2e/harness"
+	"github.com/zachjustice/quality-flipping-algorithm/e2e/harness"
 )
 
 func startHistoryFilterWeb(t *testing.T, w *harness.Workdir, now int64) (*harness.WebProcess, *harness.MutableClock) {

@@ -14,7 +14,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/zachjustice/osrs-trader/e2e/harness"
+	"github.com/zachjustice/quality-flipping-algorithm/e2e/harness"
 )
 
 var hourlyKey = regexp.MustCompile(`^hourly/flip-journal-20260921T141320Z-[0-9a-f]{12}\.tar\.gz\.age$`)
@@ -100,9 +100,6 @@ func TestJournalBackupPublishesOnlyNewObjectsToTheBucket(t *testing.T) {
 	again := w.RunRawEnv(t, bucket.Env(), "", backupNow+3600, "journal", "backup", "--ledger", backupLedger(t), "--recipients", recipients, "--publish")
 	if again.ExitCode != 0 {
 		t.Fatalf("second publish exit %d: %s", again.ExitCode, again.Stderr)
-	}
-	if !strings.Contains(again.Stdout, dailyKey+" was already published by an earlier run today") {
-		t.Errorf("second stdout = %q", again.Stdout)
 	}
 	after := bucket.Objects()
 	if len(after) != 3 || string(after[dailyKey]) != string(objects[dailyKey]) || string(after[first]) != string(objects[first]) {

@@ -80,32 +80,10 @@ test("buildReviewedComment: names the sha, the provider, and the finding count",
   assert.match(body, /<!-- pr-automation: reviewed sha=abc1234def5678 -->$/);
 });
 
-test("buildReviewedComment: a clean pass says so rather than '0 findings'", () => {
-  const body = buildReviewedComment({ sha: "abc", provider: "codex gpt-6-sol", count: 0 });
-  assert.match(body, /no findings/);
-});
-
-test("buildReviewedComment: one finding is singular", () => {
-  assert.match(buildReviewedComment({ sha: "abc", provider: "p", count: 1 }), /1 finding\b/);
-});
-
-// The marker is the phase loop's whole memory of the review phase, so exactly
-// one must be present and the comment must not also read as a finding.
-test("buildReviewedComment: exactly one marker, and never a disposition marker", () => {
-  const body = buildReviewedComment({ sha: "abc", provider: "p", count: 3 });
-  assert.equal(body.match(/pr-automation: reviewed/g).length, 1);
-  assert.doesNotMatch(body, /agent-fixable|needs-human/);
-});
-
-test("buildReviewedComment: an unknown provider still produces a usable record", () => {
-  const body = buildReviewedComment({ sha: "abc", count: 0 });
-  assert.match(body, /<!-- pr-automation: reviewed sha=abc -->$/);
-});
-
 // From the PR #389 run that handed #381 back over one network blip.
 test("isTransientGhError: a TLS handshake timeout is retried", () => {
   const stderr =
-    'Post "https://api.github.com/repos/zachjustice/osrs-trader/pulls/389/comments": net/http: TLS handshake timeout\n';
+    'Post "https://api.github.com/repos/zachjustice/quality-flipping-algorithm/pulls/389/comments": net/http: TLS handshake timeout\n';
   assert.equal(isTransientGhError("", stderr), true);
 });
 

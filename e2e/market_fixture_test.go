@@ -1,6 +1,6 @@
 package e2e
 
-import "github.com/zachjustice/osrs-trader/e2e/harness"
+import "github.com/zachjustice/quality-flipping-algorithm/e2e/harness"
 
 // marketFixtureNow is the capture time in testdata/wiki/meta.json.
 const marketFixtureNow = 1787273002.0

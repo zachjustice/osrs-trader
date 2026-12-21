@@ -229,7 +229,7 @@ function inspectBase(base, inspect) {
 
 function inspectAuthorization() {
   const [, , , repository, ticket, pr, checkout, noMerge] = process.argv;
-  requireEvidence(repository === "zachjustice/osrs-trader" && /^[1-9][0-9]*$/.test(ticket), "invalid ticket identity");
+  requireEvidence(repository === "zachjustice/quality-flipping-algorithm" && /^[1-9][0-9]*$/.test(ticket), "invalid ticket identity");
   const branch = "refs/heads/ticket/" + ticket;
   const { base, remote } = remoteHeads(repository, branch);
   let head = remote;
@@ -267,7 +267,7 @@ function guard() {
   const [, , action, repository, ticket, pr, phase] = process.argv;
   const revision = process.env.TICKET_REVISION;
   const epic = process.env.TICKET_EPIC;
-  requireEvidence(repository === "zachjustice/osrs-trader" && /^[1-9][0-9]*$/.test(ticket) &&
+  requireEvidence(repository === "zachjustice/quality-flipping-algorithm" && /^[1-9][0-9]*$/.test(ticket) &&
     /^[1-9][0-9]*$/.test(epic) && /^[a-f0-9]{64}$/.test(revision) &&
     read(join(scratch, "agent-input-previews", "ticket-" + ticket, "revision")) === revision,
   "ticket revision changed");

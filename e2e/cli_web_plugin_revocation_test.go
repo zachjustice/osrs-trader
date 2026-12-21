@@ -17,7 +17,7 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/zachjustice/osrs-trader/e2e/harness"
+	"github.com/zachjustice/quality-flipping-algorithm/e2e/harness"
 )
 
 func pluginLogout(t *testing.T, proc *harness.WebProcess, token string) (int, string) {

@@ -1,0 +1,40 @@
+--- internal/backtest/compare.go
++++ internal/backtest/compare.go
+@@ -879,0 +880,37 @@
++	if len(m.Replays) == 2 && m.Pins == nil && m.Temporal != nil {
++		st, err := store.Open(cfg.DBPath)
++		if err != nil {
++			return nil, nil, err
++		}
++		if err := st.Close(); err != nil {
++			return nil, nil, err
++		}
++		if _, err := replayMapping(ctx, cfg, nil); err != nil {
++			return nil, nil, err
++		}
++		type part struct {
++			c   *Comparison
++			e   []ArmExport
++			err error
++		}
++		run := func(kind ReplayKind) part {
++			one := m
++			one.Replays = []ReplayKind{kind}
++			c, e, err := compare(ctx, cfg, one, true, nil)
++			return part{c, e, err}
++		}
++		done := make(chan part, 1)
++		go func() { done <- run(m.Replays[1]) }()
++		x, y := run(m.Replays[0]), <-done
++		if x.err != nil {
++			return nil, nil, x.err
++		}
++		if y.err != nil {
++			return nil, nil, y.err
++		}
++		x.c.Manifest.Replays = m.Replays
++		x.c.Manifest.Pins.Admission = append(x.c.Manifest.Pins.Admission, y.c.Manifest.Pins.Admission...)
++		x.c.Replays = append(x.c.Replays, y.c.Replays...)
++		x.c.Temporal.Replays = append(x.c.Temporal.Replays, y.c.Temporal.Replays...)
++		return x.c, append(x.e, y.e...), nil
++	}

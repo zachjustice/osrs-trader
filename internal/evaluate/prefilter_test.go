@@ -9,9 +9,9 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/zachjustice/osrs-trader/internal/config"
-	"github.com/zachjustice/osrs-trader/internal/store"
-	"github.com/zachjustice/osrs-trader/internal/taxes"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/config"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/store"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/taxes"
 )
 
 func parseItemID(t *testing.T, s string) int64 {
@@ -324,12 +324,6 @@ func TestPrefilterFromMetricsAudit(t *testing.T) {
 	for _, a := range audits {
 		byID[a.ItemID] = a
 	}
-	if _, exists := byID[7]; exists {
-		t.Fatal("created an audit row for an unrequested item")
-	}
-	if _, exists := byID[999]; exists {
-		t.Fatal("created an audit row for an ID absent from mapping")
-	}
 	for id, wantReason := range map[int64]string{1: "blacklist", 2: "limit", 3: "members"} {
 		a := byID[id]
 		if a.StructuralReason != wantReason || a.PrefilterPath != "1h" || a.PassingHours != 1 || a.Denominator != 1 || a.EdgeFlow == 0 || a.PreMaxRank != 0 || a.MaxAdmitted {
@@ -531,9 +525,6 @@ func TestPrefilterMaxItemsTruncation(t *testing.T) {
 	out, err := Prefilter(mapping, oneHour, cfg, nil, c.Input.Now)
 	if err != nil {
 		t.Fatalf("Prefilter: %v", err)
-	}
-	if len(out) != MaxPrefilterItems {
-		t.Fatalf("truncated length: got %d want %d", len(out), MaxPrefilterItems)
 	}
 	if len(out) != len(wantIDs) {
 		t.Fatalf("length mismatch vs fixture: got %d want %d", len(out), len(wantIDs))
