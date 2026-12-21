@@ -20,6 +20,7 @@ import com.qualityflippingalgorithm.api.RecommendationSet;
 import com.qualityflippingalgorithm.auth.SessionHarness.Reply;
 import com.qualityflippingalgorithm.auth.SessionView.Phase;
 import com.qualityflippingalgorithm.fill.GeSearchSuggestion;
+import com.qualityflippingalgorithm.fill.OfferFiller;
 import com.qualityflippingalgorithm.highlight.LastBuyPriceCache;
 import com.qualityflippingalgorithm.highlight.QuoteCache;
 import com.qualityflippingalgorithm.offers.OfferObservation;
@@ -172,6 +173,7 @@ public class AdviceDecisionTest
 		set("quoteCache", new QuoteCache(config));
 		set("lastBuyPriceCache", new LastBuyPriceCache());
 		set("geSearchSuggestion", new GeSearchSuggestion(client, immediate));
+		set("offerFiller", new OfferFiller(client, immediate));
 		// The Sidebar the plugin builds, so Skip and the picker reach its own handlers.
 		onEdt("initializeSidebar");
 		panel = (QfaPanel) get("panel");
