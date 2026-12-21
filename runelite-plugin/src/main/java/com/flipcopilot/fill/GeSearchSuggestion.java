@@ -6,7 +6,6 @@ import javax.annotation.Nullable;
 import javax.inject.Inject;
 import javax.inject.Singleton;
 import net.runelite.api.Client;
-import net.runelite.api.MenuAction;
 import net.runelite.api.gameval.VarClientID;
 import net.runelite.api.widgets.JavaScriptCallback;
 import net.runelite.api.widgets.Widget;
@@ -51,9 +50,10 @@ import net.runelite.client.callback.ClientThread;
  * such problem (the client rebuilds the results over it). The row is therefore
  * only visible while the search box is empty: the typed text is the string
  * varc {@link VarClientID#MESLAYERINPUT}, and while it is non-empty every
- * widget of ours is hidden and the native children are left alone, since they
- * are real results. Clearing the box shows the same hidden widgets again
- * (found by name, never recreated).
+ * plugin-created widget is hidden. A still-rewritten native row is also
+ * hidden until the client replaces it with real results. Clearing the box
+ * repaints the candidate, reusing the hidden plugin widgets or the native
+ * row. Native widgets hidden by the game stay hidden.
  */
 @Singleton
 public class GeSearchSuggestion
@@ -72,12 +72,9 @@ public class GeSearchSuggestion
 	private static final int WIDGET_TYPE_TEXT = 4;
 	private static final int WIDGET_TYPE_ICON = 5;
 
-	// Same script id/params the client's own search rows use to select an
-	// item on click (op) or Enter (key) -- copied verbatim from the
-	// decompile, undocumented elsewhere.
+	// Native search row click script and parameters.
 	private static final int SCRIPT_SELECT_SEARCH_ITEM = 754;
 	private static final int OP_SELECT = 84;
-	private static final int KEY_SELECT = -2147483640;
 
 	private static final String NAME_COLOR_PREFIX = "<col=ff9040>";
 	private static final String NAME_COLOR_SUFFIX = "</col>";
@@ -97,9 +94,24 @@ public class GeSearchSuggestion
 	// while its version is still current, so a retry for an earlier item
 	// cannot take the row or fallback from a later one.
 	private final AtomicLong version = new AtomicLong();
-	private Widget rewrittenResults;
-	private Widget rewrittenRow;
-	private String rewrittenRowName;
+	private Widget lastLayer;
+	private NativeRow rewritten;
+
+	private static final class NativeRow
+	{
+		final Widget results;
+		final Widget row;
+		final String name;
+		// Only a row we hid ourselves can be shown again.
+		boolean suppressed;
+
+		NativeRow(Widget results, Widget row)
+		{
+			this.results = results;
+			this.row = row;
+			this.name = row.getName();
+		}
+	}
 
 	@Inject
 	public GeSearchSuggestion(Client client, ClientThread clientThread)
@@ -122,29 +134,47 @@ public class GeSearchSuggestion
 	/** Removes an Account's suggestion, including a native row we repointed at it. */
 	public void clear()
 	{
-		version.incrementAndGet();
+		long expectedVersion = version.incrementAndGet();
 		clientThread.invokeLater(() -> {
-			Widget results = client.getWidget(SEARCH_GROUP, SEARCH_RESULTS_CHILD);
-			forgetIfWidgetChanged(results);
-			if (results == null)
+			if (expectedVersion != version.get())
 			{
 				return;
 			}
-			hideOwnWidgets(suggestionLayer(results));
-			if (!isSearching() && stillRewritten(results))
+			hideOwnWidgets(lastLayer);
+			Widget results = client.getWidget(SEARCH_GROUP, SEARCH_RESULTS_CHILD);
+			forgetIfWidgetChanged(results);
+			if (results != null)
 			{
-				for (int i = 0; i < 4; i++)
+				hideOwnWidgets(suggestionLayer(results));
+				hideRewrittenRow(results);
+			}
+			lastLayer = null;
+		});
+	}
+
+	private void hideRewrittenRow(Widget results)
+	{
+		if (stillRewritten(results))
+		{
+			boolean allVisible = true;
+			boolean allHidden = true;
+			for (int i = 0; i < 4; i++)
+			{
+				Widget child = results.getChild(i);
+				allVisible &= child != null && !child.isSelfHidden();
+				allHidden &= child != null && child.isSelfHidden();
+			}
+			rewritten.suppressed = allVisible || (rewritten.suppressed && allHidden);
+			for (int i = 0; i < 4; i++)
+			{
+				Widget child = results.getChild(i);
+				if (child != null)
 				{
-					Widget child = results.getChild(i);
-					if (child != null)
-					{
-						child.setHidden(true);
-						child.revalidate();
-					}
+					child.setHidden(true);
+					child.revalidate();
 				}
 			}
-			forgetNativeRow();
-		});
+		}
 	}
 
 	private void show(int itemId, String name, int attempt, long expectedVersion)
@@ -156,15 +186,19 @@ public class GeSearchSuggestion
 			}
 			Widget searchResults = client.getWidget(SEARCH_GROUP, SEARCH_RESULTS_CHILD);
 			forgetIfWidgetChanged(searchResults);
-			if (searchResults == null || searchResults.isHidden())
+			Widget layer = searchResults != null ? suggestionLayer(searchResults) : null;
+			if (lastLayer != layer)
 			{
-				forgetNativeRow();
+				hideOwnWidgets(lastLayer);
+				lastLayer = layer;
+			}
+			if (searchResults == null)
+			{
 				return;
 			}
-			Widget layer = suggestionLayer(searchResults);
-			if (isSearching())
+			if (searchResults.isHidden() || isSearching())
 			{
-				forgetNativeRow();
+				hideRewrittenRow(searchResults);
 				hideOwnWidgets(layer);
 				return;
 			}
@@ -192,6 +226,7 @@ public class GeSearchSuggestion
 			{
 				return;
 			}
+			hideRewrittenRow(searchResults);
 			Widget row = findOwnWidget(layer, OWN_ROW_NAME);
 			if (row != null)
 			{
@@ -219,52 +254,12 @@ public class GeSearchSuggestion
 		for (Widget child : children)
 		{
 			String name = child != null ? child.getName() : null;
-			if (name != null && name.startsWith(OWN_PREFIX) && !child.isHidden())
+			if (name != null && name.startsWith(OWN_PREFIX) && !child.isSelfHidden())
 			{
 				child.setHidden(true);
 				child.revalidate();
 			}
 		}
-	}
-
-	/**
-	 * Clicks the search-suggestion row, as if the player had clicked it
-	 * themselves -- the hotkey form of the one-click shortcut the row itself
-	 * already offers. No-op if the Item Search screen isn't open, or no row
-	 * exists to select (e.g. the player has never searched anything and the
-	 * native "remember last search" client setting is off, so the game
-	 * never built one -- see the class doc comment). Safe to call from any
-	 * thread.
-	 */
-	public void selectPrevious()
-	{
-		clientThread.invokeLater(() -> {
-			Widget searchResults = client.getWidget(SEARCH_GROUP, SEARCH_RESULTS_CHILD);
-			forgetIfWidgetChanged(searchResults);
-			if (searchResults == null || searchResults.isHidden())
-			{
-				forgetNativeRow();
-				return;
-			}
-			Widget row = searchResults.getChild(0);
-			if (WidgetSearch.indexOf(row != null ? row.getActions() : null, SELECT_OPTION) < 0)
-			{
-				Widget layer = suggestionLayer(searchResults);
-				row = layer != null ? findOwnWidget(layer, OWN_ROW_NAME) : null;
-			}
-			// A hidden row is not on screen (the player is searching), so the
-			// hotkey must not select a suggestion they cannot see.
-			if (row == null || row.isHidden())
-			{
-				return;
-			}
-			int id = WidgetSearch.indexOf(row.getActions(), SELECT_OPTION) + 1;
-			if (id <= 0)
-			{
-				return;
-			}
-			client.menuAction(row.getIndex(), row.getId(), MenuAction.CC_OP, id, -1, SELECT_OPTION, "");
-		});
 	}
 
 	@Nullable
@@ -276,7 +271,7 @@ public class GeSearchSuggestion
 
 	private void forgetIfWidgetChanged(@Nullable Widget results)
 	{
-		if (results != rewrittenResults)
+		if (results == null || !stillRewritten(results))
 		{
 			forgetNativeRow();
 		}
@@ -284,17 +279,15 @@ public class GeSearchSuggestion
 
 	private void forgetNativeRow()
 	{
-		rewrittenResults = null;
-		rewrittenRow = null;
-		rewrittenRowName = null;
+		rewritten = null;
 	}
 
 	private boolean stillRewritten(Widget results)
 	{
 		Widget row = results.getChild(0);
 		Widget label = results.getChild(1);
-		return results == rewrittenResults && row == rewrittenRow && row != null
-			&& rewrittenRowName.equals(row.getName()) && label != null && LABEL_TEXT.equals(label.getText());
+		return rewritten != null && results == rewritten.results && row == rewritten.row
+			&& rewritten.name.equals(row.getName()) && label != null && LABEL_TEXT.equals(label.getText());
 	}
 
 	/** Overwrites a native row in place. Returns false when the client has not built all of its children yet. */
@@ -308,19 +301,26 @@ public class GeSearchSuggestion
 		{
 			return false;
 		}
+		if (row.isHidden() || label.isHidden() || itemName.isHidden() || icon.isHidden())
+		{
+			if (!stillRewritten(searchResults) || !rewritten.suppressed
+				|| !row.isSelfHidden() || !label.isSelfHidden() || !itemName.isSelfHidden() || !icon.isSelfHidden())
+			{
+				hideRewrittenRow(searchResults);
+				return true;
+			}
+			row.setHidden(false);
+			label.setHidden(false);
+			itemName.setHidden(false);
+			icon.setHidden(false);
+		}
 		label.setText(LABEL_TEXT);
-		row.setHidden(false);
-		label.setHidden(false);
-		itemName.setHidden(false);
-		icon.setHidden(false);
 		label.revalidate();
 		configureRow(row, itemId, name, 114, 0);
 		// Native rows use their name as the hover text, while our layer row's
 		// name also carries a private identity so it can be reused later.
 		row.setName(NAME_COLOR_PREFIX + name + NAME_COLOR_SUFFIX);
-		rewrittenResults = searchResults;
-		rewrittenRow = row;
-		rewrittenRowName = row.getName();
+		rewritten = new NativeRow(searchResults, row);
 		itemName.setText(name);
 		itemName.revalidate();
 		icon.setItemId(itemId);
@@ -438,7 +438,7 @@ public class GeSearchSuggestion
 		row.setName(OWN_ROW_NAME + " " + NAME_COLOR_PREFIX + name + NAME_COLOR_SUFFIX);
 		row.setHasListener(true);
 		row.setOnOpListener(SCRIPT_SELECT_SEARCH_ITEM, itemId, OP_SELECT);
-		row.setOnKeyListener(SCRIPT_SELECT_SEARCH_ITEM, itemId, KEY_SELECT);
+		row.setOnKeyListener((Object[]) null);
 		row.setAction(0, SELECT_OPTION);
 		row.setOnMouseOverListener((JavaScriptCallback) ev -> row.setOpacity(200));
 		row.setOnMouseLeaveListener((JavaScriptCallback) ev -> row.setOpacity(255));
