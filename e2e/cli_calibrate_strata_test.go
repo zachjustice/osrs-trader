@@ -6,7 +6,7 @@ import (
 	"regexp"
 	"testing"
 
-	"github.com/zachjustice/osrs-trader/e2e/harness"
+	"github.com/zachjustice/quality-flipping-algorithm/e2e/harness"
 )
 
 // calibrate-fill's strata report every counted Offer once per leg, by Offer

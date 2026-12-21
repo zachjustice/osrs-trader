@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/zachjustice/osrs-trader/e2e/harness"
+	"github.com/zachjustice/quality-flipping-algorithm/e2e/harness"
 )
 
 var feasibleAltsIdentity = &experimentIdentity{Name: "feasible-alternatives", Params: map[string]float64{}}

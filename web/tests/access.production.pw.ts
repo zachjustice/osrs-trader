@@ -94,7 +94,7 @@ test('supporting journeys stay usable on every screen and explain dead ends', as
   await page.goto('/reactivate#bGVnYWN5LXJlYWN0aXZhdGlvbi10b2tlbg')
   await expect(page).toHaveURL(/\/reactivate$/)
   await expect(page.getByRole('main')).toContainText(
-    'flip doesn’t reactivate Accounts from emailed links',
+    'QFA doesn’t reactivate Accounts from emailed links',
   )
   await expect(
     page.getByRole('main').getByRole('link', { name: 'Sign in' }),

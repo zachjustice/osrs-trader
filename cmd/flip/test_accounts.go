@@ -7,8 +7,8 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/zachjustice/osrs-trader/internal/auth"
-	"github.com/zachjustice/osrs-trader/internal/journal"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/auth"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/journal"
 )
 
 // Test Accounts are an operator's load and QA identities on a real deployment

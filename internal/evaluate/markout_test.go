@@ -4,7 +4,7 @@ import (
 	"math"
 	"testing"
 
-	"github.com/zachjustice/osrs-trader/internal/estimators"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/estimators"
 )
 
 // markoutQuote is a Quote with a deliberately uncertain sell leg (n_eff

@@ -24,7 +24,7 @@ import (
 	"context"
 	"errors"
 
-	"github.com/zachjustice/osrs-trader/internal/auth"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/auth"
 )
 
 // Kind identifies which lifecycle message a Message is.

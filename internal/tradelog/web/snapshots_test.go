@@ -8,10 +8,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/zachjustice/osrs-trader/internal/clock"
-	"github.com/zachjustice/osrs-trader/internal/config"
-	"github.com/zachjustice/osrs-trader/internal/evaluate"
-	"github.com/zachjustice/osrs-trader/internal/snapshot"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/clock"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/config"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/evaluate"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/snapshot"
 )
 
 // snapshotMarket scores a Market Snapshot per tier, as a scorer cycle does.

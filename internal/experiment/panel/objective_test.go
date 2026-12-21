@@ -4,9 +4,9 @@ import (
 	"math"
 	"testing"
 
-	"github.com/zachjustice/osrs-trader/internal/estimators"
-	"github.com/zachjustice/osrs-trader/internal/evaluate"
-	"github.com/zachjustice/osrs-trader/internal/experiment/panel"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/estimators"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/evaluate"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/experiment/panel"
 )
 
 // This file is the guard that was missing. The harness's control arm is

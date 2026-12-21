@@ -15,8 +15,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/zachjustice/osrs-trader/internal/auth"
-	"github.com/zachjustice/osrs-trader/internal/billing"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/auth"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/billing"
 )
 
 // The upgrade mechanism is exercised with a schemaSpec one version ahead of

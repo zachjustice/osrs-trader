@@ -5,9 +5,9 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/zachjustice/osrs-trader/internal/auth"
-	"github.com/zachjustice/osrs-trader/internal/journal"
-	"github.com/zachjustice/osrs-trader/internal/store"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/auth"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/journal"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/store"
 )
 
 // Served-Recommendation fixtures. Every time here is in unix

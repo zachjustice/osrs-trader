@@ -43,8 +43,8 @@ import (
 	"net/url"
 	"time"
 
-	"github.com/zachjustice/osrs-trader/internal/journal"
-	"github.com/zachjustice/osrs-trader/internal/tradelog/matching"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/journal"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/tradelog/matching"
 )
 
 // maxTimeseriesDays is GET /api/timeseries' fixed dense-response budget:

@@ -6,8 +6,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/zachjustice/osrs-trader/internal/estimators"
-	"github.com/zachjustice/osrs-trader/internal/series"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/estimators"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/series"
 )
 
 // observed is the sparse observed subsequence (non-NaN price AND vol >= 1)

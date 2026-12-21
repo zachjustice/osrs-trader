@@ -7,8 +7,8 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/zachjustice/osrs-trader/internal/calibrate"
-	"github.com/zachjustice/osrs-trader/internal/journal"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/calibrate"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/journal"
 )
 
 type jsonSweepPoint struct {

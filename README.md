@@ -1,10 +1,14 @@
-# flip-research
+# Quality Flipping Algorithm (QFA)
 
-`flip` is an OSRS Grand Exchange Web App and RuneLite Plugin. It produces
+QFA is an OSRS Grand Exchange Web App and RuneLite Plugin. It produces
 recommendations for manual offers; it does not automate play. These are the
 player interfaces; command-line tools support internal research and operations.
 
+**$1 a month or 100 free recommendations a week.** One OSRS Character can use the free plan. Only recommendations you act on by placing a suggested buy count. Browsing and skipping are free. Paid membership replaces the free slot with unlimited recommendations for one Character. Each additional $1 a month adds two Characters, up to seven. Annual billing costs $10 per $1 monthly unit.
+
 ## Documentation
+
+- [Repository cutover](docs/rebrand.md) and [RuneLite submission](runelite-plugin/README.md).
 
 - [Agent guide](AGENTS.md): repository conventions, development commands, and
   verification expectations.

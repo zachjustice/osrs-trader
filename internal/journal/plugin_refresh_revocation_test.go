@@ -6,7 +6,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/zachjustice/osrs-trader/internal/auth"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/auth"
 )
 
 // otherRefreshFamily gives userID a second live family on its own Linked

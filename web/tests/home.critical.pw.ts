@@ -45,7 +45,7 @@ test('Home is public on direct and client navigation, in the dark theme whatever
     .getByRole('link', { name: 'Sign in' })
     .click()
   await expect(page.getByRole('heading', { name: 'Sign in' })).toBeVisible()
-  await page.getByRole('link', { name: 'flip Home' }).click()
+  await page.getByRole('link', { name: 'QFA Home' }).click()
   await expect(
     page.getByRole('heading', { level: 1, name: /good flip/ }),
   ).toBeVisible()
@@ -63,7 +63,7 @@ test('signed-in Home offers History and Account and returns from them', async ({
   await expect(
     page.getByRole('heading', { name: 'Account', exact: true }),
   ).toBeVisible()
-  await page.getByRole('link', { name: 'flip Home' }).click()
+  await page.getByRole('link', { name: 'QFA Home' }).click()
   await expect(
     page.getByRole('heading', { level: 1, name: /good flip/ }),
   ).toBeVisible()

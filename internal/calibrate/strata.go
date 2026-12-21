@@ -3,9 +3,9 @@ package calibrate
 import (
 	"sort"
 
-	"github.com/zachjustice/osrs-trader/internal/grade"
-	"github.com/zachjustice/osrs-trader/internal/journal"
-	"github.com/zachjustice/osrs-trader/internal/tradelog/matching"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/grade"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/journal"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/tradelog/matching"
 )
 
 // Stratified population. The estimator cohorts above select the Offers a

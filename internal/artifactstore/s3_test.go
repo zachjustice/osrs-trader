@@ -24,7 +24,7 @@ import (
 
 	"filippo.io/age"
 
-	"github.com/zachjustice/osrs-trader/internal/journalbackup"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/journalbackup"
 )
 
 const (

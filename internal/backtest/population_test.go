@@ -7,8 +7,8 @@ import (
 	"sort"
 	"testing"
 
-	"github.com/zachjustice/osrs-trader/internal/evaluate"
-	"github.com/zachjustice/osrs-trader/internal/store"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/evaluate"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/store"
 )
 
 // runPopulation replays the clock fixture on the legacy grid -- the plain

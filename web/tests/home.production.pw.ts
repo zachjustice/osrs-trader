@@ -48,7 +48,7 @@ test('Home works through the compiled HTTPS deployment', async ({
   await expect(nav.getByRole('link', { name: 'Sign in' })).toBeVisible()
   await nav.getByRole('link', { name: 'Sign in' }).click()
   await expect(page.getByRole('heading', { name: 'Sign in' })).toBeVisible()
-  await page.getByRole('link', { name: 'flip Home' }).click()
+  await page.getByRole('link', { name: 'QFA Home' }).click()
   await expect(page.getByRole('heading', { level: 1 })).toContainText(
     'good flip',
   )
@@ -198,7 +198,7 @@ test('signed-in navigation returns to compiled Home', async ({
   await expect(
     page.getByRole('heading', { name: 'Account', exact: true }),
   ).toBeVisible()
-  await page.getByRole('link', { name: 'flip Home' }).click()
+  await page.getByRole('link', { name: 'QFA Home' }).click()
   await expect(page.getByRole('heading', { level: 1 })).toContainText(
     'good flip',
   )

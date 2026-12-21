@@ -454,7 +454,7 @@ it.each(['/login', '/register'] as const)(
     )
     expect(
       screen.getByText(
-        path === '/register' ? 'NEW ACCOUNT' : 'YOUR FLIP ACCOUNT',
+        path === '/register' ? 'NEW ACCOUNT' : 'YOUR QFA ACCOUNT',
         { exact: true },
       ),
     ).toBeTruthy()

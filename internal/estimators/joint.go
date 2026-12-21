@@ -6,7 +6,7 @@ import (
 	"math"
 	"sort"
 
-	"github.com/zachjustice/osrs-trader/internal/series"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/series"
 )
 
 // JointPaths prices a buy-then-sell flip on PAIRED historical execution

@@ -26,7 +26,7 @@
 //
 // Repositories return only typed, Account-bound repositories, never a
 // connection pool, so no other package holds a *sql.DB over this file
-// (internal/tradelog/flipcopilot parses plugin files and hands records here).
+// (internal/tradelog/legacyoffers parses plugin files and hands records here).
 // Five unscoped repositories exist because they run before an Account is
 // known: Journal.Accounts (identity), Journal.Sessions and
 // Journal.AccountActions (resolve a presented credential),

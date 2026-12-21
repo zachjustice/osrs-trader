@@ -5,8 +5,8 @@ import (
 	"sort"
 	"testing"
 
-	"github.com/zachjustice/osrs-trader/internal/series"
-	"github.com/zachjustice/osrs-trader/internal/taxes"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/series"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/taxes"
 )
 
 // constSeries builds an n-bucket, 5-minute-spaced series with a constant

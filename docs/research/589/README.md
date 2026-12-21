@@ -1,7 +1,7 @@
 # #589 decision for #521
 
 **Keep the current strategy (`fea63004`).** No candidate qualified under
-[the development selection rule in §5](https://github.com/zachjustice/osrs-trader/issues/582#issuecomment-7654528709).
+[the development selection rule in §5](https://github.com/zachjustice/quality-flipping-algorithm/issues/582#issuecomment-7654528709).
 Both measured gains fell below the minimum. Five candidates remain untested,
 so this decision leaves their relative performance open.
 
@@ -81,7 +81,7 @@ Valuation includes remaining Holdings marked at bid. All units had marks.
 ## Held-out period
 
 [Coverage](../587/README.md) passed for all eight blocks. With zero finalists,
-[#582](https://github.com/zachjustice/osrs-trader/issues/582) preserves October 26
+[#582](https://github.com/zachjustice/quality-flipping-algorithm/issues/582) preserves October 26
 through December 12 for a later plan. No final replay, 95% gain estimate,
 Offer outcome analysis or check-in comparison was run. The player used live
 control advice during that period and the candidates arose from October research.

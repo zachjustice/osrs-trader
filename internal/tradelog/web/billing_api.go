@@ -7,9 +7,9 @@ package web
 import (
 	"net/http"
 
-	"github.com/zachjustice/osrs-trader/internal/access"
-	"github.com/zachjustice/osrs-trader/internal/billing"
-	"github.com/zachjustice/osrs-trader/internal/journal"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/access"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/billing"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/journal"
 )
 
 // billingResponse is the exact 200 body.

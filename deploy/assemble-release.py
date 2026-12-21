@@ -35,7 +35,7 @@ def fetch(directory):
     info = json.loads(subprocess.check_output(["gh", "api", endpoint]))
     source = info["workflow_run"]
     require(info["id"] == int(artifact) and info["expired"] is False
-            and info["name"] == f"flip-{run}-{attempt}-{commit}"
+            and info["name"] == f"quality-flipping-algorithm-{run}-{attempt}-{commit}"
             and source["id"] == run and source["head_sha"] == commit
             and source["head_branch"] == "main"
             and source["repository_id"] == source["head_repository_id"] == repository_id,

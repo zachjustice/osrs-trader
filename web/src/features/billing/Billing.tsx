@@ -576,7 +576,7 @@ function BillingChoices({
       {linked.data?.characters.length === 0 ? (
         <Notice>
           To use your Character slots, open RuneLite on your desktop, log in to
-          a Character and use the flip Plugin’s Connect action.
+          a Character and use the QFA Plugin’s Connect action.
         </Notice>
       ) : null}
       {confirmedFree && !grace ? (

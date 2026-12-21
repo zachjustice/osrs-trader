@@ -1043,7 +1043,7 @@ it('tells an Account with no Characters how to connect through RuneLite', async 
   await view.show()
 
   await screen.findByText(/No Characters are linked yet/)
-  expect(screen.getByText(/In RuneLite, connect the flip Plugin/)).toBeTruthy()
+  expect(screen.getByText(/In RuneLite, connect the QFA Plugin/)).toBeTruthy()
   expect(screen.queryByRole('list', { name: 'Characters' })).toBeNull()
 })
 

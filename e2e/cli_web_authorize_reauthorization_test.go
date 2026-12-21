@@ -26,7 +26,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/zachjustice/osrs-trader/e2e/harness"
+	"github.com/zachjustice/quality-flipping-algorithm/e2e/harness"
 )
 
 // deviceIDSet is the caller's Linked-device roster as a sorted id list, so an

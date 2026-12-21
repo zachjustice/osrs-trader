@@ -16,7 +16,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/zachjustice/osrs-trader/e2e/harness"
+	"github.com/zachjustice/quality-flipping-algorithm/e2e/harness"
 )
 
 // revokePlugin posts one logout as the Plugin does: a cookie-free form with

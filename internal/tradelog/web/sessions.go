@@ -22,8 +22,8 @@ import (
 
 	"github.com/alexedwards/scs/v2"
 
-	"github.com/zachjustice/osrs-trader/internal/auth"
-	"github.com/zachjustice/osrs-trader/internal/journal"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/auth"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/journal"
 )
 
 // sessionIdleTimeout and sessionAbsoluteLifetime are the fixed Browser

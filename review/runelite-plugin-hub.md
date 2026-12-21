@@ -1,14 +1,16 @@
-# Flip Copilot · Plugin Hub review · 20 December 2026
+# Quality Flipping Algorithm (QFA) · Plugin Hub review · 20 December 2026
 
 **Hold submission until the confirmed blockers are fixed.** Keep the current pricing model, native GE search suggestions and clickable price and quantity links. Remove the four `Client.menuAction` calls and address packaging and forbidden Java APIs. Players must still submit their own offers. Paid access remains the largest discretionary review risk.
 
-Reviewed local `c5fd9578` and [public main at a7069d50](https://github.com/zachjustice/osrs-trader/tree/a7069d50dcae6d36f331a1ec44089048c5a78683/runelite-plugin). The branches diverge. References below use the public revision, with Java paths relative to [com/flipcopilot](https://github.com/zachjustice/osrs-trader/tree/a7069d50dcae6d36f331a1ec44089048c5a78683/runelite-plugin/src/main/java/com/flipcopilot). The blockers apply to both.
+For current packaging, storage and pricing see the [QFA submission guide](../runelite-plugin/README.md). The findings below reference the reviewed revisions.
+
+Reviewed local `c5fd9578` and [public main at a7069d50](https://github.com/zachjustice/quality-flipping-algorithm/tree/a7069d50dcae6d36f331a1ec44089048c5a78683/runelite-plugin). The branches diverge. References below use the public revision, with Java paths relative to [com/qualityflippingalgorithm](https://github.com/zachjustice/quality-flipping-algorithm/tree/a7069d50dcae6d36f331a1ec44089048c5a78683/runelite-plugin/src/main/java/com/qualityflippingalgorithm). The blockers apply to both.
 
 ## Spec
 
 ### 1. Retain paid access and disclose the limits
 
-The free character loses new buy recommendations after ten acted-on ideas in a fixed 24-hour window. Viewing an idea alone does not spend the allowance. Sell guidance for allocated holdings continues. Purchased slots have unmetered advice. See `internal/access/policy.go:13–28,91–100`, `internal/tradelog/web/recommendations_api.go:142`, `billing_api.go:60` and `ui/AccessGuide.java:113–128`, where the sidebar offers an upgrade.
+Current terms are $1 a month or 100 free recommendations a week for one Character. Only suggested buys you place count. Additional Characters require paid capacity. Viewing an idea alone does not spend the allowance. Sell guidance for allocated holdings continues. Purchased slots have unmetered advice. See `internal/access/policy.go:13–28,91–100`, `internal/tradelog/web/recommendations_api.go:142`, `billing_api.go:60` and `ui/AccessGuide.java:113–128`, where the sidebar offers an upgrade.
 
 [RuneLite’s rule for new plugins since October 14, 2026](https://github.com/runelite/runelite/wiki/Rejected-or-Rolled-Back-Features#plugins-which-interface-with-paid-external-services) leaves significance to reviewers. A RuneLite member [told another GE suggestion plugin to keep everything free](https://github.com/runelite/plugin-hub/pull/20305#issuecomment-6903026592). This is strong evidence about review practice, though nobody has ruled on this plugin. Moving checkout to the web or hiding the upgrade button leaves the server limit intact.
 
@@ -16,7 +18,7 @@ The free character loses new buy recommendations after ten acted-on ideas in a f
 
 ### 2. Explicitly forbidden GE actions
 
-`FlipCopilotPlugin.java:552–635,735` registers the key handler even when disconnected. The following calls dispatch widget operations through `Client.menuAction`.
+`QfaPlugin.java:552–635,735` registers the key handler even when disconnected. The following calls dispatch widget operations through `Client.menuAction`.
 
 | Default | Effect | Call site under `fill/` |
 | --- | --- | --- |
@@ -47,11 +49,11 @@ Publish a plugin-only revision with root `src/main/java`, `src/main/resources`, 
 
 ### 6. Network disclosure and consent
 
-`FlipCopilotConfig.java:25–33` defaults to blank. Configuring an origin enables public tax requests before Connect and on a 60-second schedule (`FlipCopilotPlugin.java:737–739,2103–2111`). The server sees the IP address. After approval, a saved connection can resume across runs and detect subsequent characters. The approval text in `web/src/features/authorization/Authorize.tsx:90–97` omits much of the data below.
+`QfaConfig.java:25–33` defaults to blank. Configuring an origin enables public tax requests before Connect and on a 60-second schedule (`QfaPlugin.java:737–739,2103–2111`). The server sees the IP address. After approval, a saved connection can resume across runs and detect subsequent characters. The approval text in `web/src/features/authorization/Authorize.tsx:90–97` omits much of the data below.
 
 | Purpose | Information to disclose | Evidence |
 | --- | --- | --- |
-| Character detection | Account hash as a decimal string, display name when available, profile and membership | `FlipCopilotPlugin.java:1991–1996`, `api/CharacterDetectionRequest.java:26–46` |
+| Character detection | Account hash as a decimal string, display name when available, profile and membership | `QfaPlugin.java:1991–1996`, `api/CharacterDetectionRequest.java:26–46` |
 | Recommendations | Spendable gold, slots, active offers, membership, world type, skips and horizon | `api/RecommendationRequest.java:30–41` |
 | History and pricing | Item lookups, offers, prices, quantities, fills, timestamps and decisions | `api/FlipApiClient.java`, `offers/OfferObservation.java:45–73` |
 
@@ -71,7 +73,7 @@ Document the short-lived loopback-only callback (`auth/CallbackListener.java:120
 
 `offers/OfferTracker.java:444–462,529–531` calls the recorder on GE callbacks and ticks. `offers/PartitionedOfferEvidence.java:598–605,890–897` can synchronously persist changes. `offers/OfferObservationOutbox.java:69,82,304` takes blocking locks and flushes data. Another RuneLite process or slow disk can stall the client. Capture immutable state on the client thread and serialize disk work on a worker, retaining event order, account boundaries and durability. Test contention with two clients. See [RuneLite’s threading guidance](https://github.com/runelite/example-plugin/blob/master/AGENTS.md#threading--concurrency).
 
-`FlipCopilotPlugin.java:114–118,1016–1019` builds a path under `user.home` and omits `internalName`. The [official template](https://github.com/runelite/example-plugin/blob/master/AGENTS.md#file-io) calls for a matching internal name and [Filepath](https://static.runelite.net/runelite-client/apidocs/net/runelite/client/util/Filepath.html) from `getPluginDirectory()`. Current storage uses Java NIO directly. Confirm how to preserve private permissions, atomic updates and locking with reviewers. `Filepath.Unchecked` requires manual review. Document the existing refresh file and the authorization URL logging exception consistently in the plugin guide and `auth/package-info.java`.
+`QfaPlugin.java:114–118,1016–1019` builds a path under `user.home` and omits `internalName`. The [official template](https://github.com/runelite/example-plugin/blob/master/AGENTS.md#file-io) calls for a matching internal name and [Filepath](https://static.runelite.net/runelite-client/apidocs/net/runelite/client/util/Filepath.html) from `getPluginDirectory()`. Current storage uses Java NIO directly. Confirm how to preserve private permissions, atomic updates and locking with reviewers. `Filepath.Unchecked` requires manual review. Document the existing refresh file and the authorization URL logging exception consistently in the plugin guide and `auth/package-info.java`.
 
 ## Verification and release checklist
 
@@ -84,8 +86,8 @@ Document the short-lived loopback-only callback (`auth/CallbackListener.java:120
 | Outside this review | Live game behavior, other launcher platforms, Hub CI and maintainer approval |
 
 - [ ] Remove the four GE `menuAction` calls and fix the Java API, storage and disclosure findings. Describe paid limits explicitly.
-- [ ] Choose a distinctive display name to reduce confusion with [Flipping Copilot](https://github.com/runelite/plugin-hub/blob/master/plugins/flipping-copilot). This is a recommendation.
-- [ ] Include `displayName`, `author`, `description`, `tags`, `plugins=com.flipcopilot.FlipCopilotPlugin` and `build=standard` in the root properties if the class stays unchanged. Match the descriptor and marker name. A root listing icon is optional, at most 48 × 72 px. Keep the runtime icon resource.
+- [x] Choose a distinctive display name to reduce confusion with [Flipping Copilot](https://github.com/runelite/plugin-hub/blob/master/plugins/flipping-copilot). This is a recommendation.
+- [x] Include `displayName`, `author`, `description`, `tags`, `plugins=com.qualityflippingalgorithm.QfaPlugin` and `build=standard` in the root properties if the class stays unchanged. Match the descriptor and marker name. A root listing icon is optional, at most 48 × 72 px. Keep the runtime icon resource.
 - [ ] Give reviewers a short map of the roughly 26,600 production Java lines, setup instructions, expected server address and steps to test both allowance states. Keep developer diagnostics out of the release where practical.
 - [ ] Test the search row with remembered search on and off, a typed query, an item change and a cleared suggestion. Verify that clicking a price or quantity only fills the matching open prompt, even with no Fill key set. The plugin must never confirm the offer.
 - [ ] Manually check a fresh install, approval and denial, an account switch, slow storage, offline recovery, logout and disabling. Confirm no gameplay data goes out before authorization or after plugin logout.

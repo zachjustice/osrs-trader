@@ -15,7 +15,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/zachjustice/osrs-trader/internal/journal"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/journal"
 )
 
 func observationJSON(eventID, uuid string, seq, filled int64, state, kind string, overrides ...map[string]any) map[string]any {

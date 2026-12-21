@@ -3,14 +3,14 @@
 **Start by measuring how many units fill by each deadline, including Offers
 with no visible price touch.** Use the player's own timing evidence to test
 a small pooled model before trying item-specific rates. Keep live `queue_share`
-and [#521](https://github.com/zachjustice/osrs-trader/issues/521) replay
+and [#521](https://github.com/zachjustice/quality-flipping-algorithm/issues/521) replay
 assumptions fixed. One player can validate a forecast for the kinds of
 Offers they repeatedly post. The data cannot reveal the GE queue or tell us
 what would happen at arbitrary untried prices and sizes.
 
 ## What the October evidence changes
 
-The [#584 audit](https://github.com/zachjustice/osrs-trader/issues/584#issuecomment-7656855953)
+The [#584 audit](https://github.com/zachjustice/quality-flipping-algorithm/issues/584#issuecomment-7656855953)
 through October 25 found three problems that a different global fraction
 cannot resolve.
 
@@ -117,7 +117,7 @@ limit. An off-grid 15-minute Offer contributes only ten minutes of complete
 buckets. Report boundary-aligned and off-grid results separately.
 
 One player can expose bias this way now. Repeat the existing selected-cohort
-audit for [#432](https://github.com/zachjustice/osrs-trader/issues/432)
+audit for [#432](https://github.com/zachjustice/quality-flipping-algorithm/issues/432)
 and add a companion report over all posted Offers, including zero touches,
 early cancels and separate coverage exclusions. Compare horizon-specific
 cohorts with a common inception cohort followed for four hours. Show zero-bias
@@ -203,8 +203,8 @@ cancellations, depth and matching priority.
 - **Preserve evidence of waiting.** RuneLite exposes [cumulative Offer state](https://static.runelite.net/runelite-api/apidocs/net/runelite/api/GrandExchangeOffer.html).
   Its [login events](https://static.runelite.net/runelite-api/apidocs/net/runelite/api/events/GrandExchangeOfferChanged.html)
   initially report empty slots. Keep the plugin's reconciliation rules.
-  [OfferTracker](../../runelite-plugin/src/main/java/com/flipcopilot/offers/OfferTracker.java)
-  polls each game tick, but [PartitionedOfferEvidence](../../runelite-plugin/src/main/java/com/flipcopilot/offers/PartitionedOfferEvidence.java)
+  [OfferTracker](../../runelite-plugin/src/main/java/com/qualityflippingalgorithm/offers/OfferTracker.java)
+  polls each game tick, but [PartitionedOfferEvidence](../../runelite-plugin/src/main/java/com/qualityflippingalgorithm/offers/PartitionedOfferEvidence.java)
   skips unchanged cumulative state on the normal path. Record one unchanged
   snapshot at the first reliable tick at least three seconds after posting,
   then at five-minute boundaries while connected. Verify those rows survive
@@ -277,7 +277,7 @@ including whole units, collection before sale, capital and Slot constraints.
 Apply simulated increments only as their buckets resolve. Pair random draws
 by item, side, bucket and replicate across strategies. Keep execution
 assumptions independent of the model being graded. For #521 follow
-[#582 §§5–6](https://github.com/zachjustice/osrs-trader/issues/582#issuecomment-7654528709)
+[#582 §§5–6](https://github.com/zachjustice/quality-flipping-algorithm/issues/582#issuecomment-7654528709)
 unchanged at 0.10 with 0.05 and 0.20 sensitivities. Reserve the held-out
 Offer check for #589. A supported four-hour posted interval wholly outside
 the band on either side rules out proposing a change. Unsupported leaves the

@@ -4,8 +4,8 @@ import (
 	"context"
 	"time"
 
-	"github.com/zachjustice/osrs-trader/internal/billing"
-	"github.com/zachjustice/osrs-trader/internal/journal"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/billing"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/journal"
 )
 
 // A retry older than this has no promise that Stripe still remembers its

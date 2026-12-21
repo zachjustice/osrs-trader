@@ -1,4 +1,4 @@
-module github.com/zachjustice/osrs-trader
+module github.com/zachjustice/quality-flipping-algorithm
 
 go 1.26.12
 

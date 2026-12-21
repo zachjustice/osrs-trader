@@ -15,7 +15,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/zachjustice/osrs-trader/internal/backtest"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/backtest"
 )
 
 func newBacktestCompareCmd() *cobra.Command {

@@ -320,7 +320,7 @@ export function createAppRouter(
     defaultStaleTime: 0,
     defaultGcTime: 0,
     defaultPendingMs: 0,
-    defaultPendingComponent: () => <p role="status">Loading flip…</p>,
+    defaultPendingComponent: () => <p role="status">Loading QFA…</p>,
     // Query owns response data. Route context and loader results carry no records.
   })
 }

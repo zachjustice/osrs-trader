@@ -3,7 +3,7 @@ package mail
 import (
 	"fmt"
 
-	"github.com/zachjustice/osrs-trader/internal/auth"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/auth"
 )
 
 // kindPolicy is everything that varies between message kinds: the fixed
@@ -62,7 +62,7 @@ var kindPolicies = map[Kind]kindPolicy{
 	// happened and how to react to it.
 	KindEmailChanged: {
 		subject: "Your account email address was changed",
-		bodyTemplate: "The email address for your flip account was changed to a different address, " +
+		bodyTemplate: "The email address for your QFA account was changed to a different address, " +
 			"and every signed-in session was signed out.\n\n" +
 			"If you did not make this change, reset your password immediately from the sign-in page.\n\n" +
 			"This message contains no links and asks for nothing.",
@@ -95,13 +95,15 @@ func subjectFor(k Kind) string {
 	return "Account notification"
 }
 
+const signature = "\n\nQuality Flipping Algorithm (QFA)"
+
 func bodyFor(k Kind, link string) string {
 	p, ok := policyFor(k)
 	if !ok {
 		return link
 	}
 	if !p.carriesLink {
-		return p.bodyTemplate
+		return p.bodyTemplate + signature
 	}
-	return fmt.Sprintf(p.bodyTemplate, link)
+	return fmt.Sprintf(p.bodyTemplate, link) + signature
 }

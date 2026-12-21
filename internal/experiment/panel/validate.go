@@ -3,7 +3,7 @@ package panel
 import (
 	"math"
 
-	"github.com/zachjustice/osrs-trader/internal/evaluate"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/evaluate"
 )
 
 // Split is one fold's three time-ordered, embargoed tick ranges.
