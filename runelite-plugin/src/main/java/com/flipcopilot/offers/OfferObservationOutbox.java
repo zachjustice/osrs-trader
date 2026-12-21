@@ -43,7 +43,7 @@ import net.runelite.client.util.Filepath;
  * holding the partition's delivery lease ({@link #tryDeliveryLease}), which
  * it keeps from reading a batch until its acknowledgement is applied. Their
  * list writes therefore take no partition lock, so many fsyncs never hold up
- * the client thread's next append. A retry after a crash may repeat a record;
+ * the recording worker's next append. A retry after a crash may repeat a record;
  * {@link #unresolvedEventIds} counts each event once.
  */
 public class OfferObservationOutbox

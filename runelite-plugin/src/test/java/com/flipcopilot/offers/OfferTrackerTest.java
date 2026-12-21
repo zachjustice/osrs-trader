@@ -11,6 +11,7 @@ import com.flipcopilot.highlight.LastBuyPriceCache;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.Executor;
@@ -148,6 +149,139 @@ public class OfferTrackerTest
 	{
 		Filepath outbox = tracker.authenticatedOutboxPath();
 		return outbox.exists() ? new OfferObservationOutbox().readAll(outbox) : List.of();
+	}
+
+	private final ArrayDeque<Runnable> writes = new ArrayDeque<>();
+	private final ArrayDeque<Runnable> callbacks = new ArrayDeque<>();
+
+	private Executor recordingWork = writes::add;
+
+	private void startQueuedRecording() throws Exception
+	{
+		tracker = new OfferTracker(null, null, task -> recordingWork.execute(task), callbacks::add);
+		tracker.configureAuthenticated(evidenceRoot());
+		tracker.connected("https://example.com", "account-a", "device-a");
+		emptyServer(tracker);
+		tracker.characterLogin(A);
+		liveEmptySlots(tracker);
+		assertFalse(tracker.characterVerified());
+		drainRecording();
+		assertTrue(tracker.characterVerified());
+	}
+
+	private void drainRecording()
+	{
+		while (!writes.isEmpty() || !callbacks.isEmpty())
+		{
+			(writes.isEmpty() ? callbacks : writes).remove().run();
+		}
+	}
+
+	@Test
+	public void blockedRecorderPreservesCallbacksAndPolledProgressInOrder() throws Exception
+	{
+		startQueuedRecording();
+		ExecutorService recorder = Executors.newSingleThreadExecutor();
+		CountDownLatch started = new CountDownLatch(1);
+		recordingWork = task -> recorder.execute(() -> {
+			started.countDown();
+			task.run();
+		});
+		try
+		{
+			Filepath outbox = tracker.authenticatedOutboxPath();
+			try (OfferObservationOutbox.PartitionLock ignored = OfferObservationOutbox.lock(outbox.getParent()))
+			{
+				liveCallback(tracker, 0, offer(GrandExchangeOfferState.BUYING, 554, 5, 0, 10));
+				assertTrue(started.await(5, TimeUnit.SECONDS));
+				FakeOffer partial = offer(GrandExchangeOfferState.BUYING, 554, 5, 3, 10);
+				tracker.onClockTick(tracker.clock.getAsLong(), polled(0, partial));
+				partial.qtySold = 9;
+				liveCallback(tracker, 0, offer(GrandExchangeOfferState.BOUGHT, 554, 5, 10, 10));
+				liveCallback(tracker, 0, clearedSlots()[0]);
+				assertFalse(outbox.exists());
+			}
+			recorder.shutdown();
+			assertTrue(recorder.awaitTermination(5, TimeUnit.SECONDS));
+		}
+		finally
+		{
+			recorder.shutdownNow();
+		}
+		assertEquals(List.of("posted", "fill_change", "terminal", "departed"), kinds(recorded()));
+		assertEquals(Integer.valueOf(3), recorded().get(1).observation.qtyFilled);
+	}
+
+	@Test
+	public void retiredWritesDrainWithoutPublishingIntoTheNextCharacter() throws Exception
+	{
+		startQueuedRecording();
+		Filepath first = tracker.authenticatedOutboxPath();
+		liveCallback(tracker, 0, offer(GrandExchangeOfferState.BOUGHT, 554, 5, 10, 10));
+		tracker.characterLogout();
+		tracker.characterLogin(B);
+		liveEmptySlots(tracker);
+		drainRecording();
+		assertTrue(tracker.characterVerified());
+		assertNull(tracker.heldBuyPrice(554));
+		assertTrue(recordedIfAny().isEmpty());
+		assertEquals(List.of("posted", "terminal"), kinds(new OfferObservationOutbox().readAll(first)));
+
+		Filepath second = tracker.authenticatedOutboxPath();
+		liveCallback(tracker, 1, offer(GrandExchangeOfferState.BOUGHT, 555, 7, 2, 2));
+		EventBus bus = new EventBus();
+		tracker.register(bus);
+		tracker.unregister(bus);
+		drainRecording();
+		assertFalse(tracker.characterVerified());
+		assertNull(tracker.heldBuyPrice(555));
+		assertEquals(List.of("posted", "terminal"), kinds(new OfferObservationOutbox().readAll(second)));
+	}
+
+	@Test
+	public void renewedDetectionSettlesTheLatestCheckWithoutReopening() throws Exception
+	{
+		startQueuedRecording();
+		tracker.characterLogout();
+		List<Integer> settled = new ArrayList<>();
+		tracker.connectedInGame(A, () -> settled.add(1));
+		tracker.connectedInGame(A, () -> settled.add(2));
+		drainRecording();
+		assertEquals(List.of(2), settled);
+	}
+
+	@Test
+	public void reenableReadsTheLastWriteAcceptedBeforeShutdown() throws Exception
+	{
+		startQueuedRecording();
+		EventBus bus = new EventBus();
+		tracker.register(bus);
+		liveCallback(tracker, 0, offer(GrandExchangeOfferState.BOUGHT, 554, 5, 10, 10));
+		tracker.unregister(bus);
+		tracker.configureAuthenticated(evidenceRoot());
+		tracker.register(bus);
+		tracker.connected("https://example.com", "account-a", "device-a");
+		tracker.connectedInGame(A);
+		drainRecording();
+		assertEquals(Long.valueOf(5), tracker.heldBuyPrice(554));
+	}
+
+	@Test
+	public void lateOpenCannotVerifyAnotherLoginOnTheSameConnection() throws Exception
+	{
+		startQueuedRecording();
+		PendingSlotReads reads = new PendingSlotReads();
+		tracker.setSlotReader(reads);
+		tracker.characterLogin(A);
+		writes.remove().run();
+		tracker.characterLogout();
+		tracker.characterLogin(B);
+		callbacks.remove().run();
+		assertFalse(tracker.characterVerified());
+		assertTrue(reads.accounts.isEmpty());
+		drainRecording();
+		assertTrue(tracker.characterVerified());
+		assertEquals(1, reads.accounts.size());
 	}
 
 	@Test
@@ -1272,8 +1406,8 @@ public class OfferTrackerTest
 			for (int round = 0; round < 8; round++)
 			{
 				Filepath root = Filepath.Unchecked.getRooted(tmp.getRoot().toPath()).joinSegment("concurrent-" + round);
-				PartitionedOfferEvidence first = new PartitionedOfferEvidence(root, id -> "");
-				PartitionedOfferEvidence second = new PartitionedOfferEvidence(root, id -> "");
+				PartitionedOfferEvidence first = new PartitionedOfferEvidence(root);
+				PartitionedOfferEvidence second = new PartitionedOfferEvidence(root);
 				first.connected("https://example.com", "account-a");
 				second.connected("https://example.com", "account-a");
 				CountDownLatch ready = new CountDownLatch(2);
@@ -1389,7 +1523,7 @@ public class OfferTrackerTest
 		private final GrandExchangeOfferState state;
 		private final int itemId;
 		private final long price;
-		private final int qtySold;
+		private int qtySold;
 		private final int qtyTotal;
 		private final long spent;
 

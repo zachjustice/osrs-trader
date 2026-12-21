@@ -23,13 +23,12 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
-import java.util.function.IntFunction;
 import net.runelite.api.GrandExchangeOffer;
 import net.runelite.api.GrandExchangeOfferState;
 import net.runelite.client.util.Filepath;
 
 /**
- * Client-thread-only authenticated evidence. The complete partition key is
+ * Worker-confined authenticated evidence. The complete partition key is
  * chosen before opening a personal file. The JSONL event is the durable source
  * of each Offer's latest cumulative state and departure; sequence checkpoints
  * are recovered from those events after an interrupted write.
@@ -54,8 +53,7 @@ import net.runelite.client.util.Filepath;
  * key ({@code account:<hash>}), and a detection that pairs that directory
  * with another key is refused rather than merged.
  *
- * <p>{@link #selectAll} and {@link Partition} are the exception to the client
- * thread: {@link EvidenceDelivery} uses them on its own thread to find and
+ * <p>{@link #selectAll} and {@link Partition} support delivery. {@link EvidenceDelivery} uses them on its own thread to find and
  * drain every partition of the connected Account. Every queue,
  * checkpoint and snapshot operation holds the partition's file lock
  * ({@link OfferObservationOutbox#lock}), which also serializes RuneLite
@@ -106,7 +104,6 @@ final class PartitionedOfferEvidence
 	static final long PERIOD_MS = 300_000;
 	private final OfferObservationOutbox outbox = new OfferObservationOutbox();
 	private final Filepath root;
-	private final IntFunction<String> itemName;
 	private Binding binding;
 	private String characterBinding;
 	private String characterId;
@@ -122,7 +119,7 @@ final class PartitionedOfferEvidence
 	private final Map<String, Long> highWater = new HashMap<>();
 	private final Set<Integer> seenEmpty = new HashSet<>();
 	private final Set<Integer> reconciledSlots = new HashSet<>();
-	// Active Offer UUID -> its Watch. Client-thread-only.
+	// Active Offer UUID -> its Watch. Worker-confined.
 	private final Map<String, Watch> watches = new HashMap<>();
 
 	/**
@@ -160,10 +157,9 @@ final class PartitionedOfferEvidence
 	{
 	}
 
-	PartitionedOfferEvidence(Filepath root, IntFunction<String> itemName)
+	PartitionedOfferEvidence(Filepath root)
 	{
 		this.root = root;
-		this.itemName = itemName;
 	}
 
 	void connected(String origin, String userId)
@@ -381,7 +377,7 @@ final class PartitionedOfferEvidence
 	 * departure of the slot's other local Offers) happens; anything else
 	 * returns false and records nothing.
 	 */
-	boolean reconcile(int slot, GrandExchangeOffer game, List<OfferObservation.ParentOffer> listed, long atMs)
+	boolean reconcile(int slot, CapturedOffer game, List<OfferObservation.ParentOffer> listed, long atMs)
 		throws IOException
 	{
 		if (outboxPath == null || reconciledSlots.contains(slot))
@@ -485,7 +481,7 @@ final class PartitionedOfferEvidence
 		writeSnapshot();
 	}
 
-	void observe(int slot, GrandExchangeOffer offer, boolean adopted, long atMs) throws IOException
+	void observe(int slot, CapturedOffer offer, boolean adopted, long atMs) throws IOException
 	{
 		if (outboxPath == null || offer == null || !reconciledSlots.contains(slot))
 		{
@@ -791,13 +787,13 @@ final class PartitionedOfferEvidence
 	}
 
 	private OfferObservation.ParentOffer parent(String uuid, String origin, Long postedAt,
-		int slot, GrandExchangeOffer offer, GrandExchangeOfferState state, long atMs)
+		int slot, CapturedOffer offer, GrandExchangeOfferState state, long atMs)
 	{
 		OfferObservation.ParentOffer parent = new OfferObservation.ParentOffer();
 		parent.uuid = uuid;
 		parent.origin = origin;
 		parent.itemId = offer.getItemId();
-		parent.itemName = itemName.apply(offer.getItemId());
+		parent.itemName = offer.itemName;
 		parent.buy = buy(state);
 		parent.price = offer.getPrice();
 		parent.qtyTotal = offer.getTotalQuantity();

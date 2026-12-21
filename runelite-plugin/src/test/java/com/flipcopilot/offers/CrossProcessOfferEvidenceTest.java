@@ -57,7 +57,7 @@ public class CrossProcessOfferEvidenceTest
 	{
 		root = Filepath.Unchecked.getRooted(temp.getRoot().toPath()).joinSegment("offers");
 		barrier = temp.getRoot().toPath().resolve("start");
-		PartitionedOfferEvidence evidence = new PartitionedOfferEvidence(root, id -> "");
+		PartitionedOfferEvidence evidence = new PartitionedOfferEvidence(root);
 		evidence.connected(OfferEvidencePeer.ORIGIN, OfferEvidencePeer.ACCOUNT);
 		assertTrue(evidence.login(OfferEvidencePeer.CHARACTER));
 		evidence.logout();
@@ -303,7 +303,7 @@ public class CrossProcessOfferEvidenceTest
 	/** A fresh process opens the partition from what is on disk. */
 	private void assertRestartRecovers() throws Exception
 	{
-		PartitionedOfferEvidence restarted = new PartitionedOfferEvidence(root, id -> "");
+		PartitionedOfferEvidence restarted = new PartitionedOfferEvidence(root);
 		restarted.connected(OfferEvidencePeer.ORIGIN, OfferEvidencePeer.ACCOUNT);
 		assertTrue(restarted.login(OfferEvidencePeer.CHARACTER));
 		restarted.logout();

@@ -1869,7 +1869,7 @@ public class FlipCopilotPlugin extends Plugin
 	 * starts into that Character's partition; before detection, or for a
 	 * Character the website has not linked, nothing is recorded. Reads the
 	 * client, not lastGameState, which is null when the plugin started after
-	 * login. Either way the check is settled here, which is what lets
+	 * login. An asynchronous open settles the check on the client thread before
 	 * personal requests go out for the Character.
 	 */
 	private void recordIfInGame(long check)
@@ -1885,7 +1885,8 @@ public class FlipCopilotPlugin extends Plugin
 				&& !offerTracker.isRecording() && detected != null)
 			{
 				log.info("Character detected in the game; starting Offer recording");
-				offerTracker.connectedInGame(detected);
+				offerTracker.connectedInGame(detected, () -> settleCharacter(check));
+				return;
 			}
 			settleCharacter(check);
 		}
