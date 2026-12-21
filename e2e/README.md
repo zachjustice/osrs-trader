@@ -164,6 +164,84 @@ loses the return context. The pending Plugin authorization survives.
 `go test ./tools/qa` runs it. The exchange is manual because nothing listens
 on `redirect_uri`.
 
+## Paired comparison benchmark
+
+`tools/comparebench` times one complete `flip backtest compare` and checks its
+results, so an optimization can show it is faster without changing an answer.
+The workload is generated from code (`tools/comparebench/workload.go`): a small
+market.db, config, `/mapping` and manifest that reach both DB replays, the
+declared context and the eleven capacity stress scenarios, reset temporal
+blocks with a block-bootstrap interval, the concentration rerun of each role
+and the arm exports. The tool's own test runs it once to check that it still
+reaches each of those paths. Change `workloadVersion` whenever the workload
+changes. Timings and results compare only within one version.
+
+```sh
+cd e2e
+go run ./tools/comparebench -out ~/flip-bench/base   # builds this checkout with -tags pprof; 3 cold, 3 warm, 1 profile run
+```
+
+- **Cold** runs each start from a fresh copy of the workload: a market.db flip
+  has never opened and an empty Wiki cache. **Warm** runs reuse the last cold
+  run's directory, so they measure repeat work without that setup. The
+  **profile** run is a separate fresh run under the CPU profiler. Its time is
+  kept out of both summaries.
+- `bench.json` records each run's wall time, user and system CPU, peak RSS
+  and allocation totals (bytes, allocations, GCs, from `runtime.MemStats` at
+  exit). It also records the machine, the build (binary SHA-256, Go version,
+  VCS revision, tags), the run counts, the command and any `GOMAXPROCS`, `GOGC`,
+  `GOMEMLIMIT` and `GODEBUG` the runs inherited. Each phase is summarised as
+  minimum, median and maximum.
+- Every run's export must equal the first's, so a nondeterministic result
+  fails the benchmark. No test asserts a timing.
+- Allocation totals and profiles come from `cmd/flip/pprof_profile.go`, which
+  only a `-tags pprof` build carries. `-bin` measures a prebuilt binary
+  instead, and without that tag it reports times only.
+
+Find the dominant work from the profiles the run prints:
+
+```sh
+go tool pprof -top -cum ~/flip-bench/base/flip ~/flip-bench/base/profile/cpu.pprof
+go tool pprof -top -sample_index=alloc_space ~/flip-bench/base/flip ~/flip-bench/base/profile/heap.pprof
+go tool pprof -http=: ~/flip-bench/base/flip ~/flip-bench/base/profile/cpu.pprof   # flame graph
+```
+
+To compare revisions, measure both on the same machine in one session, then
+compare their results:
+
+```sh
+git worktree add /tmp/flip-main main
+go run ./tools/comparebench -repo /tmp/flip-main -out ~/flip-bench/main
+go run ./tools/comparebench -out ~/flip-bench/change
+go run ./tools/comparebench diff ~/flip-bench/main ~/flip-bench/change
+```
+
+`-repo` builds another checkout with this checkout's profiling hook overlaid
+(`go build -overlay`), so both builds are measured the same way. Go does not
+stamp a worktree build with its VCS revision, so the record also keeps the
+checkout's `git` HEAD and whether it was dirty. `diff` prints both builds and
+code versions, then compares `comparison.json`, the pinned manifest and every
+arm's `decisions.json`, `conservation.json` and `result.json` value by value.
+It groups differences by admission identities, Decisions, conservation,
+temporal intervals, temporal blocks, report and arm results, and exits 1 if
+anything differs. The pinned code version is provenance, not a result.
+`-tolerance` allows a relative difference in numbers. The default is exact.
+
+`tools/comparebench/baseline.json` is the first record: 5 cold and 5 warm runs
+at d2162a3 on a 2-CPU linux/arm64 sandbox with 4 GiB of memory, Go 1.26.12,
+default runtime settings. Medians were 9.5 s wall and 10.6 s CPU for both cold
+and warm runs, 68 MiB peak RSS, and 12.4 GiB allocated in 36.4 million
+allocations. Cold and warm runs take the same time: Wiki and market.db setup is
+negligible next to replay. In its profile, about 70 % of CPU is
+`evaluate.EvaluateExperiment` at each decision. Most of that is quantity sizing
+(`evaluate.chooseQty`, 55 %), which walks the fill curves and the joint-paths
+estimator (`estimators.(*JointPaths).Outcomes`, 22 %). SQLite reads take about
+15 %. `JointPaths.Outcomes` also allocates 42 % of all bytes. The Prefilter
+replay costs about 1.7 times the top-volume replay. The temporal blocks and
+their concentration reruns take about a fifth of the total. Record a new
+baseline on the machine you compare on, because timings from different machines
+do not compare.
+
 ## Operator load rehearsal
 
 `tools/load` measures the single-server model under 25 active Accounts. It
