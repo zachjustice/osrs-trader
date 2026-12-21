@@ -50,10 +50,10 @@
     "status": 200,
     "body": {
       "character": {
-        "access": "no_capacity",
+        "access": "unassigned",
         "access_decision": {
-          "reason": "no_capacity",
-          "reassignment_deadline_ms": 1802592000000,
+          "reason": "unassigned",
+          "reassignment_deadline_ms": null,
           "state": "inactive"
         },
         "allowance": null,
@@ -64,7 +64,7 @@
         "linked_at_ms": 1800000000000,
         "membership": "member",
         "membership_observed_at_ms": 1800000600000,
-        "reassignment_deadline_ms": 1802592000000,
+        "reassignment_deadline_ms": null,
         "slot_capacity": 2,
         "slot_kind": null
       },
@@ -77,11 +77,11 @@
       "slot_capacity": 2,
       "slots": [
         {
-          "character_id": "character-alt",
+          "character_id": null,
           "cooldown_ends_at_ms": null,
-          "holder_label": "Alt",
+          "holder_label": null,
           "kind": "free",
-          "last_character_id": "character-alt",
+          "last_character_id": "character-bravo",
           "slot_id": "free-slot"
         },
         {
@@ -93,7 +93,7 @@
           "slot_id": "paid-slot"
         }
       ],
-      "slots_assigned": 2,
+      "slots_assigned": 1,
       "status": "confirmed"
     }
   },

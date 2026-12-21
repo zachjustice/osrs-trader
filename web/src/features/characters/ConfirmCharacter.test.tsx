@@ -66,7 +66,7 @@ async function open(path: string, fetcher: typeof fetch) {
     </SessionProvider>,
   )
   await screen.findByRole('heading', { level: 1 })
-  return router
+  return { router, session }
 }
 
 function calls(fetcher: ReturnType<typeof server>, path: string) {
@@ -78,7 +78,7 @@ it('carries the connection through sign-in, previews an Inactive link and confir
     [read]: ['pending-inactive'],
     [confirm]: ['confirmed-inactive'],
   })
-  const router = await open(page, fetcher)
+  const { router } = await open(page, fetcher)
   await screen.findByRole('heading', { name: 'Sign in' })
   expect(router.state.location.search).toEqual({ return_to: page })
   expect(pendingPluginContext()).toBe(page)
@@ -287,4 +287,50 @@ it('revisits an Inactive confirmation after a later assignment and shows it acti
   expect(main.textContent).toContain('Access nowActive')
   expect(main.textContent).toContain('It can receive recommendations')
   expect(main.textContent).not.toContain('no Character slot')
+})
+
+it('labels the last known access while checking and after a failed check, then updates on Retry', async () => {
+  const fetcher = server('me', {
+    [read]: ['confirmed-assigned', 'confirmed-assigned-now-inactive'],
+  })
+  let finishRefresh: (value: Response) => void = () => {
+    throw new Error('Refresh was not started')
+  }
+  const refreshResponse = new Promise<Response>((resolve) => {
+    finishRefresh = resolve
+  })
+  let reads = 0
+  const { session } = await open(page, (path, init) => {
+    if (path === read && ++reads === 2) return refreshResponse
+    return fetcher(path, init)
+  })
+  await screen.findByText(/It can receive recommendations/)
+  const main = screen.getByRole('main')
+  const checkedAt = main.querySelector('time')?.dateTime
+  expect(checkedAt).toBeTruthy()
+  const refresh = session.queryClient.refetchQueries({
+    queryKey: ['personal'],
+    type: 'active',
+  })
+  await screen.findByText('Checking current access…')
+  expect(main.textContent).toContain('Last known accessActive')
+  expect(main.textContent).not.toContain('and active.')
+  expect(main.textContent).not.toContain('It can receive recommendations')
+  finishRefresh(
+    response({
+      status: 403,
+      body: { code: 'forbidden', detail: 'Not allowed.' },
+    }),
+  )
+  await refresh
+  const alert = await screen.findByRole('alert')
+  expect(alert.textContent).toContain('Character access could not be refreshed')
+  expect(main.querySelector('time')?.dateTime).toBe(checkedAt)
+  expect(main.textContent).toContain('Last known accessActive')
+  await userEvent.click(screen.getByRole('button', { name: 'Retry' }))
+  await screen.findByText(/cannot receive recommendations/)
+  expect(main.textContent).toContain('Access nowInactive')
+  expect(main.querySelector('time')?.dateTime).not.toBe(checkedAt)
+  expect(main.textContent).toContain('Confirmation resultTook a Character slot')
+  expect(screen.queryByRole('alert')).toBeNull()
 })

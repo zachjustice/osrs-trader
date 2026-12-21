@@ -6213,7 +6213,7 @@ const docTemplate = `{
             ],
             "properties": {
                 "character": {
-                    "description": "The linked Character once confirmed, with its current access; null while pending.",
+                    "description": "The linked Character once confirmed, with its current access; null\nwhile pending.",
                     "allOf": [
                         {
                             "$ref": "#/definitions/web.characterJSON"
@@ -6246,7 +6246,7 @@ const docTemplate = `{
                     ]
                 },
                 "outcome": {
-                    "description": "While pending, what confirming now would do; once confirmed, what it did, which later assignments and releases never rewrite.",
+                    "description": "While pending, what confirming now would do; once confirmed, what it\ndid, which later assignments and releases never rewrite.",
                     "type": "string",
                     "enum": [
                         "assigned",

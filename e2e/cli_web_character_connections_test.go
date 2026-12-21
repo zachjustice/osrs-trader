@@ -77,7 +77,7 @@ func TestWebConfirmsAnAdditionalCharacterOnTheWebsite(t *testing.T) {
 		if body != "" {
 			req.Header.Set("Content-Type", "application/json")
 		}
-		if method == http.MethodPost || method == http.MethodPut {
+		if method == http.MethodPost || method == http.MethodPut || method == http.MethodDelete {
 			req.Header.Set("X-CSRF-Token", e2eCSRFToken(t, client, proc.BaseURL))
 			req.Header.Set("Referer", proc.BaseURL+"/characters/confirm")
 		}
@@ -195,15 +195,15 @@ func TestWebConfirmsAnAdditionalCharacterOnTheWebsite(t *testing.T) {
 	charlieCharacter, _ := decodeContractObject(t, "confirmed Charlie", []byte(body))["character"].(map[string]any)
 	characterIDs[charlieCharacter["character_id"].(string)] = "character-charlie"
 	record("confirmed-paid", status, body, http.StatusOK, `"outcome":"assigned"`, `"reassignment_deadline_ms":`)
-	// Alt, displaced from the paid slot, takes the free slot from Bravo.
-	status, body = send(owner, http.MethodPut, "/api/characters/"+altID+"/assignment",
-		`{"choice":"free_replace","replaces":"`+bravoCharacter["character_id"].(string)+`"}`)
+	// Releasing the free slot leaves Bravo linked but without access. Revisiting
+	// the original confirmation must still report its recorded assigned outcome.
+	status, body = send(owner, http.MethodDelete, "/api/characters/"+bravoCharacter["character_id"].(string)+"/assignment", "")
 	if status != http.StatusOK {
-		t.Fatalf("free replacement of Bravo = %d: %s", status, body)
+		t.Fatalf("release of Bravo = %d: %s", status, body)
 	}
 	status, body = read(owner, bravo)
 	record("confirmed-assigned-now-inactive", status, body, http.StatusOK, `"status":"confirmed"`,
-		`"outcome":"assigned"`, `"state":"inactive"`, `"slot_kind":null`)
+		`"outcome":"assigned"`, `"state":"inactive"`, `"access":"unassigned"`, `"slot_kind":null`)
 
 	if status, _ := read(independentWebClient(t), alt); status != http.StatusUnauthorized {
 		t.Errorf("anonymous read = %d, want 401", status)

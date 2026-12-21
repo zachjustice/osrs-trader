@@ -125,11 +125,13 @@ function Confirmation({
     : undefined
   if (connection.character) {
     const active = connection.character.access === 'active'
+    const current = !query.isFetching && !query.isError
+    const checkedAt = new Date(query.dataUpdatedAt)
     return (
       <Page title="Character confirmed" eyebrow="RUNELITE CHARACTER">
         <Notice tone="success" focusOnMount>
           {connection.character.display_label} is linked to your Account
-          {active ? ' and active.' : ' and Inactive.'}
+          {current ? (active ? ' and active.' : ' and Inactive.') : '.'}
         </Notice>
         <dl className="decision-list">
           <div>
@@ -141,13 +143,34 @@ function Confirmation({
             </dd>
           </div>
           <div>
-            <dt>Access now</dt>
+            <dt>{current ? 'Access now' : 'Last known access'}</dt>
             <dd>{active ? 'Active' : 'Inactive'}</dd>
           </div>
+          <div>
+            <dt>Last checked</dt>
+            <dd>
+              <time dateTime={checkedAt.toISOString()}>
+                {checkedAt.toLocaleString()}
+              </time>
+            </dd>
+          </div>
         </dl>
-        <p className="page-intro">
-          {confirmedGuidance(connection.character.access, connection)}
-        </p>
+        {query.isFetching ? (
+          <p className="page-intro" role="status">
+            Checking current access…
+          </p>
+        ) : query.isError ? (
+          <Notice tone="error">
+            Character access could not be refreshed. {safeMessage(query.error)}{' '}
+            <Button variant="secondary" onClick={refetch}>
+              Retry
+            </Button>
+          </Notice>
+        ) : (
+          <p className="page-intro">
+            {confirmedGuidance(connection.character.access, connection)}
+          </p>
+        )}
         <div className="page-actions">
           <ActionLink href="/account#characters">
             View your Characters
