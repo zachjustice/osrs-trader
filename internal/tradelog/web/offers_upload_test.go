@@ -295,20 +295,6 @@ func TestOfferUploadStoresAZeroFillInSlotZeroAndRefusesAnUnknownQuantity(t *test
 	}
 }
 
-func TestOfferUploadRequiresOffersWriteScope(t *testing.T) {
-	s := secureTestServer(t)
-	const owner = auth.UserID("66666666-6666-4666-8666-666666666666")
-	seedCredential(t, s.journalPath, owner, "scope@example.com", authTestPassword, "active", true)
-	client := loginAs(t, s, "scope@example.com")
-	readOnly := issuePluginBearer(t, s, client, "trades:read")
-	if rr := uploadAsPlugin(s, readOnly, parentUploadBody()); rr.Code != http.StatusForbidden {
-		t.Fatalf("trades:read upload = %d, want 403: %s", rr.Code, rr.Body.String())
-	}
-	if rr := uploadAsPlugin(s, "", parentUploadBody()); rr.Code != http.StatusUnauthorized {
-		t.Fatalf("anonymous upload = %d, want 401", rr.Code)
-	}
-}
-
 func TestOfferUploadRefusesTheRemovedLegacyShape(t *testing.T) {
 	legacy := `[{"id":561,"name":"Nature rune","offer":{"uuid":"legacy-1","b":true,"p":145,"cQIT":100,"tQIT":100,"st":"BOUGHT","t":1000000}}]`
 

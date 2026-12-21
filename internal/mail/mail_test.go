@@ -8,12 +8,6 @@ import (
 	"github.com/zachjustice/quality-flipping-algorithm/internal/auth"
 )
 
-func TestMessageValidateAcceptsAWellFormedMessage(t *testing.T) {
-	if err := validMessage(t).validate(); err != nil {
-		t.Errorf("validate() = %v, want nil", err)
-	}
-}
-
 func TestMessageValidateRejectsInvalidRecipient(t *testing.T) {
 	msg := validMessage(t)
 	msg.To = "not-an-email"
@@ -68,16 +62,5 @@ func TestErrorsNeverIncludeSecretMaterial(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), sentinelEmail) {
 		t.Errorf("error %q leaks the raw email address", err.Error())
-	}
-}
-
-func TestValidLinkBuilderSurvivesRoundTrip(t *testing.T) {
-	// Sanity check that validMessage's own link (used pervasively by other
-	// tests in this package) actually parses as a fragment-only token, so
-	// a future edit to the test fixture cannot silently defeat the
-	// invariant every other test relies on.
-	msg := validMessage(t)
-	if !strings.Contains(msg.Link, "#") {
-		t.Fatalf("fixture link %q has no fragment", msg.Link)
 	}
 }

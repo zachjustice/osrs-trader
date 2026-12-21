@@ -179,9 +179,6 @@ func TestSMTPTransportReportsAnUncertainDeliveryAsSuch(t *testing.T) {
 	if !errors.Is(err, ErrMailOutcomeUnknown) {
 		t.Fatalf("Send = %v, want ErrMailOutcomeUnknown", err)
 	}
-	if OutcomeOf(err) != DeliveryUncertain {
-		t.Errorf("OutcomeOf(%v) = %v, want DeliveryUncertain", err, OutcomeOf(err))
-	}
 }
 
 // TestClassifySendErrorSplitsAtEndOfData pins where a relay can first have

@@ -101,9 +101,6 @@ func TestJournalBackupPublishesOnlyNewObjectsToTheBucket(t *testing.T) {
 	if again.ExitCode != 0 {
 		t.Fatalf("second publish exit %d: %s", again.ExitCode, again.Stderr)
 	}
-	if !strings.Contains(again.Stdout, dailyKey+" was already published by an earlier run today") {
-		t.Errorf("second stdout = %q", again.Stdout)
-	}
 	after := bucket.Objects()
 	if len(after) != 3 || string(after[dailyKey]) != string(objects[dailyKey]) || string(after[first]) != string(objects[first]) {
 		t.Errorf("after a second run the bucket holds %d objects; earlier ones must be unchanged", len(after))

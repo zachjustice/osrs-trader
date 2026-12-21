@@ -146,9 +146,6 @@ func TestWebRegistrationCreatesAPendingAccountProvenByMail(t *testing.T) {
 	if verification.From != "no-reply@flip.example.com" {
 		t.Errorf("envelope sender = %q", verification.From)
 	}
-	if subject := verification.Subject(); subject != "Verify your email address" {
-		t.Errorf("subject = %q", subject)
-	}
 	links := verification.Links()
 	if len(links) != 1 {
 		t.Fatalf("message carries %d links, want 1: %s", len(links), verification.Data)

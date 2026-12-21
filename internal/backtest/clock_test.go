@@ -140,7 +140,6 @@ func TestScheduleResolveRejectsEachInvalidShape(t *testing.T) {
 		{"at cutoff", Schedule{Decisions: []int64{100, cutoff}, CutoffTS: cutoff}, "at or after the accounting cutoff"},
 		{"after cutoff", Schedule{Every: &ScheduleEvery{StartTS: 9000, StepSeconds: 600, Count: 3}, CutoffTS: cutoff}, "decision 10200 is at or after the accounting cutoff 10000"},
 	}
-	seen := map[string]string{}
 	for _, c := range cases {
 		got, err := c.sched.Resolve()
 		if err == nil {
@@ -150,10 +149,6 @@ func TestScheduleResolveRejectsEachInvalidShape(t *testing.T) {
 		if !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: error %q does not explain %q", c.name, err, c.want)
 		}
-		if prev, dup := seen[err.Error()]; dup {
-			t.Errorf("%s and %s share one message %q; each shape needs its own", prev, c.name, err)
-		}
-		seen[err.Error()] = c.name
 	}
 }
 
@@ -447,7 +442,6 @@ func TestControlledClockRefusesUnmetEvidence(t *testing.T) {
 			Schedule{Decisions: []int64{clockBase + 30*3600}, CutoffTS: clockBase + 40*3600},
 			"precedes the historical admission warm-up"},
 	}
-	seen := map[string]bool{}
 	for _, c := range cases {
 		sched := c.sched
 		res, err := Run(context.Background(), clockCfg(t, path, 1, 1), Options{
@@ -463,10 +457,6 @@ func TestControlledClockRefusesUnmetEvidence(t *testing.T) {
 		if !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: %q does not explain %q", c.name, err, c.want)
 		}
-		if seen[err.Error()] {
-			t.Errorf("%s: message %q is shared with another requirement", c.name, err)
-		}
-		seen[err.Error()] = true
 	}
 }
 

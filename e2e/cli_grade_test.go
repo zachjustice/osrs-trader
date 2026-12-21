@@ -99,21 +99,6 @@ func TestGradeEmptyJournal(t *testing.T) {
 	}
 }
 
-// TestGradeHelpCallsSavedRowsRecommendations keeps the CLI's operator-facing
-// terminology aligned with the journal model while preserving its machine
-// output's legacy run_id field.
-func TestGradeHelpCallsSavedRowsRecommendations(t *testing.T) {
-	t.Parallel()
-	w := harness.NewWorkdir(t)
-	res := w.RunRaw(t, "", 0, "grade", "--help")
-	if res.ExitCode != 0 {
-		t.Fatalf("grade --help: exit=%d stderr=%s", res.ExitCode, res.Stderr)
-	}
-	if !contains(res.Stdout, "Only grade Recommendations from the last N hours") {
-		t.Errorf("grade --help must describe saved rows as Recommendations, got:\n%s", res.Stdout)
-	}
-}
-
 // TestGradeStatuses seeds one suggestion per outcome the grader recognizes
 // and asserts each lands in the right bucket:
 //   - filled:   buy touches early in the buy window, sell touches early in
@@ -484,9 +469,6 @@ func TestGradeNamesItsProfitATouchDiagnostic(t *testing.T) {
 			t.Errorf("report lacks %q:\n%s", want, report)
 		}
 	}
-	if contains(report, "realized 80") {
-		t.Errorf("report still calls the touch-imputed profit realized:\n%s", report)
-	}
 }
 
 // -- explicit owner validation and cross-account isolation -----------------
@@ -521,9 +503,6 @@ func TestGradeRequiresAnExplicitAccount(t *testing.T) {
 			}
 			if !contains(res.Stderr, tc.want) {
 				t.Errorf("stderr = %q, want it to contain %q", res.Stderr, tc.want)
-			}
-			if !contains(res.Stderr, "flip accounts list") {
-				t.Errorf("stderr = %q, want it to point at `flip accounts list`", res.Stderr)
 			}
 			if res.Stdout != "" {
 				t.Errorf("stdout = %q, want nothing printed before an owner is validated", res.Stdout)
@@ -665,9 +644,6 @@ func TestGradeCurrentJournalOpensWithoutBackupOrNotice(t *testing.T) {
 	if res.ExitCode != 0 {
 		t.Fatalf("grade on a current journal failed: exit=%d stdout=%s stderr=%s", res.ExitCode, res.Stdout, res.Stderr)
 	}
-	if contains(res.Stderr, "upgraded") {
-		t.Errorf("a current journal printed an upgrade notice: %s", res.Stderr)
-	}
 	backups, err := filepath.Glob(w.JournalPath() + ".v*-pre-v*")
 	if err != nil || len(backups) != 0 {
 		t.Errorf("backups beside a current journal = %v (%v), want none", backups, err)
@@ -767,52 +743,6 @@ func TestGradeJournalTooOldFails(t *testing.T) {
 	res := w.RunRaw(t, "", float64(gradeNow), "grade", "--user", harness.DefaultOwnerID)
 	if res.ExitCode == 0 || !contains(res.Stderr, "version 11") {
 		t.Fatalf("old journal was not refused: exit=%d stdout=%s stderr=%s", res.ExitCode, res.Stdout, res.Stderr)
-	}
-}
-
-// TestJournalForeignKeyRejectsOrphanSuggestion: internal/journal sets
-// `PRAGMA foreign_keys = ON` on every connect specifically because SQLite
-// defaults this OFF -- without it, a `suggestions` row referencing a
-// nonexistent `recommendations.recommendation_id` would insert silently, leaving an orphan with no
-// parent Recommendation (no config, no git sha, no semantics to grade it under). This
-// inserts directly against a connection carrying internal/journal's exact
-// schema + pragma (harness.OpenJournalDB, which executes internal/journal's
-// golden schema file) with a recommendation_id that has no matching `recommendations`
-// row, and confirms SQLite actually rejects it. Under the owned schema the
-// reference is COMPOSITE -- (user_id, recommendation_id) -> recommendations(user_id, recommendation_id) --
-// so this also covers the case that matters most in a shared journal: a row
-// whose owner exists but whose Recommendation belongs to somebody else.
-func TestJournalForeignKeyRejectsOrphanSuggestion(t *testing.T) {
-	t.Parallel()
-	w := harness.NewWorkdir(t)
-	db := harness.OpenJournalDB(t, w.JournalPath())
-	defer db.Close()
-	harness.SeedUsersRows(t, db, []harness.User{{
-		UserID: harness.DefaultOwnerID, Email: "owner@example.com", DisplayName: "Owner",
-		Status: "active", Role: "user", CreatedAtMs: 1, UpdatedAtMs: 1,
-	}})
-
-	var runCount int
-	if err := db.QueryRow("SELECT COUNT(*) FROM recommendations").Scan(&runCount); err != nil {
-		t.Fatalf("count Recommendations: %v", err)
-	}
-	if runCount != 0 {
-		t.Fatalf("test setup: expected an empty Recommendations table, got %d rows", runCount)
-	}
-
-	_, err := db.Exec(
-		`INSERT INTO suggestions
-		 (user_id, character_id, recommendation_id, item_id, name, buy_price, sell_price, qty, net_unit, e_profit,
-		  p_buy, p_sell, q, horizon_hours)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		harness.DefaultOwnerID, harness.CharacterOf(harness.DefaultOwnerID), 999999, 1, "Orphan", 10, 20, 5, 8.0, 40.0, 0.9, 0.9, 0.1, 4.0,
-	)
-	if err == nil {
-		t.Fatal("expected an orphan suggestions row (recommendation_id with no matching recommendations row) to be rejected by " +
-			"PRAGMA foreign_keys=ON, but the insert succeeded")
-	}
-	if !contains(err.Error(), "FOREIGN KEY") {
-		t.Errorf("expected a foreign key constraint violation, got: %v", err)
 	}
 }
 

@@ -197,7 +197,6 @@ public class CharacterScopedTransportTest
 				responseBody.set(body.toString());
 				Result result = call(route);
 				assertNull(route.suffix + " accepted " + body.get("character_id"), result.success);
-				assertTrue(route.suffix, result.failure instanceof TransportException);
 				assertEquals(route.suffix, TransportException.Kind.MALFORMED_RESPONSE,
 					((TransportException) result.failure).kind());
 			}

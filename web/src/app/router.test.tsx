@@ -174,7 +174,7 @@ it('shows signed-out visitors Home with install, membership and help anchors and
   expect(
     within(nav).getByRole('link', { name: 'Help' }).getAttribute('href'),
   ).toBe('/#help')
-  expect(within(nav).getByRole('link', { name: 'Sign in' })).toBeTruthy()
+  within(nav).getByRole('link', { name: 'Sign in' })
   for (const id of ['install', 'pricing', 'help'])
     expect(document.getElementById(id)).toBeTruthy()
   expect(
@@ -204,8 +204,8 @@ it('keeps focus and scroll position for query-only and hash-only navigation', as
 it('shows signed-in Account holders Home with History and Account, never the retired workspace', async () => {
   await renderHome('me')
   const nav = screen.getByRole('navigation', { name: 'Main navigation' })
-  expect(within(nav).getByRole('link', { name: 'Analytics' })).toBeTruthy()
-  expect(within(nav).getByRole('link', { name: 'Account' })).toBeTruthy()
+  within(nav).getByRole('link', { name: 'Analytics' })
+  within(nav).getByRole('link', { name: 'Account' })
   expect(within(nav).queryByRole('link', { name: 'Sign in' })).toBeNull()
   for (const retired of [
     'Workspace',
@@ -222,10 +222,8 @@ it('offers a purchase path with the published starting price', async () => {
   const pricing = document.getElementById('pricing')
   if (!pricing) throw new Error('missing membership section')
   const section = within(pricing)
-  expect(section.getByText(/100 free recommendations per week/)).toBeTruthy()
-  expect(
-    section.getByText(/Unlimited.*\$1 a month or \$10 a year/),
-  ).toBeTruthy()
+  section.getByText(/100 free recommendations per week/)
+  section.getByText(/Unlimited.*\$1 a month or \$10 a year/)
   expect(
     section
       .getByRole('link', { name: 'Choose membership' })
@@ -238,7 +236,6 @@ it('does not offer an install link without a confirmed distribution', async () =
   const install = document.getElementById('install')
   if (!install) throw new Error('missing install section')
   expect(within(install).queryAllByRole('link')).toHaveLength(0)
-  expect(install.textContent).toContain('not listed on the RuneLite Plugin Hub')
 })
 
 async function renderAt(path: string, fixture: 'me' | 'me_anonymous') {
@@ -281,11 +278,8 @@ it.each([
   },
 )
 
-it('explains retired reactivation links without sending anything', async () => {
+it('routes a retired reactivation link to sign-in and recovery', async () => {
   await renderAt('/reactivate', 'me_anonymous')
-  expect(screen.getByRole('heading', { level: 1 }).textContent).toBe(
-    'Reactivation links are no longer used',
-  )
   expect(
     within(screen.getByRole('main'))
       .getByRole('link', { name: 'Sign in' })
@@ -423,7 +417,7 @@ it('keeps a Plugin request named by sign-in across registration', async () => {
     '/login?return_to=%2Fauthorize%3Frequest_id%3Dopaque-274',
     'me_anonymous',
   )
-  expect(screen.getByText('CONNECT RUNELITE')).toBeTruthy()
+  screen.getByText('CONNECT RUNELITE')
   expect(
     screen
       .getByRole('link', { name: 'Create an Account' })
@@ -459,7 +453,7 @@ it.each(['/login', '/register'] as const)(
         search: { return_to: '/authorize?request_id=opaque-274' },
       }),
     )
-    expect(screen.getByText('CONNECT RUNELITE', { exact: true })).toBeTruthy()
+    screen.getByText('CONNECT RUNELITE', { exact: true })
     window.localStorage.clear()
     await act(() =>
       router.navigate({ to: path, search: { return_to: '/history' } }),

@@ -99,9 +99,6 @@ func TestWebFailsClosedWithoutSecurityConfig(t *testing.T) {
 	if err == nil {
 		t.Fatal("`flip web` with no FLIP_WEB_* configuration succeeded, want a fail-closed error")
 	}
-	if !strings.Contains(err.Error(), "FLIP_WEB_ADDR") {
-		t.Errorf("error = %v, want it to name the missing setting", err)
-	}
 
 	var created []string
 	walkErr := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {

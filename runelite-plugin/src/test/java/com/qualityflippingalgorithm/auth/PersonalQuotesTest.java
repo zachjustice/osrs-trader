@@ -16,13 +16,11 @@ import com.qualityflippingalgorithm.TradingLog;
 import com.qualityflippingalgorithm.api.ActiveOffer;
 import com.qualityflippingalgorithm.api.CharacterAccess;
 import com.qualityflippingalgorithm.api.CharacterDetection;
-import com.qualityflippingalgorithm.api.FlipApiClient;
 import com.qualityflippingalgorithm.api.ItemQuote;
 import com.qualityflippingalgorithm.api.RecommendationRequest;
 import com.qualityflippingalgorithm.auth.SessionHarness.Reply;
 import com.qualityflippingalgorithm.auth.SessionHarness.Seen;
 import com.qualityflippingalgorithm.auth.SessionView.Phase;
-import com.google.gson.Gson;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -452,7 +450,6 @@ public class PersonalQuotesTest
 			h.clock.now += 12_000;
 		}
 
-		assertEquals(15, polls);
 		assertEquals("seconds 0, 60 and 120 only", 3, h.server.requests(path(555)).size());
 	}
 

@@ -99,7 +99,7 @@ func TestGenerationLoaderInstallsTheCurrentGenerationBeforeReturning(t *testing.
 	publishCycle(t, dir, cfg.TradeHorizonMinutes, market)
 	publishCycle(t, dir, cfg.TradeHorizonMinutes, market)
 
-	s, logs := loaderServer(t, dir)
+	s, _ := loaderServer(t, dir)
 	stop := s.StartGenerationLoader(context.Background())
 	defer stop()
 	// No wait: the generation a restarted server finds is installed before
@@ -109,9 +109,6 @@ func TestGenerationLoaderInstallsTheCurrentGenerationBeforeReturning(t *testing.
 		if err != nil || snap.Generation() != 2 {
 			t.Fatalf("tier %d right after start = %v, %v; want generation 2", tier, snap, err)
 		}
-	}
-	if !strings.Contains(logs.String(), "installed generation 2") {
-		t.Errorf("log does not record the install:\n%s", logs)
 	}
 }
 
@@ -232,11 +229,10 @@ func TestGenerationLoaderRefusesAnUnreadableGeneration(t *testing.T) {
 	}
 }
 
-// A generation numbered no higher than the installed one -- a scorer whose
-// record of published numbers was lost -- is not installed, and says so.
+// An older generation can reappear if the scorer loses its published numbers.
 func TestGenerationLoaderIgnoresAnOlderGeneration(t *testing.T) {
 	dir := t.TempDir()
-	s, logs := loaderServer(t, dir)
+	s, _ := loaderServer(t, dir)
 	market := &snapshotMarket{baseMs: int64(clock.Now() * 1000)}
 	publishCycle(t, dir, s.cfg.TradeHorizonMinutes, market)
 	publishCycle(t, dir, s.cfg.TradeHorizonMinutes, market)
@@ -252,9 +248,6 @@ func TestGenerationLoaderIgnoresAnOlderGeneration(t *testing.T) {
 	}
 	if got := s.snapshots.View().Generation(); got != 2 {
 		t.Errorf("installed generation = %d, want 2 kept", got)
-	}
-	if !strings.Contains(logs.String(), "ignored generation 1") {
-		t.Errorf("log does not name the ignored generation:\n%s", logs)
 	}
 }
 

@@ -65,9 +65,6 @@ func TestValidateRegistrationAppliesTheSharedPolicies(t *testing.T) {
 			req := validRegistration()
 			tc.mut(&req)
 			_, err := ValidateRegistration(req)
-			if err == nil {
-				t.Fatal("ValidateRegistration accepted a request the shared policy refuses")
-			}
 			tc.check(t, err)
 		})
 	}

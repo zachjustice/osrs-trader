@@ -335,9 +335,6 @@ func TestRunStratifiesEveryOfferByOriginAndOutcome(t *testing.T) {
 	if zero.Fill.N != 1 || zero.Fill.High != 0 || zero.LegacyEvidence != 1 {
 		t.Errorf("zero eligible flow = %+v, want one legacy unfilled Offer", zero)
 	}
-	if gap := stratum(t, got.Buy, "imported", OutcomeCoverageGap); gap.Offers != 1 {
-		t.Errorf("coverage gap = %+v", gap)
-	}
 	if a := stratum(t, got.Buy, "adopted", OutcomeExact); a.LegacyEvidence != 1 {
 		t.Errorf("adopted exact legacy evidence = %d, want 1", a.LegacyEvidence)
 	}

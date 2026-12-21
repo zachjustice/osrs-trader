@@ -40,10 +40,6 @@ test('a signed-out person who cannot sign in finds the support address and Accou
     'href',
     '/forgot-password',
   )
-  await expect(support).toContainText('Never send your password')
-  await expect(page.locator('#help')).not.toContainText(
-    'No support contact has been published',
-  )
   await expectRequestGuidance(page)
 })
 

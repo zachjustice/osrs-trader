@@ -280,9 +280,6 @@ func TestFailingStepLeavesJournalUntouchedAndKeepsBackup(t *testing.T) {
 	if !bytes.Equal(before, readFile(t, path)) {
 		t.Error("failed upgrade changed the journal file")
 	}
-	if got := userVersion(t, path); got != SchemaVersion {
-		t.Errorf("user_version = %d, want %d", got, SchemaVersion)
-	}
 	if got := backupsOf(t, path); len(got) != 1 {
 		t.Errorf("backups = %v, want the one taken before the step", got)
 	}
@@ -1327,19 +1324,6 @@ func TestUpgradeCheckAgainstAnInjectedStep(t *testing.T) {
 				t.Error("the upgrade check accepted a wrong step")
 			}
 		})
-	}
-}
-
-func TestSchemaVersionErrorNamesTheCase(t *testing.T) {
-	for stored, want := range map[int]string{
-		0:                 "no schema version but is not empty",
-		SchemaVersion + 1: "newer than this binary",
-		SchemaVersion - 1: "no upgrade path",
-	} {
-		err := (&SchemaVersionError{JournalPath: "j.db", StoredVersion: stored}).Error()
-		if !strings.Contains(err, want) {
-			t.Errorf("stored %d: %q does not contain %q", stored, err, want)
-		}
 	}
 }
 

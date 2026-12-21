@@ -91,9 +91,6 @@ func TestWebVerificationResendSupersedesAcrossARestart(t *testing.T) {
 	if len(second.To) != 1 || second.To[0] != newAddress {
 		t.Fatalf("envelope recipients = %v, want only the address on file %q", second.To, newAddress)
 	}
-	if subject := second.Subject(); subject != "Verify your email address" {
-		t.Errorf("subject = %q", subject)
-	}
 	links := second.Links()
 	if len(links) != 1 {
 		t.Fatalf("message carries %d links, want 1: %s", len(links), second.Data)

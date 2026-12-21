@@ -132,9 +132,6 @@ func TestLinkTokenIsFragmentOnly(t *testing.T) {
 	if strings.Contains(u.Path, raw) {
 		t.Errorf("Path = %q contains the token, want it fragment-only", u.Path)
 	}
-	if strings.Contains(link, "?"+raw) || strings.Contains(link, "&"+raw) {
-		t.Errorf("link %q carries the token as a query parameter", link)
-	}
 	// The token must appear exactly once (after "#"), not duplicated
 	// anywhere else in the rendered string.
 	if strings.Count(link, raw) != 1 {

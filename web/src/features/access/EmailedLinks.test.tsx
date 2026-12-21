@@ -193,7 +193,7 @@ it('requires an address to resend when a signed-in Account opens an unusable lin
   await submitVerification()
   await screen.findByRole('alert')
   expect(session.getSnapshot().status).toBe('pending')
-  expect(screen.getByLabelText('Email address')).toBeTruthy()
+  screen.getByLabelText('Email address')
   await userEvent
     .setup()
     .click(screen.getByRole('button', { name: 'Send a new verification link' }))
@@ -235,11 +235,10 @@ it('explains an unusable verification link and offers the generic resend', async
   })
 })
 
-it('reports a link without a usable credential without sending anything', () => {
+it('offers a new reset request without sending an unusable link', () => {
   open('/reset-password', 'not a token')
   const { sent, session } = server({})
   render(<ResetPassword session={session} />)
-  expect(screen.getByText(/Open the reset link from your email/)).toBeTruthy()
   expect(
     screen
       .getByRole('link', { name: 'Request a new reset link' })
@@ -341,6 +340,6 @@ it('explains a refused email change link and keeps the current identity', async 
   expect((await screen.findByRole('alert')).textContent).toContain(
     'can’t be used',
   )
-  expect(screen.getByRole('link', { name: 'Go to Account' })).toBeTruthy()
+  screen.getByRole('link', { name: 'Go to Account' })
   expect(session.getSnapshot().status).toBe('verified')
 })

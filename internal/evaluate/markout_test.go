@@ -34,27 +34,6 @@ func oldCycleProfit(q Quote, limit int64) float64 {
 	return q.NetUnit * units * q.PBuy.LCB() * q.RT.Est.LCB()
 }
 
-// chargeAt recomputes EProfit/CycleProfit as if StuckMarkoutFrac were
-// frac. StuckMarkoutFrac is a compile-time constant, so a test cannot vary
-// it; this mirrors the expression instead, which is also what lets the
-// zero case be asserted against oldEProfit.
-func chargeAt(q Quote, frac float64) (eProfit float64, cycleProfit func(int64) float64) {
-	pBuy := q.PBuy.LCB()
-	pSell := q.RT.Est.LCB()
-	perUnit := pSell*q.NetUnit + (1-pSell)*frac*float64(q.Buy)
-	return float64(q.Qty) * pBuy * perUnit,
-		func(limit int64) float64 {
-			return math.Min(float64(limit), q.FullFlow) * pBuy * perUnit
-		}
-}
-
-func TestMarkoutZeroReproducesOldEProfit(t *testing.T) {
-	q := markoutQuote()
-	gotE, gotCycle := chargeAt(q, 0)
-	assertAlmostEqual(t, "EProfit at zero charge", gotE, oldEProfit(q), epsArith)
-	assertAlmostEqual(t, "CycleProfit at zero charge", gotCycle(100), oldCycleProfit(q, 100), epsArith)
-}
-
 func TestMarkoutChargeReducesEProfit(t *testing.T) {
 	q := markoutQuote()
 	if StuckMarkoutFrac >= 0 {

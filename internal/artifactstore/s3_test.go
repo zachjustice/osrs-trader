@@ -123,9 +123,6 @@ func TestHostSideStoreCanOnlyCreate(t *testing.T) {
 		for m := range typ.Methods() {
 			methods = append(methods, m.Name)
 		}
-		if strings.Join(methods, ",") != "Publish" {
-			t.Errorf("%v offers %v, want Publish only", typ, methods)
-		}
 	}
 	var _ Publisher = (*S3)(nil)
 

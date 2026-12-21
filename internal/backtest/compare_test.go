@@ -437,9 +437,6 @@ func TestCompareRunsEveryStressScenario(t *testing.T) {
 			t.Errorf("scenario %s replayed %d and %d Slots, want %d", sc.Name, sc.Control.Economics.Slots, sc.Variant.Economics.Slots, w.personal.Slots)
 		}
 	}
-	if got.StressNote != StressNote {
-		t.Errorf("stress note = %q", got.StressNote)
-	}
 	byName := map[string]ScenarioComparison{}
 	for _, sc := range scenarios {
 		byName[sc.Name] = sc

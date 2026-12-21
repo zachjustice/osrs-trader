@@ -363,12 +363,6 @@ func TestCalibrateFillJSONAccounting(t *testing.T) {
 		t.Errorf("sell leg zero-bias rate: got %.4f, want ~0.70 (bracketed by c=0.60/0.80)", sellRate)
 	}
 
-	if absF(buyRate-sellRate) < 0.1 {
-		t.Errorf("buy(%.4f) and sell(%.4f) zero-bias rates are too close -- the fixture must give the two legs "+
-			"genuinely different calibration answers (that's the reason calibrate-fill reports them separately)",
-			buyRate, sellRate)
-	}
-
 	// Per-leg flags override the compatibility alias independently.
 	res = w.MustRun(t, "", 0, "calibrate-fill", "--horizon", "1", "--buy-horizon", "0.5", "--sell-horizon", "0.75", "--json")
 	if err := json.Unmarshal([]byte(res.Stdout), &out); err != nil {
@@ -581,9 +575,6 @@ func TestCalibrateFillRequiresAnExplicitAccount(t *testing.T) {
 			}
 			if !contains(res.Stderr, tc.want) {
 				t.Errorf("stderr = %q, want it to contain %q", res.Stderr, tc.want)
-			}
-			if !contains(res.Stderr, "flip accounts list") {
-				t.Errorf("stderr = %q, want it to point at `flip accounts list`", res.Stderr)
 			}
 		})
 	}

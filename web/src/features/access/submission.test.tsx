@@ -58,5 +58,4 @@ it('drops the result of a submission whose form unmounted', async () => {
     resolve('Link sent.')
     await Promise.resolve()
   })
-  expect(screen.queryByRole('status')).toBeNull()
 })

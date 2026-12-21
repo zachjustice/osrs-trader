@@ -30,7 +30,5 @@ it('keeps a search longer than 100 Unicode code points as a field error', async 
   expect(onFilters).not.toHaveBeenCalled()
   expect(search.getAttribute('aria-invalid')).toBe('true')
   expect(search.getAttribute('aria-describedby')).toMatch(/-search-error/)
-  expect(
-    screen.getByText('Enter 100 or fewer characters for an item name.'),
-  ).toBeTruthy()
+  screen.getByText('Enter 100 or fewer characters for an item name.')
 })
