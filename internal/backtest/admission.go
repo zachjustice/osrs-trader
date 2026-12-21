@@ -52,6 +52,8 @@ type historicalAdmission struct {
 	audit   []AdmissionAuditRow
 	// decisions is each epoch's admission export, built only when asked for.
 	decisions map[int64][]DecisionItem
+	// ranking holds the full volume ranking for a top-volume export.
+	ranking map[int64][]int64
 	// shadow is each shadow epoch's admissions with their Prefilter shadow,
 	// in decision-export order; built only for a shadow audit.
 	shadow map[int64][]shadowAdmission
@@ -299,7 +301,7 @@ func runDBPrefilter(ctx context.Context, cfg *config.Config, opts Options) (*Res
 	}
 	defer st.Close()
 
-	coverage, err := st.DerivedCoverageSummary(0)
+	coverage, err := opts.shared.coverage(st)
 	if err != nil {
 		return nil, err
 	}
@@ -352,19 +354,22 @@ func runDBPrefilter(ctx context.Context, cfg *config.Config, opts Options) (*Res
 		return nil, err
 	}
 
-	windowS := int64(evaluate.PrefilterWindowHours * 3600)
-	cache, err := st.LoadHourlyCache(firstEpoch-windowS, lastEpoch, evaluate.PrefilterBidQuantile)
-	if err != nil {
-		return nil, err
-	}
-	var shadowEpochs map[int64]struct{}
-	if opts.ShadowAudit {
-		shadowEpochs = make(map[int64]struct{}, len(grid.CycleStarts))
-		for _, t0 := range grid.CycleStarts {
-			shadowEpochs[floorToHour(t0)] = struct{}{}
+	key := scheduleKey{mode: UniversePrefilter, first: firstEpoch, last: lastEpoch, topN: opts.TopN}
+	admission, err := opts.shared.schedule(key, opts.ExcludeItemIDs, opts.ExportDecisions, func() (*historicalAdmission, error) {
+		windowS := int64(evaluate.PrefilterWindowHours * 3600)
+		cache, err := st.LoadHourlyCache(firstEpoch-windowS, lastEpoch, evaluate.PrefilterBidQuantile)
+		if err != nil {
+			return nil, err
 		}
-	}
-	admission, err := buildHistoricalAdmission(cache, mapping, opts.TopN, cfg, firstEpoch, lastEpoch, opts.AdmissionAuditIDs, opts.ExportDecisions, shadowEpochs)
+		var shadowEpochs map[int64]struct{}
+		if opts.ShadowAudit {
+			shadowEpochs = make(map[int64]struct{}, len(grid.CycleStarts))
+			for _, t0 := range grid.CycleStarts {
+				shadowEpochs[floorToHour(t0)] = struct{}{}
+			}
+		}
+		return buildHistoricalAdmission(cache, mapping, opts.TopN, cfg, firstEpoch, lastEpoch, opts.AdmissionAuditIDs, opts.ExportDecisions, shadowEpochs)
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -386,12 +391,9 @@ func runDBPrefilter(ctx context.Context, cfg *config.Config, opts Options) (*Res
 	if admission.shadow != nil {
 		loadIDs = shadowPopulation(admission.shadow, admission.union)
 	}
-	seriesByItem := make(map[int64][]store.SeriesPoint)
-	if len(loadIDs) > 0 {
-		seriesByItem, err = st.LoadAllSeries(loadIDs, &firstTS, &lastTS)
-		if err != nil {
-			return nil, err
-		}
+	seriesByItem, err := opts.shared.histories(st, loadIDs, firstTS, lastTS)
+	if err != nil {
+		return nil, err
 	}
 	loaded := make(map[int64]*itemSeries, len(loadIDs))
 	for _, id := range loadIDs {
@@ -399,8 +401,8 @@ func runDBPrefilter(ctx context.Context, cfg *config.Config, opts Options) (*Res
 		if !ok {
 			continue
 		}
-		rows5m := toSeriesRows(seriesByItem[id])
-		loaded[id] = &itemSeries{Meta: meta, Buckets5m: rows5m, Buckets1h: aggregate1h(rows5m)}
+		history := seriesByItem[id]
+		loaded[id] = &itemSeries{Meta: meta, Buckets5m: history.five, Buckets1h: history.hourly}
 	}
 	items := make([]itemSeries, 0, len(admission.union))
 	for _, id := range admission.union {
@@ -420,8 +422,10 @@ func runDBPrefilter(ctx context.Context, cfg *config.Config, opts Options) (*Res
 	if err != nil {
 		return nil, err
 	}
-	db.admission, db.audit = &admission.summary, admission.audit
-	if admission.decisions != nil {
+	// Keep the returned summary independent of the cached schedule and audit.
+	summary := admission.summary
+	db.admission, db.audit = &summary, admission.audit
+	if opts.ExportDecisions {
 		db.admissionAt = func(cycleTS int64) []DecisionItem {
 			return append([]DecisionItem{}, admission.decisions[floorToHour(cycleTS)]...)
 		}
