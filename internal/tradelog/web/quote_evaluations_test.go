@@ -21,7 +21,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/zachjustice/osrs-trader/internal/ratelimit"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/ratelimit"
 	"golang.org/x/time/rate"
 )
 

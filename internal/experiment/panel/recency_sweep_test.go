@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/zachjustice/osrs-trader/internal/config"
-	"github.com/zachjustice/osrs-trader/internal/evaluate"
-	"github.com/zachjustice/osrs-trader/internal/experiment/panel"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/config"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/evaluate"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/experiment/panel"
 )
 
 // TestRecencyHalfLifeSweep sweeps the recency half-life. It rebuilds the

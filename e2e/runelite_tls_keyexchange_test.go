@@ -71,7 +71,7 @@ func TestRuneLiteOkHttpKeyExchange(t *testing.T) {
 	defer cancel()
 	// --rerun: the inputs that matter here are environment variables, which
 	// Gradle's up-to-date check does not see.
-	cmd := exec.CommandContext(ctx, "./gradlew", "test", "--tests", "com.flipcopilot.TlsKeyExchangeProbeTest", "--rerun", "--no-daemon")
+	cmd := exec.CommandContext(ctx, "./gradlew", "test", "--tests", "com.qualityflippingalgorithm.TlsKeyExchangeProbeTest", "--rerun", "--no-daemon")
 	cmd.Dir = filepath.Join(root, "runelite-plugin")
 	// Read here, not only inherited by Gradle, so go test's cache keys on it.
 	cmd.Env = append(os.Environ(),

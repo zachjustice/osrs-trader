@@ -4,7 +4,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/zachjustice/osrs-trader/internal/billing"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/billing"
 )
 
 type reservationFixture struct {

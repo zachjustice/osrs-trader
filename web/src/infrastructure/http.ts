@@ -15,8 +15,8 @@ type Kind =
   | 'server'
 const messages: Record<Kind, string> = {
   cancelled: 'The request was cancelled.',
-  network: 'Flip could not be reached. Check your connection and try again.',
-  malformed: 'Flip sent a response this page could not read. Try again.',
+  network: 'QFA could not be reached. Check your connection and try again.',
+  malformed: 'QFA sent a response this page could not read. Try again.',
   unauthorized: 'Incorrect email or password.',
   csrf: 'This request failed a security check. Reload the page and try again.',
   forbidden: 'Your Account cannot use this page yet.',

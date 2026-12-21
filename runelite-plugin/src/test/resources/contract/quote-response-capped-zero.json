@@ -31,7 +31,7 @@
   "billing_notice": null,
   "allowance": {
     "uses": 3,
-    "limit": 10,
+    "limit": 100,
     "window_end_ms": 1787359402000
   }
 }

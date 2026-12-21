@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/zachjustice/osrs-trader/internal/auth"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/auth"
 )
 
 // populatedAccount gives userID a row in every table an Account can own: a
@@ -38,7 +38,7 @@ func populatedAccount(t *testing.T, j *Journal, userID string) {
 			SELECT ?1,?1||'-main',?1||'-dev',15,recommendation_id,560,'accept',100,110,10,5,'offer','decision' FROM recommendations WHERE user_id=?1`,
 		`INSERT INTO flip_overrides(user_id,character_id,uuid,override,updated_at_ms) VALUES(?1,?1||'-main','offer','not_flip',30)`,
 		`INSERT INTO notified_fills(user_id,character_id,uuid,notified_at_ms) VALUES(?1,?1||'-main','offer',30)`,
-		`INSERT INTO usage_windows(user_id,opened_at_ms,ends_at_ms) VALUES(?1,10,86400010)`,
+		`INSERT INTO usage_windows(user_id,opened_at_ms,ends_at_ms) VALUES(?1,10,604800010)`,
 		`INSERT INTO usage_ideas(user_id,window_opened_at_ms,character_id,item_id,first_served_at_ms,last_served_at_ms) VALUES(?1,10,?1||'-main',560,10,11)`,
 		`INSERT INTO usage_uses(user_id,window_opened_at_ms,character_id,item_id,recorded_at_ms) VALUES(?1,10,?1||'-main',560,20)`,
 		`INSERT INTO usage_allocated_buys(user_id,character_id,offer_uuid,window_opened_at_ms,item_id,allocated_at_ms) VALUES(?1,?1||'-main','offer',10,560,20)`,

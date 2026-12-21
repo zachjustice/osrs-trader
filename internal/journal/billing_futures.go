@@ -7,7 +7,7 @@ import (
 	"errors"
 	"slices"
 
-	"github.com/zachjustice/osrs-trader/internal/billing"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/billing"
 )
 
 var ErrBillingFutureChanged = errors.New("journal: billing future changed since preview")

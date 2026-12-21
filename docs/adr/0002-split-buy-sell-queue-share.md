@@ -12,5 +12,5 @@ does. The split's direction is plausible, but the 22% sell figure is
 provisional: it came from a calibration run that selected offers completing
 inside the window and tolerated partial market coverage, so it is an
 audited value (`flip calibrate-fill`), not a proven population estimate.
-Revisit per [#432](https://github.com/zachjustice/osrs-trader/issues/432) once more
+Revisit per [#432](https://github.com/zachjustice/quality-flipping-algorithm/issues/432) once more
 observation data lands.

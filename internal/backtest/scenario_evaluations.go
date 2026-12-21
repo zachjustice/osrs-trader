@@ -3,8 +3,8 @@ package backtest
 import (
 	"sync"
 
-	"github.com/zachjustice/osrs-trader/internal/config"
-	"github.com/zachjustice/osrs-trader/internal/evaluate"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/config"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/evaluate"
 )
 
 // One arm and replay kind on a fixed clock and pinned market snapshot.

@@ -55,7 +55,7 @@ import (
 	"math"
 	"sort"
 
-	"github.com/zachjustice/osrs-trader/internal/series"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/series"
 )
 
 // --- code constants ---------------------------------------------------

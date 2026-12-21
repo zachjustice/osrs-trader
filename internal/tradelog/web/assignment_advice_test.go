@@ -12,10 +12,10 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/zachjustice/osrs-trader/internal/access"
-	"github.com/zachjustice/osrs-trader/internal/auth"
-	"github.com/zachjustice/osrs-trader/internal/journal"
-	"github.com/zachjustice/osrs-trader/internal/ratelimit"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/access"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/auth"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/journal"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/ratelimit"
 	"golang.org/x/time/rate"
 )
 
@@ -294,10 +294,10 @@ func TestLegacyRecommendationCannotReplayAfterUseTen(t *testing.T) {
 	if _, err := db.Exec(`UPDATE recommendations SET response_json = json_remove(response_json, '$.access_decision') WHERE recommendation_id = ?`, id); err != nil {
 		t.Fatal(err)
 	}
-	seedUses(t, f.s.journalPath, recOwnerA, characterOf(recOwnerA), start, 10)
+	seedUses(t, f.s.journalPath, recOwnerA, characterOf(recOwnerA), start, 100)
 	replay := postRecsKeyed(f.a, key, adviceBody)
 	if replay.Code != http.StatusConflict || decode[errorBody](t, replay.Body.Bytes()).Code != "access_changed" {
-		t.Fatalf("legacy replay after ten uses = %d %s, want 409 access_changed", replay.Code, replay.Body.String())
+		t.Fatalf("legacy replay after 100 uses = %d %s, want 409 access_changed", replay.Code, replay.Body.String())
 	}
 }
 

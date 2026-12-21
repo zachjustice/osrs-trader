@@ -3,7 +3,7 @@ package estimators
 import (
 	"math"
 
-	"github.com/zachjustice/osrs-trader/internal/series"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/series"
 )
 
 // SimulateFlip is THE fill event (package doc, Rule 2).

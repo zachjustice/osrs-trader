@@ -9,10 +9,10 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/zachjustice/osrs-trader/internal/clock"
-	"github.com/zachjustice/osrs-trader/internal/config"
-	"github.com/zachjustice/osrs-trader/internal/store"
-	"github.com/zachjustice/osrs-trader/internal/wiki"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/clock"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/config"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/store"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/wiki"
 )
 
 // collectBackfillHours is how far back `flip collect --backfill-hours`

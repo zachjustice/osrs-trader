@@ -16,7 +16,7 @@ import (
 
 	"filippo.io/age"
 
-	"github.com/zachjustice/osrs-trader/internal/deletionledger"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/deletionledger"
 )
 
 func newIdentity(t *testing.T) *age.X25519Identity {

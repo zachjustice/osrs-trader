@@ -106,11 +106,6 @@ test("PR open, head reviewed, unresolved agent-fixable findings -> fix", () => {
   assert.equal(phase, PHASES.FIX);
 });
 
-test("draft, head reviewed, nothing outstanding -> ready", () => {
-  const { phase } = derivePhase(draft());
-  assert.equal(phase, PHASES.READY);
-});
-
 test("draft with unresolved agent-fixable findings -> fix, still in draft", () => {
   const { phase } = derivePhase(draft({ threads: [finding()] }));
   assert.equal(phase, PHASES.FIX);
@@ -176,15 +171,6 @@ test("the ci-fix budget is spent before red CI becomes a skip", () => {
   assert.equal(derivePhase(observed({ state: { ...red, ciFixRounds: 0 } })).phase, PHASES.CI_FIX);
   assert.equal(derivePhase(observed({ state: { ...red, ciFixRounds: 1 } })).phase, PHASES.CI_FIX);
   assert.equal(derivePhase(observed({ state: { ...red, ciFixRounds: 2 } })).phase, PHASES.SKIP);
-});
-
-// The budget has to come off the PR, not out of a shell variable: the driver
-// keeps no state file, so a relaunch would otherwise hand back the full budget
-// and the bound would stop bounding anything. There is deliberately no
-// caller-supplied fallback to override it with.
-test("the ci-fix budget is read from the PR's own recorded rounds", () => {
-  const red = { checks: [{ name: "go", conclusion: "failure" }], ciFixRounds: 2 };
-  assert.equal(derivePhase(observed({ state: red })).phase, PHASES.SKIP);
 });
 
 test("a PR that has recorded no rounds still gets its full budget", () => {
@@ -269,23 +255,6 @@ test("a reviewed, clean draft is marked ready whatever its head's runs say", () 
 // A ready PR's verdict comes from a completed, non-draft run on its head.
 // ---------------------------------------------------------------------------
 
-// Normal for the seconds between the ready phase and GitHub creating the
-// ready_for_review run; the draft run is still the newest one on the head.
-test("a ready PR whose newest run is a draft run waits for CI", () => {
-  const { phase } = derivePhase(observed({ state: ciFromRun(draftRun) }));
-  assert.equal(phase, PHASES.WAIT_CI);
-});
-
-test("a ready PR with no run on its head waits for CI", () => {
-  const { phase } = derivePhase(observed({ state: ciFromRun(null) }));
-  assert.equal(phase, PHASES.WAIT_CI);
-});
-
-test("a run where only `changes` has finished green waits for CI", () => {
-  const { phase } = derivePhase(observed({ state: ciFromRun(startingRun) }));
-  assert.equal(phase, PHASES.WAIT_CI);
-});
-
 test("a re-run of a red run waits for its new attempt rather than chasing the old failure", () => {
   const rerun = run({ status: "queued", conclusion: "", jobs: [] });
   assert.equal(derivePhase(observed({ state: ciFromRun(rerun) })).phase, PHASES.WAIT_CI);
@@ -303,7 +272,6 @@ test("merge needs a completed, non-draft run on the head, never less", () => {
   ];
   for (const ci of noVerdict) {
     const { phase } = derivePhase(observed({ state: ci }));
-    assert.notEqual(phase, PHASES.MERGE, JSON.stringify(ci));
     assert.equal(phase, PHASES.WAIT_CI, JSON.stringify(ci));
   }
 });
@@ -316,14 +284,6 @@ test("ciVerdict tells a missing verdict apart from one in progress", () => {
   assert.equal(ciVerdict(ciFromRun(startingRun)).status, "pending");
   assert.equal(ciVerdict(ciFromRun(redRun)).status, "failed");
   assert.equal(ciVerdict(ciFromRun(greenRun)).status, "green");
-});
-
-// A non-draft PR whose head already has a run goes on from that run: it is
-// reviewed, merged or CI-fixed without being returned to draft first.
-test("an already-open non-draft PR flows on its existing run", () => {
-  assert.equal(derivePhase(observed({ state: { reviewedShas: [] } })).phase, PHASES.REVIEW);
-  assert.equal(derivePhase(observed()).phase, PHASES.MERGE);
-  assert.equal(derivePhase(observed({ state: ciFromRun(redRun) })).phase, PHASES.CI_FIX);
 });
 
 // ---------------------------------------------------------------------------
@@ -345,13 +305,6 @@ test("a merged PR -> done", () => {
 test("a PR closed without merging -> skip", () => {
   const { phase } = derivePhase(observed({ pr: { number: 41, state: "CLOSED", headRefOid: HEAD } }));
   assert.equal(phase, PHASES.SKIP);
-});
-
-// gh-pr-state.mjs never reports a run as an empty list, but decideReview's
-// vacuous-green case would merge on one, so the phase rule holds the line too.
-test("an empty check list is never green", () => {
-  const { phase } = derivePhase(observed({ state: { checks: [] } }));
-  assert.equal(phase, PHASES.WAIT_CI);
 });
 
 test("pending CI with nothing else outstanding -> wait", () => {

@@ -21,7 +21,7 @@ cmd/flip ── composes everything; owns the wiki fetch pipeline (fetchStage, m
    │
    └─ primitives, no database handle:
       auth, accounts, access, mail, errorreport, taxes, config,
-      ratelimit, deletionledger, tradelog/flipcopilot, httpsverify,
+      ratelimit, deletionledger, tradelog/legacyoffers, httpsverify,
       tlsprobe
 ```
 
@@ -230,7 +230,7 @@ server receipt time never stands in for a client time, and timing reads
 `Offers.TimingObservations` (dropping spans that cross devices or go
 backwards). Duplicate pairing is permanent, since unpairing would move
 Decisions and overrides; `offer_pairing.go` lists its accepted limits. The
-server reads no local file; Flip Copilot history enters only via
+server reads no local file; legacy plugin history enters only via
 `cmd/import-offer-history`.
 
 ## Deployment configuration

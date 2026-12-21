@@ -20,8 +20,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/zachjustice/osrs-trader/internal/auth"
-	"github.com/zachjustice/osrs-trader/internal/journal"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/auth"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/journal"
 )
 
 // approvedCodeWithScope is approvedCode (token_api_test.go) parameterized by

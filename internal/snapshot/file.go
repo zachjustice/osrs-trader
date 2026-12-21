@@ -50,7 +50,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/zachjustice/osrs-trader/internal/evaluate"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/evaluate"
 )
 
 const (

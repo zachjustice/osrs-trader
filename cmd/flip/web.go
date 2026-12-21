@@ -15,11 +15,11 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/zachjustice/osrs-trader/internal/billing"
-	"github.com/zachjustice/osrs-trader/internal/errorreport"
-	"github.com/zachjustice/osrs-trader/internal/journal"
-	"github.com/zachjustice/osrs-trader/internal/mail"
-	tlweb "github.com/zachjustice/osrs-trader/internal/tradelog/web"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/billing"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/errorreport"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/journal"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/mail"
+	tlweb "github.com/zachjustice/quality-flipping-algorithm/internal/tradelog/web"
 )
 
 // newWebCmd starts the web server. Every route is classified by the
@@ -54,8 +54,8 @@ import (
 func newWebCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "web",
-		Short: "Start the flip web server",
-		Long: "Start the flip web server.\n\n" +
+		Short: "Start the Quality Flipping Algorithm (QFA) web server",
+		Long: "Start the Quality Flipping Algorithm (QFA) web server.\n\n" +
 			"Serves the public and Browser authentication surface (tax config, CSRF, " +
 			"login, identity, logout, session listing and revocation) plus the signed-in " +
 			"Account's own profile and email-address change, and its offer ledger: its " +

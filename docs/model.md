@@ -1,4 +1,4 @@
-# Flip model
+# QFA model
 
 The scarce resource is a Grand Exchange Slot, so the shortlist is ranked by
 expected gp/slot-hr, not ROI or gross profit. This file maps how a

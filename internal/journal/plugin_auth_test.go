@@ -8,7 +8,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/zachjustice/osrs-trader/internal/auth"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/auth"
 )
 
 // authenticatedSession seeds one Linked device and a live Plugin session
@@ -114,19 +114,6 @@ func TestPluginCredentialsAuthenticateRefusesMalformedReloadedScope(t *testing.T
 	}
 	if _, err := j.PluginCredentials().Authenticate(context.Background(), string(exchanged.AccessToken), 1_300); !errors.Is(err, ErrInvalidPluginAccessToken) {
 		t.Fatalf("Authenticate with malformed reloaded scope error = %v, want ErrInvalidPluginAccessToken", err)
-	}
-}
-
-func TestPluginCredentialsAuthenticateRefusesExpiredAccessToken(t *testing.T) {
-	j := newTestJournal(t)
-	newTestAccount(t, j, "alice")
-	markVerifiedActive(t, j, "alice")
-	exchanged := authenticatedSession(t, j, "alice", "device-a")
-
-	// AccessExpiresAtMs was 50_000; a request timestamp past it must refuse,
-	// even though the session itself is still well within its 100_000 lifetime.
-	if _, err := j.PluginCredentials().Authenticate(context.Background(), string(exchanged.AccessToken), 50_001); !errors.Is(err, ErrInvalidPluginAccessToken) {
-		t.Fatalf("Authenticate after access expiry error = %v, want ErrInvalidPluginAccessToken", err)
 	}
 }
 

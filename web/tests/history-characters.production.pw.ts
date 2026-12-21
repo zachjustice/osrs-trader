@@ -59,7 +59,6 @@ test('History selects one Character per document through the compiled HTTPS depl
   const primary = characters.characters.find(
     (character) => character.is_primary,
   )
-  expect(primary).toBeDefined()
   if (!primary) throw new Error('Primary Character missing')
   const history = await page.request.get(
     `/api/characters/${encodeURIComponent(primary.character_id)}/history?range=7d&sort=completed_at&direction=desc`,

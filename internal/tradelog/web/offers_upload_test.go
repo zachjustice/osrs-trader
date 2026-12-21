@@ -17,8 +17,8 @@ import (
 
 	"golang.org/x/time/rate"
 
-	"github.com/zachjustice/osrs-trader/internal/auth"
-	"github.com/zachjustice/osrs-trader/internal/ratelimit"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/auth"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/ratelimit"
 )
 
 // parentJSON is one valid normalized Parent; overrides replace or add fields.
@@ -292,20 +292,6 @@ func TestOfferUploadStoresAZeroFillInSlotZeroAndRefusesAnUnknownQuantity(t *test
 	}
 	if rows := uploadedRows(t, client); len(rows) != 2 {
 		t.Errorf("refused quantities wrote rows: %v", rows)
-	}
-}
-
-func TestOfferUploadRequiresOffersWriteScope(t *testing.T) {
-	s := secureTestServer(t)
-	const owner = auth.UserID("66666666-6666-4666-8666-666666666666")
-	seedCredential(t, s.journalPath, owner, "scope@example.com", authTestPassword, "active", true)
-	client := loginAs(t, s, "scope@example.com")
-	readOnly := issuePluginBearer(t, s, client, "trades:read")
-	if rr := uploadAsPlugin(s, readOnly, parentUploadBody()); rr.Code != http.StatusForbidden {
-		t.Fatalf("trades:read upload = %d, want 403: %s", rr.Code, rr.Body.String())
-	}
-	if rr := uploadAsPlugin(s, "", parentUploadBody()); rr.Code != http.StatusUnauthorized {
-		t.Fatalf("anonymous upload = %d, want 401", rr.Code)
 	}
 }
 

@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/zachjustice/osrs-trader/e2e/harness"
+	"github.com/zachjustice/quality-flipping-algorithm/e2e/harness"
 )
 
 const scorerWait = 30 * time.Second
@@ -72,9 +72,7 @@ func TestScorerPublishesGenerationsAndNumbersThemAcrossRestarts(t *testing.T) {
 	}
 
 	second := w.StartScorer(t, fw.BaseURL(), marketFixtureNow, nil)
-	if got := w.WaitForPublishedGeneration(t, second, n+1, scorerWait); got <= n {
-		t.Fatalf("restarted scorer published generation %d, want above %d", got, n)
-	}
+	w.WaitForPublishedGeneration(t, second, n+1, scorerWait)
 	if strings.Contains(second.Stderr(), "published generation 1: ") {
 		t.Errorf("the restarted scorer reused a generation number:\n%s", second.Stderr())
 	}

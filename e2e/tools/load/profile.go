@@ -65,7 +65,7 @@ type shape struct {
 	QuoteTTL   time.Duration
 	ColdQuotes bool
 	// The Plugin's background polls and minimum evidence delivery interval
-	// (FlipCopilotPlugin, EvidenceDelivery).
+	// (QfaPlugin, EvidenceDelivery).
 	TaxConfigEvery     time.Duration
 	EvidenceEvery      time.Duration
 	IdleRecommendEvery time.Duration

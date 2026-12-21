@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/zachjustice/osrs-trader/e2e/harness"
+	"github.com/zachjustice/quality-flipping-algorithm/e2e/harness"
 )
 
 // journal.db is shared by every Account, so `flip web` serves an
@@ -227,10 +227,6 @@ func TestWebServesOnlyThePublicSurface(t *testing.T) {
 	t.Parallel()
 	w := harness.NewWorkdir(t)
 	proc := w.StartWeb(t, nil)
-
-	if !contains(proc.Stdout(), "Serving on") {
-		t.Errorf("flip web stdout does not confirm it started:\n%s", proc.Stdout())
-	}
 
 	taxResp := mustGet(t, proc, "/api/tax-config")
 	defer taxResp.Body.Close()

@@ -24,7 +24,7 @@ import (
 	"net/http"
 	"unicode/utf8"
 
-	"github.com/zachjustice/osrs-trader/internal/journal"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/journal"
 )
 
 const (

@@ -1,6 +1,6 @@
 # Agent guide: RuneLite plugin
 
-Flip Copilot is the plugin half of `flip` (ADR 0019). It reports Grand Exchange
+QFA is the plugin half of `flip` (ADR 0019). It reports Grand Exchange
 state and Offer Observations to the server and shows the server's
 Recommendations. The server owns scoring, flip matching and access.
 
@@ -83,7 +83,7 @@ verification still apply. Leave this flag off in CI and when refreshing pins.
   only to the server, the Plugin session and the Browser.
 - **The chatbox title keeps the game's text**; other plugins match it exactly.
   The Suggestion line is a sibling widget (`fill/OfferFiller.java`).
-- **Personal reads pass `FlipCopilotPlugin.personalAllowed()`**, which opens
+- **Personal reads pass `QfaPlugin.personalAllowed()`**, which opens
   only once this login's Character is detected and its partition is open.
 - **Game-session state is one `GameSession` value**, changed only through its
   pure transitions via `updateAndGet`. Add a state or transition there, not a
