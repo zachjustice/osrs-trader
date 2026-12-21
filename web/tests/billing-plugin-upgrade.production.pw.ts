@@ -167,6 +167,34 @@ test("the Plugin's upgrade action opens billing for its own Character through si
     await visitor
       .getByRole('button', { name: 'Review purchase', exact: true })
       .click()
+    let submittedBody: { mutation_key: string; context: string } | undefined
+    let submittedHeaders: Record<string, string> | undefined
+    let started:
+      { purchase_id: string; next: 'checkout'; url: string } | undefined
+    let capturedCheckout: () => void
+    const checkoutCaptured = new Promise<void>((resolve) => {
+      capturedCheckout = resolve
+    })
+    await visitor.route('**/api/billing/checkout', async (route) => {
+      const checkout = route.request()
+      submittedBody = z
+        .object({ mutation_key: z.uuid(), context: z.string() })
+        .strict()
+        .parse(checkout.postDataJSON())
+      submittedHeaders = await checkout.allHeaders()
+      const answer = await route.fetch()
+      expect(answer.status()).toBe(200)
+      const responseBody = await answer.body()
+      started = z
+        .object({
+          purchase_id: z.uuid(),
+          next: z.literal('checkout'),
+          url: z.url(),
+        })
+        .parse(JSON.parse(responseBody.toString()))
+      await route.fulfill({ response: answer, body: responseBody })
+      capturedCheckout()
+    })
     const submitted = visitor.waitForRequest(
       (sent) =>
         sent.method() === 'POST' &&
@@ -176,25 +204,18 @@ test("the Plugin's upgrade action opens billing for its own Character through si
       .getByRole('button', { name: 'Continue to Stripe Checkout' })
       .click()
     const checkout = await submitted
-    const body = z
-      .object({ mutation_key: z.uuid(), context: z.string() })
-      .strict()
-      .parse(checkout.postDataJSON())
+    await checkoutCaptured
+    await visitor.unroute('**/api/billing/checkout')
+    if (!submittedBody || !submittedHeaders || !started)
+      throw new Error('Checkout route did not capture its request and response')
+    const body = submittedBody
+    const headers = submittedHeaders
     expect(body.context).toBe(
       new URL(context.website_path, 'https://flip.invalid').searchParams.get(
         'purchase_context',
       ),
     )
     expect(body.mutation_key).not.toBe(body.context)
-    const answered = await checkout.response()
-    expect(answered?.status()).toBe(200)
-    const started = z
-      .object({
-        purchase_id: z.uuid(),
-        next: z.literal('checkout'),
-        url: z.url(),
-      })
-      .parse(await answered?.json())
     await expect(
       visitor.getByRole('heading', { name: 'Fake Stripe Checkout' }),
     ).toBeVisible()
@@ -211,7 +232,6 @@ test("the Plugin's upgrade action opens billing for its own Character through si
     ])
     // The operation key names that purchase: sending it again resumes the
     // same purchase and Checkout instead of starting another.
-    const headers = await checkout.allHeaders()
     const replayed = await visitor.request.post('/api/billing/checkout', {
       headers: Object.fromEntries(
         ['content-type', 'x-csrf-token', 'origin', 'referer'].flatMap((name) =>
