@@ -493,7 +493,7 @@ func (u *Portfolio) readServeState(ctx context.Context, requestKey string, nowMs
 		return nil, AdviceGate{}, err
 	}
 	if prior != nil {
-		assignment, err := readAdviceAssignment(ctx, conn, u.userID, u.characterID)
+		assignment, err := readAdviceAssignment(ctx, conn, u.userID, u.characterID, nowMs())
 		return prior, AdviceGate{Assignment: assignment}, err
 	}
 	gate, err := readAdviceGate(ctx, conn, u.userID, u.characterID, nowMs())
@@ -534,7 +534,7 @@ func (u *Portfolio) commitServed(ctx context.Context, requestKey, requestHash st
 			return err
 		}
 		if prior != nil {
-			assignment, err := readAdviceAssignment(ctx, conn, u.userID, u.characterID)
+			assignment, err := readAdviceAssignment(ctx, conn, u.userID, u.characterID, nowMs())
 			if err != nil {
 				return err
 			}

@@ -180,7 +180,7 @@ func (u *Portfolio) MeterAdvice(ctx context.Context, m AdviceMeter) (*FreeUsage,
 }
 
 func readAdviceGate(ctx context.Context, conn *sql.Conn, userID auth.UserID, characterID string, nowMs int64) (AdviceGate, error) {
-	assignment, err := readAdviceAssignment(ctx, conn, userID, characterID)
+	assignment, err := readAdviceAssignment(ctx, conn, userID, characterID, nowMs)
 	gate := AdviceGate{ServedAtMs: nowMs, Assignment: assignment}
 	if err != nil || assignment.State != AdviceFree {
 		return gate, err
@@ -190,13 +190,17 @@ func readAdviceGate(ctx context.Context, conn *sql.Conn, userID auth.UserID, cha
 	return gate, err
 }
 
-func readAdviceAssignment(ctx context.Context, conn *sql.Conn, userID auth.UserID, characterID string) (AdviceAssignment, error) {
+// Once a renewal grace expires, its paid assignments cannot serve advice
+// even if the fall back has not yet been materialized. The web refusal
+// settles grace through its next Character access read.
+func readAdviceAssignment(ctx context.Context, conn *sql.Conn, userID auth.UserID, characterID string, nowMs int64) (AdviceAssignment, error) {
 	var id, kind string
 	err := conn.QueryRowContext(ctx, `SELECT a.assignment_id, s.kind FROM character_assignments a
 		JOIN character_slots s ON s.user_id = a.user_id AND s.slot_id = a.slot_id
-		WHERE a.user_id = ?1 AND a.character_id = ?2 AND a.ended_at_ms IS NULL AND s.retired_at_ms IS NULL
+		WHERE a.user_id = ?1 AND a.character_id = ?3 AND a.ended_at_ms IS NULL AND s.retired_at_ms IS NULL
+		AND NOT (`+graceDue+`)
 		AND (s.kind != 'free' OR coalesce((SELECT capacity FROM billing_accounts WHERE user_id = ?1), 0) = 0)`,
-		string(userID), characterID).Scan(&id, &kind)
+		string(userID), nowMs, characterID).Scan(&id, &kind)
 	if errors.Is(err, sql.ErrNoRows) {
 		return AdviceAssignment{State: AdviceInactive}, nil
 	}
@@ -216,7 +220,7 @@ func readAdviceAssignment(ctx context.Context, conn *sql.Conn, userID auth.UserI
 // m's ideas in it, inside the caller's immediate transaction. A request never
 // moves an open window's end.
 func meterFreeAdvice(ctx context.Context, conn *sql.Conn, userID auth.UserID, characterID string, m AdviceMeter) (*FreeUsage, error) {
-	assignment, err := readAdviceAssignment(ctx, conn, userID, characterID)
+	assignment, err := readAdviceAssignment(ctx, conn, userID, characterID, m.ServedAtMs)
 	if err != nil || assignment.State != AdviceFree {
 		return nil, err
 	}

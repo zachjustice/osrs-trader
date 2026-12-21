@@ -602,3 +602,56 @@ func TestRecommendationReplayRejectsAnotherPaidAssignment(t *testing.T) {
 		t.Fatalf("fresh request under current assignment = %d %s", fresh.Code, fresh.Body.String())
 	}
 }
+
+func TestAdviceSettlesGraceExpiryBeforeCommit(t *testing.T) {
+	for _, route := range []string{"Recommendation", "Quote"} {
+		t.Run(route, func(t *testing.T) {
+			f := newRecFixture(t)
+			f.tick(t)
+			paidSlotReassignment(t, f)
+			start := nowMS()
+			deadline := start + 1000
+			setNowMs(t, start)
+			db := openJournalFile(t, f.s.journalPath)
+			if _, err := db.Exec(`INSERT INTO billing_accounts(user_id,customer_id,subscription_id,subscription_status,interval,capacity,period_end_ms,stripe_period_end_ms,stripe_invoice_created,stripe_invoice_id,stripe_stage,grace_period_end_ms,grace_deadline_ms)
+				VALUES(?1,'cus_advice','sub_advice','past_due','monthly',1,?2,?2,100,'in_advice',1,?2,?3)`,
+				string(recOwnerA), start-1000, deadline); err != nil {
+				t.Fatal(err)
+			}
+			expire := func() { setNowMs(t, deadline) }
+			served := false
+			f.s.adviceAfterServe = func() { served = true }
+			key := uuid.NewString()
+			var rr *httptest.ResponseRecorder
+			if route == "Recommendation" {
+				f.s.recommendationAbsent = expire
+				rr = postRecsKeyed(f.a, key, adviceBody)
+				f.s.recommendationAbsent = nil
+			} else {
+				f.s.adviceAfterPreflight = expire
+				rr = getQuote(f.a, recFree, adviceQuery)
+				f.s.adviceAfterPreflight = nil
+			}
+			if rr.Code != http.StatusConflict || decode[errorBody](t, rr.Body.Bytes()).Code != "access_changed" {
+				t.Fatalf("response = %d %s, want 409 access_changed", rr.Code, rr.Body.String())
+			}
+			f.s.adviceAfterServe = nil
+			if served {
+				t.Fatal("advice was served after its assignment expired")
+			}
+			for _, table := range []string{"recommendations", "usage_windows", "usage_ideas"} {
+				if n := countRows(t, f.s.journalPath, table); n != 0 {
+					t.Fatalf("%s = %d rows, want nothing committed after the deadline", table, n)
+				}
+			}
+			// The due grace has settled through the refusal. The original key
+			// was unused, so a new build on Free access can use it.
+			if route == "Recommendation" {
+				retry := postRecsKeyed(f.a, key, adviceBody)
+				if retry.Code != http.StatusOK || decodeRecs(t, retry).AccessDecision.State != access.StateFree {
+					t.Fatalf("retry = %d %s, want Free advice", retry.Code, retry.Body.String())
+				}
+			}
+		})
+	}
+}
