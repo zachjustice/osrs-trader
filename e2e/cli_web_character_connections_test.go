@@ -9,7 +9,8 @@ package e2e
 // A Plugin authorized by the real PKCE flow detects a second Character and is
 // handed a pending connection; the owner's verified Browser reads and
 // confirms it, as Inactive while the free slot is held and as assigned once
-// it is open. A free replacement naming a holder no longer on the free slot
+// it is open. A revisited confirmation keeps its recorded outcome while its
+// Character carries current access. A free replacement naming a holder no longer on the free slot
 // links nothing. Another Account, an anonymous caller and the Plugin bearer are
 // all refused, and neither the account hash nor a handle reaches a response
 // body or the process output.
@@ -76,7 +77,7 @@ func TestWebConfirmsAnAdditionalCharacterOnTheWebsite(t *testing.T) {
 		if body != "" {
 			req.Header.Set("Content-Type", "application/json")
 		}
-		if method == http.MethodPost || method == http.MethodPut {
+		if method == http.MethodPost || method == http.MethodPut || method == http.MethodDelete {
 			req.Header.Set("X-CSRF-Token", e2eCSRFToken(t, client, proc.BaseURL))
 			req.Header.Set("Referer", proc.BaseURL+"/characters/confirm")
 		}
@@ -182,6 +183,11 @@ func TestWebConfirmsAnAdditionalCharacterOnTheWebsite(t *testing.T) {
 	if status != http.StatusOK {
 		t.Fatalf("initial paid assignment = %d: %s", status, body)
 	}
+	// A revisited confirmation keeps its recorded outcome and names the
+	// Character's access as it stands now.
+	status, body = read(owner, alt)
+	record("confirmed-inactive-now-active", status, body, http.StatusOK, `"status":"confirmed"`,
+		`"outcome":"inactive"`, `"access":"active"`, `"slot_kind":"purchased"`)
 	status, body = read(owner, charlie)
 	record("pending-paid", status, body, http.StatusOK, `"slot_id":"paid-slot"`, `"last_character_id":"`+altID+`"`)
 	status, body = send(owner, http.MethodPost, "/api/character-connections/"+charlie+"/confirm",
@@ -189,6 +195,15 @@ func TestWebConfirmsAnAdditionalCharacterOnTheWebsite(t *testing.T) {
 	charlieCharacter, _ := decodeContractObject(t, "confirmed Charlie", []byte(body))["character"].(map[string]any)
 	characterIDs[charlieCharacter["character_id"].(string)] = "character-charlie"
 	record("confirmed-paid", status, body, http.StatusOK, `"outcome":"assigned"`, `"reassignment_deadline_ms":`)
+	// Releasing the free slot leaves Bravo linked but without access. Revisiting
+	// the original confirmation must still report its recorded assigned outcome.
+	status, body = send(owner, http.MethodDelete, "/api/characters/"+bravoCharacter["character_id"].(string)+"/assignment", "")
+	if status != http.StatusOK {
+		t.Fatalf("release of Bravo = %d: %s", status, body)
+	}
+	status, body = read(owner, bravo)
+	record("confirmed-assigned-now-inactive", status, body, http.StatusOK, `"status":"confirmed"`,
+		`"outcome":"assigned"`, `"state":"inactive"`, `"access":"unassigned"`, `"slot_kind":null`)
 
 	if status, _ := read(independentWebClient(t), alt); status != http.StatusUnauthorized {
 		t.Errorf("anonymous read = %d, want 401", status)

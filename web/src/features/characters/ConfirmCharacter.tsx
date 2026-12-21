@@ -6,13 +6,16 @@ import { ActionLink, Button } from '../../ui/Button'
 import { Notice } from '../../ui/Notice'
 import { Page } from '../../ui/Page'
 import {
+  confirmedGuidance,
   connectionChoices,
   connectionEffect,
   paidChoice,
   paidSlotName,
-  slots,
+  reviewedChoice,
+  selectFreeReplacement,
+  selectPaidSlot,
 } from './preview'
-import type { ConnectionChoice } from './preview'
+import type { ConnectionSelection } from './preview'
 
 type Connection = NonNullable<
   Awaited<
@@ -67,7 +70,9 @@ function Confirmation({
   // Set when a confirmation finds the connection expired or already linked:
   // that answer outranks the earlier, still-cached preview.
   const [settledCode, setSettledCode] = useState('')
-  const [choice, setChoice] = useState<ConnectionChoice>('outcome')
+  const [selection, setSelection] = useState<ConnectionSelection>({
+    choice: 'outcome',
+  })
   const [previewAtMs, setPreviewAtMs] = useState(0)
   const submitting = useRef(false)
   const lifetime = useRef<AbortController | null>(null)
@@ -117,25 +122,68 @@ function Confirmation({
   const connection = query.data
   const previewTime = previewAtMs || query.dataUpdatedAt
   const choices = connectionChoices(connection, previewTime)
-  // A refresh that no longer offers the replacement falls back to the outcome.
-  const chosen = choices.includes(choice) ? choice : 'outcome'
+  const chosen = reviewedChoice(connection, selection, previewTime)
+  // Retire a mismatched review when the refreshed preview arrives. The original
+  // holder returning later must not restore the selection.
+  if (
+    (selection.choice === 'free_replace' || selection.choice === 'paid') &&
+    chosen === 'outcome'
+  ) {
+    setSelection({ choice: 'invalidated' })
+  }
+  const reviewLost = selection.choice === 'invalidated'
   const holder = connection.free_slot_character
   const paidSlot = chosen.startsWith('paid:')
     ? connection.slots.find((slot) => slot.slot_id === chosen.slice(5))
     : undefined
   if (connection.character) {
-    const active = connection.outcome === 'assigned'
+    const active = connection.character.access === 'active'
+    const current = !query.isFetching && !query.isError
+    const checkedAt = new Date(query.dataUpdatedAt)
     return (
       <Page title="Character confirmed" eyebrow="RUNELITE CHARACTER">
         <Notice tone="success" focusOnMount>
           {connection.character.display_label} is linked to your Account
-          {active ? ' and active.' : ' and Inactive.'}
+          {current ? (active ? ' and active.' : ' and Inactive.') : '.'}
         </Notice>
-        <p className="page-intro">
-          {active
-            ? 'It can receive recommendations. Return to RuneLite: the flip panel checks again when its window is active.'
-            : `${slots(connection)}, so it has no Character slot and cannot receive recommendations yet. Its trades are still recorded. Return to RuneLite to see this in the flip panel.`}
-        </p>
+        <dl className="decision-list">
+          <div>
+            <dt>Confirmation result</dt>
+            <dd>
+              {connection.outcome === 'assigned'
+                ? 'Took a Character slot'
+                : 'Linked as Inactive'}
+            </dd>
+          </div>
+          <div>
+            <dt>{current ? 'Access now' : 'Last known access'}</dt>
+            <dd>{active ? 'Active' : 'Inactive'}</dd>
+          </div>
+          <div>
+            <dt>Last checked</dt>
+            <dd>
+              <time dateTime={checkedAt.toISOString()}>
+                {checkedAt.toLocaleString()}
+              </time>
+            </dd>
+          </div>
+        </dl>
+        {query.isFetching ? (
+          <p className="page-intro" role="status">
+            Checking current access…
+          </p>
+        ) : query.isError ? (
+          <Notice tone="error">
+            Character access could not be refreshed. {safeMessage(query.error)}{' '}
+            <Button variant="secondary" onClick={refetch}>
+              Retry
+            </Button>
+          </Notice>
+        ) : (
+          <p className="page-intro">
+            {confirmedGuidance(connection.character.access, connection)}
+          </p>
+        )}
         <div className="page-actions">
           <ActionLink href="/account#characters">
             View your Characters
@@ -232,7 +280,7 @@ function Confirmation({
                     error.code === 'slot_unavailable' ||
                     error.code === 'reassignment_cooldown')
                 ) {
-                  setChoice('outcome')
+                  setSelection({ choice: 'outcome' })
                   refetch()
                   setFailure(
                     error.code === 'free_slot_changed'
@@ -251,6 +299,11 @@ function Confirmation({
             {failure}
           </Notice>
         )}
+        {reviewLost && !failure && (
+          <Notice tone="error">
+            The slot you reviewed changed. Review the choice again.
+          </Notice>
+        )}
         {choices.length > 1 && (
           <fieldset className="choice-list" disabled={pending}>
             <legend>Character slot</legend>
@@ -259,7 +312,7 @@ function Confirmation({
                 type="radio"
                 name="capacity"
                 checked={chosen === 'outcome'}
-                onChange={() => setChoice('outcome')}
+                onChange={() => setSelection({ choice: 'outcome' })}
               />{' '}
               {connection.outcome === 'assigned'
                 ? 'Take an open Character slot'
@@ -273,7 +326,9 @@ function Confirmation({
                   type="radio"
                   name="capacity"
                   checked={chosen === 'free_replace'}
-                  onChange={() => setChoice('free_replace')}
+                  onChange={() =>
+                    setSelection(selectFreeReplacement(connection))
+                  }
                 />{' '}
                 Replace {holder.display_label} on the free slot
               </label>
@@ -296,7 +351,7 @@ function Confirmation({
                       disabled={blocked}
                       onChange={() => {
                         setPreviewAtMs(Date.now())
-                        setChoice(option)
+                        setSelection(selectPaidSlot(connection, slot.slot_id))
                       }}
                     />{' '}
                     Reassign {paidSlotName(connection, slot.slot_id)}

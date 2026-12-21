@@ -1,8 +1,10 @@
 package com.flipcopilot.highlight;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertTrue;
 
 import com.flipcopilot.api.TaxConfig;
+import com.google.gson.Gson;
 import java.util.Arrays;
 import org.junit.Test;
 
@@ -57,5 +59,73 @@ public class BreakEvenTest
 		// No tax at all -> break-even is exactly the cost basis.
 		TaxConfig taxConfig = defaultTaxConfig();
 		assertEquals(1_000, BreakEven.breakEvenPrice(1_000, EXEMPT_BOND, taxConfig));
+	}
+
+	// The /api/tax-config body the server sends, so the cap and rate come from
+	// the server's rule rather than constants typed into the plugin.
+	static TaxConfig serverTaxConfig()
+	{
+		return new Gson().fromJson("{\"tax_rate\":0.02,\"tax_cap_per_item\":5000000,"
+			+ "\"tax_min_price\":50,\"exempt_item_ids\":[13190,558,379]}", TaxConfig.class);
+	}
+
+	@Test
+	public void proceedsNearTheCapTransition()
+	{
+		// Checked by hand: 2% of the price floored, at most 5,000,000 gp.
+		TaxConfig taxConfig = serverTaxConfig();
+		assertEquals(299_999_999, BreakEven.netProceeds(304_999_999, NOT_EXEMPT_ITEM, taxConfig));
+		assertEquals(300_000_000, BreakEven.netProceeds(305_000_000, NOT_EXEMPT_ITEM, taxConfig));
+		assertEquals(245_000_000, BreakEven.netProceeds(249_999_999, NOT_EXEMPT_ITEM, taxConfig));
+		assertEquals(245_000_246, BreakEven.netProceeds(250_000_246, NOT_EXEMPT_ITEM, taxConfig));
+		assertEquals(245_000_245, BreakEven.netProceeds(250_000_245, NOT_EXEMPT_ITEM, taxConfig));
+	}
+
+	@Test
+	public void cappedPurchaseBreaksEvenAtCostPlusTheCap()
+	{
+		// A search around the percentage estimate returned 306,122,444 gp.
+		assertEquals(305_000_000, BreakEven.breakEvenPrice(300_000_000, NOT_EXEMPT_ITEM, serverTaxConfig()));
+	}
+
+	@Test
+	public void purchaseJustAboveTheCapTransitionBreaksEvenAtCostPlusTheCap()
+	{
+		// The percentage estimate (250,000,252 gp) already recovers this cost
+		// but is six coins above the lowest price that does.
+		assertEquals(250_000_246, BreakEven.breakEvenPrice(245_000_246, NOT_EXEMPT_ITEM, serverTaxConfig()));
+	}
+
+	@Test
+	public void purchasesAroundTheCapTransitionBreakEvenAtTheLowestCoveringPrice()
+	{
+		TaxConfig taxConfig = serverTaxConfig();
+		long[] costs = {244_999_999L, 245_000_000L, 245_000_001L, 245_000_245L, 245_000_246L, 245_000_247L};
+		for (long cost : costs)
+		{
+			long breakEven = BreakEven.breakEvenPrice(cost, NOT_EXEMPT_ITEM, taxConfig);
+			assertTrue("covers " + cost, BreakEven.netProceeds(breakEven, NOT_EXEMPT_ITEM, taxConfig) >= cost);
+			assertTrue("lowest for " + cost, BreakEven.netProceeds(breakEven - 1, NOT_EXEMPT_ITEM, taxConfig) < cost);
+		}
+	}
+
+	@Test
+	public void uncappedPurchaseBreaksEvenAtThePercentagePrice()
+	{
+		// 2% of 1,020,408 floors to 20,408 gp, leaving exactly 1,000,000; one
+		// coin less leaves 999,999.
+		assertEquals(1_020_408, BreakEven.breakEvenPrice(1_000_000, NOT_EXEMPT_ITEM, serverTaxConfig()));
+	}
+
+	@Test
+	public void exemptPurchaseAboveTheCapBreaksEvenAtCost()
+	{
+		assertEquals(300_000_000, BreakEven.breakEvenPrice(300_000_000, EXEMPT_BOND, serverTaxConfig()));
+	}
+
+	@Test
+	public void purchaseBelowTheTaxFloorBreaksEvenAtCost()
+	{
+		assertEquals(49, BreakEven.breakEvenPrice(49, NOT_EXEMPT_ITEM, serverTaxConfig()));
 	}
 }

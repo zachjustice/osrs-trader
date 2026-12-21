@@ -775,12 +775,9 @@ public class FlipCopilotPanel extends PluginPanel
 	public void setHotkeys(@Nullable String skipKey, @Nullable String fillKey)
 	{
 		skipButton.setText(skipKey == null ? "Skip" : "Skip  " + skipKey);
-		// Filling is hotkey-only. With no button to point at, this caption is
-		// the only place the operator learns the key, so it states the whole
-		// rule: open a box first, then press it.
 		fillHint.setText(wrapped(fillKey == null
-			? "Set a fill hotkey in the plugin config to fill prices."
-			: "Press " + fillKey + " to fill an open price or quantity box."));
+			? "Click the suggestion in an open price or quantity prompt."
+			: "Click the suggestion or press " + fillKey + " in an open price or quantity prompt."));
 	}
 
 	/** Shows how old the server's shortlist is, from POST /api/recommendations' `score_generated_at_ms`. */
@@ -1228,13 +1225,7 @@ public class FlipCopilotPanel extends PluginPanel
 		return card;
 	}
 
-	/**
-	 * Skip and Refresh are the panel's only buttons -- both read-only requests
-	 * to the server, never a write. Filling a price or a quantity stays
-	 * hotkey-only on purpose: a button that writes into a live Grand Exchange
-	 * box is one stray click away from a real offer, and the hotkey already
-	 * requires the operator to have opened the box first.
-	 */
+	/** Sidebar actions stay separate from game input. Fill is available inside an open GE prompt. */
 	private JPanel buildActions(Consumer<TradeHorizonTier> onTierChanged)
 	{
 		fillHint.setFont(PanelTheme.SMALL);

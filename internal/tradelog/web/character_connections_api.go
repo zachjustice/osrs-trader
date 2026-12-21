@@ -32,9 +32,11 @@ type characterConnectionResponse struct {
 	DisplayLabel string `json:"display_label" binding:"required"`
 	// The membership the game reported at detection.
 	Membership string `json:"membership" binding:"required" enums:"member,f2p,unknown"`
-	// While pending, what confirming now would do; once confirmed, what it did.
+	// While pending, what confirming now would do; once confirmed, what it
+	// did, which later assignments and releases never rewrite.
 	Outcome string `json:"outcome" binding:"required" enums:"assigned,inactive"`
-	// The linked Character once confirmed; null while pending.
+	// The linked Character once confirmed, with its current access; null
+	// while pending.
 	Character *characterJSON `json:"character" binding:"required"`
 	// While pending and Inactive for lack of capacity, the Character holding
 	// the free slot, which a free replacement would make Inactive; otherwise null.
@@ -74,7 +76,7 @@ const connectionUnavailableDetail = "This Character confirmation is not availabl
 	"another Account. Log in to the Character in RuneLite again to start a new one."
 
 // @Summary      Read a pending Character connection
-// @Description  Verified Browser. No query or body. {handle} is the opaque connection_handle a detection returned to the Plugin. Returns the detected Character's display label and membership, and the capacity outcome: while pending, whether confirming now would assign an open Character slot ("assigned") or leave the Character linked and Inactive ("inactive"); once confirmed, what the confirmation did, with the linked Character. While confirming would leave it Inactive, free_slot_character names the Character holding the free slot, which a free replacement would make Inactive; it is null otherwise. slots lists the Account's assignable slots as GET /api/characters does, so a reassignment of a named purchased slot can be previewed: whether it would start the slot's Reassignment cooldown (reassignment_cooldown_ms long) or is refused while one runs. A reached renewal grace deadline falls back to the Free tier before this preview reads capacity. A handle that is unknown, malformed, expired (30 minutes after detection) or another Account's is 404 connection_unavailable, byte-identical in every case. A pending connection whose identity is already linked to the Account is 409 connection_conflict. The account hash never appears. Every response is Cache-Control: no-store.
+// @Description  Verified Browser. No query or body. {handle} is the opaque connection_handle a detection returned to the Plugin. Returns the detected Character's display label and membership, and the capacity outcome: while pending, whether confirming now would assign an open Character slot ("assigned") or leave the Character linked and Inactive ("inactive"); once confirmed, what the confirmation did, with the linked Character as it stands now: its access follows later assignments and releases, while outcome stays the recorded result. While confirming would leave it Inactive, free_slot_character names the Character holding the free slot, which a free replacement would make Inactive; it is null otherwise. slots lists the Account's assignable slots as GET /api/characters does, so a reassignment of a named purchased slot can be previewed: whether it would start the slot's Reassignment cooldown (reassignment_cooldown_ms long) or is refused while one runs. A reached renewal grace deadline falls back to the Free tier before this preview reads capacity. A handle that is unknown, malformed, expired (30 minutes after detection) or another Account's is 404 connection_unavailable, byte-identical in every case. A pending connection whose identity is already linked to the Account is 409 connection_conflict. The account hash never appears. Every response is Cache-Control: no-store.
 // @Tags         characters
 // @Produce      json
 // @Param        handle  path      string  true  "Connection handle"

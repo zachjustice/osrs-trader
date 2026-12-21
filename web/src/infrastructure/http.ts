@@ -53,8 +53,20 @@ type Options = {
   signal?: AbortSignal | undefined
   personal?: boolean
 }
+// One CSRF acquisition per generation: concurrent writes share it, a cancelled
+// waiter detaches without aborting it, and an explicit rejection refreshes once
+// unless another write has already replaced the rejected token.
+type Ready = { status: 'ready'; generation: number; token: string }
+type Csrf =
+  | { status: 'empty' }
+  | {
+      status: 'fetching' | 'refreshing'
+      generation: number
+      pending: Promise<Ready>
+    }
+  | Ready
 export class HttpClient {
-  private csrf: { generation: number; token: string } | null = null
+  private csrf: Csrf = { status: 'empty' }
   constructor(
     private readonly fetcher: typeof fetch,
     private readonly current: (lease: Lease) => boolean,
@@ -68,22 +80,54 @@ export class HttpClient {
   }
   currentToken(lease: Lease): string | null {
     if (!this.current(lease) || lease.signal.aborted) return null
-    return this.csrf?.generation === lease.generation ? this.csrf.token : null
+    return this.csrf.status === 'ready' &&
+      this.csrf.generation === lease.generation
+      ? this.csrf.token
+      : null
   }
-  async token(
+  async token(lease: Lease, signal?: AbortSignal): Promise<string> {
+    return (await this.acquire(lease, signal)).token
+  }
+  private async acquire(
     lease: Lease,
-    fresh = false,
     signal?: AbortSignal,
-  ): Promise<string> {
+    rejected?: Ready,
+  ): Promise<Ready> {
     this.assertCurrent(lease, signal)
-    if (!fresh && this.csrf?.generation === lease.generation)
-      return this.csrf.token
-    const value = await this.send('/api/auth/csrf', csrfSchema, lease, {
-      signal,
-    })
+    const state = this.csrf
+    let pending: Promise<Ready>
+    if (state.status === 'empty' || state.generation !== lease.generation)
+      pending = this.fetchToken(lease, 'fetching')
+    else if (state.status !== 'ready') pending = state.pending
+    else if (state !== rejected) return state
+    else pending = this.fetchToken(lease, 'refreshing')
+    const ready = await detachable(pending, signal)
     this.assertCurrent(lease, signal)
-    this.csrf = { generation: lease.generation, token: value.csrf_token }
-    return value.csrf_token
+    return ready
+  }
+  private fetchToken(lease: Lease, status: 'fetching' | 'refreshing') {
+    const { generation } = lease
+    // Only the generation's lease cancels the shared request, never a waiter.
+    const pending = this.send('/api/auth/csrf', csrfSchema, lease, {}).then(
+      (value): Ready => {
+        const ready: Ready = {
+          status: 'ready',
+          generation,
+          token: value.csrf_token,
+        }
+        if (this.csrf === entry) this.csrf = ready
+        return ready
+      },
+      (error: unknown) => {
+        if (this.csrf === entry) this.csrf = { status: 'empty' }
+        throw error
+      },
+    )
+    // Every waiter may have detached; the failure still reaches any that remain.
+    pending.catch(() => undefined)
+    const entry: Csrf = { status, generation, pending }
+    this.csrf = entry
+    return pending
   }
   async request<T>(
     path: string,
@@ -99,8 +143,12 @@ export class HttpClient {
     )
       throw new Error('Expected a same-origin API path.')
     try {
+      let grant =
+        (options.method ?? 'GET') === 'GET'
+          ? undefined
+          : await this.acquire(lease, options.signal)
       try {
-        return await this.send(path, schema, lease, options)
+        return await this.send(path, schema, lease, options, grant?.token)
       } catch (error) {
         if (!(
           error instanceof ApiError &&
@@ -110,8 +158,8 @@ export class HttpClient {
         ))
           throw error
         this.assertCurrent(lease, options.signal)
-        const token = await this.token(lease, true, options.signal)
-        return await this.send(path, schema, lease, options, token)
+        grant = await this.acquire(lease, options.signal, grant)
+        return await this.send(path, schema, lease, options, grant.token)
       }
     } catch (error) {
       this.assertCurrent(lease, options.signal)
@@ -129,14 +177,12 @@ export class HttpClient {
     schema: z.ZodType<T>,
     lease: Lease,
     options: Options,
-    freshToken?: string,
+    token?: string,
   ): Promise<T> {
     this.assertCurrent(lease, options.signal)
     const method = options.method ?? 'GET'
     const headers: Record<string, string> = { Accept: 'application/json' }
-    if (method !== 'GET')
-      headers['X-CSRF-Token'] =
-        freshToken ?? (await this.token(lease, false, options.signal))
+    if (token !== undefined) headers['X-CSRF-Token'] = token
     const body =
       options.body === undefined ? undefined : JSON.stringify(options.body)
     if (body !== undefined) headers['Content-Type'] = 'application/json'
@@ -190,6 +236,20 @@ export class HttpClient {
                 : 'server'
     throw new ApiError(kind, response.status, code)
   }
+}
+
+function detachable<T>(pending: Promise<T>, signal?: AbortSignal) {
+  if (!signal) return pending
+  return new Promise<T>((resolve, reject) => {
+    const detach = () => {
+      reject(new ApiError('cancelled'))
+    }
+    if (signal.aborted) detach()
+    signal.addEventListener('abort', detach, { once: true })
+    pending.then(resolve, reject).finally(() => {
+      signal.removeEventListener('abort', detach)
+    })
+  })
 }
 
 export function browserFetch(): typeof fetch {
