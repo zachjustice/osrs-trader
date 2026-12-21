@@ -1,5 +1,6 @@
 package com.qualityflippingalgorithm;
 
+import com.qualityflippingalgorithm.history.PriceHistoryMode;
 import com.qualityflippingalgorithm.ui.StatsWindow;
 import com.qualityflippingalgorithm.ui.TradeHorizonTier;
 import java.awt.event.KeyEvent;
@@ -123,5 +124,21 @@ public interface QfaConfig extends Config
 	default TradeHorizonTier tradeHorizonTier()
 	{
 		return TradeHorizonTier.M480;
+	}
+
+	/**
+	 * Read each tick, so a change applies on the next one. Off sends no
+	 * history requests. The graph reads the public OSRS Wiki directly,
+	 * with no server connection or QFA credential (ADR 0022).
+	 */
+	@ConfigItem(
+		keyName = "priceHistoryMode",
+		name = "Price history",
+		description = "Auto shows one day of OSRS Wiki prices in the chatbox during GE offer setup, unless Flipping Utilities shows its offer chart. Off hides it and sends no requests",
+		position = 15
+	)
+	default PriceHistoryMode priceHistoryMode()
+	{
+		return PriceHistoryMode.AUTO;
 	}
 }

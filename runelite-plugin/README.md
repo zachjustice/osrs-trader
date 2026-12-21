@@ -28,6 +28,14 @@ restarts. Log out of the plugin to disconnect. To remove local data, close
 all RuneLite windows and remove only `.runelite/plugin-data/flip-copilot`.
 This removes saved connections and queued offers for all users of that folder.
 
+## Price history
+
+After you choose an item in a buy or sell offer, the chatbox shows one day
+of OSRS Wiki insta-buy and insta-sell averages. It works without a
+connection or plan. The Wiki sees your IP address and the item. Set
+**Price history** to Off to hide it and stop those requests. Auto gives way
+to Flipping Utilities while its offer chart is on.
+
 ## Prepare a Plugin Hub submission
 
 Run `./gradlew clean build` and `bash verify-inputs.test.sh`. Check the

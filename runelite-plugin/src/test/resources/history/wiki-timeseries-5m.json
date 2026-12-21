@@ -1,0 +1,10 @@
+{
+  "data": [
+    {"timestamp": 1699919700, "avgHighPrice": 999, "avgLowPrice": 1, "highPriceVolume": 3, "lowPriceVolume": 4},
+    {"timestamp": 1699920000, "avgHighPrice": 1510, "avgLowPrice": 1490, "highPriceVolume": 12, "lowPriceVolume": 9},
+    {"timestamp": 1699920300, "avgHighPrice": null, "avgLowPrice": 1488, "highPriceVolume": 0, "lowPriceVolume": 5},
+    {"timestamp": 1699920600, "avgHighPrice": 1525, "avgLowPrice": null, "highPriceVolume": 2, "lowPriceVolume": 0},
+    {"timestamp": 1700006400, "avgHighPrice": 1530, "avgLowPrice": 1500, "highPriceVolume": 7, "lowPriceVolume": 6}
+  ],
+  "itemId": 4151
+}
