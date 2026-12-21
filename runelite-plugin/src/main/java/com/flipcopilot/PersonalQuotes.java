@@ -108,7 +108,7 @@ import org.slf4j.LoggerFactory;
  * the state they report is in place, if the game-context generation has not
  * been retired since the request. Nothing here reads the game client or
  * touches a Grand Exchange prompt: a Quote only ever changes what the Sidebar
- * and the highlighters show, and Fill and Focus stay direct-action-only
+ * and the highlighters show, and Fill stays direct-action-only
  * (ADR-0004).
  */
 public final class PersonalQuotes
