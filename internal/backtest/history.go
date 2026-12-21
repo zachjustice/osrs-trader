@@ -11,7 +11,8 @@ import (
 // Market rows are immutable. Each replay supplies its own metadata and
 // admission order, and owns the Portfolio, trades and outcome evidence.
 type comparisonInputs struct {
-	history marketHistory
+	history    marketHistory
+	admissions admissionCache
 }
 
 type marketHistory struct {

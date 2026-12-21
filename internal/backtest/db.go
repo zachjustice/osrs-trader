@@ -514,10 +514,18 @@ func runDBWithStart(ctx context.Context, cfg *config.Config, topN int, startTS, 
 	}
 
 	firstEpoch, lastEpoch := scheduleEpochRange(grid, startTS, lastDecisionTS)
-	schedule, unionIDs, epochs, ranking, err := buildTopVolumeRanking(st, firstEpoch, lastEpoch, firstTS, topN, exports.decisions, exports.exclude)
+	key := scheduleKey{mode: UniverseTopVolume, first: firstEpoch, last: lastEpoch, topN: topN}
+	admission, err := exports.shared.schedule(key, exports.exclude, exports.decisions, func() (*historicalAdmission, error) {
+		schedule, unionIDs, epochs, ranking, err := buildTopVolumeRanking(st, firstEpoch, lastEpoch, firstTS, topN, exports.decisions, exports.exclude)
+		if err != nil {
+			return nil, err
+		}
+		return &historicalAdmission{byEpoch: schedule, union: unionIDs, ranking: ranking, summary: AdmissionSummary{SHA256: scheduleSHA256(epochs, schedule)}}, nil
+	})
 	if err != nil {
 		return nil, err
 	}
+	unionIDs := admission.union
 	if len(unionIDs) == 0 {
 		return nil, &InsufficientDataError{"No items with volume in the collected range."}
 	}
@@ -535,14 +543,14 @@ func runDBWithStart(ctx context.Context, cfg *config.Config, topN int, startTS, 
 		return nil, err
 	}
 	if exports.decisions {
-		db.admissionAt = topVolumeAdmission(ranking, topN, dropped)
+		db.admissionAt = topVolumeAdmission(admission.ranking, topN, dropped)
 		db.epochOf = floorToHour
 	}
-	res, err := replayOnGrid(items, cfg, grid, trace, note, exp, rankByScore, schedule, floorToHour, len(unionIDs), db)
+	res, err := replayOnGrid(items, cfg, grid, trace, note, exp, rankByScore, admission.byEpoch, floorToHour, len(unionIDs), db)
 	if err != nil {
 		return nil, err
 	}
-	universeSHA := scheduleSHA256(epochs, schedule)
+	universeSHA := admission.summary.SHA256
 	res.UniverseSHA256 = &universeSHA
 	return res, nil
 }

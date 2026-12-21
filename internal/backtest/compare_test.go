@@ -609,3 +609,95 @@ func TestCompareHistoryMatchesIndependentReplays(t *testing.T) {
 		first = independent
 	}
 }
+
+// With three candidates vying for two places, the excluded item's
+// replacement must come from outside the original cut. The single block
+// lets us compare the pooled result with two independent replay totals.
+func TestCompareReplacesExcludedItemBeforeAdmissionCut(t *testing.T) {
+	serveClockMapping(t)
+	cfg := clockCfg(t, seedClockStoreHours(t, 175, nil), 0.5, 0.5)
+	var decisions []int64
+	for ts := compareDecisions[0]; ts < compareDecisions[0]+4*3600; ts += 1800 {
+		decisions = append(decisions, ts)
+	}
+	cutoff := compareDecisions[0] + 6*3600
+	m := compareManifest(t)
+	m.TopN = 2
+	m.Variant.Experiment = "wide-grid"
+	m.Clock = ManifestClock{Decisions: decisions, CutoffTS: cutoff}
+	m.Execution.Revisit = ManifestRevisit{Policy: RevisitZeroDelay}
+	m.Temporal = &TemporalDeclaration{StateProtocol: StateReset, Blocks: []TemporalBlock{{Name: "dev", Role: BlockDevelopment, StartTS: compareDecisions[0], EndTS: cutoff}}}
+	tier, err := cfg.TierConfig(60)
+	if err != nil {
+		t.Fatal(err)
+	}
+	report, _, err := CompareExporting(context.Background(), cfg, m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tr := range report.Temporal.Replays {
+		mode := UniverseTopVolume
+		if tr.Replay == ReplayDBPrefilter {
+			mode = UniversePrefilter
+		}
+		c := tr.Summaries[0].Concentration
+		if c.Without == nil {
+			t.Fatalf("%s: fixture did not trigger concentration", tr.Replay)
+		}
+		var totals [2]Economics
+		for i, arm := range []ManifestArm{m.Control, m.Variant} {
+			exp, _ := evaluate.ParseExperiment(arm.Experiment)
+			direct, err := Run(context.Background(), tier, Options{
+				Source: SourceDB, Universe: mode, TopN: 2, Schedule: &Schedule{Decisions: decisions, CutoffTS: cutoff},
+				HoldingMark: MarkBid, ReplayFillRate: 0.1, Personal: &m.Personal, RankByScore: true,
+				Experiment: exp, ExcludeItemIDs: []int64{c.TopItemID}, ExportDecisions: true,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, d := range direct.Decisions {
+				if d.Admitted != 2 {
+					t.Fatalf("%s: expected two remaining items after excluding %d, got %d", tr.Replay, c.TopItemID, d.Admitted)
+				}
+			}
+			totals[i] = direct.Economics
+		}
+		if c.Without.SoldProfitGP != totals[1].SoldProfitGP-totals[0].SoldProfitGP || c.Without.CapitalGPHours != totals[1].CapitalGPHours-totals[0].CapitalGPHours {
+			t.Errorf("%s exclusion of item %d differs from independent replays: %+v", tr.Replay, c.TopItemID, *c.Without)
+		}
+	}
+}
+
+// A changed profile must be applied even when the market, clock and
+// mapping are unchanged. Exporting first must not enable a Decision
+// export on plain runs or alter their admission hashes.
+func TestCompareAdmissionProfileAndExportOrder(t *testing.T) {
+	cfg := compareFixture(t)
+	m := compareManifest(t)
+	m.Replays = []ReplayKind{ReplayDBPrefilter}
+	m.Clock.Decisions = []int64{compareDecisions[0], compareDecisions[2]}
+	before, _ := mustCompare(t, cfg, m)
+	cfg.BlacklistIDs = []int64{1}
+	after, exports, err := CompareExporting(context.Background(), cfg, m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if before.Replays[0].Scenarios[0].Control.AdmissionSHA256 == after.Replays[0].Scenarios[0].Control.AdmissionSHA256 {
+		t.Fatal("changed blacklist left the admitted universe unchanged")
+	}
+	for _, a := range exports {
+		if a.Result.Admission.Epochs != 3 {
+			t.Fatalf("%s: lost the intervening hourly epoch", a.Arm)
+		}
+		for _, d := range a.Result.Decisions {
+			i := slices.IndexFunc(d.Items, func(item DecisionItem) bool { return item.ItemID == 1 })
+			if i < 0 || d.Items[i].Admission != AdmissionRejected || d.Items[i].AdmissionReason == "" {
+				t.Fatalf("%s: missing rejection for blacklisted item at %d", a.Arm, d.TS)
+			}
+		}
+	}
+	plain, _ := mustCompare(t, cfg, after.Manifest)
+	if !reflect.DeepEqual(plain, after) {
+		t.Fatal("pinned plain run changed the exported comparison")
+	}
+}

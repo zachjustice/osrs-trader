@@ -12,6 +12,7 @@ baseline for the report and all exports.
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
 | Baseline (#900 + #905 on 90a3e3ec) | df8b6c34e82c | 7.31 (7.06–7.79) | 9.00 | 78.9 | 12684.6 | 36482236 |
 | Shared history (#901) | a913fd594374 | 7.17 (7.13–9.10) | 8.92 | 68.9 | 12204.4 | 22701551 |
+| Shared admission schedules (#902) | e50c89703193 | 5.39 (5.39–5.84) | 6.44 | 67.3 | 12040.8 | 17004300 |
 
 For work counts, separately build with `-cover -covermode=count` and
 `-coverpkg` including cmd/flip, internal/backtest, internal/store and
@@ -26,3 +27,10 @@ This small market still spends most of its allocations elsewhere.
 A comparison retains at most 25 million five-minute and hourly rows combined
 (roughly 2 GiB of rows at capacity). Larger loads are usable without being
 retained. The limit excludes transient allocations and other replay inputs.
+
+Sharing admission schedules cut top-volume rankings and historical
+Prefilter schedule builds from 66 to 22 each. Hourly PrefilterFromMetrics
+calls fell from 1,266 to 72. Schedules are scoped to one comparison with
+a separate 384 MiB estimated budget. Full rankings and audit rows are
+discarded first when only the smaller schedule fits. A replay that needs
+the discarded export evidence rebuilds it.
