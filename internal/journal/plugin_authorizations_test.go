@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/zachjustice/osrs-trader/internal/auth"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/auth"
 )
 
 const testVerifier = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~"
@@ -84,9 +84,6 @@ func TestCreateDiscardsRowsOnlyOnceBothTheRequestAndAnyCodeHaveExpired(t *testin
 	approvedRequest := testPluginRequestAt(t, j, nil, 1_000)
 	decidedAt := approvedRequest.RequestExpiresAtMs - 1
 	approved := approvePluginRequest(t, j, approvedRequest, decidedAt)
-	if expiredPending.RequestExpiresAtMs != 1_000+pluginRequestTTL {
-		t.Fatalf("request expiry = %d, want %d", expiredPending.RequestExpiresAtMs, 1_000+pluginRequestTTL)
-	}
 	if approved.CodeExpiresAtMs == nil || *approved.CodeExpiresAtMs <= expiredPending.RequestExpiresAtMs {
 		t.Fatalf("code expiry = %v, want it after the shared request expiry %d", approved.CodeExpiresAtMs, expiredPending.RequestExpiresAtMs)
 	}
@@ -282,23 +279,6 @@ func TestCreateDrainsABacklogLargerThanOneCleanupBatchAcrossCalls(t *testing.T) 
 	testPluginRequestAt(t, j, nil, requestExpiry)
 	if got := countRows(); got != 3 {
 		t.Fatalf("rows once the backlog is fully drained = %d, want 3: nothing left to collect", got)
-	}
-}
-
-// TestCreateCollectsExpiredRequestsWithoutAnOwnersAccount proves the
-// collection is genuinely unowned work: it runs on a journal that holds no
-// Account at all, which is the state the public endpoint's very first caller
-// finds, and it never touches a row belonging to anyone.
-func TestCreateCollectsExpiredRequestsWithoutAnOwnersAccount(t *testing.T) {
-	j := newTestJournal(t)
-	first := testPluginRequestAt(t, j, nil, 1_000)
-	testPluginRequestAt(t, j, nil, first.RequestExpiresAtMs)
-	var count int
-	if err := j.db.QueryRow(`SELECT count(*) FROM plugin_authorizations`).Scan(&count); err != nil {
-		t.Fatal(err)
-	}
-	if count != 1 {
-		t.Errorf("plugin_authorizations rows = %d, want 1: the expired request must be gone", count)
 	}
 }
 

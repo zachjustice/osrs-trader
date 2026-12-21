@@ -14,7 +14,7 @@ import (
 	"github.com/stripe/stripe-go/v86"
 	"github.com/stripe/stripe-go/v86/webhook"
 
-	"github.com/zachjustice/osrs-trader/internal/tlsprobe"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/tlsprobe"
 )
 
 // Client is the Stripe API as the app uses it, through the official SDK.

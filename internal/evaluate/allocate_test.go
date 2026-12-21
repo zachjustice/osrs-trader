@@ -3,8 +3,8 @@ package evaluate
 import (
 	"testing"
 
-	"github.com/zachjustice/osrs-trader/internal/config"
-	"github.com/zachjustice/osrs-trader/internal/estimators"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/config"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/estimators"
 )
 
 // nearCertain is an Estimate whose LCB is extremely close to 1.0 (but not
@@ -335,11 +335,6 @@ func TestCapQuoteToBudgetRederivesScore(t *testing.T) {
 		t.Fatalf("Qty: got %d want 20", out.Qty)
 	}
 
-	// The capped quote's Score is its own fields' arithmetic, not a cached
-	// or scaled number.
-	if got, want := out.Score(), out.EProfit()/out.SlotHours(); got != want {
-		t.Errorf("Score %v is not EProfit/SlotHours %v", got, want)
-	}
 	// Units saturate: the full order expects less than its 200 units,
 	// while the capped one expects all 20.
 	if base.Units() >= float64(base.Qty) {

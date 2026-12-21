@@ -22,7 +22,7 @@ package accounts
 import (
 	"errors"
 
-	"github.com/zachjustice/osrs-trader/internal/auth"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/auth"
 )
 
 // RegistrationRequest is one submitted registration, exactly as it arrived:

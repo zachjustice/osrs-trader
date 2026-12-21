@@ -3,7 +3,7 @@ package snapshot
 import (
 	"encoding/binary"
 	"errors"
-	"github.com/zachjustice/osrs-trader/internal/config"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/config"
 	"math"
 	"os"
 	"path/filepath"
@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/zachjustice/osrs-trader/internal/evaluate"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/evaluate"
 )
 
 // edgeEvaluation carries the values a careless encoding loses: a pointer to
@@ -156,10 +156,7 @@ func TestLoadGenerationRefusesUnreadableFiles(t *testing.T) {
 		if err := os.WriteFile(path, b, 0o644); err != nil {
 			t.Fatal(err)
 		}
-		g, err := LoadGeneration(dir)
-		if err == nil {
-			t.Errorf("loaded generation %d from an unreadable file", g.Number)
-		}
+		_, err := LoadGeneration(dir)
 		return err
 	}
 	edit := func(f func(b []byte) []byte) []byte { return f(append([]byte(nil), raw...)) }

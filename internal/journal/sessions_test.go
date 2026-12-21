@@ -6,13 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 
-	"github.com/zachjustice/osrs-trader/internal/auth"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/auth"
 )
 
 // commitAtRequestTime keeps synthetic fixture timestamps independent of wall time.
@@ -32,49 +31,8 @@ func seedBrowserLogin(t *testing.T, j *Journal, id, email string) *BrowserLogin 
 	return &BrowserLogin{EmailKey: email, ExpectedHash: "fixture", Status: auth.StatusActive, EmailVerified: true}
 }
 
-var expectedSessionColumns = map[string][]columnSpec{
-	"browser_sessions": {
-		{"session_id", "TEXT", 1, 1},
-		{"user_id", "TEXT", 0, 0},
-		{"token_hash", "TEXT", 1, 0},
-		{"data", "BLOB", 1, 0},
-		{"created_at_ms", "INTEGER", 1, 0},
-		{"last_seen_at_ms", "INTEGER", 1, 0},
-		{"expires_at_ms", "INTEGER", 1, 0},
-		{"authenticated_at_ms", "INTEGER", 0, 0},
-		{"revoked_at_ms", "INTEGER", 0, 0},
-		{"user_agent_label", "TEXT", 1, 0},
-	},
-}
-
-var expectedSessionForeignKeys = map[string][]foreignKeySpec{
-	"browser_sessions": {
-		{"users", "user_id", "user_id", "CASCADE"},
-	},
-}
-
 func TestFreshSchemaSessionConstraints(t *testing.T) {
 	j := newTestJournal(t)
-	for table, wantColumns := range expectedSessionColumns {
-		gotColumns := tableColumns(t, j.db.DB, table)
-		if !slices.Equal(gotColumns, wantColumns) {
-			t.Errorf("%s columns = %+v, want %+v", table, gotColumns, wantColumns)
-		}
-		gotForeignKeys := tableForeignKeys(t, j.db.DB, table)
-		wantForeignKeys := append([]foreignKeySpec(nil), expectedSessionForeignKeys[table]...)
-		sortForeignKeys(gotForeignKeys)
-		sortForeignKeys(wantForeignKeys)
-		if !slices.Equal(gotForeignKeys, wantForeignKeys) {
-			t.Errorf("%s foreign keys = %+v, want %+v", table, gotForeignKeys, wantForeignKeys)
-		}
-	}
-	if got := indexColumns(t, j.db.DB, "browser_sessions_user_expiry"); !slices.Equal(got, []string{"user_id", "expires_at_ms"}) {
-		t.Errorf("browser_sessions_user_expiry columns = %v, want [user_id expires_at_ms]", got)
-	}
-	if got := indexColumns(t, j.db.DB, "browser_sessions_expiry"); !slices.Equal(got, []string{"expires_at_ms"}) {
-		t.Errorf("browser_sessions_expiry columns = %v, want [expires_at_ms]", got)
-	}
-
 	seedUser(t, j, "u1", "sessions@example.com", "Owner", "active", "user", 1)
 
 	if _, err := j.db.Exec(

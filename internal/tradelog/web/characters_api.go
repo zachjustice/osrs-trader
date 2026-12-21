@@ -10,7 +10,7 @@ package web
 import (
 	"net/http"
 
-	"github.com/zachjustice/osrs-trader/internal/journal"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/journal"
 )
 
 // characterSlotJSON is one Character slot the Account can assign now.

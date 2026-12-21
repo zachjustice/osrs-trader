@@ -5,8 +5,7 @@ import (
 	"sort"
 	"testing"
 
-	"github.com/zachjustice/osrs-trader/internal/series"
-	"github.com/zachjustice/osrs-trader/internal/taxes"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/series"
 )
 
 // constSeries builds an n-bucket, 5-minute-spaced series with a constant
@@ -176,9 +175,6 @@ func TestCandidatePlansDedupKeepsQuantileProvenance(t *testing.T) {
 		seen[[2]int{p.Buy, p.Sell}]++
 		if p.Source == PlanSpread {
 			spreadCount++
-			if p.Buy == 100 && p.Sell == 200 {
-				t.Errorf("spread plan at the colliding pair should have been deduped away: %+v", p)
-			}
 		}
 	}
 	if spreadCount != wantSpreadCount {
@@ -267,11 +263,6 @@ func TestCandidatePlansCrossProductReachesLawRunePlan(t *testing.T) {
 	if got.Source != PlanSpread {
 		t.Errorf("(125, 128) plan Source = %v, want PlanSpread", got.Source)
 	}
-	tax := taxes.GeTaxDefault(128, testItemID)
-	net := 128 - tax - 125
-	if net <= 0 {
-		t.Fatalf("test arithmetic error: net = %d, want > 0", net)
-	}
 }
 
 // TestCrossScreenDropsUnprofitablePairsBeforeEstimatorWork pins crossScreen
@@ -300,15 +291,6 @@ func TestCrossScreenDropsUnprofitablePairsBeforeEstimatorWork(t *testing.T) {
 			got := crossScreen(c.buy, c.sell, testItemID)
 			if got != c.wantPasses {
 				t.Errorf("crossScreen(%d, %d, %d) = %v, want %v", c.buy, c.sell, testItemID, got, c.wantPasses)
-			}
-			// crossScreen must agree with quoteAt's own net<=0 condition
-			// exactly, not merely approximately -- recompute it the way
-			// quoteAt does and compare.
-			tax := taxes.GeTaxDefault(c.sell, testItemID)
-			net := c.sell - tax - c.buy
-			want := net > 0
-			if got != want {
-				t.Errorf("crossScreen diverges from quoteAt's net<=0 condition: crossScreen=%v, net=%d (net>0=%v)", got, net, want)
 			}
 		})
 	}

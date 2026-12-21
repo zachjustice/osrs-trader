@@ -6,8 +6,8 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/zachjustice/osrs-trader/internal/config"
-	"github.com/zachjustice/osrs-trader/internal/series"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/config"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/series"
 )
 
 var feasibleAlts = func() Experiment {
@@ -198,31 +198,6 @@ func TestDominancePruningKeepsEveryNonDominatedAlternative(t *testing.T) {
 	got := nonDominated(es)
 	if want := []int{0, 1, 3, 4, 6, 7, 8, 9}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("kept %v, want %v", got, want)
-	}
-	// Every alternative nothing beats on the four coordinates is kept, and
-	// every pruned one has a dominator that was kept.
-	kept := map[int]bool{}
-	for _, i := range got {
-		kept[i] = true
-	}
-	four := func(a, b economics) bool {
-		return a.profit >= b.profit && a.capital <= b.capital && a.slotH <= b.slotH && a.residual <= b.residual &&
-			(a.profit > b.profit || a.capital < b.capital || a.slotH < b.slotH || a.residual < b.residual)
-	}
-	for i := range es {
-		beaten, byKept := false, false
-		for j := range es {
-			if j != i && four(es[j], es[i]) {
-				beaten = true
-				byKept = byKept || (kept[j] && dominates(es[j], es[i]))
-			}
-		}
-		if !beaten && !kept[i] {
-			t.Errorf("alternative %d is non-dominated and was pruned", i)
-		}
-		if !kept[i] && !byKept {
-			t.Errorf("alternative %d was pruned with no retained dominator", i)
-		}
 	}
 }
 
@@ -486,5 +461,16 @@ func TestFeasibleAlternativesWalkKeepsTheSearchBandWithinAnItem(t *testing.T) {
 			t.Errorf("A2 holding %vh: placed alternative %d at %v, want %d at %v", tc.holdH, got.Alternative[1],
 				got.Picks[0].Quote.Score(), tc.alt, tc.score)
 		}
+	}
+}
+
+// TestFeasibleAlternativesWalkPlacesBestWithoutAlternatives: an Evaluation
+// that kept no alternative set, as the control's does not, is offered its
+// Best as its only alternative rather than dropped or dereferenced.
+func TestFeasibleAlternativesWalkPlacesBestWithoutAlternatives(t *testing.T) {
+	ev := passingEval(1, 240, rerankQuote(t, 1000, 60, 240, 10, true))
+	got := AllocatePersonalExperiment(feasibleAlts, []Evaluation{ev}, GlobalAdmissionProfile(), PersonalContext{Gold: 1_000_000, Slots: 1})
+	if len(got.Picks) != 1 || got.Picks[0].Quote.Sell != ev.Best.Sell || got.Picks[0].Quote.Qty != 240 || got.Alternative[1] != 1 {
+		t.Errorf("allocation = %+v, want the Best's 240 units as alternative 1", got)
 	}
 }

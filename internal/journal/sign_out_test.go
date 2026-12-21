@@ -9,7 +9,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/zachjustice/osrs-trader/internal/auth"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/auth"
 )
 
 const signOutFarFuture = int64(999_999_999_999)

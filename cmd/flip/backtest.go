@@ -12,7 +12,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/zachjustice/osrs-trader/internal/backtest"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/backtest"
 )
 
 func resolveBacktestUniverse(source, universe string, universeFlagSet bool, itemIDs, admissionAudit string) (backtest.UniverseMode, error) {

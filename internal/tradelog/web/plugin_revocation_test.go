@@ -17,7 +17,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/zachjustice/osrs-trader/internal/auth"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/auth"
 )
 
 func meAsPlugin(s *Server, token string) *httptest.ResponseRecorder {

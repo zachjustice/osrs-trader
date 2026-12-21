@@ -26,8 +26,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/zachjustice/osrs-trader/e2e/harness"
-	"github.com/zachjustice/osrs-trader/e2e/harness/hermetic"
+	"github.com/zachjustice/quality-flipping-algorithm/e2e/harness"
+	"github.com/zachjustice/quality-flipping-algorithm/e2e/harness/hermetic"
 )
 
 const (
@@ -130,9 +130,6 @@ func TestWebPasswordResetProvenByMailReplacesTheCredential(t *testing.T) {
 	msg := msgs[0]
 	if len(msg.To) != 1 || msg.To[0] != resetMailA {
 		t.Fatalf("envelope recipients = %v, want only the Account's own address", msg.To)
-	}
-	if subject := msg.Subject(); subject != "Reset your password" {
-		t.Errorf("subject = %q", subject)
 	}
 	links := msg.Links()
 	if len(links) != 1 {

@@ -335,7 +335,7 @@ test('Account manages named Browser and RuneLite access in the compiled HTTPS de
       /Revoke This browser, created .* confirmation/,
     )
     await expect(currentConfirmation).toContainText(
-      'This signs you out of flip on this Browser.',
+      'This signs you out of QFA on this Browser.',
     )
     await currentConfirmation
       .getByRole('button', { name: /Revoke This browser, created/ })

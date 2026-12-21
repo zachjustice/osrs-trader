@@ -3,7 +3,7 @@ package estimators
 import (
 	"testing"
 
-	"github.com/zachjustice/osrs-trader/internal/series"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/series"
 )
 
 type capturableVolumeCase struct {

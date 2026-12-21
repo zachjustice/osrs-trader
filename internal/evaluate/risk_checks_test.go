@@ -4,7 +4,7 @@ import (
 	"math"
 	"testing"
 
-	"github.com/zachjustice/osrs-trader/internal/config"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/config"
 )
 
 func TestMinQtyBoundary(t *testing.T) {

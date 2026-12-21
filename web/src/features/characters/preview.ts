@@ -135,10 +135,10 @@ export function confirmedGuidance(
   connection: Connection,
 ) {
   const inactive =
-    'Its trades are still recorded. Return to RuneLite to see this in the flip panel.'
+    'Its trades are still recorded. Return to RuneLite to see this in the QFA panel.'
   switch (access) {
     case 'active':
-      return 'It can receive recommendations. Return to RuneLite: the flip panel checks again when its window is active.'
+      return 'It can receive recommendations. Return to RuneLite: the QFA panel checks again when its window is active.'
     case 'unassigned':
       return `It is not assigned to a Character slot, so it cannot receive recommendations until you assign one. ${inactive}`
     case 'cooldown':

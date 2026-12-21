@@ -3,9 +3,9 @@ package evaluate
 import (
 	"math"
 
-	"github.com/zachjustice/osrs-trader/internal/config"
-	"github.com/zachjustice/osrs-trader/internal/store"
-	"github.com/zachjustice/osrs-trader/internal/taxes"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/config"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/store"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/taxes"
 )
 
 // Gate failures a PrefilterShadow names, beside the structural checks

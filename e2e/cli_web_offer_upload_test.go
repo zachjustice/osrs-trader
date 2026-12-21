@@ -16,7 +16,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/zachjustice/osrs-trader/e2e/harness"
+	"github.com/zachjustice/quality-flipping-algorithm/e2e/harness"
 )
 
 func e2eParent(uuid, state string, filled int64, overrides ...map[string]any) map[string]any {

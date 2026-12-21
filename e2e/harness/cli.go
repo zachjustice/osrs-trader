@@ -93,7 +93,7 @@ func buildDefaultBin() string {
 
 // findRepoRoot walks up from the current process's working directory
 // looking for a directory that contains a `cmd/flip` subdirectory -- the
-// osrs-trader repo root, whose sibling is this `e2e/` module.
+// quality-flipping-algorithm repo root, whose sibling is this `e2e/` module.
 func findRepoRoot() (string, error) {
 	dir, err := os.Getwd()
 	if err != nil {

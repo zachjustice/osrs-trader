@@ -36,7 +36,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/zachjustice/osrs-trader/internal/auth"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/auth"
 )
 
 // MinRetentionDays is the shortest retention Prune accepts: the planned

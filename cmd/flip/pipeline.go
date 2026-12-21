@@ -18,14 +18,14 @@ import (
 	"sync"
 	"time"
 
-	"github.com/zachjustice/osrs-trader/internal/clock"
-	"github.com/zachjustice/osrs-trader/internal/config"
-	"github.com/zachjustice/osrs-trader/internal/evaluate"
-	"github.com/zachjustice/osrs-trader/internal/series"
-	"github.com/zachjustice/osrs-trader/internal/snapshot"
-	"github.com/zachjustice/osrs-trader/internal/store"
-	tlweb "github.com/zachjustice/osrs-trader/internal/tradelog/web"
-	"github.com/zachjustice/osrs-trader/internal/wiki"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/clock"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/config"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/evaluate"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/series"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/snapshot"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/store"
+	tlweb "github.com/zachjustice/quality-flipping-algorithm/internal/tradelog/web"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/wiki"
 )
 
 // buildLatest converts one decoded /latest row (or its absence) into an

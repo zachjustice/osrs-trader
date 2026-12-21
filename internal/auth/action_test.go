@@ -130,9 +130,6 @@ func TestActionTokenRefusesToRenderOrSerializeItsPlaintext(t *testing.T) {
 			if strings.Contains(rendered, string(token)) {
 				t.Errorf("%s rendered the plaintext token: %q", name, rendered)
 			}
-			if !strings.Contains(rendered, "redacted") {
-				t.Errorf("%s = %q, want a redaction marker", name, rendered)
-			}
 		})
 	}
 

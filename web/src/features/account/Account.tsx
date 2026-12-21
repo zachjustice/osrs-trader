@@ -325,7 +325,7 @@ function BrowserSessions({
       confirmation: `Revoke ${target}, ${identifier} confirmation`,
       action: `Revoke ${target}, ${identifier}`,
       consequence: value.current
-        ? 'This signs you out of flip on this Browser.'
+        ? 'This signs you out of QFA on this Browser.'
         : value.kind === 'plugin'
           ? 'This ends access for this Plugin session only. Its Linked device stays connected.'
           : 'This ends access for that Browser session only.',
@@ -450,7 +450,7 @@ function SignOutEverywhere({
         submitting.current = false
         setPending(false)
         setFailure(
-          `Flip could not confirm sign-out. Some sessions may still be active. ${safeMessage(error)}`,
+          `QFA could not confirm sign-out. Some sessions may still be active. ${safeMessage(error)}`,
         )
       },
     )
@@ -694,11 +694,11 @@ function allowanceText(billing: Billing) {
   const label = billing.plan === 'paid' ? 'Paid plan. Free slot' : 'Free tier'
   if (allowance.window_end_ms === null)
     return {
-      summary: `${label}: ${allowance.limit} acted-on ideas per Usage window. Your next advice request from the Character on the free slot starts a 24-hour window.`,
+      summary: `${label}: ${allowance.limit} recommendations per week. The week starts when you first ask for advice on your free character. Only buy offers based on a recommendation count.`,
       resetsAt: null,
     }
   return {
-    summary: `${label}: ${allowance.uses} of ${allowance.limit} acted-on ideas used.`,
+    summary: `${label}: ${allowance.uses} of ${allowance.limit} recommendations used this week.`,
     resetsAt: allowance.window_end_ms,
   }
 }
@@ -870,7 +870,7 @@ function Characters({
           )}
           {characters.data.characters.length === 0 ? (
             <p className="account-form">
-              No Characters are linked yet. In RuneLite, connect the flip Plugin
+              No Characters are linked yet. In RuneLite, connect the QFA Plugin
               to this Account, then log in to an ordinary world with the
               Character you want to use. The first Character you log in with is
               linked automatically.
@@ -1273,7 +1273,7 @@ export function Account({
   const user = identity.user
   if (!user) return null
   return (
-    <Page title="Account" eyebrow="YOUR FLIP ACCOUNT">
+    <Page title="Account" eyebrow="YOUR QFA ACCOUNT">
       <p className="page-intro">Manage your identity and access.</p>
       {identity.status === 'pending' && (
         <>
