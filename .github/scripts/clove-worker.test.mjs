@@ -10,7 +10,7 @@ const cloveId = "a".repeat(64);
 const standardId = "b".repeat(64);
 const lab = "/var/tmp/flip-clove.fixture";
 
-test("prepared and full bundles produce identical Git results", () => {
+test("prepared and full bundle patches apply to the original ticket checkout", () => {
   execFileSync("python3", [fileURLToPath(new URL("./clove/worker-fixture.py", import.meta.url))], { stdio: "pipe" });
 });
 
