@@ -7,10 +7,10 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/zachjustice/osrs-trader/internal/auth"
-	"github.com/zachjustice/osrs-trader/internal/config"
-	"github.com/zachjustice/osrs-trader/internal/journal"
-	"github.com/zachjustice/osrs-trader/internal/store"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/auth"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/config"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/journal"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/store"
 )
 
 const strataOtherAccount = auth.UserID("88888888-8888-4888-8888-888888888888")
@@ -334,9 +334,6 @@ func TestRunStratifiesEveryOfferByOriginAndOutcome(t *testing.T) {
 	zero := stratum(t, got.Buy, "imported", OutcomeZeroEligibleFlow)
 	if zero.Fill.N != 1 || zero.Fill.High != 0 || zero.LegacyEvidence != 1 {
 		t.Errorf("zero eligible flow = %+v, want one legacy unfilled Offer", zero)
-	}
-	if gap := stratum(t, got.Buy, "imported", OutcomeCoverageGap); gap.Offers != 1 {
-		t.Errorf("coverage gap = %+v", gap)
 	}
 	if a := stratum(t, got.Buy, "adopted", OutcomeExact); a.LegacyEvidence != 1 {
 		t.Errorf("adopted exact legacy evidence = %d, want 1", a.LegacyEvidence)

@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/zachjustice/osrs-trader/internal/evaluate"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/evaluate"
 )
 
 // The manual revisit policy at replayState's clock, on literal buckets like
@@ -305,11 +305,11 @@ func TestRevisitScheduleResolve(t *testing.T) {
 func TestPortfolioTerminalOfferKeepsSlotAndGoldUntilCollected(t *testing.T) {
 	p := NewPortfolio(1000, 1)
 	b, _ := p.OpenBuy(1, 10, 100, 0, 1800)
-	p.ApplyBuyFill(b.SlotID, 300, 4)
-	if !p.FinishBuy(b.SlotID, 2700) {
+	p.ApplyBuyFill(b.Ref(), 300, 4)
+	if !p.FinishBuy(b.Ref(), 2700) {
 		t.Fatal("FinishBuy refused an active buy")
 	}
-	if p.ApplyBuyFill(b.SlotID, 3000, 1) {
+	if p.ApplyBuyFill(b.Ref(), 3000, 1) {
 		t.Error("a terminal buy accepted a fill")
 	}
 	if got := p.FreeSlots(); got != 0 {
@@ -318,7 +318,7 @@ func TestPortfolioTerminalOfferKeepsSlotAndGoldUntilCollected(t *testing.T) {
 	if got, unc, res := p.FreeCash(), p.UncollectedCash(), p.ReservedCash(); got != 0 || unc != 600 || res != 0 {
 		t.Errorf("free %d uncollected %d reserved %d, want 0 / 600 / 0", got, unc, res)
 	}
-	if _, filled, ok := p.CollectBuy(b.SlotID); !ok || filled != 4 {
+	if _, filled, ok := p.CollectBuy(b.Ref()); !ok || filled != 4 {
 		t.Fatalf("CollectBuy = %d, %v; want 4 units", filled, ok)
 	}
 	if got := p.FreeCash(); got != 600 {
@@ -326,12 +326,12 @@ func TestPortfolioTerminalOfferKeepsSlotAndGoldUntilCollected(t *testing.T) {
 	}
 
 	s, _ := p.OpenSell(1, 4, 110, 2, 2700, 4500)
-	p.ApplySellFill(s.SlotID, 3000, 4)
-	p.FinishSell(s.SlotID, 3000)
+	p.ApplySellFill(s.Ref(), 3000, 4)
+	p.FinishSell(s.Ref(), 3000)
 	if got := p.FreeCash(); got != 600 {
 		t.Errorf("free cash after the sell completed = %d, want 600 until collection", got)
 	}
-	if gp, unsold, departed, ok := p.CollectSell(s.SlotID); !ok || !departed || gp != 432 || unsold != 0 {
+	if gp, unsold, departed, ok := p.CollectSell(s.Ref()); !ok || !departed || gp != 432 || unsold != 0 {
 		t.Errorf("CollectSell = %d gp, %d unsold, departed %v, ok %v; want 432, 0, true, true", gp, unsold, departed, ok)
 	}
 	if got := p.FreeSlots(); got != 1 {

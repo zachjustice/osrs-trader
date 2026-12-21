@@ -71,11 +71,11 @@ import (
 	"fmt"
 	"sort"
 
-	"github.com/zachjustice/osrs-trader/internal/config"
-	"github.com/zachjustice/osrs-trader/internal/estimators"
-	"github.com/zachjustice/osrs-trader/internal/evaluate"
-	"github.com/zachjustice/osrs-trader/internal/series"
-	"github.com/zachjustice/osrs-trader/internal/taxes"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/config"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/estimators"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/evaluate"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/series"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/taxes"
 )
 
 // Event priorities within one timestamp. Fills land before closes, so a buy
@@ -131,6 +131,9 @@ type replayEvent struct {
 	ord   int
 	kind  evKind
 	trade *replayTrade
+	// offer is the Offer that scheduled a fill or close; apply refuses the
+	// event unless that Offer is still the trade's and still in its slot.
+	offer OfferRef
 	qty   int
 }
 
@@ -172,7 +175,7 @@ type replayTrade struct {
 	// Buy leg, all known at selection: the buy fill is a pure function of
 	// market data and the order, so simulating it at open costs nothing and
 	// changes nothing the decision could see.
-	buySlot     int
+	buyOffer    OfferRef
 	buyDeadline int64
 	// buyCancelAt is the manual revisit that cancels the buy if it has not
 	// completed by then; zero under zero-delay or when no revisit before the
@@ -188,7 +191,7 @@ type replayTrade struct {
 	// Sell leg, known only once the buy offer closes: the window it is
 	// walked over starts there.
 	sellPlaced   bool
-	sellSlot     int
+	sellOffer    OfferRef
 	sellPlacedTS int64
 	sellDeadline int64
 	sellTouched  bool
@@ -453,21 +456,24 @@ func (r *replayState) check(ts int64) error {
 
 func (r *replayState) apply(ev replayEvent) error {
 	tr := ev.trade
+	if err := r.checkOwner(ev); err != nil {
+		return err
+	}
 	switch ev.kind {
 	case evRevisit:
 		return r.revisit(ev.ts)
 	case evLiquidate:
 		return r.liquidate(ev.ts)
 	case evBuyFill:
-		if !r.pf.ApplyBuyFill(tr.buySlot, ev.ts, ev.qty) {
-			return fmt.Errorf("backtest replay at ts %d: buy fill on closed slot %d (item %d)", ev.ts, tr.buySlot, tr.item.Meta.ID)
+		if !r.pf.ApplyBuyFill(tr.buyOffer, ev.ts, ev.qty) {
+			return fmt.Errorf("backtest replay at ts %d: buy fill on closed offer %+v (item %d)", ev.ts, tr.buyOffer, tr.item.Meta.ID)
 		}
 		// Records units and nothing else. Acquiring the first unit no longer
 		// makes anything sellable: the sell offer waits for the buy to close.
 		tr.bought += ev.qty
 	case evSellFill:
-		if !r.pf.ApplySellFill(tr.sellSlot, ev.ts, ev.qty) {
-			return fmt.Errorf("backtest replay at ts %d: sell fill on closed slot %d (item %d)", ev.ts, tr.sellSlot, tr.item.Meta.ID)
+		if !r.pf.ApplySellFill(tr.sellOffer, ev.ts, ev.qty) {
+			return fmt.Errorf("backtest replay at ts %d: sell fill on closed offer %+v (item %d)", ev.ts, tr.sellOffer, tr.item.Meta.ID)
 		}
 		tr.sold += ev.qty
 		if tr.origin != nil {
@@ -477,7 +483,7 @@ func (r *replayState) apply(ev replayEvent) error {
 		// same arithmetic holds; its gain or loss is the lot's trade's.
 		r.credit(tr.lot(), ev.ts, float64(ev.qty)*netUnitPnL(tr.item.Meta.ID, tr.quote.Buy, tr.quote.Sell))
 		if !r.manual() {
-			if _, _, _, ok := r.pf.CollectSell(tr.sellSlot); !ok {
+			if _, _, _, ok := r.pf.CollectSell(tr.sellOffer); !ok {
 				return fmt.Errorf("backtest replay at ts %d: collecting a sell that holds no slot (item %d)", ev.ts, tr.item.Meta.ID)
 			}
 		}
@@ -506,6 +512,30 @@ func (r *replayState) apply(ev replayEvent) error {
 		if !r.manual() {
 			return r.collectSell(tr, ev.ts)
 		}
+	}
+	return nil
+}
+
+// checkOwner refuses an Offer event whose Offer is not its trade's current
+// leg on that side, before anything is modified. The Portfolio then refuses
+// one whose Offer has left its slot, so a stale event can reach neither the
+// trade nor an Offer that later reused the slot.
+func (r *replayState) checkOwner(ev replayEvent) error {
+	tr := ev.trade
+	var own OfferRef
+	switch ev.kind {
+	case evBuyFill, evBuyClose:
+		own = tr.buyOffer
+	case evSellFill, evSellClose:
+		if !tr.sellPlaced {
+			return fmt.Errorf("backtest replay at ts %d: sell event for offer %+v before its sell was placed (item %d)", ev.ts, ev.offer, tr.item.Meta.ID)
+		}
+		own = tr.sellOffer
+	default:
+		return nil
+	}
+	if ev.offer != own {
+		return fmt.Errorf("backtest replay at ts %d: event for offer %+v reached its trade's offer %+v (item %d)", ev.ts, ev.offer, own, tr.item.Meta.ID)
 	}
 	return nil
 }
@@ -567,7 +597,7 @@ func (r *replayState) revisit(ts int64) error {
 // finishBuy ends the trade's buy at ts: completed when it filled its whole
 // order, cancelled otherwise. A buy that acquired nothing ends its trade.
 func (r *replayState) finishBuy(tr *replayTrade, ts int64) error {
-	if !r.pf.FinishBuy(tr.buySlot, ts) {
+	if !r.pf.FinishBuy(tr.buyOffer, ts) {
 		return fmt.Errorf("backtest replay at ts %d: ending a buy that is not active (item %d)", ts, tr.item.Meta.ID)
 	}
 	tr.buyClosed, tr.buyCloseTS, tr.buyCompleted = true, ts, tr.bought == tr.qty
@@ -584,7 +614,7 @@ func (r *replayState) finishBuy(tr *replayTrade, ts int64) error {
 // gold reaches free cash, the slot clears, and the slot time is charged
 // through this Departure.
 func (r *replayState) departBuy(tr *replayTrade, ts int64) error {
-	if _, _, ok := r.pf.CollectBuy(tr.buySlot); !ok {
+	if _, _, ok := r.pf.CollectBuy(tr.buyOffer); !ok {
 		return fmt.Errorf("backtest replay at ts %d: collecting a buy that has not ended (item %d)", ts, tr.item.Meta.ID)
 	}
 	tr.buyDepartTS = ts
@@ -594,7 +624,7 @@ func (r *replayState) departBuy(tr *replayTrade, ts int64) error {
 
 // finishSell ends the trade's sell at ts, completed or cancelled.
 func (r *replayState) finishSell(tr *replayTrade, ts int64) error {
-	if !r.pf.FinishSell(tr.sellSlot, ts) {
+	if !r.pf.FinishSell(tr.sellOffer, ts) {
 		return fmt.Errorf("backtest replay at ts %d: ending a sell that is not active (item %d)", ts, tr.item.Meta.ID)
 	}
 	tr.sellClosed, tr.sellCloseTS, tr.sellCompleted = true, ts, tr.sold == tr.finalBought
@@ -615,7 +645,7 @@ func (r *replayState) collectSell(tr *replayTrade, ts int64) error {
 	// portfolio rather than recomputed as bought-minus-sold: the offer was
 	// placed for exactly the units the collected buy had acquired, so there
 	// is one number here and it should have one source.
-	_, leftover, departed, ok := r.pf.CollectSell(tr.sellSlot)
+	_, leftover, departed, ok := r.pf.CollectSell(tr.sellOffer)
 	if !ok {
 		return fmt.Errorf("backtest replay at ts %d: collecting a sell that holds no slot (item %d)", ts, tr.item.Meta.ID)
 	}
@@ -667,7 +697,7 @@ func (r *replayState) placeSellFor(tr *replayTrade, ts, windowS int64) error {
 		return fmt.Errorf("backtest replay at ts %d: no free slot for the sell offer of the buy that just closed (item %d)", ts, tr.item.Meta.ID)
 	}
 	tr.sellPlaced = true
-	tr.sellSlot = offer.SlotID
+	tr.sellOffer = offer.Ref()
 	tr.sellPlacedTS = ts
 	tr.sellDeadline = ts + windowS
 	tr.sellCancelAt = cancelAt
@@ -681,19 +711,19 @@ func (r *replayState) placeSellFor(tr *replayTrade, ts, windowS int64) error {
 
 	for _, f := range out.Fills {
 		r.push(replayEvent{ts: f.Timestamp, prio: prioFill, seq: tr.seq, ord: ordSellFill,
-			kind: evSellFill, trade: tr, qty: f.Quantity})
+			kind: evSellFill, trade: tr, offer: tr.sellOffer, qty: f.Quantity})
 	}
-	r.pushClose(tr, evSellClose, tr.sellDeadline, out.CompleteTS)
+	r.pushClose(tr, evSellClose, tr.sellOffer, tr.sellDeadline, out.CompleteTS)
 	return nil
 }
 
 // pushClose schedules an Offer's end. Under zero-delay that is its
 // completion or its deadline, whichever comes first. Under manual revisits
 // only a completion is an event; a cancellation is a revisit's action.
-func (r *replayState) pushClose(tr *replayTrade, kind evKind, deadlineTS int64, completeTS *int64) {
+func (r *replayState) pushClose(tr *replayTrade, kind evKind, offer OfferRef, deadlineTS int64, completeTS *int64) {
 	if r.manual() {
 		if completeTS != nil {
-			r.push(replayEvent{ts: *completeTS, prio: prioClose, seq: tr.seq, kind: kind, trade: tr})
+			r.push(replayEvent{ts: *completeTS, prio: prioClose, seq: tr.seq, kind: kind, trade: tr, offer: offer})
 		}
 		return
 	}
@@ -701,7 +731,7 @@ func (r *replayState) pushClose(tr *replayTrade, kind evKind, deadlineTS int64, 
 	if completeTS != nil && *completeTS < closeTS {
 		closeTS = *completeTS
 	}
-	r.push(replayEvent{ts: closeTS, prio: prioClose, seq: tr.seq, kind: kind, trade: tr})
+	r.push(replayEvent{ts: closeTS, prio: prioClose, seq: tr.seq, kind: kind, trade: tr, offer: offer})
 }
 
 // openTrade turns one chosen quote into a live buy offer plus its whole
@@ -738,7 +768,7 @@ func (r *replayState) openTrade(t0 int64, it *itemSeries, q evaluate.Quote) erro
 	tax := taxes.GeTaxDefault(q.Sell, int(it.Meta.ID))
 	tr := &replayTrade{
 		seq: len(r.trades), cycleTS: t0, item: it, quote: q, qty: qty,
-		buySlot: offer.SlotID, buyDeadline: offer.DeadlineTS, buyCancelAt: cancelAt,
+		buyOffer: offer.Ref(), buyDeadline: offer.DeadlineTS, buyCancelAt: cancelAt,
 		buyFills: out.Fills, finalBought: out.Bought, buyTouched: out.TouchTS != nil,
 		netUnit: int64(q.Sell - tax), status: "open-buy",
 	}
@@ -754,9 +784,9 @@ func (r *replayState) openTrade(t0 int64, it *itemSeries, q evaluate.Quote) erro
 
 	for _, f := range out.Fills {
 		r.push(replayEvent{ts: f.Timestamp, prio: prioFill, seq: tr.seq, ord: ordBuyFill,
-			kind: evBuyFill, trade: tr, qty: f.Quantity})
+			kind: evBuyFill, trade: tr, offer: tr.buyOffer, qty: f.Quantity})
 	}
-	r.pushClose(tr, evBuyClose, tr.buyDeadline, out.CompleteTS)
+	r.pushClose(tr, evBuyClose, tr.buyOffer, tr.buyDeadline, out.CompleteTS)
 	return r.check(t0)
 }
 

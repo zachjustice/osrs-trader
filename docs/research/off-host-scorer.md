@@ -1,6 +1,6 @@
 # Moving the market scorer off the web host
 
-Research for [#505](https://github.com/zachjustice/osrs-trader/issues/505).
+Research for [#505](https://github.com/zachjustice/quality-flipping-algorithm/issues/505).
 [ADR 0021](../adr/0021-score-the-market-outside-flip-web.md) put the scheduler
 cycle in its own process, `flip scorer`, on the web host. This note works out
 what moving that process to a second host would take, and recommends a host, a
@@ -38,7 +38,7 @@ below, and only after the measurements in ticket A confirm the estimates here.
 
 **Why move.** On one 1 GiB host, the scorer and `flip web` together fail the
 512 MiB memory gate at every publish: 594 MiB, with the scorer at 319 MiB
-([#506](https://github.com/zachjustice/osrs-trader/issues/506#issuecomment-6565877277)).
+([#506](https://github.com/zachjustice/quality-flipping-algorithm/issues/506#issuecomment-6565877277)).
 During a cycle, requests also still run slower: 458.5 ms p95, against at most
 about 357 ms for the soak overall. A second host takes away the scorer's whole
 memory peak, its CPU and `market.db`'s page cache, and gives `flip web` the
@@ -55,9 +55,9 @@ person with the production numbers in hand.
 ## What the scorer needs, re-derived
 
 The ticket's figures come from the
-[2026-10-31 load report](https://github.com/zachjustice/osrs-trader/issues/463#issuecomment-6538992806),
+[2026-10-31 load report](https://github.com/zachjustice/quality-flipping-algorithm/issues/463#issuecomment-6538992806),
 when the cycle still ran inside `flip web`. The scorer now runs on its own
-([#506, 2026-11-01](https://github.com/zachjustice/osrs-trader/issues/506#issuecomment-6565877277)),
+([#506, 2026-11-01](https://github.com/zachjustice/quality-flipping-algorithm/issues/506#issuecomment-6565877277)),
 so its needs can be measured directly.
 
 | Need | Ticket's summary | Re-derived |
@@ -150,7 +150,7 @@ Sources: [Droplet pricing](https://www.digitalocean.com/pricing/droplets),
   overage costs "$0.01 per GiB". Inbound is free. VPC traffic "doesn't count
   against bandwidth usage".
 - The production host is already a DigitalOcean droplet (`DO-Regular`, x86_64,
-  in the [load report](https://github.com/zachjustice/osrs-trader/issues/463#issuecomment-6538992806)).
+  in the [load report](https://github.com/zachjustice/quality-flipping-algorithm/issues/463#issuecomment-6538992806)).
   The scorer would use the same image, tooling, region and build.
 - **Meets the needs?** The $6 plan does: about 512 MiB used of 1 GiB, about
   15% of a vCPU, 25 GiB of disk (about six years at 10 MB a day). Its 1,000 GiB
@@ -211,7 +211,7 @@ What a second IP changes:
   calls to the new IP. `flip web` keeps only on-demand Quote timeseries calls.
   The wiki sees the same volume, split over two addresses.
 - **The user agent must go with them.** `config.UserAgent` defaults to
-  `flip-research/1.0 - contact: …` ([config.go](../../internal/config/config.go)),
+  `quality-flipping-algorithm/1.0 - contact: …` ([config.go](../../internal/config/config.go)),
   and the market processes read their own `config.yaml`. The new host must not
   fall back to a blocked default. `flip`'s client sets the configured agent on
   every request ([wiki.go](../../internal/wiki/wiki.go)).
@@ -339,7 +339,7 @@ bytes, each bool as one byte, and integers and lengths as varints. A
 | **Total** | | **about 26–32 MB** |
 
 **Measured:** production's `current` was **28,684,418 bytes (27.4 MiB)** on
-2026-11-01 ([#506](https://github.com/zachjustice/osrs-trader/issues/506#issuecomment-6565877277)).
+2026-11-01 ([#506](https://github.com/zachjustice/quality-flipping-algorithm/issues/506#issuecomment-6565877277)).
 The estimate holds.
 
 **Compression, estimated locally.** I rebuilt only the `Listed` part, the

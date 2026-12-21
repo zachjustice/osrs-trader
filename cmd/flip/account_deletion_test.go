@@ -8,9 +8,9 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/zachjustice/osrs-trader/internal/accounts"
-	"github.com/zachjustice/osrs-trader/internal/billing"
-	"github.com/zachjustice/osrs-trader/internal/journal"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/accounts"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/billing"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/journal"
 )
 
 func setNow(t *testing.T, ms int64) {

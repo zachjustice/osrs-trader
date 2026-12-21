@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"math"
 
-	"github.com/zachjustice/osrs-trader/internal/config"
-	"github.com/zachjustice/osrs-trader/internal/evaluate"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/config"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/evaluate"
 )
 
 // Causes a shadow admission audit attributes a candidate's fate to. Each

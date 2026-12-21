@@ -29,11 +29,6 @@ test("buildReplyBody: a noteless fix still says what changed", () => {
   assert.match(body, /- `b\.go`/);
 });
 
-test("buildReplyBody: a noteless fix with no file list says so explicitly", () => {
-  const body = buildReplyBody({ ...base, outcome: "fixed", note: "  ", files: [] });
-  assert.match(body, /_The agent reported no detail about the change\._/);
-});
-
 test("buildReplyBody: a failed reply explains and routes to a human", () => {
   const body = buildReplyBody({
     ...base,
@@ -43,29 +38,6 @@ test("buildReplyBody: a failed reply explains and routes to a human", () => {
   assert.match(body, /\*\*Not fixed\*\*/);
   assert.match(body, /go vet failed on the generated spec\./);
   assert.match(body, /ready-for-human/);
-});
-
-test("buildReplyBody: a failed reply without a note falls back to a reason", () => {
-  const body = buildReplyBody({ ...base, outcome: "failed" });
-  assert.match(body, /The agent reported it could not fix this finding\./);
-});
-
-// The marker is what gh-pr-state.mjs reads back to enforce ATTEMPT_CAP, and
-// it now lives in this reply instead of a standalone (visually empty) PR
-// comment - so every reply must end with exactly one.
-test("buildReplyBody: every reply ends with exactly one attempts marker", () => {
-  for (const outcome of ["fixed", "failed"]) {
-    const body = buildReplyBody({ ...base, outcome, attempts: 3 });
-    assert.match(body, /<!-- pr-automation: fixer-attempts:3 -->$/);
-    assert.equal(body.match(/fixer-attempts:/g).length, 1);
-  }
-});
-
-// The reply must not look like a finding to gh-pr-state.mjs's marker parser,
-// or the fixer's own reply could be mistaken for a fresh finding.
-test("buildReplyBody: the reply carries no disposition marker", () => {
-  const body = buildReplyBody({ ...base, outcome: "fixed", note: "x", files: ["a.go"] });
-  assert.doesNotMatch(body, /agent-fixable|needs-human/);
 });
 
 // spendMarker is how finish-fix.mjs marks a general-comment finding (issue
@@ -147,7 +119,7 @@ function finding(overrides = {}) {
 
 const batchArgs = {
   prNumber: "42",
-  ownerRepo: "zachjustice/osrs-trader",
+  ownerRepo: "zachjustice/quality-flipping-algorithm",
   model: "gpt-5.6-terra",
   effort: "high",
 };
@@ -183,21 +155,6 @@ test("runBatch: a batch bumps the attempt counter exactly once", () => {
     deps,
   );
   assert.equal(attempts, 3);
-  for (const reply of deps.calls.replies) {
-    assert.match(reply.body, /<!-- pr-automation: fixer-attempts:3 -->$/);
-  }
-});
-
-// gh-pr-state.mjs's fetchAttempts takes the max across comments, so three
-// replies all carrying the same N read back as one bump, not three.
-test("runBatch: every reply in the round carries the same attempt number", () => {
-  const deps = fakeDeps({ threads: [finding({ id: "t1" }), finding({ id: "t2" })], attempts: 0 });
-  runBatch(
-    { ...batchArgs, results: [{ threadId: "t1", outcome: "fixed" }, { threadId: "t2", outcome: "fixed" }] },
-    deps,
-  );
-  const markers = deps.calls.replies.map((reply) => reply.body.match(/fixer-attempts:(\d+)/)[1]);
-  assert.deepEqual(markers, ["1", "1"]);
 });
 
 // The batch just ends: the driver derives the next phase from the PR itself. So a

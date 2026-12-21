@@ -17,9 +17,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/zachjustice/osrs-trader/internal/config"
-	"github.com/zachjustice/osrs-trader/internal/evaluate"
-	"github.com/zachjustice/osrs-trader/internal/store"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/config"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/evaluate"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/store"
 )
 
 // This file is an env-gated EXPERIMENT DRIVER, not an ordinary regression
@@ -192,19 +192,29 @@ func TestSweepIndependentHorizonMatrix(t *testing.T) {
 	}
 
 	cells := runHorizonMatrix(t, setup, specs)
-	if err := verifyHorizonMatrix(setup.Universe, cells); err != nil {
-		t.Fatalf("comparability invariant failed; refusing to write summary: %v", err)
-	}
-
-	summary := summarizeHorizonMatrix(setup, cells)
-	if err := writeJSONAtomic(filepath.Join(setup.OutDir, "summary.json"), summary); err != nil {
-		t.Fatal(err)
-	}
-	report := renderHorizonMatrixSummary(summary)
-	if err := writeFileAtomic(filepath.Join(setup.OutDir, "summary.md"), []byte(report)); err != nil {
+	report, err := publishHorizonMatrix(setup, cells)
+	if err != nil {
 		t.Fatal(err)
 	}
 	t.Log("\n" + report)
+}
+
+// publishHorizonMatrix writes summary.json and summary.md only for a matrix
+// that passes verifyHorizonMatrix; the renderer assumes every requested cell
+// is present exactly once.
+func publishHorizonMatrix(setup horizonMatrixSetup, cells []horizonMatrixCell) (string, error) {
+	if err := verifyHorizonMatrix(setup.Universe, cells); err != nil {
+		return "", fmt.Errorf("matrix invariant failed; refusing to write summary: %w", err)
+	}
+	summary := summarizeHorizonMatrix(setup, cells)
+	if err := writeJSONAtomic(filepath.Join(setup.OutDir, "summary.json"), summary); err != nil {
+		return "", err
+	}
+	report := renderHorizonMatrixSummary(summary)
+	if err := writeFileAtomic(filepath.Join(setup.OutDir, "summary.md"), []byte(report)); err != nil {
+		return "", err
+	}
+	return report, nil
 }
 
 func loadHorizonMatrixSetup(t *testing.T) horizonMatrixSetup {
@@ -456,6 +466,69 @@ func runHorizonMatrixCell(setup horizonMatrixSetup, identity horizonMatrixIdenti
 }
 
 func verifyHorizonMatrix(universe UniverseMode, cells []horizonMatrixCell) error {
+	if err := verifyRequestedHorizonMatrix(universe, cells); err != nil {
+		return err
+	}
+	return verifyHorizonMatrixComparability(universe, cells)
+}
+
+// verifyRequestedHorizonMatrix checks what the per-span cell count cannot:
+// that, with that count, each span holds every requested buy/sell pair exactly
+// once; that each cell's grid is exactly the one its buy window steps out from
+// the common start; and that each market identifier present is non-empty. A
+// duplicate in place of a missing pair, or an unrequested window, keeps the
+// count at 36.
+func verifyRequestedHorizonMatrix(universe UniverseMode, cells []horizonMatrixCell) error {
+	requested := make(map[float64]bool, len(horizonMatrixWindows))
+	for _, w := range horizonMatrixWindows {
+		requested[w] = true
+	}
+	type pair struct{ h, s float64 }
+	seen := make(map[string]map[pair]bool, len(horizonMatrixSpans))
+	for _, span := range horizonMatrixSpans {
+		seen[span.Name] = make(map[pair]bool, len(horizonMatrixWindows)*len(horizonMatrixWindows))
+	}
+	for _, cell := range cells {
+		id := cell.Identity
+		label := fmt.Sprintf("%s H=%g S=%g", id.Span.Name, id.HorizonHours, id.SellWindowHours)
+		spanSeen, ok := seen[id.Span.Name]
+		if !ok {
+			return fmt.Errorf("%s is not a requested span", label)
+		}
+		if !requested[id.HorizonHours] || !requested[id.SellWindowHours] {
+			return fmt.Errorf("%s is not a requested buy/sell pair", label)
+		}
+		p := pair{id.HorizonHours, id.SellWindowHours}
+		if spanSeen[p] {
+			return fmt.Errorf("%s appears more than once", label)
+		}
+		spanSeen[p] = true
+
+		r := cell.Result
+		// The replay steps from StartTS by the buy window while a start is at
+		// or before the cap, so the final start and the count are both fixed.
+		stepS := int64(id.HorizonHours * 3600)
+		steps := (id.Span.LastDecisionTS - id.Span.StartTS) / stepS
+		if want := id.Span.StartTS + steps*stepS; r.EndTS != want {
+			return fmt.Errorf("%s EndTS=%d, want final grid start %d", label, r.EndTS, want)
+		}
+		if want := int(steps) + 1; r.Cycles != want {
+			return fmt.Errorf("%s Cycles=%d, want %d grid starts", label, r.Cycles, want)
+		}
+		if r.UniverseSHA256 != nil && *r.UniverseSHA256 == "" {
+			return fmt.Errorf("%s has an empty universe identity hash", label)
+		}
+		if universe == UniversePrefilter && r.Admission != nil && r.Admission.SHA256 == "" {
+			return fmt.Errorf("%s has an empty admission identity hash", label)
+		}
+	}
+	return nil
+}
+
+// verifyHorizonMatrixComparability checks that the cells of each span were
+// measured over the same span, universe and admission, with realized
+// Slot-hour results to compare.
+func verifyHorizonMatrixComparability(universe UniverseMode, cells []horizonMatrixCell) error {
 	if len(cells) != len(horizonMatrixSpans)*len(horizonMatrixWindows)*len(horizonMatrixWindows) {
 		return fmt.Errorf("got %d cells, want %d", len(cells), len(horizonMatrixSpans)*len(horizonMatrixWindows)*len(horizonMatrixWindows))
 	}

@@ -180,7 +180,7 @@ func Default() Config {
 		HorizonHours:               4,
 		SellWindowHours:            4,
 
-		UserAgent:   "flip-research/1.0 - contact: claude@zachjustice.dev",
+		UserAgent:   "quality-flipping-algorithm/1.0 - contact: claude@zachjustice.dev",
 		DBPath:      "data/market.db",
 		JournalPath: "data/journal.db",
 		CacheDir:    ".cache",

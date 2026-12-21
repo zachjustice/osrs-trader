@@ -1,0 +1,123 @@
+package calibrate
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"maps"
+	"slices"
+
+	"github.com/zachjustice/quality-flipping-algorithm/internal/journal"
+)
+
+// WriteCounts runs inside calibrate to share its selection and grouping rules.
+func WriteCounts(w io.Writer, path, user string) error {
+	j, u, err := journal.OpenForUserReadOnly(path, "--user", user)
+	if err != nil {
+		return err
+	}
+	defer j.Close()
+	ctx := context.Background()
+	list, err := u.Characters().List(ctx, 0)
+	if err != nil {
+		return err
+	}
+	start, end := int64(1792972800), int64(1797120000)
+	const fourHours = 4 * 3600 * 1000
+	filter := Selection{StartTS: &start, EndTS: &end, Origin: "posted", TierMinutes: 480}
+	type population struct {
+		total, full, linked480, linkedFull, selected, undated int
+		days, weeks                                           map[clusterKey]bool
+	}
+	sides := map[bool]*population{}
+	for _, buy := range []bool{true, false} {
+		sides[buy] = &population{days: map[clusterKey]bool{}, weeks: map[clusterKey]bool{}}
+	}
+	rows := map[string]int{}
+	for _, c := range list.Characters {
+		pf, err := u.CharacterPortfolio(ctx, c.CharacterID)
+		if err != nil {
+			return err
+		}
+		offers, err := pf.Offers().AllOffers()
+		if err != nil {
+			return err
+		}
+		decisions, err := pf.AllDecisions()
+		if err != nil {
+			return err
+		}
+		recs, err := pf.AllRecommendations()
+		if err != nil {
+			return err
+		}
+		suggestions, err := pf.LoadSuggestions(nil, nil)
+		if err != nil {
+			return err
+		}
+		links := linkSuggestions(decisions, recs, suggestions)
+		ids := map[string]bool{}
+		for _, o := range offers {
+			if o.PostedAtMs == nil {
+				sides[o.IsBuy].undated++
+				continue
+			}
+			if t := *o.PostedAtMs; t >= start*1000 && t < end*1000 {
+				ids[o.UUID] = true
+			}
+		}
+		timing, err := pf.Offers().TimingObservations(ids)
+		if err != nil {
+			return err
+		}
+		for _, o := range offers {
+			if !ids[o.UUID] {
+				continue
+			}
+			p := sides[o.IsBuy]
+			p.total++
+			link := links[o.UUID]
+			r := link.context
+			label := "unlinked -"
+			full := *o.PostedAtMs <= end*1000-fourHours
+			if full {
+				p.full++
+			}
+			if r.Linked {
+				label = fmt.Sprintf("%d %d", r.Semantics, r.TierMinutes)
+				if r.TierMinutes == filter.TierMinutes {
+					p.linked480++
+					if full {
+						p.linkedFull++
+					}
+				}
+			}
+			status := executionStatus(o, timing.ByOffer[o.UUID])
+			rows[fmt.Sprintf("%s %s %s %s %t", sideName587(o.IsBuy), o.Origin, label, status, full)]++
+			if filter.include(o, fourHours, r, &SelectionCounts{}) {
+				p.selected++
+				s := sampledOffer{atMs: link.exposureAtMs}
+				s.bound.itemID = o.ItemID
+				p.days[clusterOf(ClusterItemDay, s)] = true
+				p.weeks[clusterOf(ClusterTimeBlock, s)] = true
+			}
+		}
+	}
+	fmt.Fprintln(w, "side origin semantics tier_minutes execution full_window count")
+	for _, k := range slices.Sorted(maps.Keys(rows)) {
+		fmt.Fprintln(w, k, rows[k])
+	}
+	fmt.Fprintln(w, "side period full linked480 linked480_full posted_linked480_full item_days seven_day_blocks undated_outside_period")
+	for _, buy := range []bool{true, false} {
+		p := sides[buy]
+		fmt.Fprintln(w, sideName587(buy), p.total, p.full, p.linked480, p.linkedFull, p.selected, len(p.days), len(p.weeks), p.undated)
+	}
+	return nil
+}
+
+func sideName587(buy bool) string {
+	if buy {
+		return "buy"
+	}
+	return "sell"
+}

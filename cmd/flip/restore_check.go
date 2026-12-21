@@ -15,9 +15,9 @@ import (
 	"filippo.io/age"
 	"github.com/spf13/cobra"
 
-	"github.com/zachjustice/osrs-trader/internal/auth"
-	"github.com/zachjustice/osrs-trader/internal/journal"
-	"github.com/zachjustice/osrs-trader/internal/journalbackup"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/auth"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/journal"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/journalbackup"
 )
 
 // restore-check turns a downloaded backup into a copy no server could use to

@@ -48,8 +48,8 @@ export function ForgotPassword({
       ) : (
         <>
           <p className="page-intro">
-            Enter your Account’s email address and flip will send a reset link
-            if it can.
+            Enter your Account’s email address and QFA will send a reset link if
+            it can.
           </p>
           <form
             ref={formRef}

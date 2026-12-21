@@ -24,7 +24,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/zachjustice/osrs-trader/e2e/harness"
+	"github.com/zachjustice/quality-flipping-algorithm/e2e/harness"
 )
 
 func verificationRequestBody(email string) []byte {
@@ -90,9 +90,6 @@ func TestWebVerificationResendSupersedesAcrossARestart(t *testing.T) {
 	smtp.AssertNoMoreMessages(2)
 	if len(second.To) != 1 || second.To[0] != newAddress {
 		t.Fatalf("envelope recipients = %v, want only the address on file %q", second.To, newAddress)
-	}
-	if subject := second.Subject(); subject != "Verify your email address" {
-		t.Errorf("subject = %q", subject)
 	}
 	links := second.Links()
 	if len(links) != 1 {

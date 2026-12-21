@@ -154,6 +154,21 @@ func TestMergeParentsTerminalIsFinal(t *testing.T) {
 	if res := f.merge(t, f.b, parent("o2", "CANCELLED_BUY", 30)); !sameCounts(res, (ParentMergeResult{Unresolved: 1})) {
 		t.Fatalf("under-filled terminal result = %+v", res)
 	}
+	// A genuine full completion from the other device, after that refused
+	// cancellation, credits the device that completed it. Both devices share
+	// the Account, so only device_id can tell them apart.
+	done := parent("o2", "BOUGHT", 100)
+	done.CompletedAtMs = i64(950)
+	if res := f.merge(t, f.b, done); !sameCounts(res, (ParentMergeResult{Accepted: 1})) {
+		t.Fatalf("completion result = %+v", res)
+	}
+	// Neither a repeat of the completion nor older open evidence from the
+	// starting device takes the credit back.
+	f.merge(t, f.a, done)
+	f.merge(t, f.a, parent("o2", "BUYING", 50))
+	if o, dev := f.row(t, "o2"); o.State != "BOUGHT" || o.QtyFilled != 100 || *o.CompletedAtMs != 950 || dev != "device-b" {
+		t.Fatalf("completed o2 = %+v dev=%s, want BOUGHT 100 by device-b", o, dev)
+	}
 	// And open evidence past a final fill.
 	f.merge(t, f.a, parent("o3", "CANCELLED_BUY", 30))
 	if res := f.merge(t, f.b, parent("o3", "BUYING", 50)); !sameCounts(res, (ParentMergeResult{Unresolved: 1})) {

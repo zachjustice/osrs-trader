@@ -1,6 +1,6 @@
 # How often a buy quote trails a rising market
 
-Research for [#433](https://github.com/zachjustice/osrs-trader/issues/433).
+Research for [#433](https://github.com/zachjustice/quality-flipping-algorithm/issues/433).
 The buy level (`cleanLevel`) and `p_buy` (`estimators.TouchStats`) both come
 from the lookback window, and nothing compares the proposed buy to the market
 now. This note measures how often a graded `no_fill` suggestion met an empirical

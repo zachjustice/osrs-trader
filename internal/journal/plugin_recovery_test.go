@@ -8,7 +8,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/zachjustice/osrs-trader/internal/auth"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/auth"
 )
 
 // plugin_recovery_test.go covers recovery: a retry of a committed refresh

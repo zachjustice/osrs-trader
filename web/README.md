@@ -1,4 +1,4 @@
-# flip web client
+# Quality Flipping Algorithm (QFA) web client
 
 The Go-served React application has strict TypeScript foundations, sign-in,
 Characters, Account and History pages, and a native Plugin decision bridge.

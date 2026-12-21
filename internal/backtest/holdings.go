@@ -5,10 +5,10 @@ import (
 	"math"
 	"sort"
 
-	"github.com/zachjustice/osrs-trader/internal/estimators"
-	"github.com/zachjustice/osrs-trader/internal/evaluate"
-	"github.com/zachjustice/osrs-trader/internal/series"
-	"github.com/zachjustice/osrs-trader/internal/taxes"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/estimators"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/evaluate"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/series"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/taxes"
 )
 
 // Holdings, their valuation, explicit liquidation, and the conservation
@@ -521,7 +521,7 @@ func (r *replayState) boundaryPositions(bs *BoundaryState) {
 		} else {
 			o.Side, o.PlacedTS, o.DeadlineTS, o.Qty, o.Filled = "sell", tr.sellPlacedTS, tr.sellDeadline, tr.finalBought, tr.sold
 			for _, s := range r.pf.OpenSellOffers() {
-				if s.SlotID == tr.sellSlot {
+				if s.Ref() == tr.sellOffer {
 					o.UncollectedGP = s.Uncollected
 				}
 			}

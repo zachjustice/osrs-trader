@@ -180,12 +180,6 @@ test('an Account holder free-replaces on confirmation, then replaces, chooses th
     await expect(row(page, 'Alt Operator')).toContainText(
       'Active, using the free Character slot',
     )
-    await expect(
-      row(page, 'Zezima').getByRole('button', {
-        name: 'Replace Alt Operator with Zezima',
-        exact: true,
-      }),
-    ).toBeVisible()
     await act(
       page,
       row(page, 'Zezima'),

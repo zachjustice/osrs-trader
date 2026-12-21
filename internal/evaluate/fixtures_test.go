@@ -6,7 +6,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/zachjustice/osrs-trader/internal/series"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/series"
 )
 
 // Tolerances: 1e-9 relative for plain arithmetic,

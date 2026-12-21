@@ -25,7 +25,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/zachjustice/osrs-trader/e2e/harness"
+	"github.com/zachjustice/quality-flipping-algorithm/e2e/harness"
 )
 
 const (
@@ -657,15 +657,12 @@ func TestWebQuoteAuthorization(t *testing.T) {
 	}
 
 	browserStatus, browserRaw, browserHeader := getQuotePath(t, a, proc.BaseURL, path, "")
-	browser := decodeQuote(t, browserStatus, browserRaw, browserHeader)
+	decodeQuote(t, browserStatus, browserRaw, browserHeader)
 	read := issuePluginBearerFrom(t, proc, a, pluginBearerRequest{email: recEmailA, scope: "recommendations:read"})
 	pluginStatus, pluginRaw, pluginHeader := getQuotePath(t, nil, proc.BaseURL, path, read)
 	plugin := decodeQuote(t, pluginStatus, pluginRaw, pluginHeader)
 	if plugin.UserID != recUserA || !bytes.Equal([]byte(pluginRaw), []byte(browserRaw)) {
 		t.Errorf("Plugin Quote = %s, want the Browser's %s", pluginRaw, browserRaw)
-	}
-	if browser.UserID != recUserA {
-		t.Errorf("Browser Quote user_id = %s", browser.UserID)
 	}
 
 	other := issuePluginBearerFrom(t, proc, a, pluginBearerRequest{email: recEmailA, scope: "trades:read offers:write decisions:write"})

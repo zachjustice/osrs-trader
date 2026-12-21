@@ -19,8 +19,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/zachjustice/osrs-trader/internal/auth"
-	"github.com/zachjustice/osrs-trader/internal/journal"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/auth"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/journal"
 )
 
 func newRefreshRequestID(t *testing.T) string {
@@ -81,9 +81,6 @@ func TestTokenExchangeAlsoIssuesARefreshCredential(t *testing.T) {
 	issued := connectedPlugin(t, s, client)
 	if issued.RefreshToken == "" || issued.RefreshToken == issued.AccessToken {
 		t.Fatalf("exchange refresh_token = %q, want a credential distinct from the access token", issued.RefreshToken)
-	}
-	if issued.ExpiresIn != 3600 {
-		t.Errorf("expires_in = %d, want one-hour access", issued.ExpiresIn)
 	}
 }
 

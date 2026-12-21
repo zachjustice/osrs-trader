@@ -14,9 +14,9 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/zachjustice/osrs-trader/internal/snapshot"
-	tlweb "github.com/zachjustice/osrs-trader/internal/tradelog/web"
-	"github.com/zachjustice/osrs-trader/internal/wiki"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/snapshot"
+	tlweb "github.com/zachjustice/quality-flipping-algorithm/internal/tradelog/web"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/wiki"
 )
 
 // generationDirEnv names the directory the scorer publishes generations

@@ -10,8 +10,8 @@ import (
 )
 
 const (
-	FreeAllowanceLimit       = 10
-	UsageWindowMs      int64 = 24 * 60 * 60 * 1000
+	FreeAllowanceLimit       = 100
+	UsageWindowMs      int64 = 7 * 24 * 60 * 60 * 1000
 	RenewalGraceMs     int64 = 7 * 24 * 60 * 60 * 1000
 )
 
