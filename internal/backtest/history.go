@@ -3,8 +3,8 @@ package backtest
 import (
 	"sync"
 
-	"github.com/zachjustice/osrs-trader/internal/series"
-	"github.com/zachjustice/osrs-trader/internal/store"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/series"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/store"
 )
 
 // comparisonInputs lives for one Compare call on one pinned snapshot.
