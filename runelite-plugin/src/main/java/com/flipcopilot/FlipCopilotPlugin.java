@@ -1215,9 +1215,9 @@ public class FlipCopilotPlugin extends Plugin
 	private void startCharacterDetector()
 	{
 		characterDetector = new CharacterDetector(apiClient, pluginSession, SwingUtilities::invokeLater,
-			Scheduler.of(sessionExecutor), detection -> {
+			Scheduler.of(sessionExecutor), (detection, checkedBinding) -> {
 			shownDetection = detection;
-			shownDetectionBinding = detection == null ? null : bindingOf(pluginSession.view());
+			shownDetectionBinding = checkedBinding;
 				if (panel != null)
 				{
 					panel.showCharacter(detection);
