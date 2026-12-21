@@ -1,6 +1,7 @@
 package evaluate
 
 import (
+	"math"
 	"reflect"
 	"strings"
 	"testing"
@@ -43,14 +44,18 @@ func TestRelativeTouchAndRecencyMoveOnlyTheirOwnLeg(t *testing.T) {
 	if control == nil || control.PBuy.P >= 1 || control.RT.Est.P >= 1 {
 		t.Fatalf("control best = %+v, want both missed buys and missed sales", control)
 	}
+	// Pin altMarket(1)'s buy and sell probabilities and the selected
+	// 1,052 -> 1,129 quote's score for each requested half-life. Merely
+	// moving a probability would not distinguish four hours from seven.
 	for _, tc := range []struct {
-		spec              string
-		movesBuy, movesRT bool
+		spec                         string
+		movesBuy, movesRT            bool
+		wantBuy, wantSell, wantScore float64
 	}{
-		{"relative-touch", true, false},
-		{"recency-half-life:buy_half_life_h=4,sell_half_life_h=1", true, false},
-		{"recency-half-life:buy_half_life_h=1,sell_half_life_h=4", false, true},
-		{"recency-half-life:buy_half_life_h=1,sell_half_life_h=48", false, true},
+		{"relative-touch", true, false, 0.821432293611866, 0.893213507722093, 1681.95775060827},
+		{"recency-half-life:buy_half_life_h=4,sell_half_life_h=1", true, false, 0.713788073606705, 0.893213507722093, 1258.57417888592},
+		{"recency-half-life:buy_half_life_h=1,sell_half_life_h=4", false, true, 0.865386330301444, 0.938852461945414, 4061.77205881873},
+		{"recency-half-life:buy_half_life_h=1,sell_half_life_h=48", false, true, 0.865386330301444, 0.938920821256996, 4177.91650041041},
 	} {
 		exp, err := ParseExperiment(tc.spec)
 		if err != nil {
@@ -68,6 +73,15 @@ func TestRelativeTouchAndRecencyMoveOnlyTheirOwnLeg(t *testing.T) {
 		}
 		if movedRT := !reflect.DeepEqual(got.RT, control.RT); movedRT != tc.movesRT {
 			t.Errorf("%s: round trip %+v (control %+v), want moved=%t", tc.spec, got.RT, control.RT, tc.movesRT)
+		}
+		if math.Abs(got.PBuy.P-tc.wantBuy) > 1e-9 {
+			t.Errorf("%s: buy probability %.12f, want %.12f", tc.spec, got.PBuy.P, tc.wantBuy)
+		}
+		if math.Abs(got.RT.Est.P-tc.wantSell) > 1e-9 {
+			t.Errorf("%s: sell probability %.12f, want %.12f", tc.spec, got.RT.Est.P, tc.wantSell)
+		}
+		if math.Abs(got.Score()-tc.wantScore) > 1e-6 {
+			t.Errorf("%s: score %.9f, want %.9f", tc.spec, got.Score(), tc.wantScore)
 		}
 		if got.RT.NConditioning != control.RT.NConditioning {
 			t.Errorf("%s: round trip conditioned on %d starts, the control on %d", tc.spec, got.RT.NConditioning, control.RT.NConditioning)
