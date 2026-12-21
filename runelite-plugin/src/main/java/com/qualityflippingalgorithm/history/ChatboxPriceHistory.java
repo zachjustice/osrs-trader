@@ -109,7 +109,12 @@ public class ChatboxPriceHistory
 			return null;
 		}
 		OfferSetupScreen screen = OfferSetupScreen.read(client);
-		if (screen.area == null || screen.itemId != view.itemId)
+		if (screen.itemId != view.itemId)
+		{
+			close();
+			return null;
+		}
+		if (screen.area == null)
 		{
 			return null;
 		}

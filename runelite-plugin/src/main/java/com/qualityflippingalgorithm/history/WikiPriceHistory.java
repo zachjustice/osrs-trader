@@ -62,7 +62,10 @@ public class WikiPriceHistory implements PriceHistorySource
 			.addQueryParameter("timestep", "5m")
 			.addQueryParameter("id", Integer.toString(itemId))
 			.build();
-		Request request = new Request.Builder().url(url).header("Accept", "application/json").get().build();
+		Request request = new Request.Builder().url(url)
+			.header("Accept", "application/json")
+			.header("User-Agent", "QFA RuneLite price history (https://github.com/zachjustice/quality-flipping-algorithm)")
+			.build();
 		client.newCall(request).enqueue(new Callback()
 		{
 			@Override

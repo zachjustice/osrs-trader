@@ -220,7 +220,7 @@ public class ChatboxPriceHistoryTest
 		history.update();
 		Request first = requests.get(0);
 		screen.showOverview();
-		history.update();
+		assertNull(history.frame());
 		screen.showSetup(4151);
 		history.update();
 		Request second = requests.get(1);

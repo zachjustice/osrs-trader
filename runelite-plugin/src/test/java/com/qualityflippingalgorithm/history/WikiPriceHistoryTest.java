@@ -102,6 +102,8 @@ public class WikiPriceHistoryTest
 
 		assertEquals(Collections.singletonList("/api/v1/osrs/timeseries?timestep=5m&id=4151"), targets);
 		Map<String, List<String>> sent = headers.get(0);
+		assertEquals(Collections.singletonList("QFA RuneLite price history (https://github.com/zachjustice/quality-flipping-algorithm)"),
+			sent.get("User-Agent"));
 		assertFalse(sent.containsKey("Authorization"));
 		assertFalse(sent.containsKey("Cookie"));
 	}
