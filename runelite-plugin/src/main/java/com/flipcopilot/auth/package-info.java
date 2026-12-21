@@ -39,8 +39,11 @@
  * model. The access credential lives in {@code PluginSession} memory only.
  * The refresh credential, verified Linked device, revision and pending
  * {@code refresh_request_id} are kept in one private file per canonical origin
- * ({@code SavedConnections}/{@code ConnectionStore}: POSIX 0700/0600 or a
- * Windows ACL, a sibling lock, atomic replacement). Startup and an origin
+ * in the RuneLite plugin directory's {@code connections} folder. No legacy
+ * directory is consulted. {@code ConnectionStore} uses POSIX 0700/0600 or a
+ * Windows ACL, a sibling lock and atomic replacement. Connect and resume
+ * abandon lock waits when superseded. Contention at the deadline defers
+ * refresh without sending. Startup and an origin
  * change resume through one locked refresh and bind only if {@code /api/me}
  * names the saved device. Expiry and a current 401 pause personal traffic and
  * renew under the same persisted operation; a late 401 cannot remove a newer
