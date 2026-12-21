@@ -4,7 +4,7 @@
 # production, so each side of the line is pinned here.
 #
 # Run: bash deploy/shipped-changes.test.sh
-set -uo pipefail
+set -euo pipefail
 
 SCRIPT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/shipped-changes.sh"
 WORK="$(mktemp -d)"
@@ -33,9 +33,29 @@ git add -A && git commit -q -m base
 base="$(git rev-parse HEAD)"
 
 failures=0
+expect_decision() {
+  local name="$1" expected="$2" status=0 got
+  shift 2
+  "$SCRIPT" "$@" >/dev/null 2>&1 || status=$?
+  case "$status" in
+    0) got=deploy ;;
+    1) got=skip ;;
+    2) got=error ;;
+    *) got=unexpected ;;
+  esac
+  if [[ "$got" == "$expected" ]]; then
+    printf 'ok   %s: %s\n' "$name" "$got"
+  else
+    printf 'FAIL %s: expected %s, got %s (exit %d)\n' "$name" "$expected" "$got" "$status"
+    failures=$((failures + 1))
+  fi
+}
+
+expect_decision 'identical commits' skip "$base" "$base"
+
 # check NAME EXPECTED(deploy|skip) FILE...: commit a change to FILE... and ask.
 check() {
-  local name="$1" expected="$2" file got
+  local name="$1" expected="$2" file
   shift 2
   git reset -q --hard "$base"
   for file in "$@"; do
@@ -46,13 +66,7 @@ check() {
     esac
   done
   git add -A && git commit -q -m "$name"
-  if "$SCRIPT" "$base" "$(git rev-parse HEAD)" >/dev/null 2>&1; then got=deploy; else got=skip; fi
-  if [[ "$got" == "$expected" ]]; then
-    printf 'ok   %s: %s\n' "$name" "$got"
-  else
-    printf 'FAIL %s: expected %s, got %s\n' "$name" "$expected" "$got"
-    failures=$((failures + 1))
-  fi
+  expect_decision "$name" "$expected" "$base" HEAD
 }
 
 check 'server source' deploy internal/x/x.go
@@ -63,11 +77,7 @@ check 'command source' deploy cmd/flip/main.go
 git reset -q --hard "$base"
 printf 'package x\n' > internal/x/new.go
 git add -A && git commit -q -m 'new dependency source'
-if "$SCRIPT" "$base" "$(git rev-parse HEAD)" >/dev/null 2>&1; then
-  printf 'ok   new dependency source: deploy\n'
-else
-  printf 'FAIL new dependency source: expected deploy\n'; failures=$((failures + 1))
-fi
+expect_decision 'new dependency source' deploy "$base" HEAD
 check 'CLI-only command source' skip cmd/profile/main.go
 check 'dependency testdata fixture' skip internal/x/testdata/case.json
 check 'go.mod' deploy go.mod
@@ -98,86 +108,49 @@ check 'unrelated file' skip e2e.txt
 git reset -q --hard "$base"
 git rm -q internal/x/assets/first.txt
 git commit -q -m 'delete embedded asset'
-if "$SCRIPT" "$base" "$(git rev-parse HEAD)" >/dev/null 2>&1; then
-  printf 'ok   delete embedded asset: deploy\n'
-else
-  printf 'FAIL delete embedded asset: expected deploy\n'; failures=$((failures + 1))
-fi
+expect_decision 'delete embedded asset' deploy "$base" HEAD
 
 git reset -q --hard "$base"
 git rm -q internal/x/extra.go
 git commit -q -m 'delete selected Go source'
-if "$SCRIPT" "$base" "$(git rev-parse HEAD)" >/dev/null 2>&1; then
-  printf 'ok   delete selected Go source: deploy\n'
-else
-  printf 'FAIL delete selected Go source: expected deploy\n'; failures=$((failures + 1))
-fi
+expect_decision 'delete selected Go source' deploy "$base" HEAD
 
 git reset -q --hard "$base"
 git mv web/public/readme.md docs/readme.md
 git commit -q -m 'move public asset to docs'
-if "$SCRIPT" "$base" "$(git rev-parse HEAD)" >/dev/null 2>&1; then
-  printf 'ok   move public asset to docs: deploy\n'
-else
-  printf 'FAIL move public asset to docs: expected deploy\n'; failures=$((failures + 1))
-fi
+expect_decision 'move public asset to docs' deploy "$base" HEAD
 
 # A change that is undone between the two commits ships nothing.
 git reset -q --hard "$base"
 echo extra >> internal/x/x.go && git commit -qam change
 changed="$(git rev-parse HEAD)"
 git revert --no-edit HEAD >/dev/null
-if "$SCRIPT" "$base" "$(git rev-parse HEAD)" >/dev/null 2>&1; then
-  printf 'FAIL reverted change: expected skip\n'; failures=$((failures + 1))
-else
-  printf 'ok   reverted change: skip\n'
-fi
+expect_decision 'reverted change' skip "$base" HEAD
 
 # Comparing with the deployed commit covers every change since it, however many
 # pushes landed between.
 git reset -q --hard "$base"
 echo one >> internal/x/x.go && git commit -qam one
 echo two >> docs/deployment.md && git commit -qam two
-if "$SCRIPT" "$base" "$(git rev-parse HEAD)" >/dev/null 2>&1; then
-  printf 'ok   two merges: deploy\n'
-else
-  printf 'FAIL two merges: expected deploy\n'; failures=$((failures + 1))
-fi
+expect_decision 'two merges' deploy "$base" HEAD
 
 # A deployed commit that cannot be compared (a hand-installed release, a
 # history this clone lacks) must deploy rather than skip.
 head="$(git rev-parse HEAD)"
 for deployed in "" not-a-commit "$(printf 'f%.0s' {1..40})" "$changed-x"; do
-  if "$SCRIPT" "$deployed" "$head" >/dev/null 2>&1; then
-    printf 'ok   unknown deployed commit %q: deploy\n' "$deployed"
-  else
-    printf 'FAIL unknown deployed commit %q: expected deploy\n' "$deployed"; failures=$((failures + 1))
-  fi
+  expect_decision "unknown deployed commit '$deployed'" deploy "$deployed" "$head"
 done
 
-# A valid deployed commit combined with an invalid comparison commit makes git
-# diff fail. The workflow must distinguish that error from exit 1 (no changes).
-if "$SCRIPT" "$base" "$(printf 'f%.0s' {1..40})" >/dev/null 2>&1; then
-  printf 'FAIL invalid comparison commit: expected git diff failure\n'; failures=$((failures + 1))
-else
-  status=$?
-  if [[ $status -eq 1 ]]; then
-    printf 'FAIL invalid comparison commit: got skip exit 1\n'; failures=$((failures + 1))
-  else
-    printf 'ok   invalid comparison commit: git diff failed with %d\n' "$status"
-  fi
-fi
+expect_decision 'missing comparison argument' error "$base"
+expect_decision 'invalid comparison commit' error "$base" "$(printf 'f%.0s' {1..40})"
 
-# A failed dependency lookup must never be reported as a successful skip.
-mkdir -p "$WORK/bin"
-printf '#!/bin/sh\nexit 1\n' > "$WORK/bin/go"
-chmod +x "$WORK/bin/go"
-PATH="$WORK/bin:$PATH" "$SCRIPT" "$base" "$head" >/dev/null 2>&1
-if [[ $? -gt 1 ]]; then
-  printf 'ok   failed go list: comparison failed\n'
-else
-  printf 'FAIL failed go list: expected comparison failure\n'; failures=$((failures + 1))
-fi
+# A failed dependency lookup in either checkout invalidates the comparison.
+printf 'invalid module directive\n' > go.mod
+git commit -qam 'broken module'
+broken="$(git rev-parse HEAD)"
+expect_decision 'failed go list at HEAD' error "$base" "$broken"
+git revert --no-edit HEAD >/dev/null
+expect_decision 'failed go list at deployed commit' error "$broken" HEAD
 
 if [[ $failures -ne 0 ]]; then
   printf '%d failure(s)\n' "$failures"
