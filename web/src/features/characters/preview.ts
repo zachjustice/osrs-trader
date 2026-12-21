@@ -126,3 +126,24 @@ export function connectionEffect(
     ? 'It is linked and takes an open Character slot, so it can receive recommendations.'
     : `It is linked and stays Inactive: ${slots(connection)}. Its trades are still recorded, and it can receive recommendations once it has a slot.`
 }
+
+// A confirmed connection records what the confirmation did; its Character
+// carries the access it has now, which later assignments and releases change.
+// Present-tense guidance follows the current access only.
+export function confirmedGuidance(
+  access: NonNullable<Connection['character']>['access'],
+  connection: Connection,
+) {
+  const inactive =
+    'Its trades are still recorded. Return to RuneLite to see this in the flip panel.'
+  switch (access) {
+    case 'active':
+      return 'It can receive recommendations. Return to RuneLite: the flip panel checks again when its window is active.'
+    case 'unassigned':
+      return `It is not assigned to a Character slot, so it cannot receive recommendations until you assign one. ${inactive}`
+    case 'cooldown':
+      return `It is waiting for a purchased Character slot cooldown, so it cannot receive recommendations yet. ${inactive}`
+    case 'no_capacity':
+      return `${slots(connection)}, so it has no Character slot and cannot receive recommendations yet. ${inactive}`
+  }
+}

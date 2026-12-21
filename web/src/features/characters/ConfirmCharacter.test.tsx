@@ -465,3 +465,78 @@ it('preserves a purchased review for the same holder but requires a new one afte
     '{"choice":"reassign","slot_id":"paid-slot","replaces":"character-alt"}',
   )
 })
+
+it('revisits a confirmation after its slot was released and shows it Inactive', async () => {
+  const fetcher = server('me', { [read]: ['confirmed-assigned-now-inactive'] })
+  await open(page, fetcher)
+  await screen.findByRole('heading', { name: 'Character confirmed' })
+  expect(screen.getByRole('status').textContent).toBe(
+    'Bravo is linked to your Account and Inactive.',
+  )
+  const main = screen.getByRole('main')
+  expect(main.textContent).toContain('Confirmation resultTook a Character slot')
+  expect(main.textContent).toContain('Access nowInactive')
+  expect(main.textContent).toContain('cannot receive recommendations')
+  expect(main.textContent).not.toContain('It can receive recommendations')
+  expect(calls(fetcher, confirm)).toHaveLength(0)
+})
+
+it('revisits an Inactive confirmation after a later assignment and shows it active', async () => {
+  const fetcher = server('me', { [read]: ['confirmed-inactive-now-active'] })
+  await open(page, fetcher)
+  await screen.findByRole('heading', { name: 'Character confirmed' })
+  expect(screen.getByRole('status').textContent).toBe(
+    'Alt is linked to your Account and active.',
+  )
+  const main = screen.getByRole('main')
+  expect(main.textContent).toContain('Confirmation resultLinked as Inactive')
+  expect(main.textContent).toContain('Access nowActive')
+  expect(main.textContent).toContain('It can receive recommendations')
+  expect(main.textContent).not.toContain('no Character slot')
+})
+
+it('labels the last known access while checking and after a failed check, then updates on Retry', async () => {
+  const fetcher = server('me', {
+    [read]: ['confirmed-assigned', 'confirmed-assigned-now-inactive'],
+  })
+  let finishRefresh: (value: Response) => void = () => {
+    throw new Error('Refresh was not started')
+  }
+  const refreshResponse = new Promise<Response>((resolve) => {
+    finishRefresh = resolve
+  })
+  let reads = 0
+  const { session } = await open(page, (path, init) => {
+    if (path === read && ++reads === 2) return refreshResponse
+    return fetcher(path, init)
+  })
+  await screen.findByText(/It can receive recommendations/)
+  const main = screen.getByRole('main')
+  const checkedAt = main.querySelector('time')?.dateTime
+  expect(checkedAt).toBeTruthy()
+  const refresh = session.queryClient.refetchQueries({
+    queryKey: ['personal'],
+    type: 'active',
+  })
+  await screen.findByText('Checking current access…')
+  expect(main.textContent).toContain('Last known accessActive')
+  expect(main.textContent).not.toContain('and active.')
+  expect(main.textContent).not.toContain('It can receive recommendations')
+  finishRefresh(
+    response({
+      status: 403,
+      body: { code: 'forbidden', detail: 'Not allowed.' },
+    }),
+  )
+  await refresh
+  const alert = await screen.findByRole('alert')
+  expect(alert.textContent).toContain('Character access could not be refreshed')
+  expect(main.querySelector('time')?.dateTime).toBe(checkedAt)
+  expect(main.textContent).toContain('Last known accessActive')
+  await userEvent.click(screen.getByRole('button', { name: 'Retry' }))
+  await screen.findByText(/cannot receive recommendations/)
+  expect(main.textContent).toContain('Access nowInactive')
+  expect(main.querySelector('time')?.dateTime).not.toBe(checkedAt)
+  expect(main.textContent).toContain('Confirmation resultTook a Character slot')
+  expect(screen.queryByRole('alert')).toBeNull()
+})
