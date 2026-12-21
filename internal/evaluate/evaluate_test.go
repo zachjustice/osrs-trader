@@ -1,6 +1,7 @@
 package evaluate
 
 import (
+	"fmt"
 	"reflect"
 	"testing"
 
@@ -179,11 +180,8 @@ func TestEvaluateFullCheckTable(t *testing.T) {
 			assertAlmostEqual(t, "CoverageBid", got.CoverageBid, c.Output.CoverageBid, epsArith)
 			assertAlmostEqual(t, "CoverageAsk", got.CoverageAsk, c.Output.CoverageAsk, epsArith)
 
-			if (got.LatestHigh == nil) != (c.Output.LatestHigh == nil) {
-				t.Errorf("LatestHigh nil-ness: got %v want %v", got.LatestHigh, c.Output.LatestHigh)
-			} else if got.LatestHigh != nil && *got.LatestHigh != *c.Output.LatestHigh {
-				t.Errorf("LatestHigh: got %d want %d", *got.LatestHigh, *c.Output.LatestHigh)
-			}
+			assertOptInt(t, "LatestHigh", got.LatestHigh, c.Output.LatestHigh)
+			assertOptInt(t, "LatestLow", got.LatestLow, c.Output.LatestLow)
 
 			// -- the chosen Quote, field by field --
 			if (got.Best == nil) != (c.Output.Best == nil) {
@@ -267,6 +265,25 @@ func TestLatestPricesDoNotAffectQuoteOrRejection(t *testing.T) {
 	if outlier.LatestHigh == nil || *outlier.LatestHigh != outlierHigh || outlier.LatestLow == nil || *outlier.LatestLow != outlierLow {
 		t.Errorf("informational /latest prices not preserved: high=%v low=%v", outlier.LatestHigh, outlier.LatestLow)
 	}
+}
+
+// assertOptInt compares an optional price against a fixture's nullable one.
+// An absent price must stay nil: zero is a price, not absence.
+func assertOptInt(t *testing.T, label string, got, want *int64) {
+	t.Helper()
+	switch {
+	case (got == nil) != (want == nil):
+		t.Errorf("%s nil-ness: got %s want %s", label, optInt(got), optInt(want))
+	case got != nil && *got != *want:
+		t.Errorf("%s: got %d want %d", label, *got, *want)
+	}
+}
+
+func optInt(v *int64) string {
+	if v == nil {
+		return "<nil>"
+	}
+	return fmt.Sprint(*v)
 }
 
 func checkNames(cs []Check) []string {
