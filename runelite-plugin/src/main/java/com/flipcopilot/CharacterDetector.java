@@ -8,10 +8,8 @@ import com.flipcopilot.api.TransportException;
 import com.flipcopilot.auth.PluginSession;
 import com.flipcopilot.auth.Scheduler;
 import com.flipcopilot.auth.SessionAuthorization;
-import com.flipcopilot.auth.SessionView;
 import java.io.IOException;
 import java.time.Duration;
-import java.util.Objects;
 import java.util.concurrent.Executor;
 import javax.annotation.Nullable;
 import org.slf4j.Logger;
@@ -115,8 +113,7 @@ public final class CharacterDetector
 	@Nullable
 	private CharacterDetectionRequest observed;
 	/** The binding the observation was last sent under; another one sends it again. */
-	@Nullable
-	private String binding;
+	private long bindingEpoch = -1;
 	/** Replaced by every transition; every new observation, logout, binding and refresh resets it to ready. */
 	private Send state = new Send(Phase.READY);
 	private int attempts;
@@ -208,10 +205,9 @@ public final class CharacterDetector
 
 	private void rebind(SessionAuthorization auth)
 	{
-		String now = bindingOf(auth);
-		if (!now.equals(binding))
+		if (auth.bindingEpoch() != bindingEpoch)
 		{
-			binding = now;
+			bindingEpoch = auth.bindingEpoch();
 			restart();
 			show(null);
 		}
@@ -290,7 +286,7 @@ public final class CharacterDetector
 			}
 			Runnable refreshed = refreshSuccess;
 			refreshSuccess = null;
-			show(answer, refreshed);
+			show(answer, auth, refreshed);
 		}
 	}
 
@@ -406,39 +402,26 @@ public final class CharacterDetector
 
 	private void show(@Nullable CharacterDetection detection)
 	{
-		show(detection, null);
+		show(detection, null, null);
 	}
 
-	private void show(@Nullable CharacterDetection detection, @Nullable Runnable refreshed)
+	private void show(@Nullable CharacterDetection detection, @Nullable SessionAuthorization checked,
+		@Nullable Runnable refreshed)
 	{
 		long epoch = observationEpoch;
-		String checkedBinding = binding;
+		String checkedBinding = checked == null ? null : bindingOf(checked);
 		ui.execute(() -> {
 			synchronized (lock)
 			{
-				if (epoch != observationEpoch || !Objects.equals(checkedBinding, binding))
+				if (epoch != observationEpoch || (checked != null && !session.isCurrentBinding(checked)))
 				{
 					return;
-				}
-				if (detection != null)
-				{
-					// A live bearer is needed for new requests, but an in-place renewal
-					// still holds the verified binding of this already received answer.
-					SessionAuthorization current = session.authorization();
-					SessionView view = session.view();
-					String viewedBinding = view.origin() + "|" + view.accountId() + "|" + view.deviceId();
-					boolean live = view.phase() == SessionView.Phase.CONNECTED && current != null
-						&& checkedBinding.equals(bindingOf(current));
-					if ((!live && !view.renewing()) || !checkedBinding.equals(viewedBinding))
-					{
-						return;
-					}
 				}
 				if (refreshed != null)
 				{
 					refreshed.run();
 				}
-				listener.onDetection(detection, detection == null ? null : checkedBinding);
+				listener.onDetection(detection, checkedBinding);
 			}
 		});
 	}

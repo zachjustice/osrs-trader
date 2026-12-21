@@ -365,6 +365,31 @@ public class CharacterDetectorTest
 	}
 
 	@Test
+	public void aQueuedAnswerCannotSurviveLogoutAndReconnectToTheSameAccount() throws Exception
+	{
+		SessionHarness.QueueExecutor detectionUi = separateDetectionUi();
+		connect();
+		detectionUi.runAll();
+		detector.observe(new CharacterDetectionRequest(HASH, "Zezima", CharacterDetectionRequest.MEMBER));
+		await(() -> detectionUi.queue.size() == 2, "the old reply was not checked and queued");
+
+		h.session.logout();
+		h.until(Phase.RECONNECT_REQUIRED);
+		h.server.script(DETECT, new Reply(200, fixture("character-detection-response-confirmation.json")));
+		h.connectAndApprove(Phase.CONNECTED);
+		// The Account and device match, but the old binding ended at logout.
+		detectionUi.runAll();
+		assertTrue("logout retired the earlier answer even after reconnecting to the same Account",
+			shown.stream().allMatch(c -> c == NONE));
+
+		views();
+		await(() -> detectionUi.queue.size() == 2, "the replacement connection's reply was not queued");
+		detectionUi.runAll();
+		assertEquals(CharacterDetection.CONFIRMATION_NEEDED, last().outcome());
+		assertEquals("the replacement connection needs its own Character detection", 2, h.server.requests(DETECT).size());
+	}
+
+	@Test
 	public void aQueuedRefreshDoesNotSettleWebsiteVisitAfterTheGameLoginEnds() throws Exception
 	{
 		SessionHarness.QueueExecutor detectionUi = separateDetectionUi();

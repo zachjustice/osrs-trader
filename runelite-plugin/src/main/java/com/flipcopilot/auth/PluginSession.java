@@ -166,6 +166,8 @@ public final class PluginSession
 	private SessionView.Phase phase = SessionView.Phase.DISCONNECTED;
 	private SessionView.Outcome outcome = SessionView.Outcome.NONE;
 	private long generation;
+	/** Generation at which the binding was verified, retained through its in-place renewals. */
+	private long bindingEpoch;
 	/** The Browser attempt this session follows; 0 when none. */
 	private long attempt;
 	/** The remembered device ID offered as the hint for the running attempt. */
@@ -414,7 +416,7 @@ public final class PluginSession
 			{
 				return null;
 			}
-			return new SessionAuthorization(this, generation, origin, identity, token);
+			return new SessionAuthorization(this, generation, bindingEpoch, origin, identity, token);
 		}
 	}
 
@@ -426,6 +428,18 @@ public final class PluginSession
 			return issued != null && issued.issuedBy(this) && !stopped() && !loggedOutElsewhere() && !expireIfDue()
 				&& issued.generation() == generation
 				&& phase == SessionView.Phase.CONNECTED && identity != null;
+		}
+	}
+
+	/** True when a verified reply still belongs to this binding, including an in-place renewal. */
+	public boolean isCurrentBinding(SessionAuthorization issued)
+	{
+		synchronized (lock)
+		{
+			return issued != null && issued.issuedBy(this) && issued.bindingEpoch() == bindingEpoch
+				&& (phase == SessionView.Phase.CONNECTED || ((phase == SessionView.Phase.RESUMING
+					|| phase == SessionView.Phase.UNREACHABLE) && renewalIdentity != null))
+				&& !loggedOutElsewhere();
 		}
 	}
 
@@ -1245,6 +1259,10 @@ public final class PluginSession
 		identity = verified;
 		offeredHint = verified.deviceId();
 		generation++;
+		if (renewalIdentity == null)
+		{
+			bindingEpoch = generation;
+		}
 		outcome = SessionView.Outcome.NONE;
 		phase = verified.status() == PluginIdentity.AccountStatus.ACTIVE
 			? SessionView.Phase.CONNECTED : SessionView.Phase.PAUSED;
