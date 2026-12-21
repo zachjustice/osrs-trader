@@ -8,27 +8,26 @@ import static org.junit.Assert.assertTrue;
 
 import com.flipcopilot.TradingLog;
 import com.flipcopilot.api.DetectedCharacter;
-import com.flipcopilot.highlight.LastBuyPriceCache;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.Executor;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.atomic.AtomicLong;
 import net.runelite.api.GameState;
 import net.runelite.api.GrandExchangeOffer;
 import net.runelite.api.GrandExchangeOfferState;
 import net.runelite.api.events.GameStateChanged;
 import net.runelite.api.events.GrandExchangeOfferChanged;
 import net.runelite.client.eventbus.EventBus;
+import net.runelite.client.util.Filepath;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
@@ -42,7 +41,7 @@ import org.junit.rules.TemporaryFolder;
  * itemManager is null.
  *
  * The partitions root is always inside a JUnit TemporaryFolder, so no test
- * writes into the real ~/.runelite/flipcopilot.
+ * writes into the real plugin directory.
  */
 public class OfferTrackerTest
 {
@@ -146,14 +145,147 @@ public class OfferTrackerTest
 
 	private List<OfferObservationOutbox.PendingEvent> recordedIfAny() throws IOException
 	{
-		Path outbox = tracker.authenticatedOutboxPath();
-		return Files.exists(outbox) ? new OfferObservationOutbox(GSON).readAll(outbox) : List.of();
+		Filepath outbox = tracker.authenticatedOutboxPath();
+		return outbox.exists() ? new OfferObservationOutbox(GSON).readAll(outbox) : List.of();
+	}
+
+	private final ArrayDeque<Runnable> writes = new ArrayDeque<>();
+	private final ArrayDeque<Runnable> callbacks = new ArrayDeque<>();
+
+	private Executor recordingWork = writes::add;
+
+	private void startQueuedRecording() throws Exception
+	{
+		tracker = new OfferTracker(null, null, GSON, task -> recordingWork.execute(task), callbacks::add);
+		tracker.configureAuthenticated(evidenceRoot());
+		tracker.connected("https://example.com", "account-a", "device-a");
+		emptyServer(tracker);
+		tracker.characterLogin(A);
+		liveEmptySlots(tracker);
+		assertFalse(tracker.characterVerified());
+		drainRecording();
+		assertTrue(tracker.characterVerified());
+	}
+
+	private void drainRecording()
+	{
+		while (!writes.isEmpty() || !callbacks.isEmpty())
+		{
+			(writes.isEmpty() ? callbacks : writes).remove().run();
+		}
+	}
+
+	@Test
+	public void blockedRecorderPreservesCallbacksAndPolledProgressInOrder() throws Exception
+	{
+		startQueuedRecording();
+		ExecutorService recorder = Executors.newSingleThreadExecutor();
+		CountDownLatch started = new CountDownLatch(1);
+		recordingWork = task -> recorder.execute(() -> {
+			started.countDown();
+			task.run();
+		});
+		try
+		{
+			Filepath outbox = tracker.authenticatedOutboxPath();
+			try (OfferObservationOutbox.PartitionLock ignored = OfferObservationOutbox.lock(outbox.getParent()))
+			{
+				liveCallback(tracker, 0, offer(GrandExchangeOfferState.BUYING, 554, 5, 0, 10));
+				assertTrue(started.await(5, TimeUnit.SECONDS));
+				FakeOffer partial = offer(GrandExchangeOfferState.BUYING, 554, 5, 3, 10);
+				tracker.onClockTick(tracker.clock.getAsLong(), polled(0, partial));
+				partial.qtySold = 9;
+				liveCallback(tracker, 0, offer(GrandExchangeOfferState.BOUGHT, 554, 5, 10, 10));
+				liveCallback(tracker, 0, clearedSlots()[0]);
+				assertFalse(outbox.exists());
+			}
+			recorder.shutdown();
+			assertTrue(recorder.awaitTermination(5, TimeUnit.SECONDS));
+		}
+		finally
+		{
+			recorder.shutdownNow();
+		}
+		assertEquals(List.of("posted", "fill_change", "terminal", "departed"), kinds(recorded()));
+		assertEquals(Integer.valueOf(3), recorded().get(1).observation.qtyFilled);
+	}
+
+	@Test
+	public void retiredWritesDrainWithoutPublishingIntoTheNextCharacter() throws Exception
+	{
+		startQueuedRecording();
+		Filepath first = tracker.authenticatedOutboxPath();
+		liveCallback(tracker, 0, offer(GrandExchangeOfferState.BOUGHT, 554, 5, 10, 10));
+		tracker.characterLogout();
+		tracker.characterLogin(B);
+		liveEmptySlots(tracker);
+		drainRecording();
+		assertTrue(tracker.characterVerified());
+		assertNull(tracker.heldBuyPrice(554));
+		assertTrue(recordedIfAny().isEmpty());
+		assertEquals(List.of("posted", "terminal"), kinds(new OfferObservationOutbox(GSON).readAll(first)));
+
+		Filepath second = tracker.authenticatedOutboxPath();
+		liveCallback(tracker, 1, offer(GrandExchangeOfferState.BOUGHT, 555, 7, 2, 2));
+		EventBus bus = new EventBus();
+		tracker.register(bus);
+		tracker.unregister(bus);
+		drainRecording();
+		assertFalse(tracker.characterVerified());
+		assertNull(tracker.heldBuyPrice(555));
+		assertEquals(List.of("posted", "terminal"), kinds(new OfferObservationOutbox(GSON).readAll(second)));
+	}
+
+	@Test
+	public void renewedDetectionSettlesTheLatestCheckWithoutReopening() throws Exception
+	{
+		startQueuedRecording();
+		tracker.characterLogout();
+		List<Integer> settled = new ArrayList<>();
+		tracker.connectedInGame(A, () -> settled.add(1));
+		tracker.connectedInGame(A, () -> settled.add(2));
+		drainRecording();
+		assertEquals(List.of(2), settled);
+	}
+
+	@Test
+	public void reenableReadsTheLastWriteAcceptedBeforeShutdown() throws Exception
+	{
+		startQueuedRecording();
+		EventBus bus = new EventBus();
+		tracker.register(bus);
+		liveCallback(tracker, 0, offer(GrandExchangeOfferState.BOUGHT, 554, 5, 10, 10));
+		tracker.unregister(bus);
+		tracker.configureAuthenticated(evidenceRoot());
+		tracker.register(bus);
+		tracker.connected("https://example.com", "account-a", "device-a");
+		tracker.connectedInGame(A);
+		drainRecording();
+		assertEquals(Long.valueOf(5), tracker.heldBuyPrice(554));
+	}
+
+	@Test
+	public void lateOpenCannotVerifyAnotherLoginOnTheSameConnection() throws Exception
+	{
+		startQueuedRecording();
+		PendingSlotReads reads = new PendingSlotReads();
+		tracker.setSlotReader(reads);
+		tracker.characterLogin(A);
+		writes.remove().run();
+		tracker.characterLogout();
+		tracker.characterLogin(B);
+		callbacks.remove().run();
+		assertFalse(tracker.characterVerified());
+		assertTrue(reads.accounts.isEmpty());
+		drainRecording();
+		assertTrue(tracker.characterVerified());
+		assertEquals(1, reads.accounts.size());
 	}
 
 	@Test
 	public void logoutAndRebindWhileASlotReadIsOutstandingIgnoresTheOldRead() throws Exception
 	{
-		tracker.configureAuthenticated(tmp.getRoot().toPath().resolve("authenticated"));
+		tracker.configureAuthenticated(evidenceRoot());
 		tracker.connected("https://example.com", "account-a", "device-a");
 		PendingSlotReads reads = new PendingSlotReads();
 		tracker.setSlotReader(reads);
@@ -184,7 +316,7 @@ public class OfferTrackerTest
 	@Test
 	public void aNewIdentityWhileASlotReadIsOutstandingVerifiesOnlyItsOwnBinding() throws Exception
 	{
-		tracker.configureAuthenticated(tmp.getRoot().toPath().resolve("authenticated"));
+		tracker.configureAuthenticated(evidenceRoot());
 		tracker.connected("https://example.com", "account-a", "device-a");
 		PendingSlotReads reads = new PendingSlotReads();
 		tracker.setSlotReader(reads);
@@ -215,7 +347,7 @@ public class OfferTrackerTest
 	@Test
 	public void aConnectionReplacedWhileTheSlotReadStartsCancelsItAndVerifiesNothing()
 	{
-		tracker.configureAuthenticated(tmp.getRoot().toPath().resolve("authenticated"));
+		tracker.configureAuthenticated(evidenceRoot());
 		tracker.connected("https://example.com", "account-a", "device-a");
 		AtomicBoolean cancelled = new AtomicBoolean();
 		tracker.setSlotReader((origin, userId, deviceId, listener) -> {
@@ -239,7 +371,7 @@ public class OfferTrackerTest
 	@Test
 	public void connectedCharacterRecordsCumulativeEvidenceAndDeparture() throws Exception
 	{
-		Path root = tmp.getRoot().toPath().resolve("authenticated");
+		Filepath root = evidenceRoot();
 		tracker.configureAuthenticated(root);
 		tracker.connected("https://example.com", "account-a", "device-a");
 		login(tracker, A);
@@ -257,13 +389,13 @@ public class OfferTrackerTest
 		assertEquals(events.get(0).parent.uuid, events.get(3).parent.uuid);
 		assertEquals("posted", events.get(3).parent.origin);
 		com.google.gson.JsonObject stored = new com.google.gson.Gson().fromJson(
-			Files.readString(tracker.authenticatedOutboxPath().getParent().resolve("offers.json")),
+			Files.readString(Filepath.Unchecked.getPath(tracker.authenticatedOutboxPath().getParent().joinSegment("offers.json"))),
 			com.google.gson.JsonObject.class);
 		assertEquals(1, stored.get("format_version").getAsInt());
 		assertEquals("account-a", stored.get("user_id").getAsString());
 		assertTrue(stored.getAsJsonArray("offers").get(0).getAsJsonObject().get("departed").getAsBoolean());
 		com.google.gson.JsonObject checkpoint = new com.google.gson.Gson().fromJson(
-			Files.readString(tracker.authenticatedOutboxPath().getParent().resolve("offer-observation-sequences.json")),
+			Files.readString(Filepath.Unchecked.getPath(tracker.authenticatedOutboxPath().getParent().joinSegment("offer-observation-sequences.json"))),
 			com.google.gson.JsonObject.class);
 		assertEquals(1, checkpoint.get("format_version").getAsInt());
 		assertEquals("account-a", checkpoint.get("user_id").getAsString());
@@ -279,7 +411,7 @@ public class OfferTrackerTest
 	@Test
 	public void heldBuyPrice_isKnownFromTheAuthenticatedPartition() throws Exception
 	{
-		tracker.configureAuthenticated(tmp.getRoot().toPath().resolve("authenticated"));
+		tracker.configureAuthenticated(evidenceRoot());
 		tracker.connected("https://example.com", "account-a", "device-a");
 		login(tracker, A);
 		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.EMPTY, 0, 0, 0, 0), false);
@@ -299,7 +431,7 @@ public class OfferTrackerTest
 	@Test
 	public void connectedReportsOnlyANewIdentity()
 	{
-		tracker.configureAuthenticated(tmp.getRoot().toPath().resolve("authenticated"));
+		tracker.configureAuthenticated(evidenceRoot());
 		assertTrue(tracker.connected("https://example.com", "account-a", "device-a"));
 		assertFalse(tracker.connected("https://example.com", "account-a", "device-a"));
 		assertTrue(tracker.connected("https://example.com", "account-b", "device-a"));
@@ -308,7 +440,7 @@ public class OfferTrackerTest
 	@Test
 	public void isRecordingFollowsTheConnectedLogin()
 	{
-		tracker.configureAuthenticated(tmp.getRoot().toPath().resolve("authenticated"));
+		tracker.configureAuthenticated(evidenceRoot());
 		assertFalse(tracker.isRecording());
 		tracker.connected("https://example.com", "account-a", "device-a");
 		assertFalse("connected but not yet in the game", tracker.isRecording());
@@ -339,7 +471,7 @@ public class OfferTrackerTest
 	@Test
 	public void connectedInGameReconcilesFromTheLoginsLiveCallbacksWithoutAnotherChange() throws Exception
 	{
-		tracker.configureAuthenticated(tmp.getRoot().toPath().resolve("authenticated"));
+		tracker.configureAuthenticated(evidenceRoot());
 		// The login's eight live callbacks arrive before any Connect.
 		for (int slot = 0; slot < 8; slot++)
 		{
@@ -362,7 +494,7 @@ public class OfferTrackerTest
 	@Test
 	public void connectedInGameAfterAHopWaitsForTheHopsLiveCallbacks() throws Exception
 	{
-		tracker.configureAuthenticated(tmp.getRoot().toPath().resolve("authenticated"));
+		tracker.configureAuthenticated(evidenceRoot());
 		for (int slot = 0; slot < 8; slot++)
 		{
 			liveCallback(tracker, slot, offer(GrandExchangeOfferState.EMPTY, 0, 0, 0, 0));
@@ -380,7 +512,7 @@ public class OfferTrackerTest
 	@Test
 	public void retiredCharacterCallbacksAreNotReplayedIntoTheNextCharacter() throws Exception
 	{
-		tracker.configureAuthenticated(tmp.getRoot().toPath().resolve("authenticated"));
+		tracker.configureAuthenticated(evidenceRoot());
 		tracker.connected("https://example.com", "account-a", "device-a");
 		emptyServer(tracker);
 		for (int slot = 0; slot < 8; slot++)
@@ -398,7 +530,7 @@ public class OfferTrackerTest
 	@Test
 	public void connectedInGameDoesNotRestartARecordingLogin() throws Exception
 	{
-		tracker.configureAuthenticated(tmp.getRoot().toPath().resolve("authenticated"));
+		tracker.configureAuthenticated(evidenceRoot());
 		tracker.connected("https://example.com", "account-a", "device-a");
 		login(tracker, A);
 		tracker.setSlotReader((origin, userId, deviceId, listener) -> {
@@ -413,14 +545,13 @@ public class OfferTrackerTest
 	@Test
 	public void watchedOfferFirstSeenTerminalRecordsOpenPostBeforeFinalState() throws Exception
 	{
-		tracker.configureAuthenticated(tmp.getRoot().toPath().resolve("authenticated"));
+		tracker.configureAuthenticated(evidenceRoot());
 		tracker.connected("https://example.com", "account-a", "device-a");
 		login(tracker, A);
 		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BOUGHT, 554, 5, 10, 10), false);
 		tracker.handleOfferChange(1, offer(GrandExchangeOfferState.SOLD, 555, 7, 20, 20), false);
 
 		List<OfferObservationOutbox.PendingEvent> events = new OfferObservationOutbox(GSON).readAll(tracker.authenticatedOutboxPath());
-		assertEquals(4, events.size());
 		assertEquals(List.of("BUYING", "BOUGHT", "SELLING", "SOLD"), events.stream()
 			.map(e -> e.observation.state).collect(java.util.stream.Collectors.toList()));
 		assertEquals(List.of("posted", "terminal", "posted", "terminal"), kinds(events));
@@ -437,16 +568,16 @@ public class OfferTrackerTest
 	@Test
 	public void anotherCharacterRecordsIntoItsOwnPartitionAndNothingIsRecordedBetweenLogins() throws Exception
 	{
-		tracker.configureAuthenticated(tmp.getRoot().toPath().resolve("authenticated"));
+		tracker.configureAuthenticated(evidenceRoot());
 		tracker.connected("https://example.com", "account-a", "device-a");
 		login(tracker, A);
 		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 0, 10), false);
-		Path first = tracker.authenticatedOutboxPath();
+		Filepath first = tracker.authenticatedOutboxPath();
 		tracker.characterLogout();
 		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.EMPTY, 0, 0, 0, 0), false);
 		login(tracker, B);
 		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 555, 7, 0, 20), false);
-		Path second = tracker.authenticatedOutboxPath();
+		Filepath second = tracker.authenticatedOutboxPath();
 
 		assertTrue(tracker.characterVerified());
 		assertFalse(first.equals(second));
@@ -463,7 +594,7 @@ public class OfferTrackerTest
 	@Test
 	public void anotherCharactersLoginHoldsNoPriceFromTheFirst() throws Exception
 	{
-		tracker.configureAuthenticated(tmp.getRoot().toPath().resolve("authenticated"));
+		tracker.configureAuthenticated(evidenceRoot());
 		tracker.connected("https://example.com", "account-a", "device-a");
 		login(tracker, A, offer(GrandExchangeOfferState.BOUGHT, 554, 5, 10, 10));
 		assertEquals(Long.valueOf(5), tracker.heldBuyPrice(554));
@@ -474,10 +605,15 @@ public class OfferTrackerTest
 		assertNull(tracker.heldBuyPrice(554));
 	}
 
-	/** Every file under {@code root}, by relative path, with its bytes: the store as it stands on disk. */
-	private static java.util.Map<String, String> storeContents(Path root) throws IOException
+	private Filepath evidenceRoot()
+	{
+		return Filepath.Unchecked.getRooted(tmp.getRoot().toPath()).joinSegment("offers");
+	}
+
+	private static java.util.Map<String, String> storeContents(Filepath directory) throws IOException
 	{
 		java.util.Map<String, String> files = new java.util.TreeMap<>();
+		Path root = Filepath.Unchecked.getPath(directory);
 		try (java.util.stream.Stream<Path> walk = Files.walk(root))
 		{
 			for (Path path : walk.filter(Files::isRegularFile).collect(java.util.stream.Collectors.toList()))
@@ -488,7 +624,7 @@ public class OfferTrackerTest
 		return files;
 	}
 
-	private OfferTracker restartedTracker(Path root)
+	private OfferTracker restartedTracker(Filepath root)
 	{
 		OfferTracker restarted = new OfferTracker(null, null, GSON);
 		restarted.configureAuthenticated(root);
@@ -499,7 +635,7 @@ public class OfferTrackerTest
 	@Test
 	public void aLoginDetectionHasNotNamedBindsNothing() throws Exception
 	{
-		Path root = tmp.getRoot().toPath().resolve("authenticated");
+		Filepath root = evidenceRoot();
 		tracker.configureAuthenticated(root);
 		tracker.connected("https://example.com", "account-a", "device-a");
 
@@ -507,13 +643,13 @@ public class OfferTrackerTest
 
 		assertFalse(tracker.isRecording());
 		assertFalse(tracker.characterVerified());
-		assertTrue("no Character, no partition files", !Files.exists(root) || storeContents(root).isEmpty());
+		assertTrue("no Character, no partition files", !root.exists() || storeContents(root).isEmpty());
 	}
 
 	@Test
 	public void aStorageErrorIdentifiesTheFailedOperationWithoutThePrivatePath() throws Exception
 	{
-		tracker.configureAuthenticated(tmp.newFile("item-835219").toPath());
+		tracker.configureAuthenticated(Filepath.Unchecked.getRooted(tmp.newFile("item-835219").toPath()));
 		tracker.connected("https://example.com", "account-a", "device-a");
 
 		try (TradingLog log = new TradingLog())
@@ -528,7 +664,7 @@ public class OfferTrackerTest
 	@Test
 	public void aCharacterPartitionMarkedForAnotherRecordingKeyIsRefusedAndLeftIntact() throws Exception
 	{
-		Path root = tmp.getRoot().toPath().resolve("authenticated");
+		Filepath root = evidenceRoot();
 		tracker.configureAuthenticated(root);
 		tracker.connected("https://example.com", "account-a", "device-a");
 		login(tracker, A);
@@ -546,15 +682,15 @@ public class OfferTrackerTest
 	@Test
 	public void authenticatedRestartRecoversUuidAndSequenceFromPendingEvidence() throws Exception
 	{
-		Path root = tmp.getRoot().toPath().resolve("authenticated");
+		Filepath root = evidenceRoot();
 		tracker.configureAuthenticated(root);
 		tracker.connected("https://EXAMPLE.com:443/", "account-a", "device-a");
 		login(tracker, A);
 		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 0, 10), false);
-		Path outbox = tracker.authenticatedOutboxPath();
+		Filepath outbox = tracker.authenticatedOutboxPath();
 		String uuid = new OfferObservationOutbox(GSON).readAll(outbox).get(0).parent.uuid;
-		Files.delete(outbox.getParent().resolve("offer-observation-sequences.json"));
-		Files.delete(outbox.getParent().resolve("offers.json"));
+		outbox.getParent().joinSegment("offer-observation-sequences.json").delete();
+		outbox.getParent().joinSegment("offers.json").delete();
 
 		OfferTracker restarted = new OfferTracker(null, null, GSON);
 		restarted.configureAuthenticated(root);
@@ -575,14 +711,14 @@ public class OfferTrackerTest
 	@Test
 	public void authenticatedOfferSnapshotSurvivesOutboxRemoval() throws Exception
 	{
-		Path root = tmp.getRoot().toPath().resolve("authenticated");
+		Filepath root = evidenceRoot();
 		tracker.configureAuthenticated(root);
 		tracker.connected("https://example.com", "account-a", "device-a");
 		login(tracker, A);
 		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 0, 10), false);
-		Path outbox = tracker.authenticatedOutboxPath();
+		Filepath outbox = tracker.authenticatedOutboxPath();
 		String uuid = new OfferObservationOutbox(GSON).readAll(outbox).get(0).parent.uuid;
-		Files.delete(outbox);
+		outbox.delete();
 
 		OfferTracker restarted = new OfferTracker(null, null, GSON);
 		restarted.configureAuthenticated(root);
@@ -600,12 +736,12 @@ public class OfferTrackerTest
 	@Test
 	public void authenticatedRestartWithAnEmptySlotDepartsThePriorOfferWithoutInventingItsEnd() throws Exception
 	{
-		Path root = tmp.getRoot().toPath().resolve("authenticated");
+		Filepath root = evidenceRoot();
 		tracker.configureAuthenticated(root);
 		tracker.connected("https://example.com", "account-a", "device-a");
 		login(tracker, A);
 		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 2, 10), false);
-		Path outbox = tracker.authenticatedOutboxPath();
+		Filepath outbox = tracker.authenticatedOutboxPath();
 		String oldUuid = new OfferObservationOutbox(GSON).readAll(outbox).get(0).parent.uuid;
 
 		OfferTracker restarted = new OfferTracker(null, null, GSON);
@@ -619,7 +755,7 @@ public class OfferTrackerTest
 		assertNull("absence is no fill", events.get(1).observation.qtyFilled);
 		assertNull(events.get(1).observation.spent);
 		com.google.gson.JsonObject snapshot = new com.google.gson.Gson().fromJson(
-			Files.readString(outbox.getParent().resolve("offers.json")), com.google.gson.JsonObject.class);
+			Files.readString(Filepath.Unchecked.getPath(outbox.getParent().joinSegment("offers.json"))), com.google.gson.JsonObject.class);
 		assertEquals(0, snapshot.getAsJsonObject("slot_occupants").size());
 		assertTrue(snapshot.getAsJsonArray("offers").get(0).getAsJsonObject().get("departed").getAsBoolean());
 
@@ -633,12 +769,12 @@ public class OfferTrackerTest
 	@Test
 	public void authenticatedRestartWithADifferentOfferDepartsTheOldAndAdoptsTheNew() throws Exception
 	{
-		Path root = tmp.getRoot().toPath().resolve("authenticated");
+		Filepath root = evidenceRoot();
 		tracker.configureAuthenticated(root);
 		tracker.connected("https://example.com", "account-a", "device-a");
 		login(tracker, A);
 		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 2, 10), false);
-		Path outbox = tracker.authenticatedOutboxPath();
+		Filepath outbox = tracker.authenticatedOutboxPath();
 		String oldUuid = new OfferObservationOutbox(GSON).readAll(outbox).get(0).parent.uuid;
 
 		OfferTracker restarted = new OfferTracker(null, null, GSON);
@@ -654,19 +790,19 @@ public class OfferTrackerTest
 		assertFalse(oldUuid.equals(events.get(2).parent.uuid));
 		assertEquals(0, events.get(2).observation.offerSeq);
 		com.google.gson.JsonObject snapshot = new com.google.gson.Gson().fromJson(
-			Files.readString(outbox.getParent().resolve("offers.json")), com.google.gson.JsonObject.class);
+			Files.readString(Filepath.Unchecked.getPath(outbox.getParent().joinSegment("offers.json"))), com.google.gson.JsonObject.class);
 		assertEquals(events.get(2).parent.uuid, snapshot.getAsJsonObject("slot_occupants").get("0").getAsString());
 	}
 
 	@Test
 	public void authenticatedRelogWithClearedLoginSlotsKeepsTheResentOfferUuid() throws Exception
 	{
-		Path root = tmp.getRoot().toPath().resolve("authenticated");
+		Filepath root = evidenceRoot();
 		tracker.configureAuthenticated(root);
 		tracker.connected("https://example.com", "account-a", "device-a");
 		login(tracker, A);
 		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 2, 10), false);
-		Path outbox = tracker.authenticatedOutboxPath();
+		Filepath outbox = tracker.authenticatedOutboxPath();
 		String uuid = new OfferObservationOutbox(GSON).readAll(outbox).get(0).parent.uuid;
 
 		OfferTracker restarted = new OfferTracker(null, null, GSON);
@@ -686,11 +822,11 @@ public class OfferTrackerTest
 	@Test
 	public void authenticatedPollOfClearedSlotsAfterWorldHopRecordsNothing() throws Exception
 	{
-		tracker.configureAuthenticated(tmp.getRoot().toPath().resolve("authenticated"));
+		tracker.configureAuthenticated(evidenceRoot());
 		tracker.connected("https://example.com", "account-a", "device-a");
 		login(tracker, A);
 		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 2, 10), false);
-		Path outbox = tracker.authenticatedOutboxPath();
+		Filepath outbox = tracker.authenticatedOutboxPath();
 		String uuid = new OfferObservationOutbox(GSON).readAll(outbox).get(0).parent.uuid;
 
 		tracker.onClockTick(1_000L, clearedSlots());
@@ -708,7 +844,7 @@ public class OfferTrackerTest
 	@Test
 	public void authenticatedLoginWithoutASlotReadAdoptsAndDepartsNothing() throws Exception
 	{
-		tracker.configureAuthenticated(tmp.getRoot().toPath().resolve("authenticated"));
+		tracker.configureAuthenticated(evidenceRoot());
 		tracker.connected("https://example.com", "account-a", "device-a");
 		login(tracker, A);
 		tracker.characterLogout();
@@ -722,15 +858,15 @@ public class OfferTrackerTest
 		tracker.handleOfferChange(7, offer(GrandExchangeOfferState.SELLING, 555, 7, 0, 20), false);
 
 		assertFalse("with no slot read, nothing is adopted or departed",
-			Files.exists(tracker.authenticatedOutboxPath()));
+			tracker.authenticatedOutboxPath().exists());
 		tracker.handleOfferChange(7, offer(GrandExchangeOfferState.SELLING, 555, 7, 1, 20), false);
-		assertFalse("an unreconciled slot records nothing live", Files.exists(tracker.authenticatedOutboxPath()));
+		assertFalse("an unreconciled slot records nothing live", tracker.authenticatedOutboxPath().exists());
 	}
 
 	@Test
 	public void authenticatedReplacementDepartsOldOfferThenStartsNewUuid() throws Exception
 	{
-		tracker.configureAuthenticated(tmp.getRoot().toPath().resolve("authenticated"));
+		tracker.configureAuthenticated(evidenceRoot());
 		tracker.connected("https://example.com", "account-a", "device-a");
 		login(tracker, A);
 		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.EMPTY, 0, 0, 0, 0), false);
@@ -745,7 +881,7 @@ public class OfferTrackerTest
 		assertEquals("adopted", events.get(2).parent.origin);
 		assertEquals(0, events.get(2).observation.offerSeq);
 		com.google.gson.JsonArray offers = new com.google.gson.Gson().fromJson(
-			Files.readString(tracker.authenticatedOutboxPath().getParent().resolve("offers.json")),
+			Files.readString(Filepath.Unchecked.getPath(tracker.authenticatedOutboxPath().getParent().joinSegment("offers.json"))),
 			com.google.gson.JsonObject.class).getAsJsonArray("offers");
 		assertEquals(2, offers.size());
 		assertEquals(1, java.util.stream.IntStream.range(0, offers.size())
@@ -755,7 +891,7 @@ public class OfferTrackerTest
 	@Test
 	public void aLiveTerminalOfferIsNeverContinuedByAnotherOutcome() throws Exception
 	{
-		tracker.configureAuthenticated(tmp.getRoot().toPath().resolve("authenticated"));
+		tracker.configureAuthenticated(evidenceRoot());
 		tracker.connected("https://example.com", "account-a", "device-a");
 		login(tracker, A);
 		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.EMPTY, 0, 0, 0, 0), false);
@@ -782,14 +918,14 @@ public class OfferTrackerTest
 	@Test
 	public void aRestartedTrackerNeverContinuesATerminalOfferWithAnotherOutcome() throws Exception
 	{
-		Path root = tmp.getRoot().toPath().resolve("authenticated");
+		Filepath root = evidenceRoot();
 		tracker.configureAuthenticated(root);
 		tracker.connected("https://example.com", "account-a", "device-a");
 		login(tracker, A);
 		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.EMPTY, 0, 0, 0, 0), false);
 		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 0, 10), false);
 		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.CANCELLED_BUY, 554, 5, 4, 10), false);
-		Path outbox = tracker.authenticatedOutboxPath();
+		Filepath outbox = tracker.authenticatedOutboxPath();
 		String uuid = new OfferObservationOutbox(GSON).readAll(outbox).get(0).parent.uuid;
 
 		OfferTracker same = restartedTracker(root);
@@ -812,7 +948,7 @@ public class OfferTrackerTest
 	@Test
 	public void aReloadedOfferTakesTerminalFromItsState() throws Exception
 	{
-		Path root = tmp.getRoot().toPath().resolve("authenticated");
+		Filepath root = evidenceRoot();
 		tracker.configureAuthenticated(root);
 		tracker.connected("https://example.com", "account-a", "device-a");
 		login(tracker, A);
@@ -824,17 +960,17 @@ public class OfferTrackerTest
 		tracker.handleOfferChange(1, offer(GrandExchangeOfferState.SOLD, 554, 7, 10, 10), false);
 		assertNull(tracker.heldBuyPrice(554));
 		// A snapshot whose terminal flag disagrees with the buy's saved state.
-		Path snapshotPath = tracker.authenticatedOutboxPath().getParent().resolve("offers.json");
+		Filepath snapshotPath = tracker.authenticatedOutboxPath().getParent().joinSegment("offers.json");
 		com.google.gson.JsonObject snapshot = new com.google.gson.Gson().fromJson(
-			Files.readString(snapshotPath), com.google.gson.JsonObject.class);
+			Files.readString(Filepath.Unchecked.getPath(snapshotPath)), com.google.gson.JsonObject.class);
 		snapshot.getAsJsonArray("offers").forEach(row -> {
 			if (row.getAsJsonObject().getAsJsonObject("parent").get("is_buy").getAsBoolean())
 			{
 				row.getAsJsonObject().addProperty("terminal", false);
 			}
 		});
-		Files.writeString(snapshotPath, snapshot.toString());
-		Files.delete(tracker.authenticatedOutboxPath());
+		snapshotPath.write(snapshot.toString());
+		tracker.authenticatedOutboxPath().delete();
 
 		OfferTracker restarted = restartedTracker(root);
 		emptyServer(restarted);
@@ -859,7 +995,7 @@ public class OfferTrackerTest
 	/** A logged-in recording login with slot 0 seen EMPTY live, so the next Offer there is posted at {@code postedAt}. */
 	private void readyToPost(String root, long postedAt)
 	{
-		tracker.configureAuthenticated(tmp.getRoot().toPath().resolve(root));
+		tracker.configureAuthenticated(Filepath.Unchecked.getRooted(tmp.getRoot().toPath().resolve(root)));
 		tracker.connected("https://example.com", "account-a", "device-a");
 		tracker.clock = () -> postedAt;
 		login(tracker, A);
@@ -1038,7 +1174,7 @@ public class OfferTrackerTest
 		{
 			setUp();
 			GrandExchangeOffer active = offer(side, 555, 7, 4, 10);
-			tracker.configureAuthenticated(tmp.getRoot().toPath().resolve("boundary-" + side));
+			tracker.configureAuthenticated(Filepath.Unchecked.getRooted(tmp.getRoot().toPath().resolve("boundary-" + side)));
 			tracker.connected("https://example.com", "account-a", "device-a");
 			tracker.clock = () -> BOUNDARY + 60_000;
 			login(tracker, A, null, active);
@@ -1070,7 +1206,7 @@ public class OfferTrackerTest
 	/** A recording login at {@code atMs} with every slot seen EMPTY live, so the next Offer in one is posted. */
 	private void loggedInAt(String root, long atMs)
 	{
-		tracker.configureAuthenticated(tmp.getRoot().toPath().resolve(root));
+		tracker.configureAuthenticated(Filepath.Unchecked.getRooted(tmp.getRoot().toPath().resolve(root)));
 		tracker.connected("https://example.com", "account-a", "device-a");
 		tracker.clock = () -> atMs;
 		login(tracker, A);
@@ -1168,7 +1304,7 @@ public class OfferTrackerTest
 		loggedInAt("offline-gap", BOUNDARY + 60_000);
 		liveCallback(tracker, 0, offer(GrandExchangeOfferState.BUYING, 554, 5, 0, 10));
 		tracker.onClockTick(BOUNDARY + 100_000, polled(offer(GrandExchangeOfferState.BUYING, 554, 5, 2, 10)));
-		Path characterA = tracker.authenticatedOutboxPath();
+		Filepath characterA = tracker.authenticatedOutboxPath();
 		tracker.characterLogout();
 
 		tracker.clock = () -> BOUNDARY + 200_000;
@@ -1192,19 +1328,19 @@ public class OfferTrackerTest
 	@Test
 	public void partitionsDoNotShareFiles() throws Exception
 	{
-		Path root = tmp.getRoot().toPath().resolve("authenticated");
+		Filepath root = evidenceRoot();
 		tracker.configureAuthenticated(root);
 		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 0, 10), false);
-		assertFalse(Files.exists(root));
+		assertFalse(root.exists());
 		tracker.connected("https://example.com", "account-a", "device-a");
 		login(tracker, A);
 		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 0, 10), false);
-		Path first = tracker.authenticatedOutboxPath();
+		Filepath first = tracker.authenticatedOutboxPath();
 		tracker.characterLogout();
 		tracker.connected("https://example.com", "account-b", "device-a");
 		login(tracker, A);
 		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 555, 7, 0, 20), false);
-		Path second = tracker.authenticatedOutboxPath();
+		Filepath second = tracker.authenticatedOutboxPath();
 
 		assertFalse(first.equals(second));
 		assertEquals(1, new OfferObservationOutbox(GSON).readAll(first).size());
@@ -1217,13 +1353,13 @@ public class OfferTrackerTest
 	@Test
 	public void reLinkedDeviceResumesTheCharactersPartitionAndHeldBuy() throws Exception
 	{
-		Path root = tmp.getRoot().toPath().resolve("authenticated");
+		Filepath root = evidenceRoot();
 		tracker.configureAuthenticated(root);
 		tracker.connected("https://example.com", "account-a", "device-a");
 		login(tracker, A);
 		assertTrue(tracker.characterVerified());
 		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BOUGHT, 554, 5, 10, 10), false);
-		Path first = tracker.authenticatedOutboxPath();
+		Filepath first = tracker.authenticatedOutboxPath();
 		assertEquals(Long.valueOf(5), tracker.heldBuyPrice(554));
 
 		tracker.connected("https://example.com", "account-a", "device-b");
@@ -1236,12 +1372,12 @@ public class OfferTrackerTest
 	@Test
 	public void oneAccountKeepsSeveralCharactersApart() throws Exception
 	{
-		Path root = tmp.getRoot().toPath().resolve("authenticated");
+		Filepath root = evidenceRoot();
 		tracker.configureAuthenticated(root);
 		tracker.connected("https://example.com", "account-a", "device-a");
 		login(tracker, A);
 		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 0, 10), false);
-		Path first = tracker.authenticatedOutboxPath();
+		Filepath first = tracker.authenticatedOutboxPath();
 		tracker.characterLogout();
 		login(tracker, B);
 		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 555, 5, 0, 10), false);
@@ -1266,9 +1402,9 @@ public class OfferTrackerTest
 		{
 			for (int round = 0; round < 8; round++)
 			{
-				Path root = tmp.getRoot().toPath().resolve("concurrent-" + round);
-				PartitionedOfferEvidence first = new PartitionedOfferEvidence(GSON, root, id -> "");
-				PartitionedOfferEvidence second = new PartitionedOfferEvidence(GSON, root, id -> "");
+				Filepath root = Filepath.Unchecked.getRooted(tmp.getRoot().toPath()).joinSegment("concurrent-" + round);
+				PartitionedOfferEvidence first = new PartitionedOfferEvidence(GSON, root);
+				PartitionedOfferEvidence second = new PartitionedOfferEvidence(GSON, root);
 				first.connected("https://example.com", "account-a");
 				second.connected("https://example.com", "account-a");
 				CountDownLatch ready = new CountDownLatch(2);
@@ -1319,13 +1455,8 @@ public class OfferTrackerTest
 		}
 	}
 
-	/**
-	 * The files the removed no-login mode kept sit beside the partitions root,
-	 * where an old install left them. A full recording cycle neither reads nor
-	 * rewrites nor adds to them, and creates none of their siblings.
-	 */
 	@Test
-	public void recordingNeverTouchesTheFilesTheRemovedLocalModeKept() throws Exception
+	public void recordingLeavesLegacyHistoryAndAuthenticatedQueuesUntouched() throws Exception
 	{
 		Path data = tmp.getRoot().toPath().resolve("flipcopilot");
 		Files.createDirectories(data);
@@ -1341,11 +1472,19 @@ public class OfferTrackerTest
 			Files.writeString(data.resolve(file.getKey()), file.getValue());
 		}
 
-		tracker.configureAuthenticated(data.resolve("authenticated"));
+		Filepath legacyRoot = Filepath.Unchecked.getRooted(data).joinSegment("authenticated");
+		OfferTracker old = restartedTracker(legacyRoot);
+		login(old, A);
+		old.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 555, 5, 0, 10), false);
+		assertFalse(new OfferObservationOutbox(GSON).readAll(old.authenticatedOutboxPath()).isEmpty());
+		java.util.Map<String, String> before = storeContents(legacyRoot);
+
+		tracker.configureAuthenticated(evidenceRoot());
 		tracker.connected("https://example.com", "account-a", "device-a");
 		login(tracker, A);
 		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 0, 10), false);
 		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BOUGHT, 554, 5, 10, 10), false);
+		assertEquals(2, new OfferObservationOutbox(GSON).readAll(tracker.authenticatedOutboxPath()).size());
 		tracker.characterLogout();
 		tracker.register(new EventBus());
 		tracker.unregister(new EventBus());
@@ -1357,7 +1496,8 @@ public class OfferTrackerTest
 		{
 			children.forEach(child -> found.add(child.getFileName().toString()));
 		}
-		assertEquals("nothing is created beside the partitions root", expected, found);
+		assertEquals(expected, found);
+		assertEquals(before, storeContents(legacyRoot));
 		for (java.util.Map.Entry<String, String> file : legacy.entrySet())
 		{
 			assertEquals(file.getKey(), file.getValue(), Files.readString(data.resolve(file.getKey())));
@@ -1380,7 +1520,7 @@ public class OfferTrackerTest
 		private final GrandExchangeOfferState state;
 		private final int itemId;
 		private final long price;
-		private final int qtySold;
+		private int qtySold;
 		private final int qtyTotal;
 		private final long spent;
 

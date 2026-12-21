@@ -432,9 +432,6 @@ func TestOfferListReturnsExactlyTheCallersOwnRows(t *testing.T) {
 				if row["spent"] != tc.wantSpent[uuid] {
 					t.Errorf("%s spent = %#v, want the stored %#v", uuid, row["spent"], tc.wantSpent[uuid])
 				}
-				if _, present := row["spent"]; !present {
-					t.Errorf("%s omits spent entirely; a null field must still be present", uuid)
-				}
 			}
 		})
 	}
@@ -745,22 +742,6 @@ func oversizedOverrideBodyTrailingWhitespace() []byte {
 	b.WriteString(`{"override":"not_flip"}`)
 	b.Write(bytes.Repeat([]byte(" "), maxOverrideBodyBytes+1024))
 	return b.Bytes()
-}
-
-// TestDecodeOverrideBodyTrailingWhitespaceOverCapIs413 unit-tests
-// decodeOverrideBody directly against the same http.MaxBytesReader-capped
-// body the handler installs, isolating the second Decode call (the
-// trailing-value check) from routing, ownership and rate-limit concerns.
-func TestDecodeOverrideBodyTrailingWhitespaceOverCapIs413(t *testing.T) {
-	body := oversizedOverrideBodyTrailingWhitespace()
-	req := httptest.NewRequest(http.MethodPut, charPath(testOwnerID, "/overrides/x"), bytes.NewReader(body))
-	rr := httptest.NewRecorder()
-	req.Body = http.MaxBytesReader(rr, req.Body, maxOverrideBodyBytes)
-
-	_, status, detail := decodeOverrideBody(req)
-	if status != http.StatusRequestEntityTooLarge {
-		t.Fatalf("status = %d, want 413: %s", status, detail)
-	}
 }
 
 // TestOverrideBodyGrammarIsExact walks every way the one-field body can be

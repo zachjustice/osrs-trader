@@ -26,12 +26,12 @@ func TestWebExhaustedAllowanceKeepsOnlyAllocatedSellGuidance(t *testing.T) {
 
 	// An idea served late in the previous window is acted on now: the use is
 	// charged to that expired window and its buy is allocated.
-	previous := recScoreMs - day - 1_000
+	previous := recScoreMs - 7*day - 1_000
 	db := harness.OpenJournalDB(t, w.JournalPath())
 	for _, stmt := range []string{
-		`INSERT INTO usage_windows (user_id, opened_at_ms, ends_at_ms) VALUES (?1, ?2, ?2 + 86400000)`,
+		`INSERT INTO usage_windows (user_id, opened_at_ms, ends_at_ms) VALUES (?1, ?2, ?2 + 604800000)`,
 		`INSERT INTO usage_ideas (user_id, window_opened_at_ms, character_id, item_id, first_served_at_ms, last_served_at_ms)
-			VALUES (?1, ?2, ?3, ?4, ?2 + 86398000, ?2 + 86398000)`,
+			VALUES (?1, ?2, ?3, ?4, ?2 + 604798000, ?2 + 604798000)`,
 	} {
 		if _, err := db.Exec(stmt, recUserA, previous, character, recWater); err != nil {
 			t.Fatal(err)
@@ -52,9 +52,9 @@ func TestWebExhaustedAllowanceKeepsOnlyAllocatedSellGuidance(t *testing.T) {
 		t.Fatalf("free Recommendation = %+v", free)
 	}
 
-	// Ten uses in the window the Recommendation opened exhaust the Account.
+	// 100 uses in the window the Recommendation opened exhaust the Account.
 	db = harness.OpenJournalDB(t, w.JournalPath())
-	for i := range 10 {
+	for i := range 100 {
 		for _, stmt := range []string{
 			`INSERT INTO usage_ideas (user_id, window_opened_at_ms, character_id, item_id, first_served_at_ms, last_served_at_ms) VALUES (?1, ?2, ?3, ?4, ?2, ?2)`,
 			`INSERT INTO usage_uses (user_id, window_opened_at_ms, character_id, item_id, recorded_at_ms) VALUES (?1, ?2, ?3, ?4, ?2)`,

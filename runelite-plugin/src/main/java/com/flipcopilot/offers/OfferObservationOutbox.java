@@ -3,15 +3,14 @@ package com.flipcopilot.offers;
 import com.google.gson.Gson;
 import com.google.gson.JsonSyntaxException;
 import com.google.gson.annotations.SerializedName;
+import java.io.BufferedReader;
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.channels.FileLock;
 import java.nio.channels.OverlappingFileLockException;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.AtomicMoveNotSupportedException;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
@@ -23,6 +22,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.ReentrantLock;
+import net.runelite.client.util.Filepath;
 
 /**
  * Durable local queue for irreplaceable offer observations, one file per
@@ -43,7 +43,7 @@ import java.util.concurrent.locks.ReentrantLock;
  * holding the partition's delivery lease ({@link #tryDeliveryLease}), which
  * it keeps from reading a batch until its acknowledgement is applied. Their
  * list writes therefore take no partition lock, so many fsyncs never hold up
- * the client thread's next append. A retry after a crash may repeat a record;
+ * the recording worker's next append. A retry after a crash may repeat a record;
  * {@link #unresolvedEventIds} counts each event once.
  */
 public class OfferObservationOutbox
@@ -52,8 +52,8 @@ public class OfferObservationOutbox
 	private static final String DELIVERY_LEASE_FILE = "offer-delivery.lock";
 	// A file lock belongs to the whole JVM, so threads of one process queue on
 	// this monitor first. A thread already holding a partition re-enters it.
-	private static final ConcurrentHashMap<Path, ReentrantLock> PROCESS_LOCKS = new ConcurrentHashMap<>();
-	private static final ThreadLocal<Map<Path, PartitionLock>> HELD = ThreadLocal.withInitial(HashMap::new);
+	private static final ConcurrentHashMap<Filepath, ReentrantLock> PROCESS_LOCKS = new ConcurrentHashMap<>();
+	private static final ThreadLocal<Map<Filepath, PartitionLock>> HELD = ThreadLocal.withInitial(HashMap::new);
 	private final Gson gson;
 
 	public OfferObservationOutbox(Gson gson)
@@ -66,32 +66,31 @@ public class OfferObservationOutbox
 	 * thread or process that holds it; reentrant on one thread. Every holder
 	 * keeps it only for local file work, never across a request.
 	 */
-	static PartitionLock lock(Path directory) throws IOException
+	static PartitionLock lock(Filepath directory) throws IOException
 	{
-		Files.createDirectories(directory);
-		Path key = directory.toRealPath();
-		ReentrantLock guard = PROCESS_LOCKS.computeIfAbsent(key, ignored -> new ReentrantLock());
+		directory.createDirectories();
+		ReentrantLock guard = PROCESS_LOCKS.computeIfAbsent(directory, ignored -> new ReentrantLock());
 		guard.lock();
 		try
 		{
-			PartitionLock held = HELD.get().get(key);
+			PartitionLock held = HELD.get().get(directory);
 			if (held != null)
 			{
 				held.depth++;
 				return held;
 			}
-			FileChannel channel = FileChannel.open(key.resolve(LOCK_FILE), StandardOpenOption.CREATE,
+			FileChannel channel = directory.joinSegment(LOCK_FILE).openFileChannel(StandardOpenOption.CREATE,
 				StandardOpenOption.WRITE);
 			try
 			{
-				held = new PartitionLock(key, guard, channel, channel.lock());
+				held = new PartitionLock(directory, guard, channel, channel.lock());
 			}
 			catch (IOException | RuntimeException e)
 			{
 				channel.close();
 				throw e;
 			}
-			HELD.get().put(key, held);
+			HELD.get().put(directory, held);
 			return held;
 		}
 		catch (IOException | RuntimeException e)
@@ -103,13 +102,13 @@ public class OfferObservationOutbox
 
 	static final class PartitionLock implements AutoCloseable
 	{
-		private final Path key;
+		private final Filepath key;
 		private final ReentrantLock guard;
 		private final FileChannel channel;
 		private final FileLock file;
 		private int depth = 1;
 
-		private PartitionLock(Path key, ReentrantLock guard, FileChannel channel, FileLock file)
+		private PartitionLock(Filepath key, ReentrantLock guard, FileChannel channel, FileLock file)
 		{
 			this.key = key;
 			this.guard = guard;
@@ -147,9 +146,9 @@ public class OfferObservationOutbox
 	 * process (or this one) holds it. A process that dies loses it with its
 	 * file handles, so a crash never leaves a partition undeliverable.
 	 */
-	static DeliveryLease tryDeliveryLease(Path directory) throws IOException
+	static DeliveryLease tryDeliveryLease(Filepath directory) throws IOException
 	{
-		FileChannel channel = FileChannel.open(directory.resolve(DELIVERY_LEASE_FILE), StandardOpenOption.CREATE,
+		FileChannel channel = directory.joinSegment(DELIVERY_LEASE_FILE).openFileChannel(StandardOpenOption.CREATE,
 			StandardOpenOption.WRITE);
 		try
 		{
@@ -202,7 +201,7 @@ public class OfferObservationOutbox
 	}
 
 	/** Appends and fsyncs an event before any batch can include it. */
-	public void append(Path path, PendingEvent event) throws IOException
+	public void append(Filepath path, PendingEvent event) throws IOException
 	{
 		try (PartitionLock ignored = lock(path.getParent()))
 		{
@@ -211,16 +210,20 @@ public class OfferObservationOutbox
 	}
 
 	/** Reads the queue in original observation order, recovering only an incomplete final append. */
-	public List<PendingEvent> readAll(Path path) throws IOException
+	public List<PendingEvent> readAll(Filepath path) throws IOException
 	{
 		try (PartitionLock ignored = lock(path.getParent()))
 		{
 			List<PendingEvent> result = new ArrayList<>();
-			if (!Files.exists(path))
+			if (!path.exists())
 			{
 				return result;
 			}
-			byte[] contents = Files.readAllBytes(path);
+			byte[] contents;
+			try (InputStream input = path.openInputStream())
+			{
+				contents = input.readAllBytes();
+			}
 			int lineStart = 0;
 			for (int i = 0; i < contents.length; i++)
 			{
@@ -301,18 +304,18 @@ public class OfferObservationOutbox
 		}
 	}
 
-	private static void appendTerminatingNewline(Path path) throws IOException
+	private static void appendTerminatingNewline(Filepath path) throws IOException
 	{
-		try (FileChannel channel = FileChannel.open(path, StandardOpenOption.APPEND, StandardOpenOption.WRITE))
+		try (FileChannel channel = path.openFileChannel(StandardOpenOption.APPEND, StandardOpenOption.WRITE))
 		{
 			writeFully(channel, ByteBuffer.wrap(new byte[]{'\n'}));
 			channel.force(true);
 		}
 	}
 
-	private static void truncateIncompleteTail(Path path, int start) throws IOException
+	private static void truncateIncompleteTail(Filepath path, int start) throws IOException
 	{
-		try (FileChannel channel = FileChannel.open(path, StandardOpenOption.WRITE))
+		try (FileChannel channel = path.openFileChannel(StandardOpenOption.WRITE))
 		{
 			channel.truncate(start);
 			channel.force(true);
@@ -320,7 +323,7 @@ public class OfferObservationOutbox
 	}
 
 	/** Removes only event IDs named by a committed acknowledgement or durable dead-letter write. */
-	public void remove(Path path, Set<String> eventIds) throws IOException
+	public void remove(Filepath path, Set<String> eventIds) throws IOException
 	{
 		try (PartitionLock ignored = lock(path.getParent()))
 		{
@@ -344,7 +347,7 @@ public class OfferObservationOutbox
 	 * Keeps an acknowledged-but-unresolved event for display before it leaves
 	 * the queue. Nothing reads these records back into Offer state.
 	 */
-	public void appendUnresolved(Path path, PendingEvent event, String reason, long acknowledgedAtMs) throws IOException
+	public void appendUnresolved(Filepath path, PendingEvent event, String reason, long acknowledgedAtMs) throws IOException
 	{
 		appendUnresolved(path, List.of(new UnresolvedRecord(event, reason, acknowledgedAtMs)));
 	}
@@ -355,7 +358,7 @@ public class OfferObservationOutbox
 	 * every event queued and a retry may repeat records, which
 	 * {@link #unresolvedEventIds} counts once.
 	 */
-	public void appendUnresolved(Path path, List<UnresolvedRecord> records) throws IOException
+	public void appendUnresolved(Filepath path, List<UnresolvedRecord> records) throws IOException
 	{
 		List<String> lines = new ArrayList<>(records.size());
 		for (UnresolvedRecord record : records)
@@ -370,7 +373,7 @@ public class OfferObservationOutbox
 	 * up on it, with one write and one force, under the caller's delivery lease.
 	 * A failure keeps every event queued.
 	 */
-	public void appendDeadLetters(Path path, List<DeadLetter> letters) throws IOException
+	public void appendDeadLetters(Filepath path, List<DeadLetter> letters) throws IOException
 	{
 		List<String> lines = new ArrayList<>(letters.size());
 		for (DeadLetter letter : letters)
@@ -381,37 +384,41 @@ public class OfferObservationOutbox
 	}
 
 	/** The distinct event IDs kept as unresolved; a record repeated by a retry after a crash counts once. */
-	public Set<String> unresolvedEventIds(Path path) throws IOException
+	public Set<String> unresolvedEventIds(Filepath path) throws IOException
 	{
 		Set<String> ids = new HashSet<>();
-		if (!Files.exists(path))
+		if (!path.exists())
 		{
 			return ids;
 		}
-		for (String line : Files.readAllLines(path, StandardCharsets.UTF_8))
+		try (BufferedReader reader = path.openBufferedReader())
 		{
-			if (line.isBlank())
+			String line;
+			while ((line = reader.readLine()) != null)
 			{
-				continue;
-			}
-			try
-			{
-				UnresolvedRecord record = gson.fromJson(line, UnresolvedRecord.class);
-				if (record != null && record.event != null && record.event.observation != null
-					&& record.event.observation.eventId != null)
+				if (line.isBlank())
 				{
-					ids.add(record.event.observation.eventId);
+					continue;
 				}
-			}
-			catch (JsonSyntaxException e)
-			{
-				// An interrupted append, or one being written now; the complete records still count.
+				try
+				{
+					UnresolvedRecord record = gson.fromJson(line, UnresolvedRecord.class);
+					if (record != null && record.event != null && record.event.observation != null
+						&& record.event.observation.eventId != null)
+					{
+						ids.add(record.event.observation.eventId);
+					}
+				}
+				catch (JsonSyntaxException e)
+				{
+					// An interrupted append, or one being written now; the complete records still count.
+				}
 			}
 		}
 		return ids;
 	}
 
-	private void appendLine(Path path, String json) throws IOException
+	private void appendLine(Filepath path, String json) throws IOException
 	{
 		appendLines(path, List.of(json));
 	}
@@ -420,15 +427,15 @@ public class OfferObservationOutbox
 	 * Appends outcome records after ending any line a crashed writer left
 	 * unterminated, so that torn record never swallows the first new one.
 	 */
-	private void appendOutcomeLines(Path path, List<String> records) throws IOException
+	private void appendOutcomeLines(Filepath path, List<String> records) throws IOException
 	{
 		if (records.isEmpty())
 		{
 			return;
 		}
-		if (Files.exists(path))
+		if (path.exists())
 		{
-			try (FileChannel channel = FileChannel.open(path, StandardOpenOption.READ))
+			try (FileChannel channel = path.openFileChannel(StandardOpenOption.READ))
 			{
 				ByteBuffer last = ByteBuffer.allocate(1);
 				if (channel.size() > 0 && channel.read(last, channel.size() - 1) == 1 && last.get(0) != '\n')
@@ -440,21 +447,20 @@ public class OfferObservationOutbox
 		appendLines(path, records);
 	}
 
-	private void appendLines(Path path, List<String> jsonLines) throws IOException
+	private void appendLines(Filepath path, List<String> jsonLines) throws IOException
 	{
 		if (jsonLines.isEmpty())
 		{
 			return;
 		}
-		Files.createDirectories(path.getParent());
+		path.getParent().createDirectories();
 		StringBuilder text = new StringBuilder();
 		for (String json : jsonLines)
 		{
 			text.append(json).append('\n');
 		}
 		byte[] bytes = text.toString().getBytes(StandardCharsets.UTF_8);
-		try (FileChannel channel = FileChannel.open(path,
-			StandardOpenOption.CREATE, StandardOpenOption.APPEND, StandardOpenOption.WRITE))
+		try (FileChannel channel = path.openFileChannel(StandardOpenOption.CREATE, StandardOpenOption.APPEND, StandardOpenOption.WRITE))
 		{
 			writeFully(channel, ByteBuffer.wrap(bytes));
 			channel.force(true);
@@ -462,19 +468,19 @@ public class OfferObservationOutbox
 		forceDirectory(path.getParent());
 	}
 
-	private void rewrite(Path path, List<PendingEvent> remaining) throws IOException
+	private void rewrite(Filepath path, List<PendingEvent> remaining) throws IOException
 	{
 		if (remaining.isEmpty())
 		{
-			Files.deleteIfExists(path);
+			path.deleteIfExists();
 			forceDirectory(path.getParent());
 			return;
 		}
-		Files.createDirectories(path.getParent());
-		Path tmp = Files.createTempFile(path.getParent(), "offer-observations", ".jsonl.tmp");
+		path.getParent().createDirectories();
+		Filepath tmp = path.getParent().createTempFile("offer-observations", ".jsonl.tmp");
 		try
 		{
-			try (FileChannel channel = FileChannel.open(tmp, StandardOpenOption.WRITE))
+			try (FileChannel channel = tmp.openFileChannel(StandardOpenOption.WRITE))
 			{
 				for (PendingEvent event : remaining)
 				{
@@ -482,19 +488,12 @@ public class OfferObservationOutbox
 				}
 				channel.force(true);
 			}
-			try
-			{
-				Files.move(tmp, path, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-			}
-			catch (AtomicMoveNotSupportedException e)
-			{
-				Files.move(tmp, path, StandardCopyOption.REPLACE_EXISTING);
-			}
+			tmp.moveTo(path, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
 			forceDirectory(path.getParent());
 		}
 		finally
 		{
-			Files.deleteIfExists(tmp);
+			tmp.deleteIfExists();
 		}
 	}
 
@@ -506,7 +505,7 @@ public class OfferObservationOutbox
 		}
 	}
 
-	static void forceDirectory(Path directory) throws IOException
+	static void forceDirectory(Filepath directory) throws IOException
 	{
 		forceDirectory(directory, System.getProperty("os.name", "").toLowerCase(Locale.ROOT).startsWith("windows"),
 			OfferObservationOutbox::forceDirectoryChannel);
@@ -515,11 +514,11 @@ public class OfferObservationOutbox
 	@FunctionalInterface
 	interface DirectorySync
 	{
-		void force(Path directory) throws IOException;
+		void force(Filepath directory) throws IOException;
 	}
 
 	/** Windows cannot open directories as FileChannels; file contents are still fsynced by callers. */
-	static void forceDirectory(Path directory, boolean windows, DirectorySync sync) throws IOException
+	static void forceDirectory(Filepath directory, boolean windows, DirectorySync sync) throws IOException
 	{
 		try
 		{
@@ -534,16 +533,16 @@ public class OfferObservationOutbox
 		}
 	}
 
-	private static void forceDirectoryChannel(Path directory) throws IOException
+	private static void forceDirectoryChannel(Filepath directory) throws IOException
 	{
-		try (FileChannel channel = FileChannel.open(directory, StandardOpenOption.READ))
+		try (FileChannel channel = directory.openFileChannel(StandardOpenOption.READ))
 		{
 			channel.force(true);
 		}
 	}
 
 	/** Returns the largest pending sequence per offer, used to recover safely after a crash. */
-	public java.util.Map<String, Long> maxSequences(Path path) throws IOException
+	public java.util.Map<String, Long> maxSequences(Filepath path) throws IOException
 	{
 		try (PartitionLock ignored = lock(path.getParent()))
 		{

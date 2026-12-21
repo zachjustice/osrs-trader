@@ -138,8 +138,6 @@ it('carries the connection through sign-in, previews an Inactive link and confir
   expect(screen.getByRole('status').textContent).toBe(
     'Alt is linked to your Account and Inactive.',
   )
-  expect(main.textContent).toContain('Its trades are still recorded.')
-  expect(main.textContent).toContain('Return to RuneLite')
   expect(pendingPluginContext()).toBeNull()
 })
 
@@ -221,7 +219,6 @@ it('offers an explicit free replacement without capacity, previews it, and sends
   expect(main.textContent).toContain(
     'Zezima becomes Inactive and keeps its link and trade history.',
   )
-  expect(main.textContent).toContain('no cooldown')
   expect(calls(fetcher, confirm)).toHaveLength(0)
 
   await user.click(

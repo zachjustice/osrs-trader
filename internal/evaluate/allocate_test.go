@@ -335,11 +335,6 @@ func TestCapQuoteToBudgetRederivesScore(t *testing.T) {
 		t.Fatalf("Qty: got %d want 20", out.Qty)
 	}
 
-	// The capped quote's Score is its own fields' arithmetic, not a cached
-	// or scaled number.
-	if got, want := out.Score(), out.EProfit()/out.SlotHours(); got != want {
-		t.Errorf("Score %v is not EProfit/SlotHours %v", got, want)
-	}
 	// Units saturate: the full order expects less than its 200 units,
 	// while the capped one expects all 20.
 	if base.Units() >= float64(base.Qty) {

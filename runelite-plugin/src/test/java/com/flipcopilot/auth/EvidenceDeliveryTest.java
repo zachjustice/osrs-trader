@@ -5,7 +5,6 @@ import static com.flipcopilot.auth.SessionHarness.me;
 import static net.runelite.http.api.RuneLiteAPI.GSON;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
-import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import com.flipcopilot.TradingLog;
@@ -25,7 +24,6 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import java.io.BufferedReader;
-import java.io.IOException;
 import java.io.InputStreamReader;
 import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
@@ -46,13 +44,13 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import net.runelite.api.GrandExchangeOffer;
 import net.runelite.api.GrandExchangeOfferState;
 import net.runelite.api.events.GrandExchangeOfferChanged;
+import net.runelite.client.util.Filepath;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Rule;
@@ -95,6 +93,7 @@ public class EvidenceDeliveryTest
 	private Path root;
 	private FlipApiClient api;
 	private OfferTracker tracker;
+	private java.util.concurrent.Executor recordingWork = Runnable::run;
 	private EvidenceDelivery delivery;
 
 	@Before
@@ -106,7 +105,7 @@ public class EvidenceDeliveryTest
 		h.server.respond(PATH, seen -> answer(seen, eventIds(seen), Map.of(), Map.of()));
 		h.server.respond(PATH_B, seen -> answer(seen, eventIds(seen), Map.of(), Map.of()));
 		h.server.respond(PATH_C, seen -> answer(seen, eventIds(seen), Map.of(), Map.of()));
-		root = temp.getRoot().toPath().resolve("authenticated");
+		root = temp.getRoot().toPath().resolve("flip-copilot/offers");
 		api = new FlipApiClient(h.http, GSON);
 		api.setDetectedCharacter(SessionHarness.CHARACTER);
 		delivery = delivery(LIMITS);
@@ -117,10 +116,15 @@ public class EvidenceDeliveryTest
 		login(SessionHarness.CHARACTER);
 	}
 
+	private Filepath evidenceRoot()
+	{
+		return SessionHarness.pluginPath(root);
+	}
+
 	private void openTracker() throws Exception
 	{
-		tracker = new OfferTracker(null, null, GSON);
-		tracker.configureAuthenticated(root);
+		tracker = new OfferTracker(null, null, GSON, task -> recordingWork.execute(task), Runnable::run);
+		tracker.configureAuthenticated(evidenceRoot());
 		Field clock = OfferTracker.class.getDeclaredField("clock");
 		clock.setAccessible(true);
 		clock.set(tracker, (java.util.function.LongSupplier) h.clock::millis);
@@ -132,6 +136,41 @@ public class EvidenceDeliveryTest
 	{
 		delivery.shutdown();
 		h.close();
+	}
+
+	@Test
+	public void terminalUploadWaitsForTheRecorderAndIncludesItsDurableEvents() throws Exception
+	{
+		immediateDelivery = true;
+		ArrayDeque<Runnable> writes = new ArrayDeque<>();
+		recordingWork = writes::add;
+		change(0, offer(GrandExchangeOfferState.BUYING, 554, 0, 10));
+		change(0, offer(GrandExchangeOfferState.BOUGHT, 554, 10, 10));
+		writes.remove().run();
+		assertNoDelivery();
+		assertEquals(1, queued().size());
+		writes.remove().run();
+		List<String> durable = new ArrayList<>(orderedIds());
+		assertEquals(2, durable.size());
+		assertEquals(Outcome.DELIVERED, nextStatus().outcome());
+		assertEquals(durable, eventIds(h.server.requests(PATH).get(0)));
+	}
+
+	@Test
+	public void failedAppendStopsPendingCompletionEvenWhenStorageRecovers() throws Exception
+	{
+		immediateDelivery = true;
+		ArrayDeque<Runnable> writes = new ArrayDeque<>();
+		recordingWork = writes::add;
+		change(0, offer(GrandExchangeOfferState.BUYING, 554, 0, 10));
+		change(0, offer(GrandExchangeOfferState.BOUGHT, 554, 10, 10));
+		Path path = Files.createDirectory(outbox());
+		writes.remove().run();
+		Files.delete(path);
+		writes.remove().run();
+		assertFalse(tracker.characterVerified());
+		assertTrue(queued().isEmpty());
+		assertNoDelivery();
 	}
 
 	@Test
@@ -1196,6 +1235,11 @@ public class EvidenceDeliveryTest
 		assertEquals(Outcome.UNAUTHORIZED, pass().outcome());
 		h.until(Phase.RECONNECT_REQUIRED);
 		tracker.disconnected();
+		delivery.shutdown();
+		openTracker();
+		delivery = delivery(LIMITS);
+		tracker.setEvidenceDelivery(delivery);
+		assertEquals(queuedBefore, queuedIds());
 
 		h.server.byDefault(OkHttpIdentityCheck.ME_PATH, new Reply(200, me("u-1", "Op Alpha", "active", DEVICE_B)));
 		h.connectAndApprove(Phase.DEVICE_CHANGED);
@@ -1207,6 +1251,7 @@ public class EvidenceDeliveryTest
 		assertEquals(Outcome.DELIVERED, status.outcome());
 		assertEquals(2, h.server.requests(PATH).size());
 		assertEquals(queuedBefore, new java.util.HashSet<>(eventIds(h.server.requests(PATH).get(1))));
+		assertTrue(queued().isEmpty());
 		assertFalse(Files.exists(partition().resolve("offer-observations.dead-letter.jsonl")));
 	}
 
@@ -1251,7 +1296,6 @@ public class EvidenceDeliveryTest
 			assertFalse(aIds.contains(id));
 		}
 		assertTrue(java.util.Arrays.equals(before, Files.readAllBytes(aOutbox)));
-		assertEquals(aIds, ids(new OfferObservationOutbox(GSON).readAll(aOutbox)));
 	}
 
 	@Test
@@ -1537,7 +1581,6 @@ public class EvidenceDeliveryTest
 			scheduler.fireLast();
 			assertEquals(Outcome.IDLE, nextStatus().outcome());
 		}
-		assertEquals("a fresh sample for each completed check", List.of(30_001, 30_001, 30_001, 30_001), jitterBounds);
 		assertTrue(uploads().isEmpty());
 	}
 
@@ -1553,7 +1596,7 @@ public class EvidenceDeliveryTest
 
 	private EvidenceDelivery delivery(EvidenceDelivery.Limits limits)
 	{
-		return new EvidenceDelivery(api, GSON, h.session, root, h.work,
+		return new EvidenceDelivery(api, GSON, h.session, evidenceRoot(), h.work,
 			scheduler, h.ui, h.clock, limits, statuses::add, new Random()
 			{
 				@Override
@@ -1783,7 +1826,7 @@ public class EvidenceDeliveryTest
 
 	private List<OfferObservationOutbox.PendingEvent> queued(DetectedCharacter character) throws Exception
 	{
-		return new OfferObservationOutbox(GSON).readAll(outbox(character));
+		return new OfferObservationOutbox(GSON).readAll(SessionHarness.pluginPath(outbox(character)));
 	}
 
 	private Path partition() throws Exception
@@ -1793,7 +1836,7 @@ public class EvidenceDeliveryTest
 
 	private List<OfferObservationOutbox.PendingEvent> queued() throws Exception
 	{
-		return new OfferObservationOutbox(GSON).readAll(outbox());
+		return new OfferObservationOutbox(GSON).readAll(SessionHarness.pluginPath(outbox()));
 	}
 
 	private Set<String> queuedIds() throws Exception

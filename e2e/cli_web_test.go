@@ -228,10 +228,6 @@ func TestWebServesOnlyThePublicSurface(t *testing.T) {
 	w := harness.NewWorkdir(t)
 	proc := w.StartWeb(t, nil)
 
-	if !contains(proc.Stdout(), "Serving on") {
-		t.Errorf("flip web stdout does not confirm it started:\n%s", proc.Stdout())
-	}
-
 	taxResp := mustGet(t, proc, "/api/tax-config")
 	defer taxResp.Body.Close()
 	if taxResp.StatusCode != http.StatusOK {

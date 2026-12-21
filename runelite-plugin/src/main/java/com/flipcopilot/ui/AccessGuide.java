@@ -1,5 +1,6 @@
 package com.flipcopilot.ui;
 
+import com.flipcopilot.api.AccessDecision;
 import com.flipcopilot.api.CharacterAccess;
 import java.time.Instant;
 import java.time.ZoneId;
@@ -24,8 +25,8 @@ public final class AccessGuide
 	/** A day in the player's own zone and locale. */
 	static final DateTimeFormatter DATE = DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM)
 		.withZone(ZoneId.systemDefault());
-	/** A Usage window's reset, at most a day away, in the player's own zone. */
-	static final DateTimeFormatter RESET_TIME = DateTimeFormatter.ofPattern("EEE HH:mm")
+	/** A Usage window's reset, up to a week away, in the player's own zone. */
+	static final DateTimeFormatter RESET_TIME = DateTimeFormatter.ofPattern("MMM d, HH:mm")
 		.withZone(ZoneId.systemDefault());
 	/** A moment in the player's own zone and locale. */
 	static final DateTimeFormatter TIME = DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM, FormatStyle.SHORT)
@@ -112,9 +113,11 @@ public final class AccessGuide
 	 */
 	public static AccessGuide exhausted(@Nullable Long resetAtMs, @Nullable String notice)
 	{
-		String used = resetAtMs == null
-			? "You used all free ideas for now."
-			: "You used all free ideas. More arrive " + RESET_TIME.format(Instant.ofEpochMilli(resetAtMs)) + ".";
+		String used = "You used all 100 free recommendations this week. Only buy offers based on a recommendation count.";
+		if (resetAtMs != null)
+		{
+			used += " Resets " + RESET_TIME.format(Instant.ofEpochMilli(resetAtMs)) + ".";
+		}
 		if (CharacterAccess.PAYMENT_PENDING.equals(notice))
 		{
 			return new AccessGuide("Payment pending", used + " Stripe is confirming your payment; advice returns once it does.",
@@ -154,7 +157,7 @@ public final class AccessGuide
 		return null;
 	}
 
-	/** What the Connection card notes for {@code access}, or null when nothing needs doing. */
+	/** The Connection card shows weekly usage alongside any billing notice. */
 	@Nullable
 	public static AccessGuide card(CharacterAccess access)
 	{
@@ -166,7 +169,15 @@ public final class AccessGuide
 		{
 			return exhausted(access.allowanceResetMs(), access.notice());
 		}
-		return notice(access);
+		AccessGuide billing = notice(access);
+		AccessDecision.Allowance allowance = access.allowance();
+		if (!CharacterAccess.FREE.equals(access.state()) || allowance == null)
+		{
+			return billing;
+		}
+		String usage = allowance.uses() + " out of " + allowance.limit() + " free recommendations used this week.";
+		return billing == null ? new AccessGuide("Free recommendations", usage, List.of())
+			: new AccessGuide(billing.title, usage + " " + billing.body, billing.remedies);
 	}
 
 	private static String reasonSentence(CharacterAccess access)

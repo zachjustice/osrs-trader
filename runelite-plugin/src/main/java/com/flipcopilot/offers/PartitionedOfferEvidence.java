@@ -5,13 +5,12 @@ import com.flipcopilot.auth.ServerOrigin;
 import com.google.gson.Gson;
 import com.google.gson.annotations.SerializedName;
 import java.io.IOException;
+import java.io.InputStream;
+import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.channels.FileLock;
 import java.nio.channels.OverlappingFileLockException;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.AtomicMoveNotSupportedException;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.security.MessageDigest;
@@ -24,12 +23,12 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
-import java.util.function.IntFunction;
 import net.runelite.api.GrandExchangeOffer;
 import net.runelite.api.GrandExchangeOfferState;
+import net.runelite.client.util.Filepath;
 
 /**
- * Client-thread-only authenticated evidence. The complete partition key is
+ * Worker-confined authenticated evidence. The complete partition key is
  * chosen before opening a personal file. The JSONL event is the durable source
  * of each Offer's latest cumulative state and departure; sequence checkpoints
  * are recovered from those events after an interrupted write.
@@ -54,8 +53,7 @@ import net.runelite.api.GrandExchangeOfferState;
  * key ({@code account:<hash>}), and a detection that pairs that directory
  * with another key is refused rather than merged.
  *
- * <p>{@link #selectAll} and {@link Partition} are the exception to the client
- * thread: {@link EvidenceDelivery} uses them on its own thread to find and
+ * <p>{@link #selectAll} and {@link Partition} support delivery. {@link EvidenceDelivery} uses them on its own thread to find and
  * drain every partition of the connected Account. Every queue,
  * checkpoint and snapshot operation holds the partition's file lock
  * ({@link OfferObservationOutbox#lock}), which also serializes RuneLite
@@ -105,24 +103,23 @@ final class PartitionedOfferEvidence
 	static final long PERIOD_MS = 300_000;
 	private final Gson gson;
 	private final OfferObservationOutbox outbox;
-	private final Path root;
-	private final IntFunction<String> itemName;
+	private final Filepath root;
 	private Binding binding;
 	private String characterBinding;
 	private String characterId;
-	private Path outboxPath;
+	private Filepath outboxPath;
 	private long recordedChanges;
 	long recordedChanges() { return recordedChanges; }
 	private long promptDeliveryChanges;
 	long promptDeliveryChanges() { return promptDeliveryChanges; }
-	private Path sequencePath;
-	private Path snapshotPath;
+	private Filepath sequencePath;
+	private Filepath snapshotPath;
 	private final Map<Integer, KnownOffer> slots = new HashMap<>();
 	private final Map<String, KnownOffer> allOffers = new HashMap<>();
 	private final Map<String, Long> highWater = new HashMap<>();
 	private final Set<Integer> seenEmpty = new HashSet<>();
 	private final Set<Integer> reconciledSlots = new HashSet<>();
-	// Active Offer UUID -> its Watch. Client-thread-only.
+	// Active Offer UUID -> its Watch. Worker-confined.
 	private final Map<String, Watch> watches = new HashMap<>();
 
 	/**
@@ -160,12 +157,11 @@ final class PartitionedOfferEvidence
 	{
 	}
 
-	PartitionedOfferEvidence(Gson gson, Path root, IntFunction<String> itemName)
+	PartitionedOfferEvidence(Gson gson, Filepath root)
 	{
 		this.gson = gson;
 		this.root = root;
 		this.outbox = new OfferObservationOutbox(gson);
-		this.itemName = itemName;
 	}
 
 	void connected(String origin, String userId)
@@ -195,22 +191,22 @@ final class PartitionedOfferEvidence
 		// is placed on an HTTP request by this recorder.
 		String key = digest(character.recordingKey().trim().toLowerCase(Locale.ROOT));
 		String id = character.characterId();
-		Path directory = accountDirectory(root, binding).resolve(id);
+		Filepath directory = accountDirectory(root, binding).joinSegment(id);
 		bind(directory, key, id);
-		Path selectedOutbox = directory.resolve(OUTBOX_FILE);
-		Path selectedSequences = directory.resolve(SEQUENCES_FILE);
-		Path selectedSnapshot = directory.resolve(SNAPSHOT_FILE);
+		Filepath selectedOutbox = directory.joinSegment(OUTBOX_FILE);
+		Filepath selectedSequences = directory.joinSegment(SEQUENCES_FILE);
+		Filepath selectedSnapshot = directory.joinSegment(SNAPSHOT_FILE);
 		try (OfferObservationOutbox.PartitionLock ignored = OfferObservationOutbox.lock(directory))
 		{
 			characterBinding = key;
 			characterId = id;
 			Map<String, Long> loadedSequences = readSequenceCheckpoint(gson, selectedSequences, binding, key, id, false);
-			if (Files.exists(selectedSnapshot))
+			if (selectedSnapshot.exists())
 			{
 				OfferSnapshot saved;
 				try
 				{
-					saved = gson.fromJson(Files.readString(selectedSnapshot), OfferSnapshot.class);
+					saved = gson.fromJson(readString(selectedSnapshot), OfferSnapshot.class);
 				}
 				catch (RuntimeException e)
 				{
@@ -280,14 +276,14 @@ final class PartitionedOfferEvidence
 	 * processes cannot both create it; another process holding it is a
 	 * {@link BindingBusyException}, never a wait on the client thread.
 	 */
-	private void bind(Path directory, String key, String id) throws IOException
+	private void bind(Filepath directory, String key, String id) throws IOException
 	{
-		Path marker = directory.resolve(MARKER_FILE);
-		if (!Files.exists(marker))
+		Filepath marker = directory.joinSegment(MARKER_FILE);
+		if (!marker.exists())
 		{
-			Path account = accountDirectory(root, binding);
+			Filepath account = accountDirectory(root, binding);
 			createDirectoryDurably(account);
-			try (FileChannel channel = FileChannel.open(account.resolve(MARKER_LOCK_FILE),
+			try (FileChannel channel = account.joinSegment(MARKER_LOCK_FILE).openFileChannel(
 				StandardOpenOption.CREATE, StandardOpenOption.WRITE))
 			{
 				FileLock lock;
@@ -305,7 +301,7 @@ final class PartitionedOfferEvidence
 				}
 				try (FileLock ignored = lock)
 				{
-					if (!Files.exists(marker))
+					if (!marker.exists())
 					{
 						createDirectoryDurably(directory);
 						writeMarker(marker, new Marker(binding, key, id));
@@ -342,7 +338,7 @@ final class PartitionedOfferEvidence
 		watches.replaceAll((uuid, watch) -> new Watch(watch.period, null));
 	}
 
-	Path outboxPath()
+	Filepath outboxPath()
 	{
 		return outboxPath;
 	}
@@ -383,7 +379,7 @@ final class PartitionedOfferEvidence
 	 * departure of the slot's other local Offers) happens; anything else
 	 * returns false and records nothing.
 	 */
-	boolean reconcile(int slot, GrandExchangeOffer game, List<OfferObservation.ParentOffer> listed, long atMs)
+	boolean reconcile(int slot, CapturedOffer game, List<OfferObservation.ParentOffer> listed, long atMs)
 		throws IOException
 	{
 		if (outboxPath == null || reconciledSlots.contains(slot))
@@ -487,7 +483,7 @@ final class PartitionedOfferEvidence
 		writeSnapshot();
 	}
 
-	void observe(int slot, GrandExchangeOffer offer, boolean adopted, long atMs) throws IOException
+	void observe(int slot, CapturedOffer offer, boolean adopted, long atMs) throws IOException
 	{
 		if (outboxPath == null || offer == null || !reconciledSlots.contains(slot))
 		{
@@ -631,17 +627,17 @@ final class PartitionedOfferEvidence
 	 * pending events and Offer snapshot back in; {@code strict} callers have
 	 * only the queue and so must not replace one.
 	 */
-	private static Map<String, Long> readSequenceCheckpoint(Gson gson, Path path, Binding binding, String selectedCharacter,
+	private static Map<String, Long> readSequenceCheckpoint(Gson gson, Filepath path, Binding binding, String selectedCharacter,
 		String selectedId, boolean strict) throws IOException
 	{
-		if (!Files.exists(path))
+		if (!path.exists())
 		{
 			return new HashMap<>();
 		}
 		SequenceCheckpoint saved;
 		try
 		{
-			saved = gson.fromJson(Files.readString(path), SequenceCheckpoint.class);
+			saved = gson.fromJson(readString(path), SequenceCheckpoint.class);
 		}
 		catch (RuntimeException e)
 		{
@@ -669,21 +665,21 @@ final class PartitionedOfferEvidence
 		return saved.sequences == null ? new HashMap<>() : new HashMap<>(saved.sequences);
 	}
 
-	private void writeSequenceCheckpoint(Path path) throws IOException
+	private void writeSequenceCheckpoint(Filepath path) throws IOException
 	{
 		writeAtomic(path, gson.toJson(new SequenceCheckpoint(binding, characterBinding, characterId, highWater)));
 	}
 
-	private static Path accountDirectory(Path root, Binding binding)
+	private static Filepath accountDirectory(Filepath root, Binding binding)
 	{
-		return root.resolve(digest(binding.origin + "\n" + binding.userId));
+		return root.joinSegment(digest(binding.origin + "\n" + binding.userId));
 	}
 
-	private static Marker readMarker(Gson gson, Path marker) throws IOException
+	private static Marker readMarker(Gson gson, Filepath marker) throws IOException
 	{
 		try
 		{
-			return gson.fromJson(Files.readString(marker), Marker.class);
+			return gson.fromJson(readString(marker), Marker.class);
 		}
 		catch (RuntimeException e)
 		{
@@ -696,21 +692,21 @@ final class PartitionedOfferEvidence
 	 * order. A directory without a readable marker for exactly this identity
 	 * is skipped, never read or delivered.
 	 */
-	static List<Partition> selectAll(Gson gson, Path root, String origin, String userId) throws IOException
+	static List<Partition> selectAll(Gson gson, Filepath root, String origin, String userId) throws IOException
 	{
 		Binding binding = new Binding(ServerOrigin.parse(origin).toString(), userId);
-		Path account = accountDirectory(root, binding);
+		Filepath account = accountDirectory(root, binding);
 		List<Partition> result = new ArrayList<>();
-		if (!Files.isDirectory(account))
+		if (!account.isDirectory())
 		{
 			return result;
 		}
-		try (java.util.stream.Stream<Path> children = Files.list(account))
+		try (java.util.stream.Stream<Filepath> children = account.walk(1).skip(1))
 		{
-			for (Path directory : (Iterable<Path>) children::iterator)
+			for (Filepath directory : (Iterable<Filepath>) children::iterator)
 			{
-				Path marker = directory.resolve(MARKER_FILE);
-				if (!Files.isRegularFile(marker))
+				Filepath marker = directory.joinSegment(MARKER_FILE);
+				if (!marker.isFile())
 				{
 					continue;
 				}
@@ -724,7 +720,7 @@ final class PartitionedOfferEvidence
 					continue;
 				}
 				if (saved == null || saved.formatVersion != FORMAT_VERSION || !binding.matches(saved)
-					|| saved.characterId == null || !saved.characterId.equals(directory.getFileName().toString())
+					|| saved.characterId == null || !saved.characterId.equals(directory.getFileName())
 					|| saved.characterBinding == null || !saved.characterBinding.matches("[0-9a-f]{64}"))
 				{
 					continue;
@@ -742,22 +738,22 @@ final class PartitionedOfferEvidence
 		private final Binding binding;
 		private final String characterBinding;
 		final String characterId;
-		final Path outbox;
-		final Path deadLetter;
-		final Path unresolved;
-		private final Path sequences;
+		final Filepath outbox;
+		final Filepath deadLetter;
+		final Filepath unresolved;
+		private final Filepath sequences;
 		private final Gson gson;
 
-		private Partition(Gson gson, Binding binding, String characterBinding, String characterId, Path directory)
+		private Partition(Gson gson, Binding binding, String characterBinding, String characterId, Filepath directory)
 		{
 			this.binding = binding;
 			this.characterBinding = characterBinding;
 			this.characterId = characterId;
 			this.gson = gson;
-			this.outbox = directory.resolve(OUTBOX_FILE);
-			this.sequences = directory.resolve(SEQUENCES_FILE);
-			this.deadLetter = directory.resolve(DEAD_LETTER_FILE);
-			this.unresolved = directory.resolve(UNRESOLVED_FILE);
+			this.outbox = directory.joinSegment(OUTBOX_FILE);
+			this.sequences = directory.joinSegment(SEQUENCES_FILE);
+			this.deadLetter = directory.joinSegment(DEAD_LETTER_FILE);
+			this.unresolved = directory.joinSegment(UNRESOLVED_FILE);
 		}
 
 		/** True when {@code event} was recorded in exactly this partition. */
@@ -785,7 +781,7 @@ final class PartitionedOfferEvidence
 				{
 					covered.merge(event.observation.offerUuid, event.observation.offerSeq, Math::max);
 				}
-				if (!covered.equals(saved) || !Files.exists(sequences))
+				if (!covered.equals(saved) || !sequences.exists())
 				{
 					writeAtomic(sequences, gson.toJson(new SequenceCheckpoint(binding, characterBinding, characterId,
 						covered)));
@@ -795,13 +791,13 @@ final class PartitionedOfferEvidence
 	}
 
 	private OfferObservation.ParentOffer parent(String uuid, String origin, Long postedAt,
-		int slot, GrandExchangeOffer offer, GrandExchangeOfferState state, long atMs)
+		int slot, CapturedOffer offer, GrandExchangeOfferState state, long atMs)
 	{
 		OfferObservation.ParentOffer parent = new OfferObservation.ParentOffer();
 		parent.uuid = uuid;
 		parent.origin = origin;
 		parent.itemId = offer.getItemId();
-		parent.itemName = itemName.apply(offer.getItemId());
+		parent.itemName = offer.itemName;
 		parent.buy = buy(state);
 		parent.price = offer.getPrice();
 		parent.qtyTotal = offer.getTotalQuantity();
@@ -838,30 +834,30 @@ final class PartitionedOfferEvidence
 			|| "CANCELLED_BUY".equals(state) || "CANCELLED_SELL".equals(state);
 	}
 
-	private void writeMarker(Path path, Marker marker) throws IOException
+	private void writeMarker(Filepath path, Marker marker) throws IOException
 	{
 		createDirectoryDurably(path.getParent());
 		writeAtomic(path, gson.toJson(marker));
 	}
 
-	private static void createDirectoryDurably(Path directory) throws IOException
+	private static void createDirectoryDurably(Filepath directory) throws IOException
 	{
-		if (Files.isDirectory(directory))
+		if (directory.isDirectory())
 		{
 			return;
 		}
-		Path parent = directory.getParent();
+		Filepath parent = directory.isRoot() ? null : directory.getParent();
 		if (parent != null)
 		{
 			createDirectoryDurably(parent);
 		}
 		try
 		{
-			Files.createDirectory(directory);
+			directory.createDirectory();
 		}
 		catch (java.nio.file.FileAlreadyExistsException e)
 		{
-			if (!Files.isDirectory(directory))
+			if (!directory.isDirectory())
 			{
 				throw e;
 			}
@@ -889,30 +885,31 @@ final class PartitionedOfferEvidence
 		}
 	}
 
-	private static void writeAtomic(Path path, String json) throws IOException
+	private static String readString(Filepath path) throws IOException
 	{
-		Files.createDirectories(path.getParent());
-		Path temporary = Files.createTempFile(path.getParent(), "offer-evidence", ".tmp");
+		try (InputStream input = path.openInputStream())
+		{
+			return StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(input.readAllBytes())).toString();
+		}
+	}
+
+	private static void writeAtomic(Filepath path, String json) throws IOException
+	{
+		path.getParent().createDirectories();
+		Filepath temporary = path.getParent().createTempFile("offer-evidence", ".tmp");
 		try
 		{
-			Files.writeString(temporary, json, StandardCharsets.UTF_8);
-			try (FileChannel channel = FileChannel.open(temporary, StandardOpenOption.WRITE))
+			temporary.write(json);
+			try (FileChannel channel = temporary.openFileChannel(StandardOpenOption.WRITE))
 			{
 				channel.force(true);
 			}
-			try
-			{
-				Files.move(temporary, path, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-			}
-			catch (AtomicMoveNotSupportedException e)
-			{
-				Files.move(temporary, path, StandardCopyOption.REPLACE_EXISTING);
-			}
+			temporary.moveTo(path, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
 			OfferObservationOutbox.forceDirectory(path.getParent());
 		}
 		finally
 		{
-			Files.deleteIfExists(temporary);
+			temporary.deleteIfExists();
 		}
 	}
 

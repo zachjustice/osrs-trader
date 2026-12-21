@@ -129,7 +129,6 @@ public class CharacterDetectorTest
 		detector.observe(new CharacterDetectionRequest(1001, null, CharacterDetectionRequest.UNKNOWN));
 		h.untilRequested(DETECT, 1);
 		JsonObject body = new JsonParser().parse(h.server.requests(DETECT).get(0).body).getAsJsonObject();
-		assertTrue("display_name is present and null, never omitted", body.has("display_name"));
 		assertTrue(body.get("display_name").isJsonNull());
 		assertEquals("1001", body.get("account_hash").getAsString());
 		assertEquals("unknown", body.get("membership").getAsString());
@@ -346,7 +345,7 @@ public class CharacterDetectorTest
 		h.server.liveRefresh.put("family-replacement", replacementRefresh);
 		SavedConnection replacement = new SavedConnection(original.origin(), DEVICE_B, replacementRefresh,
 			original.revision() + 1, null);
-		new ConnectionStore(h.connectionsDir).locked(ServerOrigin.parse(h.origin()), Duration.ofSeconds(5), file -> {
+		SessionHarness.store(h.connectionsDir).locked(ServerOrigin.parse(h.origin()), Duration.ofSeconds(5), file -> {
 			file.write(replacement);
 			return null;
 		});

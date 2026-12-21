@@ -133,7 +133,7 @@ func TestContractJSONRoundTrip(t *testing.T) {
 }
 
 func TestContractJSONRejectsInconsistentPayloads(t *testing.T) {
-	const allowance = `{"uses":3,"limit":10,"window_end_ms":1787359402000}`
+	const allowance = `{"uses":3,"limit":100,"window_end_ms":1787359402000}`
 	for _, raw := range []string{
 		`{"access_decision":{"state":"paid","reason":null,"reassignment_deadline_ms":null},"billing_notice":null,"allowance":` + allowance + `}`,
 		`{"access_decision":{"state":"inactive","reason":null,"reassignment_deadline_ms":null},"billing_notice":null,"allowance":null}`,
@@ -142,7 +142,7 @@ func TestContractJSONRejectsInconsistentPayloads(t *testing.T) {
 		`{"access_decision":{"state":"free","reason":null,"reassignment_deadline_ms":1802592000000},"billing_notice":null,"allowance":null}`,
 		`{"access_decision":{"state":"free_exhausted","reason":null,"reassignment_deadline_ms":null},"billing_notice":null,"allowance":` + allowance + `}`,
 		`{"access_decision":{"state":"free_exhausted","reason":null,"reassignment_deadline_ms":null},"billing_notice":null,"allowance":null}`,
-		`{"access_decision":{"state":"free","reason":null,"reassignment_deadline_ms":null},"billing_notice":null,"allowance":{"uses":10,"limit":10,"window_end_ms":1787359402000}}`,
+		`{"access_decision":{"state":"free","reason":null,"reassignment_deadline_ms":null},"billing_notice":null,"allowance":{"uses":100,"limit":100,"window_end_ms":1787359402000}}`,
 		`{"access_decision":{"state":"trial","reason":null,"reassignment_deadline_ms":null},"billing_notice":null,"allowance":null}`,
 		`{"access_decision":{"state":"paid","reason":null,"reassignment_deadline_ms":null},"billing_notice":{"kind":"renewal_grace","deadline_ms":null},"allowance":null}`,
 	} {

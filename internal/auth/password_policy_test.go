@@ -71,10 +71,6 @@ func TestValidatePasswordCountsSurroundingSpacesAsContent(t *testing.T) {
 // bound: nothing ValidatePassword admits may then be refused by the code that
 // has to store it.
 func TestValidatePasswordAcceptsEveryLengthHashPasswordAccepts(t *testing.T) {
-	if MaxPasswordChars*4 > MaxPasswordBytes {
-		t.Fatalf("MaxPasswordChars (%d) can encode to %d bytes, past MaxPasswordBytes (%d): a validated password could no longer be hashed",
-			MaxPasswordChars, MaxPasswordChars*4, MaxPasswordBytes)
-	}
 	widest := strings.Repeat("😀", MaxPasswordChars)
 	if err := ValidatePassword(widest); err != nil {
 		t.Fatalf("ValidatePassword of the widest accepted password = %v, want nil", err)

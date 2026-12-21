@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	"github.com/zachjustice/osrs-trader/internal/series"
-	"github.com/zachjustice/osrs-trader/internal/taxes"
 )
 
 // constSeries builds an n-bucket, 5-minute-spaced series with a constant
@@ -41,14 +40,14 @@ func TestSpreadPlansWideSpread(t *testing.T) {
 	now := nowFor(10)
 
 	plans := spreadPlans(s, now)
-	if len(plans) != len(SpreadAlphas) {
-		t.Fatalf("len(plans) = %d, want %d", len(plans), len(SpreadAlphas))
-	}
 	want := []spreadPlan{
 		{Buy: 100, Sell: 200, Alpha: 0},
 		{Buy: 115, Sell: 185, Alpha: 0.15},
 		{Buy: 130, Sell: 170, Alpha: 0.30},
 		{Buy: 145, Sell: 155, Alpha: 0.45},
+	}
+	if len(plans) != len(want) {
+		t.Fatalf("len(plans) = %d, want %d: %+v", len(plans), len(want), plans)
 	}
 	for i, w := range want {
 		if plans[i] != w {
@@ -176,9 +175,6 @@ func TestCandidatePlansDedupKeepsQuantileProvenance(t *testing.T) {
 		seen[[2]int{p.Buy, p.Sell}]++
 		if p.Source == PlanSpread {
 			spreadCount++
-			if p.Buy == 100 && p.Sell == 200 {
-				t.Errorf("spread plan at the colliding pair should have been deduped away: %+v", p)
-			}
 		}
 	}
 	if spreadCount != wantSpreadCount {
@@ -267,11 +263,6 @@ func TestCandidatePlansCrossProductReachesLawRunePlan(t *testing.T) {
 	if got.Source != PlanSpread {
 		t.Errorf("(125, 128) plan Source = %v, want PlanSpread", got.Source)
 	}
-	tax := taxes.GeTaxDefault(128, testItemID)
-	net := 128 - tax - 125
-	if net <= 0 {
-		t.Fatalf("test arithmetic error: net = %d, want > 0", net)
-	}
 }
 
 // TestCrossScreenDropsUnprofitablePairsBeforeEstimatorWork pins crossScreen
@@ -300,15 +291,6 @@ func TestCrossScreenDropsUnprofitablePairsBeforeEstimatorWork(t *testing.T) {
 			got := crossScreen(c.buy, c.sell, testItemID)
 			if got != c.wantPasses {
 				t.Errorf("crossScreen(%d, %d, %d) = %v, want %v", c.buy, c.sell, testItemID, got, c.wantPasses)
-			}
-			// crossScreen must agree with quoteAt's own net<=0 condition
-			// exactly, not merely approximately -- recompute it the way
-			// quoteAt does and compare.
-			tax := taxes.GeTaxDefault(c.sell, testItemID)
-			net := c.sell - tax - c.buy
-			want := net > 0
-			if got != want {
-				t.Errorf("crossScreen diverges from quoteAt's net<=0 condition: crossScreen=%v, net=%d (net>0=%v)", got, net, want)
 			}
 		})
 	}

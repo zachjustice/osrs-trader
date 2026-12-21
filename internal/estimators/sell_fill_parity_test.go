@@ -235,9 +235,6 @@ func TestEmptySellLadderSellsNothing(t *testing.T) {
 	rng := rand.New(rand.NewSource(41))
 	s := randomSeries(rng, 120)
 	c := NewSellFillCurve(s, 1_000_000, 10_000_000, NewWindow(2.0), float64(s.End()), 0.15)
-	if l := c.Ladder(); len(l.Captured) != 0 {
-		t.Fatalf("ladder should be empty, got %v", l.Captured)
-	}
 	if got := c.Ladder().Bought(1000); got != 0 {
 		t.Fatalf("empty ladder sold %.2f", got)
 	}

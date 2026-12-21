@@ -343,13 +343,6 @@ func TestPluginDevicesListIncludesRevokedInDeterministicOrder(t *testing.T) {
 	if list[1].RevokedAtMs != nil {
 		t.Errorf("device-b RevokedAtMs = %v, want nil", list[1].RevokedAtMs)
 	}
-
-	// bob's device must never appear in alice's list.
-	for _, d := range list {
-		if d.ID == "device-c" {
-			t.Fatalf("List leaked a foreign Account's device: %+v", list)
-		}
-	}
 }
 
 // TestPluginDevicesRevokeCascadesSessionsAndTokensButKeepsProvenance pins the

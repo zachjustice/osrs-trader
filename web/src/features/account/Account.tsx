@@ -694,11 +694,11 @@ function allowanceText(billing: Billing) {
   const label = billing.plan === 'paid' ? 'Paid plan. Free slot' : 'Free tier'
   if (allowance.window_end_ms === null)
     return {
-      summary: `${label}: ${allowance.limit} acted-on ideas per Usage window. Your next advice request from the Character on the free slot starts a 24-hour window.`,
+      summary: `${label}: ${allowance.limit} recommendations per week. The week starts when you first ask for advice on your free character. Only buy offers based on a recommendation count.`,
       resetsAt: null,
     }
   return {
-    summary: `${label}: ${allowance.uses} of ${allowance.limit} acted-on ideas used.`,
+    summary: `${label}: ${allowance.uses} of ${allowance.limit} recommendations used this week.`,
     resetsAt: allowance.window_end_ms,
   }
 }

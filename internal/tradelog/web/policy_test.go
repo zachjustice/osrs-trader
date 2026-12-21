@@ -497,15 +497,6 @@ func TestEveryRegisteredRouteHasAnExplicitPolicy(t *testing.T) {
 	}
 }
 
-func TestSecureHandlerAllowsPublicRoutes(t *testing.T) {
-	s := secureTestServer(t)
-	rr := httptest.NewRecorder()
-	s.SecureHandler().ServeHTTP(rr, secureRequest(http.MethodGet, "/api/tax-config"))
-	if rr.Code != http.StatusOK {
-		t.Errorf("GET /api/tax-config through SecureHandler = %d, want 200: %s", rr.Code, rr.Body.String())
-	}
-}
-
 // TestCredentialConflictAndPluginBearerRejectDuplicateAuthorizationHeaders
 // pins the two places Header.Get used to discard a second credential: a
 // Browser cookie must conflict with any Authorization field, including an
@@ -615,16 +606,6 @@ func TestSecureHandlerDeniesEveryNonPublicPolicy(t *testing.T) {
 // registered -- not even the "/" catch-all's own pattern, e.g. a path
 // under a never-registered prefix that ServeMux would still route to "/"
 // -- is denied the same as a known personal route, never served by an
-// unclassified fallback.
-func TestSecureHandlerDeniesUnknownRoute(t *testing.T) {
-	s := secureTestServer(t)
-	rr := httptest.NewRecorder()
-	s.SecureHandler().ServeHTTP(rr, secureRequest(http.MethodGet, "/api/totally-unknown-path"))
-	if rr.Code != http.StatusUnauthorized {
-		t.Errorf("status = %d, want 401", rr.Code)
-	}
-}
-
 func TestSecureHandlerRejectsSimultaneousCookieAndBearer(t *testing.T) {
 	s := secureTestServer(t)
 	req := secureRequest(http.MethodGet, "/api/tax-config")

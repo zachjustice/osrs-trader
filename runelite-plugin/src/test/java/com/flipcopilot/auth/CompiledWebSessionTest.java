@@ -68,7 +68,6 @@ public class CompiledWebSessionTest
 			personalTraffic(connected);
 		}
 		SavedConnection initial = read(privateDir, target);
-		assertNotNull(initial);
 		assertEquals(device, initial.deviceId());
 		assertNull(initial.pendingRequestId());
 		if (PrivateStorage.isPosix(privateDir))
@@ -142,7 +141,7 @@ public class CompiledWebSessionTest
 			personalTraffic(recovered);
 			String logoutCredential = recovered.saved(origin).refreshToken();
 			recovered.session.logout();
-			assertEquals(Outcome.LOGGED_OUT, recovered.until(v -> v.outcome() == Outcome.LOGGED_OUT).outcome());
+			recovered.until(v -> v.outcome() == Outcome.LOGGED_OUT);
 			long revokeDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
 			while (recovered.revokeEnds.get() == 0 && System.nanoTime() < revokeDeadline)
 			{
@@ -188,7 +187,7 @@ public class CompiledWebSessionTest
 
 	private SavedConnection read(Path dir, ServerOrigin target) throws Exception
 	{
-		return new ConnectionStore(dir).locked(target, Duration.ofSeconds(5), ConnectionStore.Locked::read);
+		return SessionHarness.store(dir).locked(target, Duration.ofSeconds(5), ConnectionStore.Locked::read);
 	}
 
 	/** The driver reads a signal as soon as it exists, so it appears already written. */

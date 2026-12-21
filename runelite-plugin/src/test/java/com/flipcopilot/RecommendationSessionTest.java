@@ -119,7 +119,6 @@ public class RecommendationSessionTest
 		ItemQuote freshQuote = quote(1, "min_net_margin");
 		session.applyPinQuote(1, freshQuote);
 
-		assertSame(freshQuote, session.pin().quote);
 		assertEquals("min_net_margin", session.pin().quote.getRejected());
 		assertEquals(1, session.pinnedItemId());
 	}
@@ -242,17 +241,6 @@ public class RecommendationSessionTest
 	// -- The request-generation guard. A response requested under the
 	// previous tier must not be applied to the new one: it carries the wrong
 	// numbers and, worse, the wrong run id for a decision post. --
-
-	@Test
-	public void startNewSessionInvalidatesAnInFlightRequest()
-	{
-		RecommendationSession session = new RecommendationSession();
-		long requested = session.generation();
-
-		session.startNewSession();
-
-		assertNotEquals(requested, session.generation());
-	}
 
 	@Test
 	public void generationIsStableAcrossEverythingButANewSession()

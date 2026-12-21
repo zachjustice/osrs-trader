@@ -72,9 +72,7 @@ func TestScorerPublishesGenerationsAndNumbersThemAcrossRestarts(t *testing.T) {
 	}
 
 	second := w.StartScorer(t, fw.BaseURL(), marketFixtureNow, nil)
-	if got := w.WaitForPublishedGeneration(t, second, n+1, scorerWait); got <= n {
-		t.Fatalf("restarted scorer published generation %d, want above %d", got, n)
-	}
+	w.WaitForPublishedGeneration(t, second, n+1, scorerWait)
 	if strings.Contains(second.Stderr(), "published generation 1: ") {
 		t.Errorf("the restarted scorer reused a generation number:\n%s", second.Stderr())
 	}

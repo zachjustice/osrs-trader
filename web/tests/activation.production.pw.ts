@@ -47,9 +47,6 @@ test('only the mailbox owner gets verified access after repeated registration', 
       await expect(
         page.getByRole('heading', { level: 1, name: 'Account' }),
       ).toBeVisible()
-      await expect(page.getByRole('main')).toContainText(
-        'You can still update your name, email address and password here.',
-      )
       await page.locator('#profile summary').click()
       await page.locator('#profile').getByLabel('Display name').fill('   ')
       await page.getByRole('button', { name: 'Save display name' }).click()

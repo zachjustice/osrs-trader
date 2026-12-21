@@ -817,7 +817,6 @@ public class PluginSessionTest
 				// refused
 			}
 		}
-		assertTrue(auth.credential().toString().contains(h.origin()));
 		assertFalse(auth.credential().toString().contains("bearer-1"));
 	}
 

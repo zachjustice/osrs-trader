@@ -22,6 +22,7 @@ import java.util.Map;
 import java.util.Random;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
+import net.runelite.client.util.Filepath;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Rule;
@@ -46,16 +47,16 @@ public class CrossProcessOfferEvidenceTest
 
 	private final List<Process> started = new ArrayList<>();
 	private final OfferObservationOutbox outbox = new OfferObservationOutbox(GSON);
-	private Path root;
+	private Filepath root;
 	private Path barrier;
 	private PartitionedOfferEvidence.Partition partition;
 
 	@Before
 	public void setUp() throws Exception
 	{
-		root = temp.getRoot().toPath().resolve("authenticated");
+		root = Filepath.Unchecked.getRooted(temp.getRoot().toPath()).joinSegment("offers");
 		barrier = temp.getRoot().toPath().resolve("start");
-		PartitionedOfferEvidence evidence = new PartitionedOfferEvidence(GSON, root, id -> "");
+		PartitionedOfferEvidence evidence = new PartitionedOfferEvidence(GSON, root);
 		evidence.connected(OfferEvidencePeer.ORIGIN, OfferEvidencePeer.ACCOUNT);
 		assertTrue(evidence.login(OfferEvidencePeer.CHARACTER));
 		evidence.logout();
@@ -213,7 +214,7 @@ public class CrossProcessOfferEvidenceTest
 	public void anotherProcessCannotSendThePartitionsBatchWhileOneIsInFlight() throws Exception
 	{
 		Path release = temp.getRoot().toPath().resolve("release");
-		Peer holder = peer("hold-lease", partition.outbox.getParent().toString(), release.toString());
+		Peer holder = peer("hold-lease", Filepath.Unchecked.getPath(partition.outbox.getParent()).toString(), release.toString());
 		Files.createFile(barrier);
 		holder.awaitLine("HELD"::equals);
 
@@ -279,7 +280,7 @@ public class CrossProcessOfferEvidenceTest
 
 	private Map<String, Long> checkpoint() throws Exception
 	{
-		JsonObject saved = GSON.fromJson(Files.readString(partition.outbox.resolveSibling(
+		JsonObject saved = GSON.fromJson(Files.readString(Filepath.Unchecked.getPath(partition.outbox).resolveSibling(
 			"offer-observation-sequences.json")), JsonObject.class);
 		Map<String, Long> sequences = new HashMap<>();
 		saved.getAsJsonObject("sequences").entrySet()
@@ -301,7 +302,7 @@ public class CrossProcessOfferEvidenceTest
 	/** A fresh process opens the partition from what is on disk. */
 	private void assertRestartRecovers() throws Exception
 	{
-		PartitionedOfferEvidence restarted = new PartitionedOfferEvidence(GSON, root, id -> "");
+		PartitionedOfferEvidence restarted = new PartitionedOfferEvidence(GSON, root);
 		restarted.connected(OfferEvidencePeer.ORIGIN, OfferEvidencePeer.ACCOUNT);
 		assertTrue(restarted.login(OfferEvidencePeer.CHARACTER));
 		restarted.logout();
@@ -315,7 +316,7 @@ public class CrossProcessOfferEvidenceTest
 	private Peer peer(Path start, String mode, String... args) throws Exception
 	{
 		List<String> command = new ArrayList<>(List.of(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
-			"-cp", System.getProperty("java.class.path"), OfferEvidencePeer.class.getName(), root.toString(), mode,
+			"-cp", System.getProperty("java.class.path"), OfferEvidencePeer.class.getName(), Filepath.Unchecked.getPath(root).toString(), mode,
 			start.toString()));
 		Collections.addAll(command, args);
 		Process process = new ProcessBuilder(command).redirectErrorStream(true).start();

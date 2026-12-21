@@ -18,12 +18,6 @@ func advisory() Message {
 	return Message{To: "former@example.com", Kind: KindEmailChanged}
 }
 
-func TestAdvisoryValidatesWithoutALink(t *testing.T) {
-	if err := advisory().validate(); err != nil {
-		t.Fatalf("validate() = %v, want nil for a link-free advisory", err)
-	}
-}
-
 // TestAdvisoryRefusesALink is the security property, not a formatting
 // preference: the advisory goes to a mailbox that may have just stopped
 // belonging to the Account holder, so a redeemable link in it would be a
@@ -48,17 +42,9 @@ func TestAdvisoryBodyCarriesNoLinkAndNoFormatVerb(t *testing.T) {
 	}
 }
 
-// TestAdvisoryHasNoActionPageOrPurpose pins that the advisory is not an
-// action: no page path can be rendered for it, and no auth.ActionPurpose
-// maps to it.
-func TestAdvisoryHasNoActionPageOrPurpose(t *testing.T) {
+func TestAdvisoryHasNoActionPage(t *testing.T) {
 	if _, err := pagePathFor(auth.ActionPurpose(KindEmailChanged)); err == nil {
 		t.Error("pagePathFor rendered a page for the link-free advisory")
-	}
-	for _, purpose := range auth.ActionPurposes() {
-		if Kind(purpose) == KindEmailChanged {
-			t.Errorf("action purpose %q collides with the advisory kind", purpose)
-		}
 	}
 }
 

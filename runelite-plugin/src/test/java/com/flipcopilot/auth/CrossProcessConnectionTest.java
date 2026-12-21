@@ -175,7 +175,7 @@ public class CrossProcessConnectionTest
 	{
 		String refresh = server.newSecret();
 		server.liveRefresh.put(family, refresh);
-		new ConnectionStore(dir).locked(origin, WAIT, file -> {
+		SessionHarness.store(dir).locked(origin, WAIT, file -> {
 			file.write(new SavedConnection(origin.toString(), DEVICE_A, refresh, revision, null));
 			return null;
 		});
@@ -184,12 +184,12 @@ public class CrossProcessConnectionTest
 
 	private SavedConnection saved() throws Exception
 	{
-		return new ConnectionStore(dir).locked(origin, WAIT, ConnectionStore.Locked::read);
+		return SessionHarness.store(dir).locked(origin, WAIT, ConnectionStore.Locked::read);
 	}
 
 	private Long tombstone() throws Exception
 	{
-		return new ConnectionStore(dir).locked(origin, WAIT, ConnectionStore.Locked::logoutRevision);
+		return SessionHarness.store(dir).locked(origin, WAIT, ConnectionStore.Locked::logoutRevision);
 	}
 
 	/** The saved file read without the lock another process is holding; replacement is atomic. */

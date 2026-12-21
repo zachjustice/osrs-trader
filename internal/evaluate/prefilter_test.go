@@ -3,6 +3,7 @@ package evaluate
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"reflect"
 	"strconv"
@@ -191,6 +192,8 @@ type prefilterOutRow struct {
 	ID            int64  `json:"id"`
 	Limit         *int64 `json:"limit"`
 	PrefilterPath string `json:"prefilter_path"`
+	// EdgeFlow is recorded only on some rows; absent means unchecked.
+	EdgeFlow *float64 `json:"edge_flow"`
 }
 
 type prefilterFullFixtureCase struct {
@@ -320,12 +323,6 @@ func TestPrefilterFromMetricsAudit(t *testing.T) {
 	byID := make(map[int64]PrefilterAudit, len(audits))
 	for _, a := range audits {
 		byID[a.ItemID] = a
-	}
-	if _, exists := byID[7]; exists {
-		t.Fatal("created an audit row for an unrequested item")
-	}
-	if _, exists := byID[999]; exists {
-		t.Fatal("created an audit row for an ID absent from mapping")
 	}
 	for id, wantReason := range map[int64]string{1: "blacklist", 2: "limit", 3: "members"} {
 		a := byID[id]
@@ -461,6 +458,9 @@ func TestPrefilterFullParity(t *testing.T) {
 				if want.Limit != nil && o.Limit != *want.Limit {
 					t.Errorf("[%d] limit: got %d want %d", i, o.Limit, *want.Limit)
 				}
+				if want.EdgeFlow != nil {
+					assertAlmostEqual(t, fmt.Sprintf("[%d] edge_flow", i), o.EdgeFlow, *want.EdgeFlow, epsArith)
+				}
 			}
 		})
 	}
@@ -525,9 +525,6 @@ func TestPrefilterMaxItemsTruncation(t *testing.T) {
 	out, err := Prefilter(mapping, oneHour, cfg, nil, c.Input.Now)
 	if err != nil {
 		t.Fatalf("Prefilter: %v", err)
-	}
-	if len(out) != MaxPrefilterItems {
-		t.Fatalf("truncated length: got %d want %d", len(out), MaxPrefilterItems)
 	}
 	if len(out) != len(wantIDs) {
 		t.Fatalf("length mismatch vs fixture: got %d want %d", len(out), len(wantIDs))

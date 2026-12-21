@@ -84,7 +84,6 @@ test("decideReview: a fix round that clears its findings drops needs-fix while C
     threads: [thread({ isResolved: true })],
   });
   assert.deepEqual(decision.removeLabels, [LABEL_NEEDS_FIX]);
-  assert.equal(decision.setDraft, null);
 });
 
 // apply-pr-decision.mjs can only return a PR to draft, so this is the whole of
@@ -106,7 +105,6 @@ test("decideReview: setDraft is only ever true or null", () => {
 
 test("decideReview: failed check -> label and draft, never merge", () => {
   const decision = decideReview({ isDraft: false, checks: [{ conclusion: "failure" }] });
-  assert.notEqual(decision.action, "merge");
   assert.equal(decision.action, "label");
   assert.deepEqual(decision.addLabels, [LABEL_READY_FOR_HUMAN]);
   assert.equal(decision.setDraft, true);

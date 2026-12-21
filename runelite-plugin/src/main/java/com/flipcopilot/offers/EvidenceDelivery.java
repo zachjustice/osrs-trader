@@ -7,7 +7,6 @@ import com.flipcopilot.auth.Scheduler;
 import com.flipcopilot.auth.SessionAuthorization;
 import com.google.gson.Gson;
 import java.io.IOException;
-import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.ArrayDeque;
@@ -23,6 +22,7 @@ import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
+import net.runelite.client.util.Filepath;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -285,7 +285,7 @@ public final class EvidenceDelivery
 	private final FlipApiClient api;
 	private final Gson gson;
 	private final PluginSession session;
-	private final Path root;
+	private final Filepath root;
 	private final Executor work;
 	private final Scheduler scheduler;
 	private final Executor ui;
@@ -320,14 +320,14 @@ public final class EvidenceDelivery
 	 * @param scheduler fires the cadence and request timeouts
 	 * @param ui        the Sidebar's thread
 	 */
-	public EvidenceDelivery(FlipApiClient api, Gson gson, PluginSession session, Path root, Executor work, Scheduler scheduler,
+	public EvidenceDelivery(FlipApiClient api, Gson gson, PluginSession session, Filepath root, Executor work, Scheduler scheduler,
 		Executor ui, Clock clock, Limits limits, Listener listener)
 	{
 		this(api, gson, session, root, work, scheduler, ui, clock, limits, listener, ThreadLocalRandom.current());
 	}
 
 	/** Accepts a random source so the ordinary wait can be controlled alongside time. */
-	public EvidenceDelivery(FlipApiClient api, Gson gson, PluginSession session, Path root, Executor work, Scheduler scheduler,
+	public EvidenceDelivery(FlipApiClient api, Gson gson, PluginSession session, Filepath root, Executor work, Scheduler scheduler,
 		Executor ui, Clock clock, Limits limits, Listener listener, Random random)
 	{
 		this.api = api;
@@ -471,7 +471,7 @@ public final class EvidenceDelivery
 		}
 		for (PartitionedOfferEvidence.Partition partition; (partition = pass.turns.poll()) != null; )
 		{
-			Path directory = partition.outbox.getParent();
+			Filepath directory = partition.outbox.getParent();
 			try
 			{
 				pass.lease = OfferObservationOutbox.tryDeliveryLease(directory);

@@ -5,7 +5,6 @@ import static com.flipcopilot.auth.SessionHarness.me;
 import static net.runelite.http.api.RuneLiteAPI.GSON;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotEquals;
-import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
@@ -25,14 +24,15 @@ import com.flipcopilot.auth.SessionHarness.Reply;
 import com.flipcopilot.auth.SessionHarness.Seen;
 import com.flipcopilot.auth.SessionView.Phase;
 import com.google.gson.Gson;
+import com.google.gson.JsonElement;
 import com.google.gson.JsonParser;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
-import java.util.HashSet;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
@@ -90,6 +90,8 @@ public class PersonalRecommendationsTest
 	private final List<RecommendationSet> applied = new CopyOnWriteArrayList<>();
 	private final List<String> notices = new CopyOnWriteArrayList<>();
 	private final List<TransportException> refusals = new CopyOnWriteArrayList<>();
+	/** Every Decision handed to the transport, recorded as the call is made rather than when the server reads it. */
+	private final List<DecisionSubmission> dispatched = new CopyOnWriteArrayList<>();
 	private long generation = 1;
 	private long liveRevision;
 	private int horizon = 240;
@@ -102,7 +104,18 @@ public class PersonalRecommendationsTest
 		h = new SessionHarness(temp.getRoot().toPath().resolve("runelite.properties"));
 		h.start();
 		h.connectAndApprove(Phase.CONNECTED);
-		feed = new PersonalRecommendations(h.detectedApi(), h.session, h.ui,
+		FlipApiClient api = new FlipApiClient(h.http, new Gson())
+		{
+			@Override
+			public void postDecision(PluginCredential credential, DecisionSubmission decision,
+				DecisionAckCallback callback)
+			{
+				dispatched.add(decision);
+				super.postDecision(credential, decision, callback);
+			}
+		};
+		api.setDetectedCharacter(SessionHarness.CHARACTER);
+		feed = new PersonalRecommendations(api, h.session, h.ui,
 			h.scheduler, new PersonalRecommendations.Context()
 			{
 				@Override
@@ -663,9 +676,11 @@ public class PersonalRecommendationsTest
 		assertEquals(1, h.server.requests(RECOMMENDATIONS).size());
 		fireRetry();
 		untilApplied(1);
-		assertEquals(2, h.server.requests(RECOMMENDATIONS).size());
-		assertNotEquals(key(h.server.requests(RECOMMENDATIONS).get(0)),
-			key(h.server.requests(RECOMMENDATIONS).get(1)));
+		List<Seen> sent = h.server.requests(RECOMMENDATIONS);
+		assertEquals(2, sent.size());
+		assertNotEquals(key(sent.get(0)), key(sent.get(1)));
+		assertEquals(5_000, gold(sent.get(0)));
+		assertEquals("the replacement asks with the new budget", 6_000, gold(sent.get(1)));
 	}
 
 	@Test
@@ -676,15 +691,17 @@ public class PersonalRecommendationsTest
 		h.server.byDefault(DECISIONS, new Reply(200, ACK_JSON));
 		feed.decide(decision("limited", 42));
 		untilTimers(1);
-		feed.decide(decision("new", 42));
+		assertSubmissions("the original", bodies(h.server.requests(DECISIONS)), decisionJson("limited", 42));
+		feed.decide(decision("new", 41));
 		h.settle();
-		assertEquals(1, h.server.requests(DECISIONS).size());
+		assertEquals("the new arrival waits at the point of sending", 1, dispatched.size());
 		fireRetry();
 		h.untilRequested(DECISIONS, 3);
-		String original = h.server.requests(DECISIONS).get(0).body;
-		assertTrue("the limited Decision keeps its original id and body",
-			original.equals(h.server.requests(DECISIONS).get(1).body)
-				|| original.equals(h.server.requests(DECISIONS).get(2).body));
+		pumpUntilQuiet();
+		assertEquals(3, dispatched.size());
+		List<Seen> sent = h.server.requests(DECISIONS);
+		assertSubmissions("after the cooldown", bodies(sent.subList(1, sent.size())),
+			decisionJson("limited", 42), decisionJson("new", 41));
 	}
 
 	@Test
@@ -704,8 +721,10 @@ public class PersonalRecommendationsTest
 
 		feed.decide(decision("long-delay", 42));
 		h.untilRequested(DECISIONS, 1);
-		feed.decide(decision("short-delay", 42));
+		feed.decide(decision("short-delay", 41));
 		h.untilRequested(DECISIONS, 2);
+		List<String> originals = bodies(h.server.requests(DECISIONS));
+		assertSubmissions("the originals", originals, decisionJson("long-delay", 42), decisionJson("short-delay", 41));
 		longReply.countDown();
 		untilTimers(1);
 		int longTimer = h.scheduler.tasks.size() - 1;
@@ -718,10 +737,15 @@ public class PersonalRecommendationsTest
 
 		h.scheduler.forceFire(shortTimer);
 		h.settle();
-		assertEquals("the shorter Retry-After cannot release either Decision", 2,
-			h.server.requests(DECISIONS).size());
+		assertEquals("the shorter Retry-After cannot release either Decision", 2, dispatched.size());
 		h.scheduler.forceFire(longTimer);
+		h.settle();
+		assertEquals("the longer Retry-After releases both Decisions", 4, dispatched.size());
 		h.untilRequested(DECISIONS, 4);
+		pumpUntilQuiet();
+		List<Seen> sent = h.server.requests(DECISIONS);
+		assertSubmissions("the retries", bodies(sent.subList(2, sent.size())),
+			originals.toArray(new String[0]));
 	}
 
 	@Test
@@ -968,7 +992,6 @@ public class PersonalRecommendationsTest
 
 		assertEquals(0, h.server.requests(RECOMMENDATIONS).size());
 		assertEquals(0, h.server.requests(DECISIONS).size());
-		assertNotNull(h.session.view());
 	}
 
 	// --- the Plugin's refresh cadence ---------------------------------------
@@ -995,7 +1018,7 @@ public class PersonalRecommendationsTest
 		};
 		FlipCopilotPlugin plugin = new FlipCopilotPlugin();
 		OfferTracker tracker = new OfferTracker(null, null, GSON);
-		tracker.configureAuthenticated(temp.getRoot().toPath().resolve("cadence-evidence"));
+		tracker.configureAuthenticated(SessionHarness.pluginPath(temp.getRoot().toPath().resolve("cadence-evidence")));
 		tracker.connected(h.origin(), "u-1", SessionHarness.DEVICE_A);
 		tracker.characterLogin(SessionHarness.CHARACTER);
 		setPluginField(plugin, "offerTracker", tracker);
@@ -1086,6 +1109,52 @@ public class PersonalRecommendationsTest
 	{
 		return new DecisionSubmission(UUID.nameUUIDFromBytes(label.getBytes()).toString(), recommendationId, 555,
 			DecisionSubmission.SKIP, 4, 7, 100, 2.5);
+	}
+
+	/** The body {@link #decision} must send, written out independently of the transport's serializer. */
+	private static String decisionJson(String label, long recommendationId)
+	{
+		return "{\"decision_id\":\"" + UUID.nameUUIDFromBytes(label.getBytes()) + "\",\"recommendation_id\":"
+			+ recommendationId + ",\"item_id\":555,\"action\":\"skip\",\"buy\":4,\"sell\":7,\"qty\":100,"
+			+ "\"net_unit\":2.5}";
+	}
+
+	private static List<String> bodies(List<Seen> seen)
+	{
+		List<String> bodies = new ArrayList<>();
+		for (Seen request : seen)
+		{
+			bodies.add(request.body);
+		}
+		return bodies;
+	}
+
+	/**
+	 * {@code sent} holds exactly the {@code expected} bodies in any order: each
+	 * matched once, so a duplicate, a substitute or an extra fails as surely as
+	 * a missing one.
+	 */
+	private static void assertSubmissions(String what, List<String> sent, String... expected)
+	{
+		List<JsonElement> unmatched = new ArrayList<>();
+		for (String body : expected)
+		{
+			unmatched.add(new JsonParser().parse(body));
+		}
+		for (String body : sent)
+		{
+			if (!unmatched.remove(new JsonParser().parse(body)))
+			{
+				throw new AssertionError(what + ": unexpected or repeated submission " + body
+					+ "; still expected " + unmatched);
+			}
+		}
+		assertTrue(what + ": never sent " + unmatched, unmatched.isEmpty());
+	}
+
+	private static long gold(Seen seen)
+	{
+		return new JsonParser().parse(seen.body).getAsJsonObject().get("gold").getAsLong();
 	}
 
 	private static String key(Seen seen)

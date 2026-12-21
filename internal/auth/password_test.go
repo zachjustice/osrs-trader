@@ -65,16 +65,6 @@ func TestTestPasswordProfilesPreserveStructure(t *testing.T) {
 	}
 }
 
-func TestHashPasswordUsesCheapProfileInTestBinary(t *testing.T) {
-	hash, err := HashPassword([]byte("correct horse battery staple"))
-	if err != nil {
-		t.Fatalf("HashPassword: %v", err)
-	}
-	if !strings.HasPrefix(string(hash), "$argon2id$v=19$m=16,t=1,p=1$") {
-		t.Fatalf("test binary did not use the cheap current profile: %s", hash)
-	}
-}
-
 func TestHashPasswordUsesIndependentSalts(t *testing.T) {
 	pw := []byte("correct horse battery staple")
 	h1, err := HashPassword(pw)

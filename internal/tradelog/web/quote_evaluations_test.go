@@ -307,32 +307,85 @@ func TestQuoteEvaluationsRetainAtMost256PerGeneration(t *testing.T) {
 }
 
 func TestQuoteEvaluationsRotationDuringAnInFlightMiss(t *testing.T) {
-	g := newGatedEvaluator()
-	q := newQuoteEvaluations(g.evaluate, quoteEvaluationConcurrency, quoteCacheMaxEntries)
-	t.Cleanup(q.close)
-	old := getAsync(q, context.Background(), 1, 30, 561)
-	g.awaitEntered(t, 1)
-	q.rotate(2)
-	// The newer generation's identical miss is its own evaluation, not a
-	// join onto the older generation's flight.
-	fresh := getAsync(q, context.Background(), 2, 30, 561)
-	g.awaitEntered(t, 1)
-	g.open()
-	if r := receive(t, old); r.err != nil || r.score == nil {
-		t.Fatalf("in-flight miss across a rotation = %+v, %v; its waiter must still be answered", r.score, r.err)
-	}
-	if r := receive(t, fresh); r.err != nil || r.score == nil {
-		t.Fatalf("new generation's miss = %+v, %v", r.score, r.err)
-	}
-	if got := g.calls.Load(); got != 2 {
-		t.Errorf("evaluations = %d, want one per generation", got)
-	}
-	// Only the current generation's result is retained.
-	if got := q.retained(); got != 1 {
-		t.Errorf("retained = %d, want 1", got)
-	}
-	if _, err := q.get(context.Background(), 2, 30, 561); err != nil || g.calls.Load() != 2 {
-		t.Errorf("generation 2 lookup = %v with %d evaluations, want a cache hit", err, g.calls.Load())
+	const (
+		tier     = 30
+		itemID   = 561
+		oldBid   = 1900
+		freshBid = 2100
+	)
+	// Each generation's evaluation prices the item differently, so a result
+	// delivered to or retained for the wrong generation shows in the bid.
+	bids := [2]int{oldBid, freshBid}
+	for _, tc := range []struct {
+		name  string
+		order [2]int // evaluation indexes, in the order they finish
+	}{
+		{"old generation finishes first", [2]int{0, 1}},
+		{"new generation finishes first", [2]int{1, 0}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			entered := make(chan int, 3)
+			releases := [2]chan struct{}{make(chan struct{}), make(chan struct{})}
+			var calls atomic.Int64
+			q := newQuoteEvaluations(func(ctx context.Context, itemID int64, tier int) (*ItemScore, error) {
+				call := int(calls.Add(1)) - 1
+				entered <- call
+				if call >= len(releases) {
+					return nil, errors.New("unexpected evaluation")
+				}
+				select {
+				case <-releases[call]:
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+				return &ItemScore{Evaluation: recEvaluation(itemID, false, bids[call], 300, tier), ScoredAtMs: recScoreMs}, nil
+			}, quoteEvaluationConcurrency, quoteCacheMaxEntries)
+			t.Cleanup(q.close)
+			awaitCall := func(want int) {
+				t.Helper()
+				select {
+				case call := <-entered:
+					if call != want {
+						t.Fatalf("evaluation %d started, want %d", call, want)
+					}
+				case <-time.After(5 * time.Second):
+					t.Fatalf("evaluation %d never started", want)
+				}
+			}
+			bid := func(r quoteResult) int {
+				if r.err != nil || r.score == nil || r.score.Evaluation.Best == nil {
+					t.Fatalf("lookup = %+v, %v", r.score, r.err)
+				}
+				return r.score.Evaluation.Best.Buy
+			}
+
+			waiters := [2]chan quoteResult{getAsync(q, context.Background(), 1, tier, itemID)}
+			awaitCall(0)
+			q.rotate(2)
+			// The newer generation's identical miss is its own evaluation,
+			// not a join onto the older generation's flight.
+			waiters[1] = getAsync(q, context.Background(), 2, tier, itemID)
+			awaitCall(1)
+			for _, call := range tc.order {
+				close(releases[call])
+				if got := bid(receive(t, waiters[call])); got != bids[call] {
+					t.Errorf("generation %d caller bid = %d, want %d", call+1, got, bids[call])
+				}
+			}
+
+			// Only the current generation's result is retained, and it is
+			// the current generation's price.
+			if got := q.retained(); got != 1 {
+				t.Errorf("retained = %d, want 1", got)
+			}
+			score, err := q.get(context.Background(), 2, tier, itemID)
+			if got := bid(quoteResult{score, err}); got != freshBid {
+				t.Errorf("cached generation 2 bid = %d, want %d", got, freshBid)
+			}
+			if got := calls.Load(); got != 2 {
+				t.Errorf("evaluations = %d, want the cached lookup to evaluate nothing", got)
+			}
+		})
 	}
 
 	// Rotating many times while lookups race against it never retains an

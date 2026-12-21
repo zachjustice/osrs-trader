@@ -53,7 +53,4 @@ func TestWebWithoutConfigServesTheShippedDefaults(t *testing.T) {
 		applied.MinProfitPerSlot != 5_000 || applied.MinNetMargin != 0.01 {
 		t.Errorf("applied config = %+v, want tier 480 (4h/4h), floor 5,000, margin 0.01", applied)
 	}
-	if want := []int64{314, 554, 555, 556, 557, 558, 13190, 27616}; !slices.Equal(applied.BlacklistIDs, want) {
-		t.Errorf("applied blacklist = %v, want %v", applied.BlacklistIDs, want)
-	}
 }

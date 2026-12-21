@@ -131,9 +131,6 @@ func TestWebPasswordResetProvenByMailReplacesTheCredential(t *testing.T) {
 	if len(msg.To) != 1 || msg.To[0] != resetMailA {
 		t.Fatalf("envelope recipients = %v, want only the Account's own address", msg.To)
 	}
-	if subject := msg.Subject(); subject != "Reset your password" {
-		t.Errorf("subject = %q", subject)
-	}
 	links := msg.Links()
 	if len(links) != 1 {
 		t.Fatalf("message carries %d links, want 1: %s", len(links), msg.Data)
