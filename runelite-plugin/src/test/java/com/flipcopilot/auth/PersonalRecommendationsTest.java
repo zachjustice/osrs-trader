@@ -93,6 +93,7 @@ public class PersonalRecommendationsTest
 	private long liveRevision;
 	private int horizon = 240;
 	private final AtomicBoolean characterAllowed = new AtomicBoolean(true);
+	private Runnable nextGenerationRead = () -> { };
 
 	@Before
 	public void setUp() throws Exception
@@ -106,6 +107,9 @@ public class PersonalRecommendationsTest
 				@Override
 				public long generation()
 				{
+					Runnable beforeRead = nextGenerationRead;
+					nextGenerationRead = () -> { };
+					beforeRead.run();
 					return generation;
 				}
 
@@ -768,6 +772,99 @@ public class PersonalRecommendationsTest
 		pumpUntilQuiet();
 		List<Seen> sent = h.server.requests(DECISIONS);
 		assertEquals("one successful send", 2, sent.size());
+		assertEquals(sent.get(0).body, sent.get(1).body);
+		assertEquals("Bearer bearer-2", sent.get(1).authorization);
+	}
+
+	@Test
+	public void aDecisionMadeDuringRenewalUsesTheSuccessorWhenRenewalFinishesBeforeSend() throws Exception
+	{
+		h.storage.held = true;
+		h.session.reportUnauthorized(h.session.authorization());
+		h.settle();
+		assertTrue(h.last().renewing());
+		h.server.script(DECISIONS, new Reply(200, ACK_JSON));
+
+		// The work executor can finish renewal after the Decision captured its
+		// binding but before it finishes reading the recommendation context.
+		nextGenerationRead = () -> {
+			h.storage.held = false;
+			try
+			{
+				h.until(view -> view.phase() == Phase.CONNECTED && h.refreshes.get() == 1);
+			}
+			catch (InterruptedException e)
+			{
+				throw new AssertionError(e);
+			}
+		};
+		feed.decide(decision("renewal-finishes-during-decide", 42));
+		h.untilRequested(DECISIONS, 1);
+		assertEquals("Bearer bearer-2", h.server.requests(DECISIONS).get(0).authorization);
+		feed.resumePending();
+		pumpUntilQuiet();
+		assertEquals(1, h.server.requests(DECISIONS).size());
+	}
+
+	@Test
+	public void aRetryRechecksTheBearerBindingAfterReadingTheQuestion() throws Exception
+	{
+		h.server.script(DECISIONS, new Reply(503, String.format(ERROR_JSON, "unavailable")));
+		h.server.byDefault(DECISIONS, new Reply(200, ACK_JSON));
+		feed.decide(decision("switch-before-send", 42));
+		untilTimers(1);
+
+		// Reconnect between reading the session view and obtaining the bearer.
+		// Keep the question deliberately unchanged so only the binding check
+		// can prevent the old Decision from leaving under the new connection.
+		nextGenerationRead = () -> {
+			try
+			{
+				h.session.logout();
+				h.until(Phase.RECONNECT_REQUIRED);
+				h.server.byDefault(OkHttpIdentityCheck.ME_PATH, new Reply(200, me("u-2", "Op Beta", "active", DEVICE_B)));
+				h.connectAndApprove(Phase.DEVICE_CHANGED);
+				h.session.acceptDeviceChange();
+				h.until(view -> view.phase() == Phase.CONNECTED && "Op Beta".equals(view.accountName()));
+			}
+			catch (Exception e)
+			{
+				throw new AssertionError(e);
+			}
+		};
+		fireRetry();
+		feed.resumePending();
+		pumpUntilQuiet();
+		assertEquals(1, h.server.requests(DECISIONS).size());
+		feed.decide(decision("beta-choice", 42));
+		h.untilRequested(DECISIONS, 2);
+		assertEquals("Bearer bearer-2", h.server.requests(DECISIONS).get(1).authorization);
+	}
+
+	@Test
+	public void aRetryWaitsForTheCharacterCheckAfterRenewal() throws Exception
+	{
+		h.server.script(DECISIONS, new Reply(503, String.format(ERROR_JSON, "unavailable")));
+		h.server.byDefault(DECISIONS, new Reply(200, ACK_JSON));
+		feed.decide(decision("retry-check", 42));
+		untilTimers(1);
+		int retry = h.scheduler.tasks.size() - 1;
+
+		h.session.reportUnauthorized(h.session.authorization());
+		h.until(view -> view.phase() == Phase.CONNECTED && h.refreshes.get() == 1);
+		characterAllowed.set(false);
+		h.scheduler.forceFire(retry);
+		feed.resumePending();
+		pumpUntilQuiet();
+		assertEquals(1, h.server.requests(DECISIONS).size());
+
+		characterAllowed.set(true);
+		feed.resumePending();
+		h.untilRequested(DECISIONS, 2);
+		feed.resumePending();
+		pumpUntilQuiet();
+		List<Seen> sent = h.server.requests(DECISIONS);
+		assertEquals(2, sent.size());
 		assertEquals(sent.get(0).body, sent.get(1).body);
 		assertEquals("Bearer bearer-2", sent.get(1).authorization);
 	}
