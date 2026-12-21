@@ -372,9 +372,44 @@ it('does not send a free replacement of a holder the user never reviewed', async
   )
 })
 
-it('does not reassign a purchased slot whose holder changed after the review', async () => {
+it('requires a new free replacement review even if the original holder returns', async () => {
+  const fetcher = server('me', {
+    [read]: ['pending-inactive', freeSlotTakenByLynx, 'pending-inactive'],
+    [confirm]: ['confirmed-assigned'],
+  })
+  const { session } = await open(page, fetcher)
+  const user = userEvent.setup()
+  await user.click(
+    await screen.findByRole('radio', {
+      name: 'Replace Zezima on the free slot',
+    }),
+  )
+  await refresh(session)
+  expect(
+    screen.getByRole('radio', { name: 'Replace Lynx on the free slot' }),
+  ).toHaveProperty('checked', false)
+  await refresh(session)
+  const replaceZezima = screen.getByRole('radio', {
+    name: 'Replace Zezima on the free slot',
+  })
+  expect(replaceZezima).toHaveProperty('checked', false)
+  expect(screen.getByRole('button', { name: 'Confirm Character' })).toBeTruthy()
+
+  await user.click(replaceZezima)
+  await user.click(
+    screen.getByRole('button', { name: 'Confirm and replace Zezima' }),
+  )
+  await screen.findByRole('heading', { name: 'Character confirmed' })
+  const [, init] = calls(fetcher, confirm)[0] ?? []
+  expect(init?.body).toBe(
+    '{"choice":"free_replace","replaces":"character-main"}',
+  )
+})
+
+it('preserves a purchased review for the same holder but requires a new one after the holder changes', async () => {
   const fetcher = server('me', {
     [read]: [
+      'pending-paid',
       'pending-paid',
       variant('pending-paid', (body) => ({
         ...body,
@@ -389,7 +424,9 @@ it('does not reassign a purchased slot whose holder changed after the review', a
             : slot,
         ),
       })),
+      'pending-paid',
     ],
+    [confirm]: ['confirmed-paid'],
   })
   const { session } = await open(page, fetcher)
   const user = userEvent.setup()
@@ -397,6 +434,10 @@ it('does not reassign a purchased slot whose holder changed after the review', a
     await screen.findByRole('radio', { name: 'Reassign purchased slot 1' }),
   )
   expect(screen.getByRole('main').textContent).toContain('Alt becomes Inactive')
+  await refresh(session)
+  expect(
+    screen.getByRole('radio', { name: 'Reassign purchased slot 1' }),
+  ).toHaveProperty('checked', true)
   await refresh(session)
 
   expect(
@@ -406,5 +447,21 @@ it('does not reassign a purchased slot whose holder changed after the review', a
     'Lynx becomes Inactive',
   )
   expect(screen.getByRole('button', { name: 'Confirm Character' })).toBeTruthy()
-  expect(calls(fetcher, confirm)).toHaveLength(0)
+  await refresh(session)
+  const reassignAlt = screen.getByRole('radio', {
+    name: 'Reassign purchased slot 1',
+  })
+  expect(reassignAlt).toHaveProperty('checked', false)
+  expect(screen.getByRole('button', { name: 'Confirm Character' })).toBeTruthy()
+  await user.click(reassignAlt)
+  await user.click(
+    screen.getByRole('button', {
+      name: 'Confirm and reassign purchased slot 1',
+    }),
+  )
+  await screen.findByRole('heading', { name: 'Character confirmed' })
+  const [, init] = calls(fetcher, confirm)[0] ?? []
+  expect(init?.body).toBe(
+    '{"choice":"reassign","slot_id":"paid-slot","replaces":"character-alt"}',
+  )
 })

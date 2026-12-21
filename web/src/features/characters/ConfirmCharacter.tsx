@@ -122,10 +122,16 @@ function Confirmation({
   const connection = query.data
   const previewTime = previewAtMs || query.dataUpdatedAt
   const choices = connectionChoices(connection, previewTime)
-  // A refresh that no longer offers the reviewed replacement, or names another
-  // holder for it, falls back to the outcome until the user chooses again.
   const chosen = reviewedChoice(connection, selection, previewTime)
-  const reviewLost = selection.choice !== 'outcome' && chosen === 'outcome'
+  // Retire a mismatched review when the refreshed preview arrives. The original
+  // holder returning later must not restore the selection.
+  if (
+    (selection.choice === 'free_replace' || selection.choice === 'paid') &&
+    chosen === 'outcome'
+  ) {
+    setSelection({ choice: 'invalidated' })
+  }
+  const reviewLost = selection.choice === 'invalidated'
   const holder = connection.free_slot_character
   const paidSlot = chosen.startsWith('paid:')
     ? connection.slots.find((slot) => slot.slot_id === chosen.slice(5))

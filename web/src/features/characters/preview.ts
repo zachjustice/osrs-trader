@@ -55,6 +55,7 @@ export function connectionChoices(
 // would displace. A refresh that names another holder invalidates the review.
 export type ConnectionSelection =
   | { choice: 'outcome' }
+  | { choice: 'invalidated' }
   | { choice: 'free_replace'; holderID: string }
   | { choice: 'paid'; slotID: string; holderID: string | null }
 
