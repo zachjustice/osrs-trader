@@ -1,5 +1,6 @@
 package com.qualityflippingalgorithm.history;
 
+import com.qualityflippingalgorithm.OfferSetup;
 import java.awt.Rectangle;
 import javax.annotation.Nullable;
 import net.runelite.api.Client;
@@ -17,13 +18,6 @@ final class OfferSetupScreen
 	static final int NO_ITEM = -1;
 	static final OfferSetupScreen NONE = new OfferSetupScreen(NO_ITEM, null);
 
-	// Widget and var ids shared with OfferFiller and QfaPlugin, live-verified there.
-	private static final int GE_GROUP = 465;
-	private static final int GE_OFFER_CONTAINER_CHILD = 26;
-	private static final int GE_OFFER_TYPE_CHILD = 20;
-	private static final int VARP_CURRENT_GE_ITEM = 1151;
-	private static final String BUY_OFFER_LABEL = "Buy offer";
-	private static final String SELL_OFFER_LABEL = "Sell offer";
 	// 0 is the plain chat view; Item Search (14) and the numeric prompts (7, 30) own the Chatbox.
 	private static final int VARC_CHATBOX_STATE_INDEX = 5;
 	private static final int VARC_CHATBOX_STATE_CHAT = 0;
@@ -47,19 +41,13 @@ final class OfferSetupScreen
 
 	static int selectedItem(Client client)
 	{
-		Widget offer = client.getWidget(GE_GROUP, GE_OFFER_CONTAINER_CHILD);
-		if (offer == null || offer.isHidden())
+		Widget offer = OfferSetup.visible(client);
+		if (offer == null || !OfferSetup.ready(offer))
 		{
 			return NO_ITEM;
 		}
-		Widget type = offer.getChild(GE_OFFER_TYPE_CHILD);
-		String label = type != null ? type.getText() : null;
-		int itemId = client.getVarpValue(VARP_CURRENT_GE_ITEM);
-		if (!BUY_OFFER_LABEL.equals(label) && !SELL_OFFER_LABEL.equals(label) || itemId < 1)
-		{
-			return NO_ITEM;
-		}
-		return itemId;
+		int itemId = OfferSetup.item(client);
+		return itemId > 0 ? itemId : NO_ITEM;
 	}
 
 	static OfferSetupScreen read(Client client)
