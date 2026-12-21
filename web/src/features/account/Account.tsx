@@ -450,7 +450,7 @@ function SignOutEverywhere({
         submitting.current = false
         setPending(false)
         setFailure(
-          `Flip could not confirm sign-out. Some sessions may still be active. ${safeMessage(error)}`,
+          `QFA could not confirm sign-out. Some sessions may still be active. ${safeMessage(error)}`,
         )
       },
     )

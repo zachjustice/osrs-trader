@@ -6,20 +6,20 @@ Show it after item selection in buy or sell setup and while viewing an
 occupied slot. Hide it during Item Search, Price and Quantity Prompts,
 on the GE Overview and outside the GE. Restore it when eligible again.
 
-Public market history is available for any GE item, even without a Flip
+Public market history is available for any GE item, even without a QFA
 connection, a paid plan or remaining free suggestions. Fetch it
 [directly from the Wiki](adr/0022-public-chatbox-price-history.md)
-when Flip can show the graph, without a first-use prompt. Off and Auto
+when QFA can show the graph, without a first-use prompt. Off and Auto
 while yielding make no history requests.
 
 One RuneLite setting selects Off, Auto or Override. Start in Auto on first
 install and remember the player's choice. Auto yields to another
 price graph. A disabled graph leaves the Chatbox available. Override gives
-Flip priority only while the graph belongs on screen.
+QFA priority only while the graph belongs on screen.
 
 Support Flipping Utilities explicitly. In Auto, yield when it is running
 with Offer page charts enabled. In Override, cover its chart and intercept
-mouse presses inside Flip's graph without changing the other plugin's
+mouse presses inside QFA's graph without changing the other plugin's
 settings. Other graph plugins get best-effort support. If a detected
 conflict prevents safe input handling, yield and explain why.
 

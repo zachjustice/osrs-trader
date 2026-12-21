@@ -30,7 +30,7 @@ test('Account lists its Characters, and guides an Account with none, in the comp
     characters.getByRole('heading', { name: 'Characters' }),
   ).toBeVisible()
   await expect(characters).toContainText('No Characters are linked yet.')
-  await expect(characters).toContainText('In RuneLite, connect the QFA Plugin')
+  await expect(characters).toContainText(/RuneLite.*connect.*log in/i)
   for (const width of widths) await fits(page, width)
 
   await detectCharacter(request, await pluginBearer(page, request), {

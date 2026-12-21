@@ -139,8 +139,8 @@ for selling immediately (insta-sell), in GP per item.
 
 **Price History mode**:
 The player's preference for which graph occupies the Chatbox. Off keeps
-Flip's graph hidden, Auto gives another plugin's graph priority, and
-Override gives Flip's graph priority.
+QFA's graph hidden, Auto gives another plugin's graph priority, and
+Override gives QFA's graph priority.
 
 **Price Prompt**:
 The Chatbox titled "Set a price for each item:", for both a buy and a sell

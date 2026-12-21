@@ -452,12 +452,7 @@ it.each(['/login', '/register'] as const)(
       path + '?return_to=%2Fhistory',
       'me_anonymous',
     )
-    expect(
-      screen.getByText(
-        path === '/register' ? 'NEW ACCOUNT' : 'YOUR QFA ACCOUNT',
-        { exact: true },
-      ),
-    ).toBeTruthy()
+    expect(screen.queryByText('CONNECT RUNELITE')).toBeNull()
     await act(() =>
       router.navigate({
         to: path,

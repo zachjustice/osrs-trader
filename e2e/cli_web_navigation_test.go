@@ -62,7 +62,11 @@ func e2eLoginWithClient(t *testing.T, proc *harness.WebProcess, client *http.Cli
 func TestWebHelpDescribesProtectedSurface(t *testing.T) {
 	t.Parallel()
 	w := harness.NewWorkdir(t)
-	result := w.Run(t, "", 0, "web", "--help")
+	root := w.RunRaw(t, "", 0, "--help")
+	if root.ExitCode != 0 || !regexp.MustCompile(`(?m)^ +web +`).MatchString(root.Stdout) {
+		t.Fatalf("web command not discoverable without an Account: exit=%d stdout=%q stderr=%q", root.ExitCode, root.Stdout, root.Stderr)
+	}
+	result := w.RunRaw(t, "", 0, "web", "--help")
 	if result.ExitCode != 0 {
 		t.Fatalf("flip web --help exit = %d; stderr: %s", result.ExitCode, result.Stderr)
 	}

@@ -16,7 +16,7 @@ player interfaces; command-line tools support internal research and operations.
   contracts a change owes, and pull-request expectations.
 - [Context map](CONTEXT-MAP.md): domain boundaries and their relationships.
 - [Market-intelligence glossary](CONTEXT.md): the core domain language.
-- [Flip model](docs/model.md): market data, evaluation, allocation, and
+- [QFA model](docs/model.md): market data, evaluation, allocation, and
   feedback behavior.
 - [Architecture](docs/architecture.md): packages, storage, configuration, and
   interfaces.
