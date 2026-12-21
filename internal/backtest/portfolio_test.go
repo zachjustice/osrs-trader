@@ -61,7 +61,7 @@ func TestPortfolioBuyReservationBlocksSecondCycle(t *testing.T) {
 				}
 			}
 
-			if !p.ApplyBuyFill(0, 2000, 10) {
+			if !p.ApplyBuyFill(b1.Ref(), 2000, 10) {
 				t.Fatalf("cycle 1 buy fill: want success")
 			}
 			if got, want := p.RemainingBuyLimit(1, limit, 2000), int64(limit-10); got != want {
