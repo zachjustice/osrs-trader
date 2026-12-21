@@ -26,6 +26,11 @@ public class OfferObservationOutboxTest
 	@Rule
 	public TemporaryFolder tmp = new TemporaryFolder();
 
+	private Filepath outboxPath()
+	{
+		return Filepath.Unchecked.getRooted(tmp.getRoot().toPath()).joinSegment("outbox.jsonl");
+	}
+
 	@Test
 	public void unsupportedWindowsDirectorySyncDoesNotFailAnOutboxWrite() throws Exception
 	{
@@ -61,7 +66,7 @@ public class OfferObservationOutboxTest
 	public void incompleteFinalWriteIsDiscardedWhileTheDurablePrefixRemainsReplayable() throws Exception
 	{
 		OfferObservationOutbox outbox = new OfferObservationOutbox(GSON);
-		Filepath path = Filepath.Unchecked.getRooted(tmp.getRoot().toPath()).joinSegment("outbox.jsonl");
+		Filepath path = outboxPath();
 		outbox.append(path, pending("durable-event"));
 		Files.writeString(Filepath.Unchecked.getPath(path), "{\"parent\":", StandardCharsets.UTF_8, StandardOpenOption.APPEND);
 
@@ -101,7 +106,7 @@ public class OfferObservationOutboxTest
 	public void completedPartitionedLineWithMissingOwnershipStampBlocksRecovery() throws Exception
 	{
 		OfferObservationOutbox outbox = new OfferObservationOutbox(GSON);
-		Filepath path = Filepath.Unchecked.getRooted(tmp.getRoot().toPath()).joinSegment("outbox.jsonl");
+		Filepath path = outboxPath();
 		OfferObservationOutbox.PendingEvent incomplete = pending("incomplete-ownership");
 		incomplete.formatVersion = 1;
 		incomplete.origin = "https://example.com";
@@ -122,7 +127,7 @@ public class OfferObservationOutboxTest
 	public void malformedCompletedLineStillBlocksTheQueue() throws Exception
 	{
 		OfferObservationOutbox outbox = new OfferObservationOutbox(GSON);
-		Filepath path = Filepath.Unchecked.getRooted(tmp.getRoot().toPath()).joinSegment("outbox.jsonl");
+		Filepath path = outboxPath();
 		outbox.append(path, pending("durable-event"));
 		Files.writeString(Filepath.Unchecked.getPath(path), "{\"parent\":}\n", StandardCharsets.UTF_8, StandardOpenOption.APPEND);
 
@@ -142,7 +147,7 @@ public class OfferObservationOutboxTest
 	public void queuedEventKeepsParentOriginAndSequenceThroughRestartAndSiblingRemoval() throws Exception
 	{
 		OfferObservationOutbox outbox = new OfferObservationOutbox(GSON);
-		Filepath path = Filepath.Unchecked.getRooted(tmp.getRoot().toPath()).joinSegment("outbox.jsonl");
+		Filepath path = outboxPath();
 		OfferObservationOutbox.PendingEvent kept = pending("kept-event");
 		kept.parent.origin = "adopted";
 		kept.observation.offerSeq = 9;
@@ -161,7 +166,7 @@ public class OfferObservationOutboxTest
 	public void departedObservationWithoutQtyFilledRoundTrips() throws Exception
 	{
 		OfferObservationOutbox outbox = new OfferObservationOutbox(GSON);
-		Filepath path = Filepath.Unchecked.getRooted(tmp.getRoot().toPath()).joinSegment("outbox.jsonl");
+		Filepath path = outboxPath();
 		OfferObservationOutbox.PendingEvent departed = pending("departed-event");
 		departed.observation.kind = OfferObservation.KIND_DEPARTED;
 		departed.observation.qtyFilled = null;
@@ -171,14 +176,15 @@ public class OfferObservationOutboxTest
 
 		assertEquals("departed", reloaded.observation.kind);
 		assertEquals(null, reloaded.observation.qtyFilled);
-		String observationJson = Files.readString(Filepath.Unchecked.getPath(path)).substring(Files.readString(Filepath.Unchecked.getPath(path)).indexOf("\"observation\""));
+		String json = Files.readString(Filepath.Unchecked.getPath(path));
+		String observationJson = json.substring(json.indexOf("\"observation\""));
 		assertTrue(!observationJson.contains("qty_filled"));
 	}
 
 	@Test
 	public void lineQueuedBeforeParentOriginsExistKeepsNoOrigin() throws Exception
 	{
-		Filepath path = Filepath.Unchecked.getRooted(tmp.getRoot().toPath()).joinSegment("outbox.jsonl");
+		Filepath path = outboxPath();
 		String legacy = "{\"parent\":{\"uuid\":\"offer-a\",\"item_id\":554,\"item_name\":\"Fire rune\","
 			+ "\"buy\":true,\"price\":5,\"qty_total\":10,\"state\":\"BUYING\"},"
 			+ "\"observation\":{\"event_id\":\"old\",\"offer_uuid\":\"offer-a\",\"offer_seq\":0,"
