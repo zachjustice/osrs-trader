@@ -1,12 +1,12 @@
 package com.flipcopilot.offers;
 
+import static net.runelite.http.api.RuneLiteAPI.GSON;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
-import com.google.gson.Gson;
 import com.google.gson.JsonObject;
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
@@ -41,13 +41,12 @@ import org.junit.rules.TemporaryFolder;
  */
 public class CrossProcessOfferEvidenceTest
 {
-	private static final Gson GSON = new Gson();
 
 	@Rule
 	public final TemporaryFolder temp = new TemporaryFolder();
 
 	private final List<Process> started = new ArrayList<>();
-	private final OfferObservationOutbox outbox = new OfferObservationOutbox();
+	private final OfferObservationOutbox outbox = new OfferObservationOutbox(GSON);
 	private Filepath root;
 	private Path barrier;
 	private PartitionedOfferEvidence.Partition partition;
@@ -57,7 +56,7 @@ public class CrossProcessOfferEvidenceTest
 	{
 		root = Filepath.Unchecked.getRooted(temp.getRoot().toPath()).joinSegment("offers");
 		barrier = temp.getRoot().toPath().resolve("start");
-		PartitionedOfferEvidence evidence = new PartitionedOfferEvidence(root);
+		PartitionedOfferEvidence evidence = new PartitionedOfferEvidence(GSON, root);
 		evidence.connected(OfferEvidencePeer.ORIGIN, OfferEvidencePeer.ACCOUNT);
 		assertTrue(evidence.login(OfferEvidencePeer.CHARACTER));
 		evidence.logout();
@@ -303,7 +302,7 @@ public class CrossProcessOfferEvidenceTest
 	/** A fresh process opens the partition from what is on disk. */
 	private void assertRestartRecovers() throws Exception
 	{
-		PartitionedOfferEvidence restarted = new PartitionedOfferEvidence(root);
+		PartitionedOfferEvidence restarted = new PartitionedOfferEvidence(GSON, root);
 		restarted.connected(OfferEvidencePeer.ORIGIN, OfferEvidencePeer.ACCOUNT);
 		assertTrue(restarted.login(OfferEvidencePeer.CHARACTER));
 		restarted.logout();

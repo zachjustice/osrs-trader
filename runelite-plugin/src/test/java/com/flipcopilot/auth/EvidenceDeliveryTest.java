@@ -2,6 +2,7 @@ package com.flipcopilot.auth;
 
 import static com.flipcopilot.auth.SessionHarness.DEVICE_B;
 import static com.flipcopilot.auth.SessionHarness.me;
+import static net.runelite.http.api.RuneLiteAPI.GSON;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
@@ -108,7 +109,8 @@ public class EvidenceDeliveryTest
 		h.server.respond(PATH_B, seen -> answer(seen, eventIds(seen), Map.of(), Map.of()));
 		h.server.respond(PATH_C, seen -> answer(seen, eventIds(seen), Map.of(), Map.of()));
 		root = temp.getRoot().toPath().resolve("flip-copilot/offers");
-		api = h.detectedApi();
+		api = new FlipApiClient(h.http, GSON);
+		api.setDetectedCharacter(SessionHarness.CHARACTER);
 		delivery = delivery(LIMITS);
 		openTracker();
 		tracker.setEvidenceDelivery(delivery);
@@ -124,7 +126,7 @@ public class EvidenceDeliveryTest
 
 	private void openTracker() throws Exception
 	{
-		tracker = new OfferTracker(null, null, task -> recordingWork.execute(task), Runnable::run);
+		tracker = new OfferTracker(null, null, GSON, task -> recordingWork.execute(task), Runnable::run);
 		tracker.configureAuthenticated(evidenceRoot());
 		Field clock = OfferTracker.class.getDeclaredField("clock");
 		clock.setAccessible(true);
@@ -577,6 +579,66 @@ public class EvidenceDeliveryTest
 	}
 
 	// --- idempotent, at least once ----------------------------------------
+
+	@Test
+	public void restartedTrackerDeliversEachRecordedParentAndRetriesTheSameObservation() throws Exception
+	{
+		long posted = h.clock.now;
+		change(0, offer(GrandExchangeOfferState.BUYING, 554, 0, 10));
+		h.clock.now += 1_000;
+		change(0, offer(GrandExchangeOfferState.BUYING, 554, 3, 10));
+		h.clock.now += 1_000;
+		change(0, offer(GrandExchangeOfferState.BOUGHT, 554, 10, 10));
+		List<String> recorded = new ArrayList<>(orderedIds());
+		assertEquals(3, recorded.size());
+		String uuid = queued().get(0).parent.uuid;
+
+		delivery.shutdown();
+		openTracker();
+		bindTracker();
+		tracker.characterLogin(SessionHarness.CHARACTER);
+		// Send each Parent separately so later progress cannot mask its earlier values.
+		delivery = delivery(new EvidenceDelivery.Limits(1 << 20, 1, 1));
+		// An empty slot after restart infers departure without a new fill count.
+		liveSlots();
+		h.server.script(PATH, new Reply(503, "{}"));
+		assertEquals(Outcome.RETRY, pass().outcome());
+		assertEquals(recorded, new ArrayList<>(orderedIds()).subList(0, 3));
+		assertEquals(Outcome.DELIVERED, pass().outcome());
+		assertTrue(queued().isEmpty());
+
+		List<Seen> sent = h.server.requests(PATH);
+		assertEquals(5, sent.size());
+		assertEquals(observationsText(sent.get(0)), observationsText(sent.get(1)));
+		String[] kinds = {"posted", "fill_change", "terminal", "departed"};
+		int[] fills = {0, 3, 10};
+		for (int i = 0; i < kinds.length; i++)
+		{
+			JsonObject body = gson.fromJson(sent.get(i + 1).body, JsonObject.class);
+			JsonObject parent = body.getAsJsonArray("offers").get(0).getAsJsonObject();
+			JsonObject event = body.getAsJsonArray("observations").get(0).getAsJsonObject();
+			assertEquals(uuid, parent.get("uuid").getAsString());
+			assertEquals(uuid, event.get("offer_uuid").getAsString());
+			assertEquals(0, parent.get("slot").getAsInt());
+			assertEquals(posted, parent.get("posted_at_ms").getAsLong());
+			if (i < 2) assertTrue(parent.get("completed_at_ms").isJsonNull());
+			else assertEquals(posted + 2_000, parent.get("completed_at_ms").getAsLong());
+			assertEquals(kinds[i], event.get("kind").getAsString());
+			assertEquals(i, event.get("offer_seq").getAsInt());
+			if (i < fills.length)
+			{
+				assertEquals(recorded.get(i), event.get("event_id").getAsString());
+				assertEquals(fills[i], parent.get("qty_filled").getAsInt());
+				assertEquals(fills[i], event.get("qty_filled").getAsInt());
+				assertEquals(5L * fills[i], event.get("spent").getAsLong());
+			}
+			else
+			{
+				assertFalse(event.has("qty_filled"));
+				assertFalse(event.has("spent"));
+			}
+		}
+	}
 
 	@Test
 	public void idsParentsSequencesAndTimestampsAreByteForByteAcrossRetriesAndRebatching() throws Exception
@@ -1237,7 +1299,7 @@ public class EvidenceDeliveryTest
 			assertFalse(aIds.contains(id));
 		}
 		assertTrue(java.util.Arrays.equals(before, Files.readAllBytes(aOutbox)));
-		assertEquals(aIds, ids(new OfferObservationOutbox().readAll(SessionHarness.pluginPath(aOutbox))));
+		assertEquals(aIds, ids(new OfferObservationOutbox(GSON).readAll(SessionHarness.pluginPath(aOutbox))));
 	}
 
 	@Test
@@ -1539,7 +1601,7 @@ public class EvidenceDeliveryTest
 
 	private EvidenceDelivery delivery(EvidenceDelivery.Limits limits)
 	{
-		return new EvidenceDelivery(api, h.session, evidenceRoot(), h.work,
+		return new EvidenceDelivery(api, GSON, h.session, evidenceRoot(), h.work,
 			scheduler, h.ui, h.clock, limits, statuses::add, new Random()
 			{
 				@Override
@@ -1561,6 +1623,11 @@ public class EvidenceDeliveryTest
 		api.setDetectedCharacter(character);
 		tracker.characterLogin(character);
 		assertEquals("a login delivers before it reads the slots", Outcome.IDLE, nextStatus().outcome());
+		liveSlots(live);
+	}
+
+	private void liveSlots(GrandExchangeOffer... live)
+	{
 		for (int slot = 0; slot < 8; slot++)
 		{
 			change(slot, slot < live.length ? live[slot] : offer(GrandExchangeOfferState.EMPTY, 0, 0, 0));
@@ -1764,7 +1831,7 @@ public class EvidenceDeliveryTest
 
 	private List<OfferObservationOutbox.PendingEvent> queued(DetectedCharacter character) throws Exception
 	{
-		return new OfferObservationOutbox().readAll(SessionHarness.pluginPath(outbox(character)));
+		return new OfferObservationOutbox(GSON).readAll(SessionHarness.pluginPath(outbox(character)));
 	}
 
 	private Path partition() throws Exception
@@ -1774,7 +1841,7 @@ public class EvidenceDeliveryTest
 
 	private List<OfferObservationOutbox.PendingEvent> queued() throws Exception
 	{
-		return new OfferObservationOutbox().readAll(SessionHarness.pluginPath(outbox()));
+		return new OfferObservationOutbox(GSON).readAll(SessionHarness.pluginPath(outbox()));
 	}
 
 	private Set<String> queuedIds() throws Exception

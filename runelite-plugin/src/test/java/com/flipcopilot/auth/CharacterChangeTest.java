@@ -2,6 +2,7 @@ package com.flipcopilot.auth;
 
 import static com.flipcopilot.auth.SessionHarness.DEVICE_B;
 import static com.flipcopilot.auth.SessionHarness.me;
+import static net.runelite.http.api.RuneLiteAPI.GSON;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
@@ -169,7 +170,7 @@ public class CharacterChangeTest
 				else runnable.run();
 			}
 		};
-		tracker = new OfferTracker(client, null);
+		tracker = new OfferTracker(client, null, GSON);
 		tracker.configureAuthenticated(SessionHarness.pluginPath(root));
 		tracker.setSlotReader((origin, userId, deviceId, listener) -> {
 			slotReads++;
