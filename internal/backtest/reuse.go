@@ -9,6 +9,9 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
+	"syscall"
 	"time"
 
 	"github.com/zachjustice/quality-flipping-algorithm/internal/config"
@@ -103,13 +106,13 @@ func (r *armReplays) run(ctx context.Context, u checkpointUnit, arm compareArm, 
 		}
 	}
 	if r.checkpoint != nil {
-		res, err := r.checkpoint.load(u)
+		res, err := r.checkpoint.load(u, export, terms)
 		if err != nil || res != nil {
 			if err != nil || r.reuse == nil {
 				return res, err
 			}
 			r.reuse.restored++
-			if reuseResultIssue(res, export, len(terms.decisions)) == "" && r.reuse.load(u, key, export, len(terms.decisions)) == nil {
+			if r.reuse.load(u, key, export, terms) == nil {
 				if err := r.reuse.save(u, key, res); err != nil {
 					return nil, err
 				}
@@ -119,7 +122,7 @@ func (r *armReplays) run(ctx context.Context, u checkpointUnit, arm compareArm, 
 	}
 	var res *Result
 	if r.reuse != nil {
-		res = r.reuse.load(u, key, export, len(terms.decisions))
+		res = r.reuse.load(u, key, export, terms)
 		if res != nil {
 			r.reuse.hits++
 			r.reuse.report("hit %s %s", u, filepath.Base(key.path))
@@ -230,6 +233,16 @@ func (s *reuseStore) open(pins *Pins, mapping []evaluate.MappingItem) error {
 	if err := os.MkdirAll(s.dir, 0o700); err != nil {
 		return err
 	}
+	// Serialize only marker initialization. Lock the directory itself so
+	// there is no lock file in a refused directory or after interruption.
+	dir, err := os.Open(s.dir)
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	if err := syscall.Flock(int(dir.Fd()), syscall.LOCK_EX); err != nil {
+		return err
+	}
 	path := filepath.Join(s.dir, reuseMarker)
 	got, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -237,8 +250,11 @@ func (s *reuseStore) open(pins *Pins, mapping []evaluate.MappingItem) error {
 		if err != nil {
 			return err
 		}
-		if len(entries) > 0 {
-			return fmt.Errorf("%s missing in nonempty directory %s; use a new directory", reuseMarker, s.dir)
+		for _, entry := range entries {
+			// A killed initializer may leave its own temporary marker.
+			if !entry.Type().IsRegular() || !strings.HasPrefix(entry.Name(), ".partial-"+reuseMarker+"-") {
+				return fmt.Errorf("%s missing in nonempty directory %s; use a new directory", reuseMarker, s.dir)
+			}
 		}
 		return writeCheckpointFile(path, want)
 	}
@@ -268,7 +284,7 @@ func (s *reuseStore) key(kind ReplayKind, arm compareArm, terms armTerms, export
 // evidence key requires is a miss and is replaced when the replay is saved.
 // An exported replay has one decision record for each resolved clock instant
 // and one conservation point after each decision plus the accounting boundary.
-func (s *reuseStore) load(u checkpointUnit, key reuseKey, export bool, decisions int) *Result {
+func (s *reuseStore) load(u checkpointUnit, key reuseKey, export bool, terms armTerms) *Result {
 	raw, err := os.ReadFile(key.path)
 	if errors.Is(err, os.ErrNotExist) {
 		s.report("miss %s (no artifact)", u)
@@ -286,7 +302,7 @@ func (s *reuseStore) load(u checkpointUnit, key reuseKey, export bool, decisions
 	case !bytes.Equal(data.Inputs, key.inputs):
 		reason = "artifact inputs differ"
 	default:
-		reason = reuseResultIssue(data.Result, export, decisions)
+		reason = replayResultIssue(data.Result, export, terms)
 	}
 	if reason != "" {
 		s.report("miss %s (%s)", u, reason)
@@ -297,13 +313,33 @@ func (s *reuseStore) load(u checkpointUnit, key reuseKey, export bool, decisions
 
 // Check checkpoint results and stored artifacts against the same evidence
 // requirements before sharing them across comparisons.
-func reuseResultIssue(res *Result, export bool, decisions int) string {
-	switch {
-	case res == nil || res.UniverseSHA256 == nil || res.Personal == nil:
+func replayResultIssue(res *Result, export bool, terms armTerms) string {
+	if res == nil || res.UniverseSHA256 == nil || res.Personal == nil {
 		return "incomplete artifact"
-	case export && (len(res.Decisions) != decisions || len(res.Conservation) != decisions+1):
+	}
+	if res.Clock.Mode != ClockSchedule || !slices.Equal(res.Clock.Decisions, terms.decisions) || res.Clock.CutoffTS != terms.cutoff ||
+		res.Clock.SHA256 != clockSHA256(terms.decisions, terms.cutoff) {
+		return "artifact clock differs"
+	}
+	if len(personalDiff(*res.Personal, *terms.personal)) > 0 || len(executionDiff(resultTerms(res, terms.execution).execution, terms.execution)) > 0 {
+		return "artifact replay terms differ"
+	}
+	if !export {
+		if len(res.Conservation) > 0 || len(res.Decisions) > 0 {
+			return "artifact export evidence differs"
+		}
+		return ""
+	}
+	if len(res.Decisions) != len(terms.decisions) || len(res.Conservation) != len(terms.decisions)+1 {
 		return "incomplete export evidence"
-	case !export && (len(res.Conservation) > 0 || len(res.Decisions) > 0):
+	}
+	for i, ts := range terms.decisions {
+		if res.Decisions[i].TS != ts || res.Conservation[i].TS != ts || res.Conservation[i].Kind != pointDecision {
+			return "artifact export evidence differs"
+		}
+	}
+	boundary := res.Conservation[len(terms.decisions)]
+	if boundary.TS != terms.cutoff || boundary.Kind != pointBoundary {
 		return "artifact export evidence differs"
 	}
 	return ""

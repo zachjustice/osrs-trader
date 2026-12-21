@@ -607,6 +607,58 @@ func TestCompareHistoryMatchesIndependentReplays(t *testing.T) {
 	}
 }
 
+// Reset blocks have earlier accounting cutoffs than the full comparison.
+// Replaying one after warming full history must produce the same outcomes
+// and exports even when the later market contains different prices or gaps.
+func TestSharedHistoryHonorsBlockCutoff(t *testing.T) {
+	cfg := compareFixture(t)
+	tier, err := cfg.TierConfig(60)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := compareManifest(t)
+	block := m.Clock.schedule(m.Execution)
+	block.Decisions = block.Decisions[:2]
+	block.CutoffTS = compareDecisions[1] + 1800
+	laterDB := seedClockStoreHours(t, compareHours, func(r *clockRow) bool {
+		if r.ts > block.CutoffTS {
+			r.high *= 10
+			r.low *= 10
+			return r.ts != block.CutoffTS+300
+		}
+		return true
+	})
+	for name, mode := range map[string]UniverseMode{"prefilter": UniversePrefilter, "top-volume": UniverseTopVolume} {
+		t.Run(name, func(t *testing.T) {
+			run := func(dbPath string, schedule *Schedule, shared *comparisonInputs) *Result {
+				t.Helper()
+				settings := *tier
+				settings.DBPath = dbPath
+				result, err := Run(context.Background(), &settings, Options{
+					Source: SourceDB, Universe: mode, TopN: 3, RankByScore: true,
+					Schedule: schedule, Personal: &m.Personal, HoldingMark: MarkBid, ReplayFillRate: 0.1,
+					ExportDecisions: true, ExportConservation: true, shared: shared,
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return result
+			}
+			want := run(tier.DBPath, block, nil)
+			if want.Economics.OccupiedSlotHours == 0 {
+				t.Fatal("block did not exercise Offer outcomes")
+			}
+			for _, dbPath := range []string{tier.DBPath, laterDB} {
+				shared := &comparisonInputs{}
+				run(dbPath, m.Clock.schedule(m.Execution), shared)
+				if got := run(dbPath, block, shared); !reflect.DeepEqual(got, want) {
+					t.Error("block replay with longer cached history differs from the independent block")
+				}
+			}
+		})
+	}
+}
+
 // With three candidates vying for two places, the excluded item's
 // replacement must come from outside the original cut. The single block
 // lets us compare the pooled result with two independent replay totals.
@@ -739,9 +791,9 @@ func TestSharedAdmissionExportOrder(t *testing.T) {
 	}
 }
 
-// Each independent comparison starts a new Portfolio and has no other
-// scenario from which to borrow an evaluation. Run them in reverse order
-// so the constrained portfolios are followed by the full declared one.
+// Compare runs the declared scenario first. Replay the same scenarios in
+// reverse with one evaluation cache per arm and replay kind, and compare
+// both orders with independent Portfolios and uncached evaluations.
 func TestStressAllocationsMatchIndependentComparisons(t *testing.T) {
 	cfg := compareFixture(t)
 	m := compareManifest(t)
@@ -752,6 +804,12 @@ func TestStressAllocationsMatchIndependentComparisons(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	tier, err := cfg.TierConfig(60)
+	if err != nil {
+		t.Fatal(err)
+	}
+	shared := &comparisonInputs{}
+	evaluations := make([]scenarioEvaluations, len(exports))
 	m.Stress = nil
 	for i := len(got.Replays[0].Scenarios) - 1; i >= 0; i-- {
 		m.Personal = got.Replays[0].Scenarios[i].Personal
@@ -768,6 +826,32 @@ func TestStressAllocationsMatchIndependentComparisons(t *testing.T) {
 		}
 		if i == 0 && !bytes.Equal(mustJSON(t, exports), mustJSON(t, arms)) {
 			t.Error("stress scenarios changed the declared Decision or conservation exports")
+		}
+		for j, independent := range arms {
+			manifestArm := m.Control
+			if independent.Role == "variant" {
+				manifestArm = m.Variant
+			}
+			exp, err := evaluate.ParseExperiment(manifestArm.Experiment)
+			if err != nil {
+				t.Fatal(err)
+			}
+			terms, err := m.terms(manifestArm)
+			if err != nil {
+				t.Fatal(err)
+			}
+			arm := compareArm{arm: manifestArm, cfg: tier, exp: exp, topN: m.TopN,
+				shared: shared, evaluations: &evaluations[j]}
+			reversed, err := arm.run(context.Background(), independent.Replay, terms, i == 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(armOutcome(independent.Arm, reversed), armOutcome(independent.Arm, independent.Result)) {
+				t.Errorf("%s %s scenario %d: reversed shared replay changed arm outcome", independent.Replay, independent.Role, i)
+			}
+			if i == 0 && !bytes.Equal(mustJSON(t, reversed), mustJSON(t, independent.Result)) {
+				t.Errorf("%s %s: reversed scenario order changed declared arm export", independent.Replay, independent.Role)
+			}
 		}
 	}
 }

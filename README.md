@@ -168,6 +168,6 @@ mismatched artifact is a miss, and the new replay replaces it.
 Delete one artifact to replay its arm next time, or delete the whole directory
 when no comparison is using it. A crash may leave `.partial-*` files, which can
 be removed when no comparison is running. The directory must hold only reuse
-artifacts. A nonempty directory without `reuse.json` is refused. It must be
-separate from `--checkpoint-dir` and `--export-dir`, and it can be combined
-with both.
+artifacts. Without `reuse.json`, only an empty directory or one containing
+incomplete marker writes can be initialized. Keep it separate from
+`--checkpoint-dir` and `--export-dir`; it can be combined with both.

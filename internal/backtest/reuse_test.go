@@ -413,11 +413,9 @@ func TestCompareReuseReplacesIncompleteArtifacts(t *testing.T) {
 	}
 }
 
-// A checksummed exported artifact needs evidence for every resolved decision,
-// not merely a nonempty conservation export. Otherwise a truncated decision
-// export could be reused and written into a later comparison's requested
-// exports.
-func TestCompareReuseReplacesArtifactMissingDecisionExports(t *testing.T) {
+// Checksummed artifacts still need the requested clock and complete export
+// evidence, including the identity of every Decision.
+func TestCompareReuseReplacesArtifactsWithIncompleteEvidence(t *testing.T) {
 	cfg := compareFixture(t)
 	m := compareManifest(t)
 	_, wantExports, err := CompareExporting(context.Background(), cfg, m)
@@ -435,37 +433,36 @@ func TestCompareReuseReplacesArtifactMissingDecisionExports(t *testing.T) {
 	if len(artifacts) != 4 {
 		t.Fatalf("%d artifacts, want 4", len(artifacts))
 	}
-	var record checkpointRecord
-	var data reuseRecord
-	raw, err := os.ReadFile(artifacts[0])
-	if err != nil {
-		t.Fatal(err)
-	}
-	if json.Unmarshal(raw, &record) != nil || json.Unmarshal(record.Data, &data) != nil {
-		t.Fatal("artifact is not a reuse record")
-	}
-	data.Result.Decisions = nil
-	record.Data = mustJSON(t, data)
-	record.SHA256 = checkpointHash(record.Data)
-	if err := os.WriteFile(artifacts[0], mustJSON(t, record), 0o600); err != nil {
-		t.Fatal(err)
+	for i, damage := range []func(*Result){
+		func(r *Result) { r.Decisions = nil },
+		func(r *Result) { r.Clock = Clock{} },
+		func(r *Result) { r.Decisions[1].TS = r.Decisions[0].TS },
+	} {
+		var record checkpointRecord
+		var data reuseRecord
+		raw, err := os.ReadFile(artifacts[i])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if json.Unmarshal(raw, &record) != nil || json.Unmarshal(record.Data, &data) != nil {
+			t.Fatal("artifact is not a reuse record")
+		}
+		damage(data.Result)
+		record.Data = mustJSON(t, data)
+		record.SHA256 = checkpointHash(record.Data)
+		if err := os.WriteFile(artifacts[i], mustJSON(t, record), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	_, exports, log := compareReusing(t, cfg, m, true, dir)
 	if got, want := mustJSON(t, exports), mustJSON(t, wantExports); !bytes.Equal(got, want) {
-		t.Fatal("exports after incomplete artifact differ from a clean run")
+		t.Fatal("exports after incomplete artifacts differ from a clean run")
 	}
-	if log.count("saved") != 1 {
-		t.Fatalf("recomputed %d replays, want only the damaged replay: %+v", log.count("saved"), log)
+	if log.count("saved") != 3 || log.count("hit") != 1 {
+		t.Fatalf("want three damaged replays recomputed and one hit: %+v", log)
 	}
-	if len(log.reasons) != 1 {
-		t.Fatalf("misses %v, want one incomplete export evidence miss", log.reasons)
-	}
-	for _, reason := range log.reasons {
-		if reason != "incomplete export evidence" {
-			t.Fatalf("missed for %q, want incomplete export evidence", reason)
-		}
-	}
+
 }
 
 // A reuse hit is checked like a fresh replay: a stale input pin refuses
@@ -501,6 +498,40 @@ func TestCompareReuseKeepsPinAndAdmissionChecks(t *testing.T) {
 	}
 }
 
+// A valid checksum does not justify restoring a checkpoint missing its
+// resolved clock. Unlike the reusable store, checkpoints refuse corruption.
+func TestCompareCheckpointRefusesIncompleteClock(t *testing.T) {
+	cfg := compareFixture(t)
+	m := compareManifest(t)
+	dir := t.TempDir()
+	if _, _, err := CompareCheckpointing(context.Background(), cfg, m, false, dir, nil); err != nil {
+		t.Fatal(err)
+	}
+	unit := checkpointUnit{Replay: ReplayDBPrefilter, Phase: "scenario", Name: "declared", Arm: "control"}
+	path, err := (&comparisonCheckpoint{dir: dir}).path(unit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var record checkpointRecord
+	var data checkpointResult
+	if json.Unmarshal(raw, &record) != nil || json.Unmarshal(record.Data, &data) != nil {
+		t.Fatal("artifact is not a checkpoint record")
+	}
+	data.Result.Clock = Clock{}
+	record.Data = mustJSON(t, data)
+	record.SHA256 = checkpointHash(record.Data)
+	if err := os.WriteFile(path, mustJSON(t, record), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := CompareCheckpointing(context.Background(), cfg, m, false, dir, nil); err == nil || !strings.Contains(err.Error(), "artifact clock differs") {
+		t.Fatalf("incomplete checkpoint should be refused, got %v", err)
+	}
+}
+
 // A store is a dedicated directory: one with other files is refused.
 func TestCompareReuseRefusesForeignDirectory(t *testing.T) {
 	cfg := compareFixture(t)
@@ -514,6 +545,36 @@ func TestCompareReuseRefusesForeignDirectory(t *testing.T) {
 	}
 	if entries, _ := os.ReadDir(dir); len(entries) != 1 {
 		t.Fatalf("refused directory was written: %v", entries)
+	}
+}
+
+// Initializing the same directory concurrently, including after a killed
+// marker write, must leave a store every comparison can open.
+func TestReuseStoreRecoversInterruptedInitialization(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, ".partial-"+reuseMarker+"-interrupted"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	start := make(chan struct{})
+	results := make(chan error, 4)
+	for range 4 {
+		go func() {
+			<-start
+			s := reuseStore{dir: dir}
+			results <- s.open(&Pins{}, nil)
+		}()
+	}
+	close(start)
+	for range 4 {
+		if err := <-results; err != nil {
+			t.Error(err)
+		}
+	}
+	cfg := compareFixture(t)
+	m := compareManifest(t)
+	_, _, log := compareReusing(t, cfg, m, false, dir)
+	if log.count("saved") != 4 {
+		t.Fatalf("initialized store could not save all four replays: %+v", log)
 	}
 }
 

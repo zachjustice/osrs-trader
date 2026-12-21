@@ -156,7 +156,7 @@ type checkpointRecord struct {
 // load returns a completed replay only after its identity and checksum
 // have been verified, or nil when u has not completed. Incomplete
 // temporary files are invisible to readers.
-func (c *comparisonCheckpoint) load(u checkpointUnit) (*Result, error) {
+func (c *comparisonCheckpoint) load(u checkpointUnit, export bool, terms armTerms) (*Result, error) {
 	path, err := c.path(u)
 	if err != nil {
 		return nil, err
@@ -171,9 +171,11 @@ func (c *comparisonCheckpoint) load(u checkpointUnit) (*Result, error) {
 	var record checkpointRecord
 	var data checkpointResult
 	if json.Unmarshal(raw, &record) != nil || checkpointHash(record.Data) != record.SHA256 ||
-		json.Unmarshal(record.Data, &data) != nil || data.Identity != c.identity || data.Unit != u ||
-		data.Result == nil || data.Result.UniverseSHA256 == nil || data.Result.Personal == nil {
+		json.Unmarshal(record.Data, &data) != nil || data.Identity != c.identity || data.Unit != u {
 		return nil, fmt.Errorf("checkpoint: corrupt or mismatched completed unit %s in %s; use a new directory", u, path)
+	}
+	if reason := replayResultIssue(data.Result, export, terms); reason != "" {
+		return nil, fmt.Errorf("checkpoint: corrupt or mismatched completed unit %s in %s: %s; use a new directory", u, path, reason)
 	}
 	c.report("reused", u)
 	return data.Result, nil
@@ -250,7 +252,7 @@ func checkpointHash(raw []byte) string {
 // directory entry. A process killed mid-write leaves only a temporary file.
 func writeCheckpointFile(path string, raw []byte) error {
 	dir := filepath.Dir(path)
-	tmp, err := os.CreateTemp(dir, ".partial-*")
+	tmp, err := os.CreateTemp(dir, ".partial-"+filepath.Base(path)+"-*")
 	if err != nil {
 		return err
 	}
