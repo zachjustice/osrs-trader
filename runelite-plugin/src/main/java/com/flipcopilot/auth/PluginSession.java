@@ -1,6 +1,5 @@
 package com.flipcopilot.auth;
 
-import java.nio.file.Path;
 import java.security.SecureRandom;
 import java.time.Clock;
 import java.time.Duration;
@@ -12,6 +11,7 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.DoubleSupplier;
+import net.runelite.client.util.Filepath;
 import okhttp3.OkHttpClient;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -166,6 +166,8 @@ public final class PluginSession
 	private SessionView.Phase phase = SessionView.Phase.DISCONNECTED;
 	private SessionView.Outcome outcome = SessionView.Outcome.NONE;
 	private long generation;
+	/** Generation at which the binding was verified, retained through its in-place renewals. */
+	private long bindingEpoch;
 	/** The Browser attempt this session follows; 0 when none. */
 	private long attempt;
 	/** The remembered device ID offered as the hint for the running attempt. */
@@ -212,13 +214,13 @@ public final class PluginSession
 	 * @param connections the private directory for saved connections, one file per origin
 	 */
 	public PluginSession(OkHttpClient http, ScheduledExecutorService work, Executor ui, LinkedDeviceHints hints,
-		Path connections, String deviceName, Listener listener)
+		Filepath connections, String deviceName, Listener listener)
 	{
 		this(partsFor(http, work, ui, hints, connections), deviceName, listener);
 	}
 
 	private static Parts partsFor(OkHttpClient http, ScheduledExecutorService work, Executor ui,
-		LinkedDeviceHints hints, Path connections)
+		LinkedDeviceHints hints, Filepath connections)
 	{
 		Parts parts = new Parts();
 		parts.identity = new OkHttpIdentityCheck(http);
@@ -414,7 +416,7 @@ public final class PluginSession
 			{
 				return null;
 			}
-			return new SessionAuthorization(this, generation, origin, identity, token);
+			return new SessionAuthorization(this, generation, bindingEpoch, origin, identity, token);
 		}
 	}
 
@@ -426,6 +428,18 @@ public final class PluginSession
 			return issued != null && issued.issuedBy(this) && !stopped() && !loggedOutElsewhere() && !expireIfDue()
 				&& issued.generation() == generation
 				&& phase == SessionView.Phase.CONNECTED && identity != null;
+		}
+	}
+
+	/** True when a verified reply still belongs to this binding, including an in-place renewal. */
+	public boolean isCurrentBinding(SessionAuthorization issued)
+	{
+		synchronized (lock)
+		{
+			return issued != null && issued.issuedBy(this) && issued.bindingEpoch() == bindingEpoch
+				&& (phase == SessionView.Phase.CONNECTED || ((phase == SessionView.Phase.RESUMING
+					|| phase == SessionView.Phase.UNREACHABLE) && renewalIdentity != null))
+				&& !loggedOutElsewhere();
 		}
 	}
 
@@ -536,7 +550,8 @@ public final class PluginSession
 		phase = SessionView.Phase.RESUMING;
 		publish();
 		parts.storage.execute(() -> {
-			SavedConnections.Resume result = parts.connections.resume(target);
+			SavedConnections.Resume result = parts.connections.resume(target,
+				() -> current(asked, target, SessionView.Phase.RESUMING));
 			onWork(() -> resumed(asked, target, result));
 		});
 	}
@@ -686,11 +701,19 @@ public final class PluginSession
 		}
 	}
 
+	private boolean current(long asked, ServerOrigin target, SessionView.Phase expected)
+	{
+		synchronized (lock)
+		{
+			return !stopped() && asked == generation && target.equals(origin) && phase == expected;
+		}
+	}
+
 	private void resumed(long asked, ServerOrigin target, SavedConnections.Resume result)
 	{
 		synchronized (lock)
 		{
-			if (stopped() || asked != generation || !target.equals(origin) || phase != SessionView.Phase.RESUMING)
+			if (!current(asked, target, SessionView.Phase.RESUMING))
 			{
 				return;
 			}
@@ -962,7 +985,8 @@ public final class PluginSession
 			else
 			{
 				parts.storage.execute(() -> {
-					Long baseline = parts.connections.revision(target);
+					Long baseline = parts.connections.revision(target,
+						() -> current(asked, target, SessionView.Phase.AWAITING_BROWSER));
 					onWork(() -> baselineRead(asked, target, baseline));
 				});
 			}
@@ -974,8 +998,7 @@ public final class PluginSession
 	{
 		synchronized (lock)
 		{
-			if (stopped() || asked != generation || !target.equals(origin)
-				|| phase != SessionView.Phase.AWAITING_BROWSER)
+			if (!current(asked, target, SessionView.Phase.AWAITING_BROWSER))
 			{
 				return;
 			}
@@ -1245,6 +1268,11 @@ public final class PluginSession
 		identity = verified;
 		offeredHint = verified.deviceId();
 		generation++;
+		if (renewalIdentity == null || !verified.userId().equals(renewalIdentity.userId())
+			|| !verified.deviceId().equals(renewalIdentity.deviceId()))
+		{
+			bindingEpoch = generation;
+		}
 		outcome = SessionView.Outcome.NONE;
 		phase = verified.status() == PluginIdentity.AccountStatus.ACTIVE
 			? SessionView.Phase.CONNECTED : SessionView.Phase.PAUSED;

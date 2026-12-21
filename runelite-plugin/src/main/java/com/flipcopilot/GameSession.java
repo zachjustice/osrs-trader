@@ -1,6 +1,7 @@
 package com.flipcopilot;
 
 import com.flipcopilot.api.CharacterDetectionRequest;
+import java.util.Objects;
 import javax.annotation.Nullable;
 
 /**
@@ -16,6 +17,11 @@ import javax.annotation.Nullable;
  * earlier value cannot open the gate ({@link #characterSettled}). Leaving the
  * game context also advances {@link #contextGeneration()}, which drops
  * replies asked before it.
+ *
+ * <p>The validated states hold only while their account and membership stay
+ * read: a membership that changes or becomes unreadable drops the login to
+ * {@link State#LOGGED_IN} under a new check, and the settled value validates
+ * it again for a fresh detection and check ({@link #membershipRead}).
  */
 public final class GameSession
 {
@@ -96,7 +102,7 @@ public final class GameSession
 		return check;
 	}
 
-	/** Advances whenever the window leaves its game context (hop, logout, mode or account change). */
+	/** Advances whenever the window retires its game context, including a membership change. */
 	public long contextGeneration()
 	{
 		return contextGeneration;
@@ -229,7 +235,12 @@ public final class GameSession
 			detectionPending, detectionTicks, detectedMembership, liveContextKnown);
 	}
 
-	/** One tick's membership varp: days remaining, or negative when it is not readable. */
+	/**
+	 * One tick's membership varp: days remaining, or negative when it is not
+	 * readable. A validated login whose membership changes must be validated
+	 * and detected again. Its check and personal replies are retired while
+	 * its independent account and coin reads remain.
+	 */
 	public GameSession membershipRead(int days)
 	{
 		String settled;
@@ -248,6 +259,11 @@ public final class GameSession
 		{
 			zeroTicks = membershipZeroTicks + 1;
 			settled = zeroTicks >= MEMBERSHIP_ZERO_WAIT_TICKS ? CharacterDetectionRequest.F2P : null;
+		}
+		if (isValidated() && !Objects.equals(membership, settled))
+		{
+			return copy(State.LOGGED_IN, check + 1, contextGeneration + 1, accountHash, settled, zeroTicks,
+				goldKnown, true, 0, detectedMembership, false).withResumeNeeded(true);
 		}
 		return copy(state, check, contextGeneration, accountHash, settled, zeroTicks, goldKnown, detectionPending,
 			detectionTicks, detectedMembership, liveContextKnown);

@@ -148,7 +148,7 @@ public class CharacterDetectionLoginTest
 			}
 		};
 		tracker = new OfferTracker(client, null);
-		tracker.configureAuthenticated(temp.getRoot().toPath().resolve("authenticated"));
+		tracker.configureAuthenticated(SessionHarness.pluginPath(temp.getRoot().toPath().resolve("authenticated")));
 		tracker.setSlotReader((origin, userId, deviceId, listener) -> {
 			OfferObservation.SlotsResponse response = new OfferObservation.SlotsResponse();
 			response.slots = new ArrayList<>();

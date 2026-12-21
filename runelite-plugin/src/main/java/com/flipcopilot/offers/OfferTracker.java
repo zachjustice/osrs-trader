@@ -4,9 +4,11 @@ import com.flipcopilot.api.DetectedCharacter;
 import com.flipcopilot.auth.Scheduler;
 import com.flipcopilot.auth.SessionView;
 import java.io.IOException;
-import java.nio.file.Path;
 import java.util.Arrays;
-import java.util.Map;
+import java.util.concurrent.Executor;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.LongSupplier;
 import java.util.function.UnaryOperator;
@@ -22,9 +24,11 @@ import net.runelite.api.ItemComposition;
 import net.runelite.api.events.GameStateChanged;
 import net.runelite.api.events.GameTick;
 import net.runelite.api.events.GrandExchangeOfferChanged;
+import net.runelite.client.callback.ClientThread;
 import net.runelite.client.eventbus.EventBus;
 import net.runelite.client.eventbus.Subscribe;
 import net.runelite.client.game.ItemManager;
+import net.runelite.client.util.Filepath;
 
 /**
  * Records the operator's Grand Exchange offers as Offer evidence for the
@@ -60,17 +64,10 @@ import net.runelite.client.game.ItemManager;
  * five-minute UTC period (see {@link PartitionedOfferEvidence}) records a
  * snapshot for the next batch.
  *
- * Thread-confinement: like every other RuneLite event-driven collaborator in
- * this plugin, `startUp()`/`shutDown()` and all {@code @Subscribe} callbacks
- * run on the single client thread, so the evidence itself is only ever touched
- * there. The connection and this login's binding are one
- * {@link RecordingBinding}, which the EDT replaces on a connection change and
- * the client thread advances only from the value it bound under, each through
- * one compare-and-set: verification is derived from it, a login bound under a
- * replaced identity publishes nothing, and whatever replaces a value cancels
- * its slot read. Every append is fsynced before its
- * callback returns, so what was seen is durable; {@link EvidenceDelivery}
- * sends it from its own thread.
+ * The client captures immutable snapshots and timestamps. A FIFO worker
+ * opens partitions and persists changes, including accepted work for a
+ * retired login. Only the current login may publish verification, holdings
+ * or a slot read. Delivery reads durable evidence under the partition lock.
  */
 @Slf4j
 @Singleton
@@ -80,33 +77,52 @@ public class OfferTracker
 	private final ItemManager itemManager;
 	LongSupplier clock = System::currentTimeMillis;
 
-	// The buy price of each item the operator still holds part of a buy of
-	// (see Holdings). Recomputed on the client thread after every offer
-	// change and history load, and published as an immutable map because
-	// the Sidebar reads it on the EDT through heldBuyPrice().
-	private volatile Map<Integer, Long> heldBuyPrices = Map.of();
-	private volatile PartitionedOfferEvidence authenticatedEvidence;
+	private volatile Filepath root;
+	private final Executor worker;
+	private final Executor clientThread;
+	// Client thread only. A membership recheck can supersede detection during
+	// an open. Only the opening that wins the binding CAS runs this callback.
+	private Runnable latestCheck;
 	private final AtomicReference<RecordingBinding> binding = new AtomicReference<>(RecordingBinding.DISCONNECTED);
 	private volatile EvidenceDelivery evidenceDelivery;
 	private volatile SlotReader slotReader;
 	// Each slot's latest live callback since the last login or hop, recorded
 	// or not, so a Connect made in the game can reconcile without waiting for
 	// every slot to change. Client-thread-only.
-	private final GrandExchangeOffer[] liveSlots = new GrandExchangeOffer[SlotReconciliation.SLOTS];
+	private final CapturedOffer[] liveSlots = new CapturedOffer[SlotReconciliation.SLOTS];
 
 	@Inject
+	OfferTracker(Client client, ItemManager itemManager, ClientThread clientThread)
+	{
+		// One FIFO for the singleton's lifetime. Re-enabling must queue behind
+		// writes from before shutdown. The thread exits when the queue stays idle.
+		this(client, itemManager, new ThreadPoolExecutor(0, 1, 30, TimeUnit.SECONDS,
+			new LinkedBlockingQueue<>(), task -> {
+				Thread thread = new Thread(task, "flip-copilot-recording");
+				thread.setDaemon(true);
+				return thread;
+			}), clientThread::invokeLater);
+	}
+
+	/** Synchronous harness for tests that drive one event at a time. */
 	public OfferTracker(Client client, ItemManager itemManager)
+	{
+		this(client, itemManager, Runnable::run, Runnable::run);
+	}
+
+	public OfferTracker(Client client, ItemManager itemManager, Executor worker, Executor clientThread)
 	{
 		this.client = client;
 		this.itemManager = itemManager;
+		this.worker = worker;
+		this.clientThread = clientThread;
 	}
 
 	/** Names the root the partitions live under. Must precede {@link #register}. */
-	public void configureAuthenticated(Path root)
+	public void configureAuthenticated(Filepath root)
 	{
 		transition(b -> RecordingBinding.DISCONNECTED);
-		authenticatedEvidence = new PartitionedOfferEvidence(root, this::resolveItemName);
-		heldBuyPrices = Map.of();
+		this.root = root;
 	}
 
 	/**
@@ -152,8 +168,7 @@ public class OfferTracker
 	}
 
 	/**
-	 * The EDT publishes only the verified connected identity; disk I/O stays on
-	 * the client thread. A newly connected identity starts delivering its own
+	 * The EDT publishes only the verified connected identity; the worker handles disk I/O. A newly connected identity starts delivering its own
 	 * partition at once, logged in to the game or not. True only for a newly
 	 * connected identity: recording waits for {@link #connectedInGame}, which
 	 * the caller makes once detection names the Character in the game.
@@ -181,17 +196,29 @@ public class OfferTracker
 	 */
 	public void connectedInGame(DetectedCharacter character)
 	{
-		if (isRecording())
+		connectedInGame(character, () -> { });
+	}
+
+	public void connectedInGame(DetectedCharacter character, Runnable settled)
+	{
+		RecordingBinding current = binding.get();
+		if (current.phase() == RecordingBinding.Phase.OPENING)
 		{
+			latestCheck = settled;
 			return;
 		}
-		characterLogin(character);
+		if (current.isRecording())
+		{
+			settled.run();
+			return;
+		}
+		startLogin(character, settled);
 		long now = clock.getAsLong();
-		for (int slot = 0; slot < liveSlots.length && isRecording(); slot++)
+		for (int slot = 0; slot < liveSlots.length; slot++)
 		{
 			if (liveSlots[slot] != null)
 			{
-				handleOfferChangeAt(slot, liveSlots[slot], false, now);
+				record(slot, liveSlots[slot], false, now);
 			}
 		}
 	}
@@ -239,62 +266,64 @@ public class OfferTracker
 	 */
 	public void characterLogin(DetectedCharacter character)
 	{
-		RecordingBinding start = transition(RecordingBinding::unbound);
-		String[] selected = start.partition();
-		if (authenticatedEvidence == null || selected == null)
+		startLogin(character, () -> { });
+	}
+
+	private void startLogin(DetectedCharacter character, Runnable settled)
+	{
+		Filepath directory = root;
+		if (directory == null)
 		{
-			log.info("Authenticated Offer evidence not started: configured={}, connected={}",
-				authenticatedEvidence != null, selected != null);
+			settled.run();
 			return;
 		}
-		try
+		OfferRecording login = new OfferRecording(directory);
+		RecordingBinding opening = transition(b -> b.opening(login));
+		if (opening.login() != login)
 		{
-			authenticatedEvidence.connected(selected[0], selected[1]);
-			if (!authenticatedEvidence.login(character))
+			settled.run();
+			return;
+		}
+		latestCheck = settled;
+		worker.execute(() -> {
+			RecordingBinding result;
+			try
 			{
-				log.info("Authenticated Offer evidence not started: no detected Character");
-				refreshHoldings();
-				return;
+				result = login.open(opening.partition(), character) ? opening.opened(login) : opening.failed(login);
 			}
-			SlotReconciliation pass = new SlotReconciliation(authenticatedEvidence);
-			if (!transition(b -> b.recording(selected, pass)).isRecordingInto(selected))
+			catch (PartitionedOfferEvidence.BindingBusyException e)
 			{
-				log.info("Authenticated Offer evidence not started: the connection changed while binding");
-				authenticatedEvidence.logout();
-				refreshHoldings();
-				return;
+				result = opening.busy(login);
 			}
-			log.info("Authenticated Offer evidence started; reconciling slots");
-			refreshHoldings();
-			reconcileSlots(pass, selected);
-		}
-		catch (PartitionedOfferEvidence.BindingBusyException e)
-		{
-			authenticatedEvidence.logout();
-			transition(b -> b.busy(selected));
-			refreshHoldings();
-		}
-		catch (IOException | IllegalArgumentException e)
-		{
-			log.warn("Failed to bind authenticated Offer evidence: {}", e.getClass().getSimpleName());
-			authenticatedEvidence.logout();
-			transition(b -> b.failed(selected));
-			refreshHoldings();
-		}
+			catch (IOException | IllegalArgumentException e)
+			{
+				log.warn("Failed to bind authenticated Offer evidence: {}", e.getClass().getSimpleName());
+				result = opening.failed(login);
+			}
+			if (!result.isRecording()) login.stop();
+			RecordingBinding completed = result;
+			clientThread.execute(() -> {
+				if (!binding.compareAndSet(opening, completed)) return;
+				Runnable check = latestCheck;
+				latestCheck = null;
+				if (completed.isRecording()) reconcileSlots(login, completed.partition());
+				check.run();
+			});
+		});
 	}
 
 	/**
-	 * Starts {@code pass}, this login's reconciliation: a bounded delivery of
+	 * Starts {@code login}, this login's reconciliation: a bounded delivery of
 	 * the partition's pending evidence that nothing waits on, then the slot
 	 * read, whose answer comes back on the client thread.
 	 */
-	private void reconcileSlots(SlotReconciliation pass, String[] partition)
+	private void reconcileSlots(OfferRecording login, String[] partition)
 	{
 		deliverEvidence();
 		SlotReader reader = slotReader;
 		if (reader == null)
 		{
-			applyReconciliation(pass, () -> pass.slotsReadFailed(clock.getAsLong()));
+			slots(login, null);
 			return;
 		}
 		Scheduler.Cancellable read = reader.read(partition[0], partition[1], partition[2], new SlotReader.Listener()
@@ -302,76 +331,59 @@ public class OfferTracker
 			@Override
 			public void onSlots(OfferObservation.SlotsResponse view)
 			{
-				applyReconciliation(pass, () -> pass.slotsRead(view, clock.getAsLong()));
+				slots(login, view);
 			}
 
 			@Override
 			public void onFailure()
 			{
-				applyReconciliation(pass, () -> pass.slotsReadFailed(clock.getAsLong()));
+				slots(login, null);
 			}
 		});
 		// A binding replaced while the read started no longer owns it.
-		if (transition(b -> b.withSlotRead(partition, read)).slotRead() != read)
+		if (transition(b -> b.withSlotRead(login, read)).slotRead() != read)
 		{
 			read.cancel();
 		}
 	}
 
+	private void slots(OfferRecording login, OfferObservation.SlotsResponse view)
+	{
+		if (binding.get().login() != login) return;
+		boolean inGame = loggedIn();
+		long now = clock.getAsLong();
+		persist(login, () -> login.slots(view, inGame, now));
+	}
+
 	private interface EvidenceStep
 	{
-		void run() throws IOException;
+		boolean run() throws IOException;
 	}
 
-	/** Client thread. Applies a step of {@code pass} only while its login is still the one recording. */
-	private void applyReconciliation(SlotReconciliation pass, EvidenceStep step)
+	private void persist(OfferRecording login, EvidenceStep step)
 	{
-		if (binding.get().reconciliation() != pass)
-		{
-			return;
-		}
-		try
-		{
-			if (client != null && client.getGameState() != GameState.LOGGED_IN)
+		worker.execute(() -> {
+			if (login.stopped()) return;
+			try
 			{
-				pass.clearGameSnapshots();
+				if (step.run() && binding.get().login() == login) deliverEvidence();
 			}
-			long before = authenticatedEvidence.recordedChanges();
-			step.run();
-			if (before != authenticatedEvidence.recordedChanges()) deliverEvidence();
-			if (pass.complete())
+			catch (IOException e)
 			{
-				transition(b -> b.reconciled(pass));
+				log.warn("Failed to persist authenticated Offer evidence: {}", e.getClass().getSimpleName());
+				login.stop();
+				transition(b -> b.failed(login));
 			}
-			refreshHoldings();
-		}
-		catch (IOException e)
-		{
-			log.warn("Failed to persist reconciled Offer evidence: {}", e.getClass().getSimpleName());
-			stopRecording();
-		}
+		});
 	}
 
-	private void stopRecording()
-	{
-		transition(RecordingBinding::unbound);
-		authenticatedEvidence.logout();
-		refreshHoldings();
-	}
-
-	/**
-	 * Game context retirement: recording stops, and nothing about the slots is recorded.
-	 * What was already seen is durable, since every append is fsynced before
-	 * its callback returns; a bounded delivery pass starts on its own thread.
-	 */
+	/** Retire immediately. The logout delivery follows all previously accepted writes. */
 	public void characterLogout()
 	{
 		clearLiveSlots();
-		if (authenticatedEvidence != null)
-		{
-			stopRecording();
-			deliverEvidence();
-		}
+		transition(RecordingBinding::unbound);
+		EvidenceDelivery delivery = evidenceDelivery;
+		if (delivery != null) worker.execute(delivery::deliver);
 	}
 
 	/** A retired context's callbacks must not seed the next reconciliation. */
@@ -383,7 +395,7 @@ public class OfferTracker
 	private void deliverEvidence()
 	{
 		EvidenceDelivery delivery = evidenceDelivery;
-		if (authenticatedEvidence != null && delivery != null)
+		if (root != null && delivery != null)
 		{
 			delivery.deliver();
 		}
@@ -401,9 +413,9 @@ public class OfferTracker
 		return binding.get().phase() == RecordingBinding.Phase.BUSY;
 	}
 
-	Path authenticatedOutboxPath()
+	Filepath authenticatedOutboxPath()
 	{
-		return authenticatedEvidence.outboxPath();
+		return binding.get().login().outboxPath();
 	}
 
 	/**
@@ -415,15 +427,8 @@ public class OfferTracker
 	@Nullable
 	public Long heldBuyPrice(int itemId)
 	{
-		return heldBuyPrices.get(itemId);
-	}
-
-	/** Cheap enough to redo from the whole history on every GE event, which is what keeps it from going stale. */
-	private void refreshHoldings()
-	{
-		PartitionedOfferEvidence evidence = authenticatedEvidence;
-		// The partition's evidence is the only history (empty when logged out).
-		heldBuyPrices = evidence == null ? Map.of() : Holdings.heldBuyPrices(evidence.fills());
+		RecordingBinding current = binding.get();
+		return current.isRecording() ? current.login().heldBuyPrice(itemId) : null;
 	}
 
 	public void register(EventBus eventBus)
@@ -434,21 +439,30 @@ public class OfferTracker
 	public void unregister(EventBus eventBus)
 	{
 		eventBus.unregister(this);
-		if (authenticatedEvidence != null)
-		{
-			stopRecording();
-		}
+		disconnected();
+		clearLiveSlots();
+	}
+
+	private boolean loggedIn()
+	{
+		return client == null || client.getGameState() == GameState.LOGGED_IN;
+	}
+
+	private CapturedOffer capture(GrandExchangeOffer offer)
+	{
+		int id = offer.getItemId();
+		return new CapturedOffer(offer, id > 0 ? resolveItemName(id) : "");
 	}
 
 	@Subscribe
 	public void onGrandExchangeOfferChanged(GrandExchangeOfferChanged event)
 	{
 		int slot = event.getSlot();
-		if (slot >= 0 && slot < liveSlots.length && (client == null || client.getGameState() == GameState.LOGGED_IN))
+		if (slot >= 0 && slot < liveSlots.length && loggedIn())
 		{
-			liveSlots[slot] = event.getOffer();
+			liveSlots[slot] = capture(event.getOffer());
+			record(slot, liveSlots[slot], false, clock.getAsLong());
 		}
-		handleOfferChangeAt(event.getSlot(), event.getOffer(), false, clock.getAsLong());
 	}
 
 	/**
@@ -466,25 +480,13 @@ public class OfferTracker
 	{
 		// A scene load keeps the game connection, so only leaving the session
 		// (a hop, login or lost connection) breaks a watched placement wait.
-		PartitionedOfferEvidence evidence = authenticatedEvidence;
-		if (evidence != null && event.getGameState() != GameState.LOGGED_IN
-			&& event.getGameState() != GameState.LOADING)
+		GameState state = event.getGameState();
+		OfferRecording login = binding.get().login();
+		if (login != null && state != GameState.LOGGED_IN)
 		{
-			evidence.interruptPlacementChecks();
+			worker.execute(() -> login.gameChanged(state));
 		}
-		if (event.getGameState() == GameState.HOPPING || event.getGameState() == GameState.LOGIN_SCREEN)
-		{
-			// The client resends every slot after a hop or login.
-			clearLiveSlots();
-		}
-		if (event.getGameState() == GameState.HOPPING || event.getGameState() == GameState.LOADING)
-		{
-			SlotReconciliation pass = binding.get().reconciliation();
-			if (pass != null)
-			{
-				pass.clearGameSnapshots();
-			}
-		}
+		if (state == GameState.HOPPING) clearLiveSlots();
 		if (event.getGameState() == GameState.LOGIN_SCREEN)
 		{
 			characterLogout();
@@ -497,51 +499,22 @@ public class OfferTracker
 	// Package-private so tests can drive this without a real Client.
 	void handleOfferChange(int slot, GrandExchangeOffer offer, boolean adopted)
 	{
-		handleOfferChangeAt(slot, offer, adopted, clock.getAsLong());
+		if (loggedIn()) record(slot, capture(offer), adopted, clock.getAsLong());
 	}
 
-	// recordOfferChange has early returns; holdings must refresh after all of them.
-	private void handleOfferChangeAt(int slot, GrandExchangeOffer offer, boolean adopted, long observedAtMs)
+	private void record(int slot, CapturedOffer snapshot, boolean adopted, long now)
 	{
-		recordOfferChange(slot, offer, adopted, observedAtMs);
-		refreshHoldings();
-	}
-
-	private void recordOfferChange(int slot, GrandExchangeOffer offer, boolean adopted, long observedAtMs)
-	{
-		// A callback while not logged in is a loading placeholder.
-		RecordingBinding current = binding.get();
-		String[] partition = current.partition();
-		if (current.isRecording() && (client == null || client.getGameState() == GameState.LOGGED_IN))
+		OfferRecording login = binding.get().login();
+		if (login != null)
 		{
-			SlotReconciliation pass = current.reconciliation();
-			if (pass != null)
-			{
-				boolean wasReconciled = authenticatedEvidence.reconciled(slot);
-				applyReconciliation(pass, () -> pass.offer(slot, offer, observedAtMs));
-				if (!wasReconciled || !binding.get().isRecordingInto(partition))
-				{
-					return;
-				}
-			}
-			try
-			{
-				long before = authenticatedEvidence.promptDeliveryChanges();
-				authenticatedEvidence.observe(slot, offer, adopted, observedAtMs);
-				if (before != authenticatedEvidence.promptDeliveryChanges()) deliverEvidence();
-			}
-			catch (IOException e)
-			{
-				log.warn("Failed to persist authenticated Offer evidence: {}", e.getClass().getSimpleName());
-				stopRecording();
-			}
+			persist(login, () -> login.observe(slot, snapshot, adopted, now));
 		}
 	}
 
 	// Package-private deterministic seam used by the tick tests.
 	void onClockTick(long nowMs, GrandExchangeOffer[] offers)
 	{
-		if (offers != null)
+		if (offers != null && binding.get().login() != null && loggedIn())
 		{
 			for (int slot = 0; slot < offers.length; slot++)
 			{
@@ -549,7 +522,7 @@ public class OfferTracker
 				// world hop; only a live callback reports a slot emptied.
 				if (offers[slot] != null && offers[slot].getState() != GrandExchangeOfferState.EMPTY)
 				{
-					handleOfferChangeAt(slot, offers[slot], false, nowMs);
+					record(slot, capture(offers[slot]), false, nowMs);
 				}
 			}
 		}
@@ -559,6 +532,7 @@ public class OfferTracker
 	{
 		try
 		{
+			if (itemManager == null) return "";
 			ItemComposition comp = itemManager.getItemComposition(itemId);
 			return comp != null ? comp.getName() : "";
 		}

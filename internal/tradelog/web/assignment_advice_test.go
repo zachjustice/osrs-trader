@@ -2,6 +2,7 @@ package web
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +14,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/zachjustice/osrs-trader/internal/access"
 	"github.com/zachjustice/osrs-trader/internal/auth"
+	"github.com/zachjustice/osrs-trader/internal/journal"
 	"github.com/zachjustice/osrs-trader/internal/ratelimit"
 	"golang.org/x/time/rate"
 )
@@ -370,5 +372,286 @@ func TestAdviceRechecksAccessAfterServing(t *testing.T) {
 				c.want(t, send(f))
 			})
 		}
+	}
+}
+
+// An assignment that changes while a Recommendation is built settles the
+// request before anything is saved or metered: the Character's current
+// access answers it, and the unused key later serves fresh advice under the
+// new assignment.
+func TestRecommendationSettlesAnAssignmentChangedDuringTheBuild(t *testing.T) {
+	changes := []struct {
+		name  string
+		apply func(t *testing.T, f *recFixture)
+		want  int
+		code  string
+		retry int
+	}{
+		{"free to inactive", func(t *testing.T, f *recFixture) { endAssignments(t, f, recOwnerA) },
+			http.StatusForbidden, "character_inactive", http.StatusForbidden},
+		{"free to paid", func(t *testing.T, f *recFixture) {
+			endAssignments(t, f, recOwnerA)
+			db := openJournalFile(t, f.s.journalPath)
+			if _, err := db.Exec(`INSERT INTO character_slots (slot_id, user_id, kind, created_at_ms) VALUES ('paid', ?, 'purchased', 3)`, string(recOwnerA)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.Exec(`INSERT INTO character_assignments (assignment_id, user_id, slot_id, character_id, assigned_at_ms) VALUES ('paid', ?, 'paid', ?, 3)`,
+				string(recOwnerA), characterOf(recOwnerA)); err != nil {
+				t.Fatal(err)
+			}
+		}, http.StatusConflict, "access_changed", http.StatusOK},
+	}
+	for _, c := range changes {
+		t.Run(c.name, func(t *testing.T) {
+			f := newRecFixture(t)
+			f.tick(t)
+			setNowMs(t, time.Now().UnixMilli())
+			builds := 0
+			f.s.recommendationAbsent = func() {
+				builds++
+				if builds == 1 {
+					c.apply(t, f)
+				}
+			}
+			key := uuid.NewString()
+			rr := postRecsKeyed(f.a, key, adviceBody)
+			if rr.Code != c.want || decode[errorBody](t, rr.Body.Bytes()).Code != c.code {
+				t.Fatalf("= %d %s, want %d %s", rr.Code, rr.Body.String(), c.want, c.code)
+			}
+			if builds != 1 {
+				t.Errorf("builds = %d, want the one under the old assignment", builds)
+			}
+			for _, table := range []string{"recommendations", "usage_windows", "usage_ideas"} {
+				if n := countRows(t, f.s.journalPath, table); n != 0 {
+					t.Errorf("%s = %d rows, want none from the invalidated build", table, n)
+				}
+			}
+			retry := postRecsKeyed(f.a, key, adviceBody)
+			if retry.Code != c.retry {
+				t.Fatalf("retry = %d %s, want %d", retry.Code, retry.Body.String(), c.retry)
+			}
+			if c.retry != http.StatusOK {
+				return
+			}
+			if got := decodeRecs(t, retry); got.AccessDecision.State != access.StatePaid || got.Allowance != nil {
+				t.Errorf("retry = %+v, want paid advice without an allowance", got)
+			}
+			if n := countRows(t, f.s.journalPath, "usage_ideas"); n != 0 {
+				t.Errorf("paid retry metered %d ideas", n)
+			}
+			if replay := postRecsKeyed(f.a, key, adviceBody); replay.Code != http.StatusOK || replay.Body.String() != retry.Body.String() {
+				t.Errorf("replay under the paid assignment = %d %s, want the stored bytes", replay.Code, replay.Body.String())
+			}
+		})
+	}
+}
+
+// The serving transaction's assignment must be the one the request checked:
+// advice is never shaped for a decision the gate no longer supports.
+func TestGatedDecisionRefusesAnotherAssignment(t *testing.T) {
+	free, err := access.Decide(access.Input{Assignment: access.AssignmentFree, Allowance: &access.Allowance{Limit: access.FreeAllowanceLimit}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	paid, err := access.Decide(access.Input{Assignment: access.AssignmentPurchased})
+	if err != nil {
+		t.Fatal(err)
+	}
+	freeGate := journal.AdviceGate{Assignment: journal.AdviceAssignment{State: journal.AdviceFree, ID: "f"}, FreeUsage: &journal.FreeUsage{}}
+	paidGate := journal.AdviceGate{Assignment: journal.AdviceAssignment{State: journal.AdvicePaid, ID: "p"}}
+	inactiveGate := journal.AdviceGate{Assignment: journal.AdviceAssignment{State: journal.AdviceInactive}}
+	for name, c := range map[string]struct {
+		checked access.Contract
+		gate    journal.AdviceGate
+		want    access.State
+	}{
+		"free under free":         {free, freeGate, access.StateFree},
+		"paid under paid":         {paid, paidGate, access.StatePaid},
+		"paid under inactive":     {paid, inactiveGate, ""},
+		"free under paid":         {free, paidGate, ""},
+		"paid under free":         {paid, freeGate, ""},
+		"paid under another paid": {paid, journal.AdviceGate{Assignment: journal.AdviceAssignment{State: journal.AdvicePaid, ID: "other"}}, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, err := gatedDecision(c.checked, map[access.State]string{access.StatePaid: "p", access.StateFree: "f"}[c.checked.AccessDecision.State], c.gate)
+			if c.want == "" {
+				if !errors.Is(err, journal.ErrAdviceAssignmentChanged) {
+					t.Fatalf("gatedDecision = %+v, %v; want ErrAdviceAssignmentChanged", got, err)
+				}
+				return
+			}
+			if err != nil || got.AccessDecision.State != c.want {
+				t.Errorf("gatedDecision = %+v, %v; want %s", got, err, c.want)
+			}
+		})
+	}
+}
+
+// Moving between purchased slots after preflight must not let advice shaped
+// under the old assignment commit through a same-kind gate.
+func TestAdviceRejectsPaidSlotChangeBeforeGateRead(t *testing.T) {
+	for _, route := range []string{"Recommendation", "Quote"} {
+		t.Run(route, func(t *testing.T) {
+			f := newRecFixture(t)
+			f.tick(t)
+			reassign := paidSlotReassignment(t, f)
+			f.s.adviceAfterPreflight = func() {
+				f.s.adviceAfterPreflight = nil
+				reassign()
+			}
+			key := uuid.NewString()
+			send := func() *httptest.ResponseRecorder {
+				if route == "Recommendation" {
+					return postRecsKeyed(f.a, key, adviceBody)
+				}
+				return getQuote(f.a, recFree, adviceQuery)
+			}
+			first := send()
+			if first.Code != http.StatusConflict || decode[errorBody](t, first.Body.Bytes()).Code != "access_changed" {
+				t.Fatalf("first = %d %s, want 409 access_changed", first.Code, first.Body.String())
+			}
+			for _, table := range []string{"recommendations", "usage_windows", "usage_ideas"} {
+				if n := countRows(t, f.s.journalPath, table); n != 0 {
+					t.Errorf("%s = %d rows after invalidated request, want none", table, n)
+				}
+			}
+			retry := send()
+			if retry.Code != http.StatusOK {
+				t.Fatalf("retry under paid-b = %d %s", retry.Code, retry.Body.String())
+			}
+			if route == "Recommendation" {
+				replay := send()
+				if replay.Code != http.StatusOK || replay.Body.String() != retry.Body.String() {
+					t.Errorf("same-assignment replay = %d %s, want %s", replay.Code, replay.Body.String(), retry.Body.String())
+				}
+			}
+		})
+	}
+}
+
+// paidSlotReassignment prepares a Character on a purchased slot and returns
+// the transition to a different purchased slot.
+func paidSlotReassignment(t *testing.T, f *recFixture) func() {
+	t.Helper()
+	endAssignments(t, f, recOwnerA)
+	db := openJournalFile(t, f.s.journalPath)
+	for _, slot := range []string{"paid-a", "paid-b"} {
+		if _, err := db.Exec(`INSERT INTO character_slots (slot_id, user_id, kind, created_at_ms) VALUES (?, ?, 'purchased', 3)`, slot, string(recOwnerA)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.Exec(`INSERT INTO character_assignments (assignment_id, user_id, slot_id, character_id, assigned_at_ms) VALUES ('assignment-a', ?, 'paid-a', ?, 3)`, string(recOwnerA), characterOf(recOwnerA)); err != nil {
+		t.Fatal(err)
+	}
+	return func() {
+		t.Helper()
+		if _, err := db.Exec(`UPDATE character_assignments SET ended_at_ms = 4 WHERE assignment_id = 'assignment-a'`); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec(`INSERT INTO character_assignments (assignment_id, user_id, slot_id, character_id, assigned_at_ms) VALUES ('assignment-b', ?, 'paid-b', ?, 5)`, string(recOwnerA), characterOf(recOwnerA)); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestAdviceRejectsPaidSlotChangeAfterServing(t *testing.T) {
+	for _, route := range []string{"Recommendation", "Quote"} {
+		t.Run(route, func(t *testing.T) {
+			f := newRecFixture(t)
+			f.tick(t)
+			reassign := paidSlotReassignment(t, f)
+			f.s.adviceAfterServe = func() {
+				f.s.adviceAfterServe = nil
+				reassign()
+			}
+			var rr *httptest.ResponseRecorder
+			if route == "Recommendation" {
+				rr = postRecs(f.a, adviceBody)
+			} else {
+				rr = getQuote(f.a, recFree, adviceQuery)
+			}
+			if rr.Code != http.StatusConflict || decode[errorBody](t, rr.Body.Bytes()).Code != "access_changed" {
+				t.Fatalf("response = %d %s, want 409 access_changed", rr.Code, rr.Body.String())
+			}
+		})
+	}
+}
+
+func TestRecommendationReplayRejectsAnotherPaidAssignment(t *testing.T) {
+	f := newRecFixture(t)
+	f.tick(t)
+	reassign := paidSlotReassignment(t, f)
+	key := uuid.NewString()
+	first := postRecsKeyed(f.a, key, adviceBody)
+	if first.Code != http.StatusOK {
+		t.Fatalf("first = %d %s", first.Code, first.Body.String())
+	}
+	replay := postRecsKeyed(f.a, key, adviceBody)
+	if replay.Code != http.StatusOK || replay.Body.String() != first.Body.String() {
+		t.Fatalf("same-assignment replay = %d %s, want stored bytes", replay.Code, replay.Body.String())
+	}
+	reassign()
+	replay = postRecsKeyed(f.a, key, adviceBody)
+	if replay.Code != http.StatusConflict || decode[errorBody](t, replay.Body.Bytes()).Code != "access_changed" {
+		t.Fatalf("replay under another paid assignment = %d %s, want 409 access_changed", replay.Code, replay.Body.String())
+	}
+	if n := countRows(t, f.s.journalPath, "recommendations"); n != 1 {
+		t.Fatalf("Recommendations = %d, want only the first commit", n)
+	}
+	if fresh := postRecs(f.a, adviceBody); fresh.Code != http.StatusOK {
+		t.Fatalf("fresh request under current assignment = %d %s", fresh.Code, fresh.Body.String())
+	}
+}
+
+func TestAdviceSettlesGraceExpiryBeforeCommit(t *testing.T) {
+	for _, route := range []string{"Recommendation", "Quote"} {
+		t.Run(route, func(t *testing.T) {
+			f := newRecFixture(t)
+			f.tick(t)
+			paidSlotReassignment(t, f)
+			start := nowMS()
+			deadline := start + 1000
+			setNowMs(t, start)
+			db := openJournalFile(t, f.s.journalPath)
+			if _, err := db.Exec(`INSERT INTO billing_accounts(user_id,customer_id,subscription_id,subscription_status,interval,capacity,period_end_ms,stripe_period_end_ms,stripe_invoice_created,stripe_invoice_id,stripe_stage,grace_period_end_ms,grace_deadline_ms)
+				VALUES(?1,'cus_advice','sub_advice','past_due','monthly',1,?2,?2,100,'in_advice',1,?2,?3)`,
+				string(recOwnerA), start-1000, deadline); err != nil {
+				t.Fatal(err)
+			}
+			expire := func() { setNowMs(t, deadline) }
+			served := false
+			f.s.adviceAfterServe = func() { served = true }
+			key := uuid.NewString()
+			var rr *httptest.ResponseRecorder
+			if route == "Recommendation" {
+				f.s.recommendationAbsent = expire
+				rr = postRecsKeyed(f.a, key, adviceBody)
+				f.s.recommendationAbsent = nil
+			} else {
+				f.s.adviceAfterPreflight = expire
+				rr = getQuote(f.a, recFree, adviceQuery)
+				f.s.adviceAfterPreflight = nil
+			}
+			if rr.Code != http.StatusConflict || decode[errorBody](t, rr.Body.Bytes()).Code != "access_changed" {
+				t.Fatalf("response = %d %s, want 409 access_changed", rr.Code, rr.Body.String())
+			}
+			f.s.adviceAfterServe = nil
+			if served {
+				t.Fatal("advice was served after its assignment expired")
+			}
+			for _, table := range []string{"recommendations", "usage_windows", "usage_ideas"} {
+				if n := countRows(t, f.s.journalPath, table); n != 0 {
+					t.Fatalf("%s = %d rows, want nothing committed after the deadline", table, n)
+				}
+			}
+			// The due grace has settled through the refusal. The original key
+			// was unused, so a new build on Free access can use it.
+			if route == "Recommendation" {
+				retry := postRecsKeyed(f.a, key, adviceBody)
+				if retry.Code != http.StatusOK || decodeRecs(t, retry).AccessDecision.State != access.StateFree {
+					t.Fatalf("retry = %d %s, want Free advice", retry.Code, retry.Body.String())
+				}
+			}
+		})
 	}
 }

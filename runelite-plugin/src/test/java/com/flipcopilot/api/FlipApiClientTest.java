@@ -2,6 +2,7 @@ package com.flipcopilot.api;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
@@ -230,12 +231,58 @@ public class FlipApiClientTest
 		com.google.gson.JsonObject parent = sent.getAsJsonArray("offers").get(0).getAsJsonObject();
 		assertEquals("posted", parent.get("origin").getAsString());
 		assertEquals("offer-1", parent.get("uuid").getAsString());
-		// The server's Parent grammar requires every member but spent, the
-		// nullable ones as an explicit null -- an open Offer must not drop them.
-		assertEquals(java.util.Set.of("uuid", "origin", "item_id", "item_name", "is_buy", "price",
-			"qty_filled", "qty_total", "slot", "state", "completed_at_ms", "posted_at_ms"), parent.keySet());
+		// The server's Parent grammar requires the nullable members as an
+		// explicit null -- an open Offer must not drop them.
 		assertTrue(parent.get("completed_at_ms").isJsonNull());
 		assertTrue(parent.get("posted_at_ms").isJsonNull());
+	}
+
+	@Test
+	public void postedOfferUploadKeepsSlotZeroAndZeroFillsOnThatOffer() throws Exception
+	{
+		responseBody.set(OWNED + "\"accepted\":2,\"unresolved\":0}");
+		OfferObservation.ParentOffer posting = contractParent();
+		posting.uuid = "posted-slot-zero";
+		posting.origin = OfferObservation.ORIGIN_POSTED;
+		posting.slot = 0;
+		posting.qtyFilled = 0;
+		posting.postedAtMs = 1_765_432_100_123L;
+
+		OfferResult result = callOffers(List.of(posting, contractParent()));
+
+		assertNull(result.failure);
+		// Expected from the shared fixture, restated by hand with this posting's facts.
+		com.google.gson.JsonObject expected = parseJson(contractFixture("offer-upload-request.json")).getAsJsonObject();
+		com.google.gson.JsonObject fixtureOffer = expected.getAsJsonArray("offers").get(0).getAsJsonObject();
+		com.google.gson.JsonObject postedOffer = fixtureOffer.deepCopy();
+		postedOffer.addProperty("uuid", "posted-slot-zero");
+		postedOffer.addProperty("origin", "posted");
+		postedOffer.addProperty("slot", 0);
+		postedOffer.addProperty("qty_filled", 0);
+		postedOffer.addProperty("posted_at_ms", 1_765_432_100_123L);
+		com.google.gson.JsonArray offers = new com.google.gson.JsonArray();
+		offers.add(postedOffer);
+		offers.add(fixtureOffer);
+		expected.add("offers", offers);
+		assertEquals(expected, parseJson(requestBody.get()));
+
+		// The comparison above must notice each way the zeros or the identity could be lost.
+		for (String member : new String[]{"slot", "qty_filled"})
+		{
+			assertNotEquals("omitted " + member, expected, editPostedOffer(o -> o.remove(member)));
+			assertNotEquals("null " + member, expected, editPostedOffer(o -> o.add(member, com.google.gson.JsonNull.INSTANCE)));
+			assertNotEquals("changed " + member, expected, editPostedOffer(o -> o.addProperty(member, 1)));
+		}
+		assertNotEquals("obsolete member", expected, editPostedOffer(o -> o.addProperty("cQIT", 0)));
+		assertNotEquals("fixed Offer ID", expected, editPostedOffer(o -> o.addProperty("uuid", "offer-1")));
+	}
+
+	/** The request just sent, decoded, with its first Offer edited. */
+	private com.google.gson.JsonElement editPostedOffer(java.util.function.Consumer<com.google.gson.JsonObject> edit)
+	{
+		com.google.gson.JsonElement sent = parseJson(requestBody.get());
+		edit.accept(sent.getAsJsonObject().getAsJsonArray("offers").get(0).getAsJsonObject());
+		return sent;
 	}
 
 	@Test
@@ -385,7 +432,12 @@ public class FlipApiClientTest
 
 	private static void assertSameJson(String expected, String actual)
 	{
-		assertEquals(new com.google.gson.JsonParser().parse(expected), new com.google.gson.JsonParser().parse(actual));
+		assertEquals(parseJson(expected), parseJson(actual));
+	}
+
+	private static com.google.gson.JsonElement parseJson(String json)
+	{
+		return new com.google.gson.JsonParser().parse(json);
 	}
 
 	private static OfferObservation.ParentOffer contractParent()

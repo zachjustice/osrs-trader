@@ -9,6 +9,8 @@ import static org.junit.Assert.assertTrue;
 import com.flipcopilot.FlipCopilotConfig;
 import com.flipcopilot.FlipCopilotPlugin;
 import com.flipcopilot.GameSession;
+import com.flipcopilot.api.CharacterDetection;
+import com.flipcopilot.api.CharacterDetectionRequest;
 import com.flipcopilot.api.DecisionSubmission;
 import com.flipcopilot.api.DetectedCharacter;
 import com.flipcopilot.api.FlipApiClient;
@@ -109,11 +111,14 @@ public class CharacterChangeTest
 	private int fed;
 	private Integer requestedHorizon;
 
+	private int membershipDays = 14;
 	private final AtomicLong accountHash = new AtomicLong(CHARACTER_A_HASH);
 	private final AtomicReference<GameState> gameState = new AtomicReference<>(GameState.LOGGED_IN);
 	private final GrandExchangeOffer[] slots = new GrandExchangeOffer[8];
 	/** What the plugin asked the server, by kind, in order. */
 	private final List<String> asked = Collections.synchronizedList(new ArrayList<>());
+	private final List<CharacterDetectionRequest> detections = new ArrayList<>();
+	private final List<FlipApiClient.CharacterDetectionCallback> detectionReplies = new ArrayList<>();
 	private final List<FlipApiClient.RecommendationSetCallback> pollReplies = new ArrayList<>();
 	private final List<FlipApiClient.FlipStatsCallback> flipReplies = new ArrayList<>();
 	private int slotReads;
@@ -142,7 +147,7 @@ public class CharacterChangeTest
 					case "getUsername": return "";
 					case "getGrandExchangeOffers": return slots;
 					case "getWorldType": return java.util.EnumSet.of(net.runelite.api.WorldType.MEMBERS);
-					case "getVarpValue": return 14;
+					case "getVarpValue": return membershipDays;
 					default: return defaultFor(method.getReturnType());
 				}
 			});
@@ -165,7 +170,7 @@ public class CharacterChangeTest
 			}
 		};
 		tracker = new OfferTracker(client, null);
-		tracker.configureAuthenticated(root);
+		tracker.configureAuthenticated(SessionHarness.pluginPath(root));
 		tracker.setSlotReader((origin, userId, deviceId, listener) -> {
 			slotReads++;
 			asked.add("slots");
@@ -591,6 +596,83 @@ public class CharacterChangeTest
 		assertTrue("the passed check asks for advice", count("recommendations") >= 1);
 	}
 
+	@Test
+	public void membershipLossDropsAReplyBeforeTheGeRefreshAndRecoveryPollsAgain() throws Exception
+	{
+		connectAccount(1, "Op Alpha", SessionHarness.DEVICE_A);
+		askForAdvice();
+		FlipApiClient.RecommendationSetCallback oldReply = pollReplies.get(pollReplies.size() - 1);
+		long oldCheck = gameSession().check();
+		membershipDays = -1;
+		call("settleMembershipSignal");
+		oldReply.onSuccess(new Gson().fromJson(recommendationsJson(), RecommendationSet.class));
+		flushEdt();
+		assertEquals("the old in-flight reply cannot pin advice", NO_ITEM, pinnedItemId());
+
+		call("refreshClientGeState");
+		call("flushAdviceRefresh");
+		flushEdt();
+		asked.clear();
+		membershipDays = 14;
+		call("settleMembershipSignal");
+		call("refreshClientGeState");
+		call("flushAdviceRefresh");
+		flushEdt();
+		assertEquals("recovered game reads still need a fresh Character result", 0, count("recommendations"));
+
+		Method record = FlipCopilotPlugin.class.getDeclaredMethod("recordIfInGame", long.class);
+		record.setAccessible(true);
+		api.setDetectedCharacter(SessionHarness.CHARACTER);
+		record.invoke(plugin, oldCheck);
+		flushEdt();
+		assertEquals("the retired check still cannot open the gate", 0, count("recommendations"));
+		record.invoke(plugin, gameSession().check());
+		flushEdt();
+		assertTrue("the successful current check starts a poll immediately", count("recommendations") > 0);
+	}
+
+	@Test
+	public void membershipRecoveryReportsAgainAndDropsTheRetiredDetectionReply() throws Exception
+	{
+		connectAccount(1, "Op Alpha", SessionHarness.DEVICE_A);
+		call("startCharacterDetector");
+		for (int tick = 0; tick < FlipCopilotPlugin.CHARACTER_NAME_WAIT_TICKS; tick++)
+		{
+			call("detectCharacterIfPending");
+		}
+		assertEquals(1, detections.size());
+
+		membershipDays = -1;
+		call("settleMembershipSignal");
+		membershipDays = 14;
+		call("settleMembershipSignal");
+		call("refreshClientGeState");
+		for (int tick = 0; tick < FlipCopilotPlugin.CHARACTER_NAME_WAIT_TICKS; tick++)
+		{
+			call("detectCharacterIfPending");
+		}
+		assertEquals("recovery reports even the same settled membership", 2, detections.size());
+		assertEquals(CharacterDetectionRequest.MEMBER, detections.get(1).membership());
+
+		CharacterDetection answer;
+		try (InputStreamReader fixture = new InputStreamReader(
+			getClass().getResourceAsStream("/contract/character-detection-response.json"), StandardCharsets.UTF_8))
+		{
+			answer = new Gson().fromJson(fixture, CharacterDetection.class);
+		}
+		detectionReplies.get(0).onSuccess(answer);
+		flushEdt();
+		assertEquals(GameSession.State.VALIDATED, gameSession().state());
+		askForAdvice();
+		assertEquals(0, count("recommendations"));
+
+		detectionReplies.get(1).onSuccess(answer);
+		flushEdt();
+		flushEdt(); // The settled check queues the resume after the detection callback.
+		assertTrue("the new detection settles its own membership check", gameSession().adviceAllowed());
+		assertTrue(count("recommendations") > 0);
+	}
+
 	// --- a character change ----------------------------------------------------
 
 	@Test
@@ -781,6 +863,14 @@ public class CharacterChangeTest
 	{
 		FlipApiClient api = new FlipApiClient(null, new Gson())
 		{
+			@Override
+			public void detectCharacter(PluginCredential credential, CharacterDetectionRequest request,
+				CharacterDetectionCallback callback)
+			{
+				detections.add(request);
+				detectionReplies.add(callback);
+			}
+
 			@Override
 			public void fetchRecommendations(PluginCredential credential, RecommendationPoll poll,
 				RecommendationSetCallback callback)

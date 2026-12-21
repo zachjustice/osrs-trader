@@ -10,18 +10,18 @@ import org.junit.Test;
 
 public class RecordingBindingTest
 {
-	private static final SlotReconciliation PASS = new SlotReconciliation(null);
+	private static final OfferRecording PASS = new OfferRecording(null);
 
 	@Test
 	public void aLoginBoundUnderAReplacedConnectionPublishesNothing()
 	{
-		RecordingBinding old = RecordingBinding.connected("https://example.com", "account-a", "device-a");
-		RecordingBinding current = RecordingBinding.connected("https://example.com", "account-a", "device-a");
+		OfferRecording replacement = new OfferRecording(null);
+		RecordingBinding current = RecordingBinding.connected("https://example.com", "account-a", "device-a").opening(replacement);
 
-		assertSame(current, current.recording(old.partition(), PASS));
-		assertSame(current, current.busy(old.partition()));
-		assertSame(current, current.failed(old.partition()));
-		assertSame(RecordingBinding.DISCONNECTED, RecordingBinding.DISCONNECTED.recording(old.partition(), PASS));
+		assertSame(current, current.opened(PASS));
+		assertSame(current, current.busy(PASS));
+		assertSame(current, current.failed(PASS));
+		assertSame(RecordingBinding.DISCONNECTED, RecordingBinding.DISCONNECTED.opened(PASS));
 		assertFalse(current.isRecording());
 	}
 
@@ -29,33 +29,29 @@ public class RecordingBindingTest
 	public void verificationIsRecordingIntoTheBoundPartition()
 	{
 		RecordingBinding connected = RecordingBinding.connected("https://example.com", "account-a", "device-a");
-		RecordingBinding recording = connected.recording(connected.partition(), PASS);
+		RecordingBinding recording = connected.opening(PASS).opened(PASS);
 
-		assertTrue(recording.isRecordingInto(connected.partition()));
-		assertSame(PASS, recording.reconciliation());
+		assertTrue(recording.isRecording());
+		assertSame(connected.partition(), recording.partition());
+		assertSame(PASS, recording.login());
 		assertSame("a second login cannot rebind a recording value", recording,
-			recording.recording(connected.partition(), new SlotReconciliation(null)));
+			recording.opened(new OfferRecording(null)));
 		RecordingBinding unbound = recording.unbound();
 		assertFalse(unbound.isRecording());
 		assertSame(connected.partition(), unbound.partition());
-		assertNull(unbound.reconciliation());
+		assertNull(unbound.login());
 	}
 
 	@Test
-	public void aSlotReadAttachesOnlyToItsRecordingAndSurvivesCompletion()
+	public void aSlotReadAttachesOnlyToItsRecording()
 	{
 		RecordingBinding connected = RecordingBinding.connected("https://example.com", "account-a", "device-a");
-		RecordingBinding recording = connected.recording(connected.partition(), PASS);
+		RecordingBinding recording = connected.opening(PASS).opened(PASS);
 		Scheduler.Cancellable read = () -> { };
 
-		assertSame(connected, connected.withSlotRead(connected.partition(), read));
-		RecordingBinding reading = recording.withSlotRead(connected.partition(), read);
+		assertSame(connected, connected.withSlotRead(PASS, read));
+		RecordingBinding reading = recording.withSlotRead(PASS, read);
 		assertSame(read, reading.slotRead());
-		assertSame(reading, reading.reconciled(new SlotReconciliation(null)));
-		RecordingBinding reconciled = reading.reconciled(PASS);
-		assertTrue(reconciled.isRecording());
-		assertNull(reconciled.reconciliation());
-		assertSame(read, reconciled.slotRead());
 		assertNull(reading.unbound().slotRead());
 	}
 }

@@ -47,43 +47,10 @@ public interface FlipCopilotConfig extends Config
 	@ConfigItem(
 		keyName = "fillHotkey",
 		name = "Fill hotkey",
-		description = "Fill whichever GE price/quantity prompt is currently open with the suggested value",
+		description = "Fill the suggested value in an open GE price or quantity prompt (Enter is reserved for accepting the value)",
 		position = 3
 	)
 	default Keybind fillHotkey()
-	{
-		return Keybind.NOT_SET;
-	}
-
-	@ConfigItem(
-		keyName = "confirmOfferHotkey",
-		name = "Confirm offer hotkey",
-		description = "On the 'Set up offer' screen with no price/quantity prompt open, click Confirm",
-		position = 4
-	)
-	default Keybind confirmOfferHotkey()
-	{
-		return new Keybind(KeyEvent.VK_ENTER, 0);
-	}
-
-	@ConfigItem(
-		keyName = "focusPriceHotkey",
-		name = "Focus price hotkey",
-		description = "Open the GE price prompt for manual typing, without filling a value",
-		position = 5
-	)
-	default Keybind focusPriceHotkey()
-	{
-		return Keybind.NOT_SET;
-	}
-
-	@ConfigItem(
-		keyName = "focusQuantityHotkey",
-		name = "Focus quantity hotkey",
-		description = "Open the GE quantity prompt for manual typing, without filling a value",
-		position = 6
-	)
-	default Keybind focusQuantityHotkey()
 	{
 		return Keybind.NOT_SET;
 	}
@@ -97,39 +64,6 @@ public interface FlipCopilotConfig extends Config
 	default Keybind openWikiHotkey()
 	{
 		return new Keybind(KeyEvent.VK_O, 0);
-	}
-
-	@ConfigItem(
-		keyName = "buyHotkey",
-		name = "Buy hotkey",
-		description = "On the 'Set up offer' screen's Buy/Sell choice (before an item is picked), click Buy",
-		position = 8
-	)
-	default Keybind buyHotkey()
-	{
-		return new Keybind(KeyEvent.VK_B, 0);
-	}
-
-	@ConfigItem(
-		keyName = "sellHotkey",
-		name = "Sell hotkey",
-		description = "On the 'Set up offer' screen's Buy/Sell choice (before an item is picked), click Sell",
-		position = 9
-	)
-	default Keybind sellHotkey()
-	{
-		return new Keybind(KeyEvent.VK_S, 0);
-	}
-
-	@ConfigItem(
-		keyName = "selectPreviousSearchHotkey",
-		name = "Select previous search hotkey",
-		description = "On the Item Search screen, click the search-suggestion row (the plugin's candidate, or your last search)",
-		position = 10
-	)
-	default Keybind selectPreviousSearchHotkey()
-	{
-		return new Keybind(KeyEvent.VK_TAB, 0);
 	}
 
 	/**

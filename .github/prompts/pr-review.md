@@ -18,7 +18,11 @@ Your input is the PR's diff and the surrounding repository at the PR's head comm
   discriminated union or reducer) represents those modes and that transitions
   are named. Trace the state across files to catch modes encoded as combinations
   of booleans.
-- Tests: coverage for the change per `CONTRIBUTING.md`'s change guidelines
+- **Tests** Check coverage per `CONTRIBUTING.md`. For each changed behavior,
+  imagine a plausible incorrect implementation and identify the assertion
+  that would fail. Flag escaped regressions with a concrete counterexample.
+  Challenge each added assertion by asking what regression would escape if
+  it were removed.
 - `ciAssessment`: one sentence on PR CI. A draft skips the test jobs, so during the
   review/fix loop this normally says CI has not run yet; when a run exists and
   is red, name it rather than silently ignoring it. The merge/label decision is

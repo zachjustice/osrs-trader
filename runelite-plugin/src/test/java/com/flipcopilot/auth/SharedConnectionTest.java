@@ -4,6 +4,7 @@ import static com.flipcopilot.auth.SessionHarness.DEVICE_A;
 import static com.flipcopilot.auth.SessionHarness.DEVICE_B;
 import static com.flipcopilot.auth.SessionHarness.me;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
@@ -14,6 +15,7 @@ import com.flipcopilot.auth.SessionHarness.Seen;
 import com.flipcopilot.auth.SessionView.Outcome;
 import com.flipcopilot.auth.SessionView.Phase;
 import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.SecureRandom;
 import java.time.Duration;
@@ -190,6 +192,7 @@ public class SharedConnectionTest
 		a.storage.held = false;
 		a.settle();
 		assertTrue("the old baseline cannot start an authorization", a.browser.opened.isEmpty());
+		assertFalse("a cancelled baseline creates no lock file", Files.exists(a.connectionsDir));
 		assertEquals("https://other.example", a.last().origin());
 	}
 
@@ -248,7 +251,7 @@ public class SharedConnectionTest
 		String newerRefresh = a.server.newSecret();
 		a.server.liveRefresh.put("family-newer", newerRefresh);
 		SavedConnection newer = new SavedConnection(resumed.origin(), DEVICE_A, newerRefresh, resumed.revision() + 7, null);
-		new ConnectionStore(a.connectionsDir).locked(ServerOrigin.parse(a.origin()), Duration.ofSeconds(5), file -> {
+		SessionHarness.store(a.connectionsDir).locked(ServerOrigin.parse(a.origin()), Duration.ofSeconds(5), file -> {
 			file.write(newer);
 			return null;
 		});
@@ -312,11 +315,11 @@ public class SharedConnectionTest
 		SavedConnection mine = saved();
 		SavedConnection peer = new SavedConnection(mine.origin(), DEVICE_A, a.server.newSecret(),
 			mine.revision() + 1, null);
-		new ConnectionStore(a.connectionsDir).locked(ServerOrigin.parse(a.origin()), Duration.ofSeconds(5), file -> {
+		SessionHarness.store(a.connectionsDir).locked(ServerOrigin.parse(a.origin()), Duration.ofSeconds(5), file -> {
 			file.write(peer);
 			return null;
 		});
-		SavedConnections connections = new SavedConnections(new ConnectionStore(a.connectionsDir),
+		SavedConnections connections = new SavedConnections(SessionHarness.store(a.connectionsDir),
 			(origin, credential, requestId) -> TokenRefresher.Outcome.unavailable(), new SecureRandom());
 		assertEquals(SavedConnections.Result.SKIPPED,
 			connections.forgetIfRevision(ServerOrigin.parse(a.origin()), mine.revision()));
@@ -410,7 +413,7 @@ public class SharedConnectionTest
 			SavedConnection rotated = saved();
 			// Another holder keeps the lock while this Connect reads its baseline,
 			// so the Connect cannot prove which revision it began from.
-			new ConnectionStore(a.connectionsDir).locked(ServerOrigin.parse(a.origin()), Duration.ofSeconds(5), held -> {
+			SessionHarness.store(a.connectionsDir).locked(ServerOrigin.parse(a.origin()), Duration.ofSeconds(5), held -> {
 				try
 				{
 					c.connect();
