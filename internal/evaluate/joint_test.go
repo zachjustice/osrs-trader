@@ -4,7 +4,7 @@ import (
 	"math"
 	"testing"
 
-	"github.com/zachjustice/osrs-trader/internal/estimators"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/estimators"
 )
 
 func near(a, b float64) bool { return math.Abs(a-b) <= 1e-9*math.Max(1, math.Abs(b)) }

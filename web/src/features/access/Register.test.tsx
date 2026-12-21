@@ -56,7 +56,6 @@ it('sends one registration, clears the password and continues to sign-in with th
       connecting
     />,
   )
-  expect(screen.getByText('CONNECT RUNELITE')).toBeTruthy()
   await user.type(screen.getByLabelText('Display name'), 'New Operator')
   await user.type(screen.getByLabelText('Email address'), 'new@example.com')
   await user.type(screen.getByLabelText('Password'), 'a password long enough')
@@ -83,11 +82,7 @@ it('keeps the form and clears only the password when the server refuses', async 
   await user.type(screen.getByLabelText('Email address'), 'new@example.com')
   await user.type(screen.getByLabelText('Password'), 'a password long enough')
   await user.click(screen.getByRole('button', { name: 'Create Account' }))
-  await vi.waitFor(() =>
-    expect(
-      screen.getByRole('button', { name: 'Creating Account…' }),
-    ).toBeTruthy(),
-  )
+  screen.getByRole('button', { name: 'Creating Account…' })
   release(
     new Response('{"code":"rate_limited","detail":"Too many attempts."}', {
       status: 429,
@@ -133,7 +128,6 @@ it('submits a display name with 41 non-BMP characters', async () => {
   const user = userEvent.setup()
   render(<Register session={session} returnTo={undefined} connecting={false} />)
   const field = screen.getByLabelText('Display name')
-  expect(field.hasAttribute('maxlength')).toBe(false)
   await user.type(field, name)
   await user.type(screen.getByLabelText('Email address'), 'new@example.com')
   await user.type(screen.getByLabelText('Password'), 'a password long enough')

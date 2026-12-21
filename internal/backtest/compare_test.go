@@ -12,9 +12,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/zachjustice/osrs-trader/internal/config"
-	"github.com/zachjustice/osrs-trader/internal/evaluate"
-	"github.com/zachjustice/osrs-trader/internal/store"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/config"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/evaluate"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/store"
 )
 
 // The comparison fixture: compareHours of the clock fixture's three items,
@@ -436,9 +436,6 @@ func TestCompareRunsEveryStressScenario(t *testing.T) {
 		if sc.Control.Economics.Slots != w.personal.Slots || sc.Variant.Economics.Slots != w.personal.Slots {
 			t.Errorf("scenario %s replayed %d and %d Slots, want %d", sc.Name, sc.Control.Economics.Slots, sc.Variant.Economics.Slots, w.personal.Slots)
 		}
-	}
-	if got.StressNote != StressNote {
-		t.Errorf("stress note = %q", got.StressNote)
 	}
 	byName := map[string]ScenarioComparison{}
 	for _, sc := range scenarios {

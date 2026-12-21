@@ -110,8 +110,8 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/zachjustice/osrs-trader/internal/config"
-	"github.com/zachjustice/osrs-trader/internal/evaluate"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/config"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/evaluate"
 )
 
 // Source selects which historical data source feeds a replay.

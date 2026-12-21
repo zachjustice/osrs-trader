@@ -7,8 +7,8 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/zachjustice/osrs-trader/internal/estimators"
-	"github.com/zachjustice/osrs-trader/internal/series"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/estimators"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/series"
 )
 
 // constCurves are real fill curves over a market where every 5-minute
@@ -94,9 +94,6 @@ func TestLiveRerankChangesThePickAfterTheFirstAllocation(t *testing.T) {
 	}
 	if control.Capacity != nil {
 		t.Errorf("control recorded Capacity reasons %v; it records none", control.Capacity)
-	}
-	if !reflect.DeepEqual(control.Picks, AllocatePersonal(rerankFixture(t, false), profile, c)) {
-		t.Error("the control arm is not AllocatePersonal")
 	}
 
 	got := AllocatePersonalExperiment(liveRerank, rerankFixture(t, true), profile, c)

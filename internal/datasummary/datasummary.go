@@ -28,11 +28,11 @@ import (
 	"path/filepath"
 	"sort"
 
-	"github.com/zachjustice/osrs-trader/internal/backtest"
-	"github.com/zachjustice/osrs-trader/internal/calibrate"
-	"github.com/zachjustice/osrs-trader/internal/grade"
-	"github.com/zachjustice/osrs-trader/internal/journal"
-	"github.com/zachjustice/osrs-trader/internal/store"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/backtest"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/calibrate"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/grade"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/journal"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/store"
 )
 
 // Sides are named as backtest names Holding marks: bid is the low price, ask

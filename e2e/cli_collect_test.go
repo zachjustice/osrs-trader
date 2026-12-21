@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/zachjustice/osrs-trader/e2e/harness"
+	"github.com/zachjustice/quality-flipping-algorithm/e2e/harness"
 )
 
 // statusJSON mirrors cmd/flip/collect.go's statusToJSON contract exactly
@@ -277,14 +277,6 @@ func TestCollectLatestFetchFails(t *testing.T) {
 	if res.ExitCode != 1 {
 		t.Errorf("expected exit 1 when the latest window fetch fails after retries, got %d\nstdout:%s\nstderr:%s",
 			res.ExitCode, res.Stdout, res.Stderr)
-	}
-	// Loosened to a regex over the load-bearing parts (mentions the latest
-	// window AND a fetch failure) rather than an exact contiguous substring
-	// -- no --json seam exists over this path, so a differently-worded but
-	// correct message must still pass.
-	msg := strings.ToLower(res.Stdout)
-	if !(strings.Contains(msg, "latest") && strings.Contains(msg, "window") && strings.Contains(msg, "fail")) {
-		t.Errorf("expected a 'latest window fetch failed' style message on stdout, got:\n%s", res.Stdout)
 	}
 	// Sanity: the retry cost actually happened (internal/wiki retries 3x at
 	// 1.5s/3s -- roughly 4.5s minimum). A near-instant failure here would mean

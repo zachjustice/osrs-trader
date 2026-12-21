@@ -158,7 +158,7 @@ case "$joined" in
     if [[ -f "$STATE/flow" ]]; then cat "$STATE/runs"; else echo "1 $sha real"; fi | jq -Rn --arg sha "$sha" '
       {workflow_runs: [inputs | split(" ") | select(.[1] == $sha)
         | {id: (.[0] | tonumber), created_at: "2026-10-13T10:00:00Z",
-           head_sha: $sha, event: "pull_request", head_repository: {full_name: "zachjustice/osrs-trader"},
+           head_sha: $sha, event: "pull_request", head_repository: {full_name: "zachjustice/quality-flipping-algorithm"},
            pull_requests: [{number:1, base:{ref:"main"},head:{ref:"ticket/87",sha:$sha}}]}]}' ;;
   *"run view "*"--json"*)
     id="$3"
@@ -285,7 +285,7 @@ case "$joined" in
     if [[ -f "$STATE/children.json" ]]; then
       cat "$STATE/children.json"
     else
-      printf '[[{"number":87,"repository_url":"https://api.github.com/repos/zachjustice/osrs-trader","state":"open","labels":[{"name":"ready-for-agent"}],"assignees":[{"login":"stub-login"}],"body":""}]]'
+      printf '[[{"number":87,"repository_url":"https://api.github.com/repos/zachjustice/quality-flipping-algorithm","state":"open","labels":[{"name":"ready-for-agent"}],"assignees":[{"login":"stub-login"}],"body":""}]]'
     fi ;;
   *"api "*"/issues/"*)
     num="${joined#*/issues/}"; num="${num%% *}"
@@ -480,12 +480,12 @@ APPROVALS="$REPO_DIR/.scratch/approved-agent-inputs"
 PREVIEW="$WORK/approval-preview.json"
 INPUTS="$REPO_DIR/.github/scripts/agent-inputs.mjs"
 mkdir -p "$(dirname "$APPROVALS")"
-node "$INPUTS" preview zachjustice/osrs-trader 87 "$APPROVALS" "$PREVIEW" || exit 1
+node "$INPUTS" preview zachjustice/quality-flipping-algorithm 87 "$APPROVALS" "$PREVIEW" || exit 1
 jq -e 'all(.[]; .id != "IC_missing")' "$PREVIEW" >/dev/null || exit 1
 jq -r '.[] | select(.id == "I_stub" or .id == "IC_approved") | .digest' "$PREVIEW" > "$APPROVALS"
 jq -n -c --arg body $'Rename the helper.\n\n<!-- pr-automation: agent-fixable model=gpt-5.6-terra effort=medium -->' \
   '{id: "IC_1", body: $body}' > "$STATE/comments.jsonl"
-node "$INPUTS" preview zachjustice/osrs-trader 87 "$APPROVALS" "$PREVIEW" 1 || exit 1
+node "$INPUTS" preview zachjustice/quality-flipping-algorithm 87 "$APPROVALS" "$PREVIEW" 1 || exit 1
 jq -e 'all(.[]; .id != "PRRC_missing")' "$PREVIEW" >/dev/null || exit 1
 jq -r '.[] | select(.id == "IC_1" or .id == "IC_pr" or .id == "PRR_approved"
   or .id == "PRRC_root" or .id == "PRRC_reply" or .id == "PRRC_inline") | .digest' "$PREVIEW" >> "$APPROVALS"
@@ -728,7 +728,7 @@ import json,sys
 from pathlib import Path
 d=Path(sys.argv[1])
 def child(n, **kw):
-    result = dict(number=n, repository_url="https://api.github.com/repos/zachjustice/osrs-trader",
+    result = dict(number=n, repository_url="https://api.github.com/repos/zachjustice/quality-flipping-algorithm",
                   state="open", labels=[{"name":"ready-for-agent"}], assignees=[], body="")
     result.update(kw)
     return result
@@ -790,7 +790,7 @@ check "all four attempts ran" test "$(grep -c '/sub_issues?' "$RECORD")" -eq 4
 # Call the actual wrapper in isolation to check its original command status.
 wrapper="$(sed -n '/^gh_retry() {/,/^}/p' "$REPO_DIR/ticket-afk.sh")"
 ( eval "$wrapper"; GH_RETRIES=1; GH_RETRY_DELAY=0
-  gh_retry api "repos/zachjustice/osrs-trader/issues/6/sub_issues?per_page=100" >/dev/null 2>&1 )
+  gh_retry api "repos/zachjustice/quality-flipping-algorithm/issues/6/sub_issues?per_page=100" >/dev/null 2>&1 )
 check "retry wrapper preserves the command's exit status" test "$?" -eq 23
 
 printf '\n--- scenario 11: ticket fetch failure never starts an agent ---\n'
@@ -815,8 +815,8 @@ git -C "$REPO_DIR" branch -D ticket/87 >/dev/null 2>&1 || true
 # the ORDER of what the driver did. A missing line reads as 0.
 record_line() { local n; n="$(grep -n "$1" "$RECORD" | sed -n "${2:-1}p" | cut -d: -f1)"; printf '%s' "${n:-0}"; }
 phase_sequence() { sed -n 's/^  pass [0-9]*: phase=\([a-z-]*\) .*/\1/p' "$OUT" | paste -sd, -; }
-READY_CALL='^pr ready 1 --repo zachjustice/osrs-trader$'
-UNDO_CALL='^pr ready 1 --repo zachjustice/osrs-trader --undo$'
+READY_CALL='^pr ready 1 --repo zachjustice/quality-flipping-algorithm$'
+UNDO_CALL='^pr ready 1 --repo zachjustice/quality-flipping-algorithm --undo$'
 
 printf '\n--- scenario 12: a ticket from draft to merge on one test run ---\n'
 # ---------------------------------------------------------------------------
@@ -1180,7 +1180,7 @@ rm -f "$STATE/edited-issue"
 node "$INPUTS" issue another/repository 87 "$APPROVALS" "$PREVIEW" > "$WORK/other-repo.json" 2>/dev/null
 check "an approval cannot be reused in another repository" test "$?" -eq 77
 check "another repository receives no issue context" test ! -s "$WORK/other-repo.json"
-node "$INPUTS" issue zachjustice/osrs-trader 88 "$APPROVALS" "$PREVIEW" > "$WORK/other-ticket.json" 2>/dev/null
+node "$INPUTS" issue zachjustice/quality-flipping-algorithm 88 "$APPROVALS" "$PREVIEW" > "$WORK/other-ticket.json" 2>/dev/null
 check "an approval cannot be reused for another ticket" test "$?" -eq 77
 check "another ticket receives no issue context" test ! -s "$WORK/other-ticket.json"
 
@@ -1189,8 +1189,8 @@ ci_head="$(git --git-dir="$ORIGIN" rev-parse ticket/87)"
 ci_input() {
   jq -n --arg head "$ci_head" --argjson run "$1" \
     '{headSha: $head, ciRun: {id: $run}, threads: [], reviewedShas: [],
-      identity: {id:"PR_stub", repository:"zachjustice/osrs-trader", pr:1}}' > "$WORK/ci-state.json"
-  node "$INPUTS" ci zachjustice/osrs-trader 87 "$APPROVALS" "$PREVIEW" 1 "$ci_head" \
+      identity: {id:"PR_stub", repository:"zachjustice/quality-flipping-algorithm", pr:1}}' > "$WORK/ci-state.json"
+  node "$INPUTS" ci zachjustice/quality-flipping-algorithm 87 "$APPROVALS" "$PREVIEW" 1 "$ci_head" \
     "$WORK/ci-state.json" "$WORK/failed.log" > "$WORK/ci-input.json" 2>/dev/null
 }
 printf 'Failed test' > "$WORK/failed.log"

@@ -12,7 +12,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/zachjustice/osrs-trader/internal/config"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/config"
 )
 
 func printJSON(v any) {

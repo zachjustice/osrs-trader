@@ -3,7 +3,7 @@ package evaluate
 import (
 	"math"
 
-	"github.com/zachjustice/osrs-trader/internal/estimators"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/estimators"
 )
 
 // JointExecution is the joint-paths experiment's answer for one order size:

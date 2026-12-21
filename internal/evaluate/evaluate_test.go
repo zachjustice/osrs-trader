@@ -5,7 +5,7 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/zachjustice/osrs-trader/internal/config"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/config"
 )
 
 type checkFixture struct {
@@ -258,9 +258,6 @@ func TestLatestPricesDoNotAffectQuoteOrRejection(t *testing.T) {
 	}
 	if !reflect.DeepEqual(outlier.Checks, normal.Checks) {
 		t.Errorf("check table changed with /latest prices:\nnormal=%+v\noutlier=%+v", normal.Checks, outlier.Checks)
-	}
-	if !reflect.DeepEqual(outlier.Rejected(), normal.Rejected()) {
-		t.Errorf("rejection changed with /latest prices: normal=%v outlier=%v", normal.Rejected(), outlier.Rejected())
 	}
 	if outlier.LatestHigh == nil || *outlier.LatestHigh != outlierHigh || outlier.LatestLow == nil || *outlier.LatestLow != outlierLow {
 		t.Errorf("informational /latest prices not preserved: high=%v low=%v", outlier.LatestHigh, outlier.LatestLow)

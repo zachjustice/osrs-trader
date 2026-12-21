@@ -11,7 +11,7 @@ const args = process.argv.slice(2);
 const [command, sub, number] = args;
 const flag = (name) => args.includes(name) ? args[args.indexOf(name) + 1] : undefined;
 const field = (name) => args.find(a => a.startsWith(name + "="))?.slice(name.length + 1);
-const repo = "zachjustice/osrs-trader";
+const repo = "zachjustice/quality-flipping-algorithm";
 const endpoint = args.find(a => a.startsWith("repos/"))?.replace(`repos/${repo}`, "");
 const git = (...args) => execFileSync("git", ["--git-dir", origin, ...args], { encoding: "utf8" }).trim();
 const branch = t => `ticket/${t.number}`;

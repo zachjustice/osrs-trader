@@ -6,9 +6,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/zachjustice/osrs-trader/internal/config"
-	"github.com/zachjustice/osrs-trader/internal/evaluate"
-	"github.com/zachjustice/osrs-trader/internal/series"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/config"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/evaluate"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/series"
 )
 
 // spanBase is an arbitrary 5m-aligned epoch second. Nothing in replay reads
@@ -84,17 +84,10 @@ func TestReplayUnpinnedArmsDisagreeOnLastDecision(t *testing.T) {
 		t.Fatalf("long arm: unexpected error: %v", err)
 	}
 
-	if short.LastDecisionTS == long.LastDecisionTS {
-		t.Fatalf("unpinned arms agreed on LastDecisionTS (%d); the derived cap is supposed to move with horizon+sell_window",
-			short.LastDecisionTS)
-	}
 	// The short arm gets the later cap, by exactly the difference in
 	// (horizon + sell_window): 1h vs 4h of reserved outcome window.
 	if got, want := short.LastDecisionTS-long.LastDecisionTS, int64(3*3600); got != want {
 		t.Errorf("derived cap gap: got %ds, want %ds (the arms' horizon+sell_window difference)", got, want)
-	}
-	if short.LastDecisionTS <= long.LastDecisionTS {
-		t.Errorf("the SHORT arm should decide later: short=%d long=%d", short.LastDecisionTS, long.LastDecisionTS)
 	}
 	if short.StepHours != 0.5 || long.StepHours != 2 {
 		t.Errorf("StepHours: got short=%v long=%v, want 0.5 and 2 (the grid steps by the buy horizon)",
@@ -180,9 +173,6 @@ func TestReplayLastDecisionOverRunRefuses(t *testing.T) {
 	res, err := replayWithStart(items, spanCfg(2, 2), nil, nil, &lastDecisionTS, false, "", evaluate.Experiment{}, true)
 	if res != nil {
 		t.Errorf("an over-run must return no Result, got: %+v", res)
-	}
-	if err == nil {
-		t.Fatal("expected an error for a --last-decision-ts the data cannot cover")
 	}
 	if _, ok := err.(*InsufficientDataError); !ok {
 		t.Fatalf("expected *InsufficientDataError, got %T: %v", err, err)

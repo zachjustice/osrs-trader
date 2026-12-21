@@ -14,7 +14,7 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/zachjustice/osrs-trader/e2e/harness"
+	"github.com/zachjustice/quality-flipping-algorithm/e2e/harness"
 )
 
 // e2ePairing reads an Offer's stored pairing facts, which no route serves.

@@ -3,7 +3,7 @@ package evaluate
 import (
 	"testing"
 
-	"github.com/zachjustice/osrs-trader/internal/config"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/config"
 )
 
 type adviseHoldingFixtureCase struct {

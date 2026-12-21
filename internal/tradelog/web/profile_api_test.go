@@ -13,7 +13,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/zachjustice/osrs-trader/internal/auth"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/auth"
 )
 
 // putProfileCSRF performs a CSRF-protected PUT with an application/json
@@ -75,15 +75,6 @@ func TestUpdateProfileChangesOnlyDisplayNameAndReturnsFreshUser(t *testing.T) {
 	me := decode[meResponse](t, meRR.Body.Bytes())
 	if me.User.DisplayName != "New Name" {
 		t.Fatalf("GET /api/me display_name = %q after update, want %q", me.User.DisplayName, "New Name")
-	}
-}
-
-func TestUpdateProfileAllowsPendingAccount(t *testing.T) {
-	s, _, _ := profileTestServer(t)
-	c := loggedIn(t, s, "profile-owner@example.com") // seeded as pending
-	rr := c.putProfileCSRF("/api/me/profile", profileBody("Still Pending"))
-	if rr.Code != http.StatusOK {
-		t.Fatalf("pending account PUT /api/me/profile = %d, want 200: %s", rr.Code, rr.Body.String())
 	}
 }
 

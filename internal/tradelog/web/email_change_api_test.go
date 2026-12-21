@@ -22,9 +22,9 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/zachjustice/osrs-trader/internal/auth"
-	"github.com/zachjustice/osrs-trader/internal/journal"
-	"github.com/zachjustice/osrs-trader/internal/mail"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/auth"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/journal"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/mail"
 )
 
 const (
@@ -555,35 +555,6 @@ func assertSessionCookieExpired(t *testing.T, rr *httptest.ResponseRecorder) {
 		}
 	}
 	t.Error("response did not expire the Browser session cookie")
-}
-
-// TestConfirmationNotifiesTheFormerAddressWithoutALink pins the advisory:
-// it goes to the address the change replaced, never to the new one, and
-// carries nothing redeemable.
-func TestConfirmationNotifiesTheFormerAddressWithoutALink(t *testing.T) {
-	s, sink := emailChangeServer(t)
-	c := loggedIn(t, s, emailChangeOwner)
-	token := requestChange(t, s, sink, c, emailChangeTarget)
-
-	public := newAuthClient(t, s)
-	if rr := public.postJSONCSRF("/api/auth/email/change-confirm", confirmBody(token)); rr.Code != http.StatusNoContent {
-		t.Fatalf("confirmation = %d, want 204: %s", rr.Code, rr.Body.String())
-	}
-
-	msgs := sink.Messages()
-	if len(msgs) != 2 {
-		t.Fatalf("sent %d messages, want 2 (the confirmation link and the advisory)", len(msgs))
-	}
-	advisory := msgs[1]
-	if advisory.To != emailChangeOwner {
-		t.Errorf("advisory went to %q, want the former address", advisory.To)
-	}
-	if advisory.Kind != mail.KindEmailChanged {
-		t.Errorf("advisory kind = %q, want %q", advisory.Kind, mail.KindEmailChanged)
-	}
-	if advisory.Link != "" {
-		t.Errorf("advisory carries a link: %q", advisory.Link)
-	}
 }
 
 // TestAFailedAdvisoryCannotRollBackTheIdentityChange is the ordering

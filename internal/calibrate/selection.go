@@ -5,7 +5,7 @@ import (
 	"math"
 	"slices"
 
-	"github.com/zachjustice/osrs-trader/internal/journal"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/journal"
 )
 
 // Selection uses inclusive Unix seconds. Historical tiers and semantics

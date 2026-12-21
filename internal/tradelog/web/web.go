@@ -44,15 +44,15 @@ import (
 	"github.com/alexedwards/scs/v2"
 	httpSwagger "github.com/swaggo/http-swagger"
 
-	"github.com/zachjustice/osrs-trader/internal/billing"
-	"github.com/zachjustice/osrs-trader/internal/clock"
-	"github.com/zachjustice/osrs-trader/internal/config"
-	"github.com/zachjustice/osrs-trader/internal/journal"
-	"github.com/zachjustice/osrs-trader/internal/mail"
-	"github.com/zachjustice/osrs-trader/internal/snapshot"
-	"github.com/zachjustice/osrs-trader/internal/taxes"
-	"github.com/zachjustice/osrs-trader/internal/tradelog/matching"
-	_ "github.com/zachjustice/osrs-trader/internal/tradelog/web/docs"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/billing"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/clock"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/config"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/journal"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/mail"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/snapshot"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/taxes"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/tradelog/matching"
+	_ "github.com/zachjustice/quality-flipping-algorithm/internal/tradelog/web/docs"
 )
 
 // Config is everything NewServer needs to build a Server. JournalPath

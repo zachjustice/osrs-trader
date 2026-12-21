@@ -10,8 +10,8 @@ import (
 	"sort"
 	"strconv"
 
-	"github.com/zachjustice/osrs-trader/internal/auth"
-	"github.com/zachjustice/osrs-trader/internal/evaluate"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/auth"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/evaluate"
 )
 
 // Env vars the experiment drivers read. They are env vars, not flags,

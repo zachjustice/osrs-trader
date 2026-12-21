@@ -19,7 +19,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/zachjustice/osrs-trader/internal/errorreport"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/errorreport"
 )
 
 type recordedReports struct {

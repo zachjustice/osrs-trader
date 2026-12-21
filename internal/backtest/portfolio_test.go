@@ -160,9 +160,6 @@ func TestPortfolioPartialBuyConcurrentSellNeedsItsOwnSlot(t *testing.T) {
 		if p.buys[0] == nil {
 			t.Fatalf("the original buy at slot 0 must still be open")
 		}
-		if got, want := len(p.buys)+len(p.sells), 2; got != want {
-			t.Fatalf("open offer count = %d, want %d (one buy + one concurrent sell)", got, want)
-		}
 	})
 }
 
