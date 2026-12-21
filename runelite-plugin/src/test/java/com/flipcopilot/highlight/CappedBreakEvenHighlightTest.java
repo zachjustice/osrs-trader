@@ -5,6 +5,7 @@ import static org.junit.Assert.assertEquals;
 import com.flipcopilot.api.TaxConfigCache;
 import com.flipcopilot.highlight.GeClientFixture.FakeWidget;
 import java.awt.Color;
+import net.runelite.client.callback.ClientThread;
 import org.junit.Test;
 
 /**
@@ -53,7 +54,8 @@ public class CappedBreakEvenHighlightTest
 				.widget(465, 26, new FakeWidget().child(20, offerType).child(41, price))
 				.varp(1151, TWISTED_BOW);
 
-			new SellOfferHighlighter(fixture.client, GeClientFixture.lastBuy(TWISTED_BOW, COST), taxConfig())
+			new SellOfferHighlighter(fixture.client, new ClientThread(), GeClientFixture.lastBuy(TWISTED_BOW, COST),
+				taxConfig(), new OfferWidgetColors())
 				.onGameTick(null);
 
 			assertEquals("sale at " + PRICES[i], EXPECTED[i].getRGB(), price.textColor);
