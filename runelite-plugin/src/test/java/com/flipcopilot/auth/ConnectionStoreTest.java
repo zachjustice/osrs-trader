@@ -91,7 +91,7 @@ public class ConnectionStoreTest
 	{
 		try
 		{
-			new ConnectionStore(dir).locked(origin, Duration.ofMillis(200), work);
+			SessionHarness.store(dir).locked(origin, Duration.ofMillis(200), work);
 			fail("expected " + failure);
 		}
 		catch (ConnectionStore.StoreException e)
@@ -105,7 +105,7 @@ public class ConnectionStoreTest
 	public void writesAreRoundTrippedAndPrivateFromCreation() throws Exception
 	{
 		assumeTrue(PrivateStorage.isPosix(temp.getRoot().toPath()));
-		ConnectionStore store = new ConnectionStore(dir);
+		ConnectionStore store = SessionHarness.store(dir);
 		assertNull(read(store));
 		assertFalse(store.exists(origin));
 
@@ -130,7 +130,7 @@ public class ConnectionStoreTest
 	@Test
 	public void eachOriginHasItsOwnFile() throws Exception
 	{
-		ConnectionStore store = new ConnectionStore(dir);
+		ConnectionStore store = SessionHarness.store(dir);
 		write(store, connection(REFRESH_A, 1, null));
 		ServerOrigin other = ServerOrigin.parse("http://127.0.0.1:8443");
 		assertFalse(store.exists(other));
@@ -141,7 +141,7 @@ public class ConnectionStoreTest
 	@Test
 	public void deleteRemovesTheFileButNeverTheLock() throws Exception
 	{
-		ConnectionStore store = new ConnectionStore(dir);
+		ConnectionStore store = SessionHarness.store(dir);
 		write(store, connection(REFRESH_A, 1, null));
 		store.locked(origin, WAIT, file -> {
 			file.delete();
@@ -154,10 +154,10 @@ public class ConnectionStoreTest
 	@Test
 	public void aFailedWriteLeavesThePreviousStateWhole() throws Exception
 	{
-		write(new ConnectionStore(dir), connection(REFRESH_A, 1, null));
+		write(SessionHarness.store(dir), connection(REFRESH_A, 1, null));
 		for (String stage : List.of("temp", "move"))
 		{
-			ConnectionStore failing = new ConnectionStore(dir, null, at -> {
+			ConnectionStore failing = new ConnectionStore(SessionHarness.pluginPath(dir), null, at -> {
 				if (at.equals(stage))
 				{
 					throw new IOException("disk full at " + stage);
@@ -172,7 +172,7 @@ public class ConnectionStoreTest
 			{
 				assertEquals(ConnectionStore.Failure.IO, e.failure());
 			}
-			assertEquals(REFRESH_A, read(new ConnectionStore(dir)).refreshToken());
+			assertEquals(REFRESH_A, read(SessionHarness.store(dir)).refreshToken());
 			assertEquals("the temporary file is discarded", 2, names().size());
 		}
 	}
@@ -181,7 +181,7 @@ public class ConnectionStoreTest
 	public void aWiderDirectoryOrFileIsRefusedNotRepaired() throws Exception
 	{
 		assumeTrue(PrivateStorage.isPosix(temp.getRoot().toPath()));
-		write(new ConnectionStore(dir), connection(REFRESH_A, 1, null));
+		write(SessionHarness.store(dir), connection(REFRESH_A, 1, null));
 
 		Files.setPosixFilePermissions(dir, PosixFilePermissions.fromString("rwxr-xr-x"));
 		expect(ConnectionStore.Failure.INSECURE, ConnectionStore.Locked::read);
@@ -197,15 +197,32 @@ public class ConnectionStoreTest
 	}
 
 	@Test
+	public void aLinkedPluginRootCannotExposeAnOldInstallation() throws Exception
+	{
+		assumeTrue(PrivateStorage.isPosix(temp.getRoot().toPath()));
+		Path legacy = temp.newFolder("legacy").toPath();
+		ConnectionStore old = SessionHarness.store(legacy.resolve("connections"));
+		write(old, connection(REFRESH_A, 1, null));
+		Files.createSymbolicLink(dir.getParent(), legacy);
+
+		assertFalse(SessionHarness.store(dir).exists(origin));
+		expect(ConnectionStore.Failure.INSECURE, file -> {
+			file.delete();
+			return null;
+		});
+		assertEquals(REFRESH_A, read(old).refreshToken());
+	}
+
+	@Test
 	public void symbolicLinksAreRefused() throws Exception
 	{
 		assumeTrue(PrivateStorage.isPosix(temp.getRoot().toPath()));
 		Path elsewhere = temp.newFolder("elsewhere").toPath();
 		Files.setPosixFilePermissions(elsewhere, PosixFilePermissions.fromString("rwx------"));
-		write(new ConnectionStore(elsewhere), connection(REFRESH_A, 1, null));
+		write(SessionHarness.store(elsewhere), connection(REFRESH_A, 1, null));
 
 		// The saved file itself is a link to a private file elsewhere.
-		write(new ConnectionStore(dir), connection(REFRESH_B, 1, null));
+		write(SessionHarness.store(dir), connection(REFRESH_B, 1, null));
 		Files.delete(savedFile());
 		Files.createSymbolicLink(savedFile(), elsewhere.resolve(ConnectionStore.key(origin) + ".json"));
 		expect(ConnectionStore.Failure.INSECURE, ConnectionStore.Locked::read);
@@ -215,7 +232,7 @@ public class ConnectionStoreTest
 		Files.createSymbolicLink(linked, elsewhere);
 		try
 		{
-			new ConnectionStore(linked).locked(origin, WAIT, ConnectionStore.Locked::read);
+			SessionHarness.store(linked).locked(origin, WAIT, ConnectionStore.Locked::read);
 			fail("a linked directory was used");
 		}
 		catch (ConnectionStore.StoreException e)
@@ -232,10 +249,10 @@ public class ConnectionStoreTest
 			.lookupPrincipalByName("root");
 		assumeTrue(!someoneElse.getName().equals(System.getProperty("user.name")));
 		PrivateStorage.Posix policy = new PrivateStorage.Posix(someoneElse);
-		write(new ConnectionStore(dir), connection(REFRESH_A, 1, null));
+		write(SessionHarness.store(dir), connection(REFRESH_A, 1, null));
 		try
 		{
-			new ConnectionStore(dir, policy, ConnectionStore.Faults.NONE).locked(origin, WAIT, ConnectionStore.Locked::read);
+			new ConnectionStore(SessionHarness.pluginPath(dir), policy, ConnectionStore.Faults.NONE).locked(origin, WAIT, ConnectionStore.Locked::read);
 			fail("a directory owned by someone else was used");
 		}
 		catch (ConnectionStore.StoreException e)
@@ -247,7 +264,7 @@ public class ConnectionStoreTest
 	@Test
 	public void anUnreadableFileIsCorruptAndForeignOriginsDoNotParse() throws Exception
 	{
-		write(new ConnectionStore(dir), connection(REFRESH_A, 1, null));
+		write(SessionHarness.store(dir), connection(REFRESH_A, 1, null));
 		String json = new String(Files.readAllBytes(savedFile()), StandardCharsets.UTF_8);
 		for (String broken : List.of("not json", json.replace(origin.toString(), "https://other.example.com"),
 			json.replace(REFRESH_A, "short"), json.replace("\"revision\":1", "\"revision\":-1"), "{}"))
@@ -260,7 +277,7 @@ public class ConnectionStoreTest
 	@Test
 	public void theLockExcludesAnotherHolderInThisProcess() throws Exception
 	{
-		ConnectionStore store = new ConnectionStore(dir);
+		ConnectionStore store = SessionHarness.store(dir);
 		CountDownLatch held = new CountDownLatch(1);
 		CountDownLatch release = new CountDownLatch(1);
 		AtomicReference<Throwable> problem = new AtomicReference<>();
@@ -297,7 +314,7 @@ public class ConnectionStoreTest
 	@Test
 	public void theLockExcludesAnotherProcess() throws Exception
 	{
-		new ConnectionStore(dir).locked(origin, WAIT, ConnectionStore.Locked::read);
+		SessionHarness.store(dir).locked(origin, WAIT, ConnectionStore.Locked::read);
 		Path java = Paths.get(System.getProperty("java.home"), "bin", "java");
 		Process other = new ProcessBuilder(java.toString(), "-cp", System.getProperty("java.class.path"),
 			ConnectionLockHolder.class.getName(), dir.toString(), origin.toString())
@@ -314,7 +331,7 @@ public class ConnectionStoreTest
 			expect(ConnectionStore.Failure.BUSY, ConnectionStore.Locked::read);
 			other.getOutputStream().close();
 			assertTrue(other.waitFor(10, TimeUnit.SECONDS));
-			assertNull("free once the other process released it", read(new ConnectionStore(dir)));
+			assertNull("free once the other process released it", read(SessionHarness.store(dir)));
 		}
 		finally
 		{
@@ -354,7 +371,7 @@ public class ConnectionStoreTest
 	@Test
 	public void theLogoutTombstoneIsPrivateOutlivesTheCredentialAndHoldsNoSecret() throws Exception
 	{
-		ConnectionStore store = new ConnectionStore(dir);
+		ConnectionStore store = SessionHarness.store(dir);
 		write(store, connection(REFRESH_A, 7, REQUEST));
 		assertNull(store.peekLogout(origin));
 		store.locked(origin, WAIT, file -> {
@@ -367,7 +384,7 @@ public class ConnectionStoreTest
 		assertNull(read(store));
 		assertEquals(Long.valueOf(8), store.locked(origin, WAIT, ConnectionStore.Locked::logoutRevision));
 		assertEquals("read without the lock as well", Long.valueOf(8), store.peekLogout(origin));
-		assertEquals("a fresh reader agrees", Long.valueOf(8), new ConnectionStore(dir).peekLogout(origin));
+		assertEquals("a fresh reader agrees", Long.valueOf(8), SessionHarness.store(dir).peekLogout(origin));
 		String text = new String(Files.readAllBytes(tombstoneFile()), StandardCharsets.UTF_8);
 		assertFalse(text.contains(REFRESH_A));
 		assertFalse(text.contains(REQUEST));
@@ -388,7 +405,7 @@ public class ConnectionStoreTest
 	@Test
 	public void anUnreadableTombstoneFailsClosedAndAWiderOneIsRefused() throws Exception
 	{
-		ConnectionStore store = new ConnectionStore(dir);
+		ConnectionStore store = SessionHarness.store(dir);
 		store.locked(origin, WAIT, file -> {
 			file.writeLogout(3);
 			return null;

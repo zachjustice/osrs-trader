@@ -530,3 +530,40 @@ func TestHistoryReadsWriteNothing(t *testing.T) {
 		t.Error("journal.db changed across derived-history reads")
 	}
 }
+
+// A Matched lot is priced from what each side actually filled at, not the
+// posted Offer price: ten units posted at 100 gp cost 800 gp, and ten posted
+// at 300 gp brought in 3,510 gp before Tax. The worked answers are 80 and
+// 351 gp per unit, 7 gp Tax each (2% of 351, floored) for 70 gp, and
+// 3,510 - 70 - 800 = 2,640 gp profit. Pricing the sale at its posted 300 gp
+// instead would give 60 gp Tax and 2,650 gp profit.
+func TestHistoryFlipsPriceMatchedLotFromRealizedFills(t *testing.T) {
+	s := newTestServer(t, nil, nil)
+	buy := offerRecord("b", true, 100, 10, "BOUGHT", i64(1_000), 1, "Fire rune")
+	buy.Spent = i64(800)
+	sell := offerRecord("s", false, 300, 10, "SOLD", i64(2_000), 1, "Fire rune")
+	sell.Spent = i64(3_510)
+	seedOffers(t, s, buy, sell)
+
+	type lot struct {
+		BuyUUID   string `json:"buy_uuid"`
+		SellUUID  string `json:"sell_uuid"`
+		Qty       int64  `json:"qty"`
+		BuyPrice  int64  `json:"buy_price"`
+		SellPrice int64  `json:"sell_price"`
+		Tax       int64  `json:"tax"`
+		Profit    int64  `json:"profit"`
+	}
+	got := getOwnedJSON[struct {
+		Items []struct {
+			Lots []lot `json:"lots"`
+		} `json:"items"`
+	}](t, s, flipsRoute, testOwnerID)
+	if len(got.Items) != 1 || len(got.Items[0].Lots) != 1 {
+		t.Fatalf("flips = %+v, want one Matched lot", got)
+	}
+	want := lot{BuyUUID: "b", SellUUID: "s", Qty: 10, BuyPrice: 80, SellPrice: 351, Tax: 70, Profit: 2_640}
+	if l := got.Items[0].Lots[0]; l != want {
+		t.Errorf("lot = %+v, want %+v", l, want)
+	}
+}

@@ -34,6 +34,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 import java.util.function.Predicate;
+import net.runelite.client.util.Filepath;
 import okhttp3.OkHttpClient;
 
 /**
@@ -714,7 +715,7 @@ final class SessionHarness implements AutoCloseable
 		parts.jitter = () -> 0.25;
 		parts.hints = hints;
 		OkHttpTokenRefresh refresh = new OkHttpTokenRefresh(http);
-		parts.connections = new SavedConnections(new ConnectionStore(connectionsDir, null, stage -> {
+		parts.connections = new SavedConnections(new ConnectionStore(pluginPath(connectionsDir), null, stage -> {
 			blocking(stage);
 			faults.at(stage);
 		}),
@@ -811,10 +812,20 @@ final class SessionHarness implements AutoCloseable
 		}
 	}
 
+	static Filepath pluginPath(Path directory)
+	{
+		return Filepath.Unchecked.getRooted(directory.getParent()).joinSegment(directory.getFileName().toString());
+	}
+
+	static ConnectionStore store(Path directory)
+	{
+		return new ConnectionStore(pluginPath(directory));
+	}
+
 	/** The saved connection for {@code origin} as the store holds it, or null. */
 	SavedConnection saved(String origin) throws ConnectionStore.StoreException
 	{
-		return new ConnectionStore(connectionsDir).locked(ServerOrigin.parse(origin), java.time.Duration.ofSeconds(5),
+		return store(connectionsDir).locked(ServerOrigin.parse(origin), java.time.Duration.ofSeconds(5),
 			ConnectionStore.Locked::read);
 	}
 

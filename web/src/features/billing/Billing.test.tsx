@@ -311,7 +311,7 @@ it('confirms the visible renewal preview after the Account summary refreshes', a
     currency: 'usd',
     renew: false,
   }
-  let submittedRenew: boolean | null = null
+  const writes: unknown[] = []
   const fetcher = vi.fn<typeof fetch>((path, init) => {
     if (path === '/api/me')
       return Promise.resolve(response(getFixture(sessionFixtures, 'me')))
@@ -337,11 +337,7 @@ it('confirms the visible renewal preview after the Account summary refreshes', a
     if (path === '/api/billing/renewal/preview')
       return Promise.resolve(response({ status: 200, body: preview }))
     if (path === '/api/billing/renewal') {
-      submittedRenew = z
-        .object({ renew: z.boolean() })
-        .parse(
-          JSON.parse(typeof init?.body === 'string' ? init.body : ''),
-        ).renew
+      writes.push(JSON.parse(typeof init?.body === 'string' ? init.body : ''))
       return Promise.resolve(response({ status: 200, body: preview }))
     }
     throw new Error('Unexpected request')
@@ -385,13 +381,25 @@ it('confirms the visible renewal preview after the Account summary refreshes', a
   expect(
     await screen.findByRole('button', { name: 'Review resuming renewal' }),
   ).toBeTruthy()
+  // The refreshed summary now offers the opposite choice; the open review
+  // must still submit what it showed, and nothing may be written before then.
+  expect(writes).toEqual([])
   await user.click(screen.getByRole('button', { name: 'Cancel renewal' }))
-  expect(submittedRenew).toBe(false)
-  expect(
-    await screen.findByText(
-      'Renewal will stop at the end of your paid period.',
-    ),
-  ).toBeTruthy()
+  await vi.waitFor(() => {
+    expect(screen.queryByRole('button', { name: 'Cancel renewal' })).toBeNull()
+  })
+  expect(writes).toHaveLength(1)
+  const write = z
+    .object({
+      renew: z.boolean(),
+      revision: z.number(),
+      mutation_key: z.string(),
+    })
+    .strict()
+    .parse(writes[0])
+  expect(write.renew).toBe(preview.renew)
+  expect(write.revision).toBe(preview.revision)
+  expect(write.mutation_key.trim()).not.toBe('')
 })
 
 it('shows a paid Account the prorated increase and keeps current capacity while payment is pending', async () => {
@@ -1432,3 +1440,134 @@ it('allows review and retries an unavailable recurring price before authorizing 
       .hasAttribute('disabled'),
   ).toBe(false)
 })
+
+const handoffs = [
+  {
+    name: 'Checkout',
+    path: '/api/billing/checkout',
+    status: 'verified',
+    summary: getFixture(billingFixtures, 'unopened'),
+    body: {
+      purchase_id: '9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d',
+      url: 'https://checkout.stripe.com/c',
+    },
+    target: 'https://checkout.stripe.com/c',
+    start: async (user: ReturnType<typeof userEvent.setup>) => {
+      await user.click(
+        await screen.findByRole('button', { name: 'Review purchase' }),
+      )
+      await user.click(
+        screen.getByRole('button', { name: 'Continue to Stripe Checkout' }),
+      )
+    },
+  },
+  {
+    name: 'signup',
+    path: '/api/billing/contexts',
+    status: 'anonymous',
+    summary: getFixture(billingFixtures, 'unopened'),
+    body: {
+      context: '6f3b2a10-4c8e-4d2f-9a7b-1e5c3d8f0a44',
+      characters: 1,
+      interval: 'monthly',
+    },
+    target: '6f3b2a10-4c8e-4d2f-9a7b-1e5c3d8f0a44',
+    start: async (user: ReturnType<typeof userEvent.setup>) => {
+      await user.click(
+        await screen.findByRole('button', { name: 'Continue to signup' }),
+      )
+    },
+  },
+  {
+    name: 'portal',
+    path: '/api/billing/portal',
+    status: 'verified',
+    summary: getFixture(billingGraceFixtures, 'grace'),
+    body: { url: 'https://billing.stripe.com/p/session/test' },
+    target: 'https://billing.stripe.com/p/session/test',
+    start: async (user: ReturnType<typeof userEvent.setup>) => {
+      await user.click(
+        await screen.findByRole('button', { name: 'Update payment method' }),
+      )
+    },
+  },
+] as const
+
+for (const handoff of handoffs) {
+  for (const retired of [false, true]) {
+    it(`${retired ? 'drops' : 'follows'} a ${handoff.name} handoff that resolves ${retired ? 'after its view retires' : 'while its view is live'}`, async () => {
+      let release: (value: Response) => void = () => {
+        throw new Error(handoff.name + ' request did not start')
+      }
+      const fetcher = vi.fn<typeof fetch>((path) => {
+        if (path === '/api/me')
+          return Promise.resolve(response(getFixture(sessionFixtures, 'me')))
+        if (path === '/api/auth/csrf')
+          return Promise.resolve(response(getFixture(sessionFixtures, 'csrf')))
+        if (path === '/api/billing')
+          return Promise.resolve(response(handoff.summary))
+        if (path === '/api/billing/preview')
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                characters: 1,
+                interval: 'monthly',
+                amount_cents: 100,
+                currency: 'usd',
+                effective: 'after payment confirmation',
+              }),
+            ),
+          )
+        if (path === '/api/characters')
+          return Promise.resolve(
+            response(getFixture(charactersFixtures, 'empty')),
+          )
+        if (path === handoff.path)
+          return new Promise<Response>((resolve) => {
+            release = resolve
+          })
+        throw new Error('Unexpected request')
+      })
+      const session = createSession({ fetcher })
+      await session.resolveIdentity()
+      const generation = session.getSnapshot().generation
+      const redirects: string[] = []
+      const page = (
+        <Billing
+          session={session}
+          status={handoff.status}
+          context={null}
+          purchase={null}
+          onContext={(handle) => redirects.push(handle)}
+          onCheckout={(url) => redirects.push(url)}
+        />
+      )
+      const view = render(
+        <QueryClientProvider client={session.queryClient}>
+          {page}
+        </QueryClientProvider>,
+      )
+      await handoff.start(userEvent.setup())
+      await vi.waitFor(() => {
+        expect(fetcher).toHaveBeenCalledWith(handoff.path, expect.anything())
+      })
+      if (retired)
+        view.rerender(
+          <QueryClientProvider client={session.queryClient}>
+            <main>History</main>
+          </QueryClientProvider>,
+        )
+      await act(async () => {
+        release(new Response(JSON.stringify(handoff.body)))
+        await new Promise((resolve) => setTimeout(resolve, 0))
+      })
+      expect(session.getSnapshot().generation).toBe(generation)
+      if (retired) {
+        expect(redirects).toEqual([])
+        expect(screen.getByRole('main').textContent).toBe('History')
+      } else {
+        expect(redirects).toEqual([handoff.target])
+      }
+    })
+  }
+}

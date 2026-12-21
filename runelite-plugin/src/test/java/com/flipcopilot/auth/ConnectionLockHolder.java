@@ -12,7 +12,7 @@ public final class ConnectionLockHolder
 {
 	public static void main(String[] args) throws Exception
 	{
-		ConnectionStore store = new ConnectionStore(Paths.get(args[0]));
+		ConnectionStore store = SessionHarness.store(Paths.get(args[0]));
 		store.locked(ServerOrigin.parse(args[1]), Duration.ofSeconds(10), file -> {
 			System.out.println("LOCKED");
 			System.out.flush();

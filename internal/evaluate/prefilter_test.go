@@ -3,6 +3,7 @@ package evaluate
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"reflect"
 	"strconv"
@@ -191,6 +192,8 @@ type prefilterOutRow struct {
 	ID            int64  `json:"id"`
 	Limit         *int64 `json:"limit"`
 	PrefilterPath string `json:"prefilter_path"`
+	// EdgeFlow is recorded only on some rows; absent means unchecked.
+	EdgeFlow *float64 `json:"edge_flow"`
 }
 
 type prefilterFullFixtureCase struct {
@@ -460,6 +463,9 @@ func TestPrefilterFullParity(t *testing.T) {
 				}
 				if want.Limit != nil && o.Limit != *want.Limit {
 					t.Errorf("[%d] limit: got %d want %d", i, o.Limit, *want.Limit)
+				}
+				if want.EdgeFlow != nil {
+					assertAlmostEqual(t, fmt.Sprintf("[%d] edge_flow", i), o.EdgeFlow, *want.EdgeFlow, epsArith)
 				}
 			}
 		})

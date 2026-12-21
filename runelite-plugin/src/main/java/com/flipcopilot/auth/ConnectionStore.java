@@ -31,6 +31,9 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.LockSupport;
+import java.util.function.BooleanSupplier;
+import net.runelite.client.util.Filepath;
 
 /**
  * One private file per canonical server origin holding its
@@ -63,8 +66,8 @@ final class ConnectionStore
 {
 	private static final LinkOption[] NO_FOLLOW = {LinkOption.NOFOLLOW_LINKS};
 	private static final int MAX_FILE_BYTES = 16 * 1024;
-	private static final long LOCK_POLL_MS = 20;
-	private static final Map<Path, Semaphore> IN_PROCESS = new ConcurrentHashMap<>();
+	private static final long LOCK_POLL_NANOS = TimeUnit.MILLISECONDS.toNanos(20);
+	private static final Map<Filepath, Semaphore> IN_PROCESS = new ConcurrentHashMap<>();
 
 	/** Why the store could not do what was asked. */
 	enum Failure
@@ -132,18 +135,18 @@ final class ConnectionStore
 		void at(String stage) throws IOException;
 	}
 
-	private final Path directory;
+	private final Filepath directory;
 	private final Faults faults;
 	private final SecureRandom random = new SecureRandom();
-	private final Map<Path, Peeked> peeked = new ConcurrentHashMap<>();
+	private final Map<Filepath, Peeked> peeked = new ConcurrentHashMap<>();
 	private PrivateStorage storage;
 
-	ConnectionStore(Path directory)
+	ConnectionStore(Filepath directory)
 	{
 		this(directory, null, Faults.NONE);
 	}
 
-	ConnectionStore(Path directory, PrivateStorage storage, Faults faults)
+	ConnectionStore(Filepath directory, PrivateStorage storage, Faults faults)
 	{
 		this.directory = directory;
 		this.storage = storage;
@@ -154,16 +157,17 @@ final class ConnectionStore
 	 * The logout revision recorded for {@code origin}, read without the lock:
 	 * the tombstone is replaced atomically and holds no secret, so this sees one
 	 * whole version or none. A personal request asks it before starting, from
-	 * any thread, so it costs one file-attribute read and rereads the file only
-	 * when that changed. Null only when there is no tombstone. A present but
+	 * any thread, so it checks metadata and rereads the file only when
+	 * that changed. Null only when there is no tombstone. A present but
 	 * unreadable tombstone is a storage failure, never permission for personal work.
 	 */
 	Long peekLogout(ServerOrigin origin) throws StoreException
 	{
-		Path file = directory.resolve(key(origin) + LOGOUT_SUFFIX);
+		checkDirectories();
+		Filepath file = directory.joinSegment(key(origin) + LOGOUT_SUFFIX);
 		try
 		{
-			BasicFileAttributes attributes = Files.readAttributes(file, BasicFileAttributes.class, NO_FOLLOW);
+			BasicFileAttributes attributes = Files.readAttributes(path(file), BasicFileAttributes.class, NO_FOLLOW);
 			if (!attributes.isRegularFile() || attributes.size() > MAX_FILE_BYTES)
 			{
 				throw new StoreException(Failure.CORRUPT);
@@ -175,7 +179,7 @@ final class ConnectionStore
 			{
 				return last.revision;
 			}
-			Long revision = parseLogout(new String(Files.readAllBytes(file), StandardCharsets.UTF_8), origin.toString());
+			Long revision = parseLogout(readText(file), origin.toString());
 			if (revision == null)
 			{
 				throw new StoreException(Failure.CORRUPT);
@@ -209,7 +213,26 @@ final class ConnectionStore
 	/** True when a saved file exists for {@code origin}; reads nothing and takes no lock. */
 	boolean exists(ServerOrigin origin)
 	{
-		return Files.exists(directory.resolve(key(origin) + ".json"), NO_FOLLOW);
+		return !linkedDirectory() && Files.exists(path(directory.joinSegment(key(origin) + ".json")), NO_FOLLOW);
+	}
+
+	// Hub manual review: Filepath lacks creation attributes, owner/ACL and NOFOLLOW metadata.
+	private static Path path(Filepath file)
+	{
+		return Filepath.Unchecked.getPath(file);
+	}
+
+	private boolean linkedDirectory()
+	{
+		return Files.isSymbolicLink(path(directory.getParent())) || Files.isSymbolicLink(path(directory));
+	}
+
+	private void checkDirectories() throws StoreException
+	{
+		if (linkedDirectory())
+		{
+			throw new StoreException(Failure.INSECURE);
+		}
 	}
 
 	/**
@@ -221,31 +244,31 @@ final class ConnectionStore
 	 */
 	<T> T locked(ServerOrigin origin, Duration wait, Work<T> work) throws StoreException
 	{
+		return locked(origin, wait, () -> true, work);
+	}
+
+	/** A superseded operation stops waiting at either lock. Once work starts, finish the durable operation. */
+	<T> T locked(ServerOrigin origin, Duration wait, BooleanSupplier current, Work<T> work) throws StoreException
+	{
 		long deadline = System.nanoTime() + wait.toNanos();
+		checkCurrent(current);
 		PrivateStorage policy = ensureDirectory();
 		String key = key(origin);
-		Path lockPath = directory.resolve(key + ".lock");
-		Semaphore local = IN_PROCESS.computeIfAbsent(lockPath.toAbsolutePath().normalize(), p -> new Semaphore(1));
-		try
+		Filepath lockPath = directory.joinSegment(key + ".lock");
+		Semaphore local = IN_PROCESS.computeIfAbsent(lockPath, p -> new Semaphore(1));
+		while (!local.tryAcquire())
 		{
-			if (!local.tryAcquire(Math.max(0, deadline - System.nanoTime()), TimeUnit.NANOSECONDS))
-			{
-				throw new StoreException(Failure.BUSY);
-			}
-		}
-		catch (InterruptedException e)
-		{
-			Thread.currentThread().interrupt();
-			throw new StoreException(Failure.BUSY);
+			awaitRetry(deadline, current);
 		}
 		try (FileChannel channel = openLock(policy, lockPath))
 		{
 			// A lock the file system cannot take is a failure, never permission to go on unlocked.
 			faults.at("lock");
-			FileLock lock = acquire(channel, deadline);
+			FileLock lock = acquire(channel, deadline, current);
 			try
 			{
-				return work.run(new Locked(policy, origin, directory.resolve(key + ".json"), key));
+				checkCurrent(current);
+				return work.run(new Locked(policy, origin, directory.joinSegment(key + ".json"), key));
 			}
 			finally
 			{
@@ -266,24 +289,25 @@ final class ConnectionStore
 	{
 		try
 		{
+			checkDirectories();
 			if (storage == null)
 			{
-				Path parent = directory.toAbsolutePath().getParent();
-				Files.createDirectories(parent);
-				storage = PrivateStorage.forFileSystem(parent.getFileSystem());
+				Filepath parent = directory.getParent();
+				parent.createDirectories();
+				storage = PrivateStorage.forFileSystem(path(parent).getFileSystem());
 			}
-			if (!Files.exists(directory, NO_FOLLOW))
+			if (!Files.exists(path(directory), NO_FOLLOW))
 			{
 				try
 				{
-					Files.createDirectory(directory, storage.directoryAttribute());
+					Files.createDirectory(path(directory), storage.directoryAttribute());
 				}
 				catch (FileAlreadyExistsException raced)
 				{
 					// Another process made it first; it is checked like any other.
 				}
 			}
-			storage.checkDirectory(directory);
+			storage.checkDirectory(path(directory));
 			return storage;
 		}
 		catch (UnsupportedOperationException e)
@@ -296,13 +320,13 @@ final class ConnectionStore
 		}
 	}
 
-	private static FileChannel openLock(PrivateStorage policy, Path lockPath) throws IOException, StoreException
+	private static FileChannel openLock(PrivateStorage policy, Filepath lockPath) throws IOException, StoreException
 	{
-		FileChannel channel = FileChannel.open(lockPath, options(StandardOpenOption.CREATE, StandardOpenOption.READ,
+		FileChannel channel = FileChannel.open(path(lockPath), options(StandardOpenOption.CREATE, StandardOpenOption.READ,
 			StandardOpenOption.WRITE), policy.fileAttribute());
 		try
 		{
-			policy.checkFile(lockPath);
+			policy.checkFile(path(lockPath));
 			return channel;
 		}
 		catch (IOException | StoreException | RuntimeException e)
@@ -320,7 +344,8 @@ final class ConnectionStore
 		return options;
 	}
 
-	private static FileLock acquire(FileChannel channel, long deadline) throws IOException, StoreException
+	private static FileLock acquire(FileChannel channel, long deadline, BooleanSupplier current)
+		throws IOException, StoreException
 	{
 		while (true)
 		{
@@ -337,19 +362,31 @@ final class ConnectionStore
 			{
 				return lock;
 			}
-			if (System.nanoTime() >= deadline)
-			{
-				throw new StoreException(Failure.BUSY);
-			}
-			try
-			{
-				Thread.sleep(LOCK_POLL_MS);
-			}
-			catch (InterruptedException e)
-			{
-				Thread.currentThread().interrupt();
-				throw new StoreException(Failure.BUSY);
-			}
+			awaitRetry(deadline, current);
+		}
+	}
+
+	private static void checkCurrent(BooleanSupplier current) throws StoreException
+	{
+		if (Thread.currentThread().isInterrupted() || !current.getAsBoolean())
+		{
+			throw new StoreException(Failure.BUSY);
+		}
+	}
+
+	private static void awaitRetry(long deadline, BooleanSupplier current) throws StoreException
+	{
+		checkCurrent(current);
+		long remaining = deadline - System.nanoTime();
+		if (remaining <= 0)
+		{
+			throw new StoreException(Failure.BUSY);
+		}
+		LockSupport.parkNanos(Math.min(remaining, LOCK_POLL_NANOS));
+		checkCurrent(current);
+		if (deadline - System.nanoTime() <= 0)
+		{
+			throw new StoreException(Failure.BUSY);
 		}
 	}
 
@@ -420,15 +457,33 @@ final class ConnectionStore
 		}
 	}
 
+	private static String readText(Filepath file) throws IOException, StoreException
+	{
+		ByteBuffer buffer = ByteBuffer.allocate(MAX_FILE_BYTES + 1);
+		try (FileChannel channel = file.openFileChannel(StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS))
+		{
+			while (buffer.hasRemaining() && channel.read(buffer) >= 0)
+			{
+				// keep reading
+			}
+		}
+		if (!buffer.hasRemaining())
+		{
+			throw new StoreException(Failure.CORRUPT);
+		}
+		buffer.flip();
+		return StandardCharsets.UTF_8.decode(buffer).toString();
+	}
+
 	/** The saved file, available only inside {@link #locked}. */
 	final class Locked
 	{
 		private final PrivateStorage policy;
 		private final ServerOrigin origin;
-		private final Path file;
+		private final Filepath file;
 		private final String key;
 
-		private Locked(PrivateStorage policy, ServerOrigin origin, Path file, String key)
+		private Locked(PrivateStorage policy, ServerOrigin origin, Filepath file, String key)
 		{
 			this.policy = policy;
 			this.origin = origin;
@@ -441,26 +496,12 @@ final class ConnectionStore
 		{
 			try
 			{
-				if (!Files.exists(file, NO_FOLLOW))
+				if (!Files.exists(path(file), NO_FOLLOW))
 				{
 					return null;
 				}
-				policy.checkFile(file);
-				ByteBuffer buffer = ByteBuffer.allocate(MAX_FILE_BYTES + 1);
-				try (FileChannel channel = FileChannel.open(file, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS))
-				{
-					while (buffer.hasRemaining() && channel.read(buffer) >= 0)
-					{
-						// keep reading
-					}
-				}
-				if (!buffer.hasRemaining())
-				{
-					throw new StoreException(Failure.CORRUPT);
-				}
-				buffer.flip();
-				SavedConnection saved = SavedConnection.parse(StandardCharsets.UTF_8.decode(buffer).toString(),
-					origin.toString());
+				policy.checkFile(path(file));
+				SavedConnection saved = SavedConnection.parse(readText(file), origin.toString());
 				if (saved == null)
 				{
 					throw new StoreException(Failure.CORRUPT);
@@ -479,21 +520,19 @@ final class ConnectionStore
 		 */
 		Long logoutRevision() throws StoreException
 		{
-			Path tombstone = directory.resolve(key + LOGOUT_SUFFIX);
+			Filepath tombstone = directory.joinSegment(key + LOGOUT_SUFFIX);
 			try
 			{
 				try
 				{
-					Files.readAttributes(tombstone, BasicFileAttributes.class, NO_FOLLOW);
+					Files.readAttributes(path(tombstone), BasicFileAttributes.class, NO_FOLLOW);
 				}
 				catch (NoSuchFileException e)
 				{
 					return null;
 				}
-				policy.checkFile(tombstone);
-				byte[] bytes = Files.readAllBytes(tombstone);
-				Long revision = bytes.length > MAX_FILE_BYTES ? null
-					: parseLogout(new String(bytes, StandardCharsets.UTF_8), origin.toString());
+				policy.checkFile(path(tombstone));
+				Long revision = parseLogout(readText(tombstone), origin.toString());
 				if (revision == null)
 				{
 					throw new StoreException(Failure.CORRUPT);
@@ -509,7 +548,7 @@ final class ConnectionStore
 		/** Durably records {@code revision} as the logout tombstone; the saved state is untouched. */
 		void writeLogout(long revision) throws StoreException
 		{
-			replace(directory.resolve(key + LOGOUT_SUFFIX),
+			replace(directory.joinSegment(key + LOGOUT_SUFFIX),
 				logoutJson(origin.toString(), revision).getBytes(StandardCharsets.UTF_8), "logout-");
 		}
 
@@ -519,12 +558,12 @@ final class ConnectionStore
 			replace(file, next.toJson().getBytes(StandardCharsets.UTF_8), "");
 		}
 
-		private void replace(Path target, byte[] bytes, String stages) throws StoreException
+		private void replace(Filepath target, byte[] bytes, String stages) throws StoreException
 		{
-			Path temp = directory.resolve(key + "." + Long.toHexString(random.nextLong()) + ".tmp");
+			Filepath temp = directory.joinSegment(key + "." + Long.toHexString(random.nextLong()) + ".tmp");
 			try
 			{
-				try (FileChannel channel = FileChannel.open(temp, options(StandardOpenOption.CREATE_NEW,
+				try (FileChannel channel = FileChannel.open(path(temp), options(StandardOpenOption.CREATE_NEW,
 					StandardOpenOption.WRITE), policy.fileAttribute()))
 				{
 					ByteBuffer buffer = ByteBuffer.wrap(bytes);
@@ -535,9 +574,9 @@ final class ConnectionStore
 					faults.at(stages + "temp");
 					channel.force(true);
 				}
-				policy.checkFile(temp);
+				policy.checkFile(path(temp));
 				faults.at(stages + "move");
-				Files.move(temp, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+				temp.moveTo(target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
 				syncDirectory();
 				faults.at(stages + "replaced");
 			}
@@ -564,7 +603,7 @@ final class ConnectionStore
 			try
 			{
 				faults.at("delete");
-				Files.deleteIfExists(file);
+				file.deleteIfExists();
 				syncDirectory();
 			}
 			catch (IOException e)
@@ -573,11 +612,11 @@ final class ConnectionStore
 			}
 		}
 
-		private void discard(Path temp)
+		private void discard(Filepath temp)
 		{
 			try
 			{
-				Files.deleteIfExists(temp);
+				temp.deleteIfExists();
 			}
 			catch (IOException e)
 			{
@@ -588,7 +627,7 @@ final class ConnectionStore
 		/** Flushes the directory entry where the platform allows opening a directory. */
 		private void syncDirectory()
 		{
-			try (FileChannel channel = FileChannel.open(directory, StandardOpenOption.READ))
+			try (FileChannel channel = directory.openFileChannel(StandardOpenOption.READ))
 			{
 				channel.force(true);
 			}

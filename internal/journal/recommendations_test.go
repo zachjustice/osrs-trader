@@ -2,6 +2,7 @@ package journal
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -780,13 +781,54 @@ func TestServedRequestKeysAreScopedByAccount(t *testing.T) {
 	}
 }
 
-// TestConcurrentServedRecommendationsWithOneKeyConverge races first
-// attempts with one key through separate repositories over one journal
-// file, each with its own connection pool: exactly one commits with its
-// exact Suggestions, every identical caller gets that commit's bytes, a
-// conflicting payload gets ErrRequestKeyConflict, and no uniqueness or
-// foreign-key error escapes.
-func TestConcurrentServedRecommendationsWithOneKeyConverge(t *testing.T) {
+// -- served recommendations: one key raced by twelve first attempts ----------
+
+// Writers 0..10 send one payload under the race's key; loneWriter sends a
+// competing payload with its own hash and Suggestions, so a partial losing
+// write is distinguishable from the winner's.
+const (
+	raceWriters = 12
+	loneWriter  = raceWriters - 1
+)
+
+func raceHash(writer int) string {
+	if writer == loneWriter {
+		return "different"
+	}
+	return "same"
+}
+
+func raceItems(writer int) []int64 {
+	if writer == loneWriter {
+		return []int64{3, 4}
+	}
+	return []int64{1, 2}
+}
+
+// raceBody is the response writer renders for recommendationID; it names
+// the writer so a stored response identifies who committed it.
+func raceBody(recommendationID int64, writer int) string {
+	return fmt.Sprintf(`{"recommendation_id":%d,"writer":%d}`, recommendationID, writer)
+}
+
+type servedRace struct {
+	stored  ServedRecommendation
+	results []ServedRecommendation
+	errs    []error
+	reader  *Journal
+	user    *UserJournal
+}
+
+// runServedRace races raceWriters first attempts with one key through
+// separate repositories over one journal file, each with its own connection
+// pool, and reads the committed answer back through a fresh one.
+//
+// winner < 0 leaves scheduling to the race. Otherwise winner commits first:
+// it holds the write lock while rendering until every other writer has read
+// the key as unused and built its draft, so each of them meets winner's
+// commit inside its own write transaction rather than before it.
+func runServedRace(t *testing.T, winner int) servedRace {
+	t.Helper()
 	path := filepath.Join(t.TempDir(), "journal.db")
 	seedJournal, err := Open(path)
 	if err != nil {
@@ -797,83 +839,213 @@ func TestConcurrentServedRecommendationsWithOneKeyConverge(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	const writers = 12
-	results := make([]ServedRecommendation, writers)
-	errs := make([]error, writers)
-	var start, done sync.WaitGroup
-	start.Add(1)
-	for i := range writers {
-		done.Add(1)
-		go func() {
-			defer done.Done()
-			own, err := Open(path)
-			if err != nil {
-				errs[i] = err
-				return
-			}
-			defer own.Close()
-			u, err := own.ForUser("u1")
-			if err != nil {
-				errs[i] = err
-				return
-			}
-			hash := "same"
-			if i == writers-1 {
-				hash = "different"
-			}
-			start.Wait()
-			results[i], errs[i] = portfolioOf(t, u).RecordServedRecommendation(context.Background(), mkServedKeyed(int64(1_000+i), "k", hash),
-				[]Suggestion{mkSuggestion(1, "A"), mkSuggestion(2, "B")}, renderID)
-		}()
+	// Each Portfolio is opened up front: opening it writes, and a scheduled
+	// winner holds the write lock while the others start.
+	portfolios := make([]*Portfolio, raceWriters)
+	for i := range raceWriters {
+		own, err := Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { own.Close() })
+		u, err := own.ForUser("u1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		portfolios[i] = portfolioOf(t, u)
 	}
-	start.Done()
+
+	race := servedRace{results: make([]ServedRecommendation, raceWriters), errs: make([]error, raceWriters)}
+	var start, othersBuilt, done sync.WaitGroup
+	start.Add(1)
+	winnerRendering, winnerDone := make(chan struct{}), make(chan struct{})
+	write := func(i int) {
+		defer done.Done()
+		// A writer that fails before building still releases the winner.
+		var built sync.Once
+		markBuilt := func() {
+			if winner >= 0 && i != winner {
+				built.Do(othersBuilt.Done)
+			}
+		}
+		defer markBuilt()
+		portfolio := portfolios[i]
+		rec := mkServedKeyed(int64(1_000+i), "k", raceHash(i))
+		rows := []Suggestion{mkSuggestion(raceItems(i)[0], "A"), mkSuggestion(raceItems(i)[1], "B")}
+		render := func(id int64) ([]byte, error) { return []byte(raceBody(id, i)), nil }
+		if winner < 0 {
+			start.Wait()
+			race.results[i], race.errs[i] = portfolio.RecordServedRecommendation(context.Background(), rec, rows, render)
+			return
+		}
+		race.results[i], race.errs[i] = portfolio.ServeRecommendation(context.Background(), "k", raceHash(i),
+			func() int64 { return rec.CreatedAtMs },
+			func(AdviceGate) (ServedRecommendationDraft, error) {
+				markBuilt()
+				return ServedRecommendationDraft{Record: rec, Suggestions: rows, Render: func(id int64, _ *FreeUsage) ([]byte, error) {
+					if i == winner {
+						close(winnerRendering)
+						othersBuilt.Wait()
+					}
+					return render(id)
+				}}, nil
+			})
+	}
+
+	if winner < 0 {
+		for i := range raceWriters {
+			done.Add(1)
+			go write(i)
+		}
+		start.Done()
+	} else {
+		othersBuilt.Add(raceWriters - 1)
+		done.Add(1)
+		go func() { defer close(winnerDone); write(winner) }()
+		select {
+		case <-winnerRendering:
+		case <-winnerDone:
+			t.Fatalf("writer %d finished before rendering: %+v, %v", winner, race.results[winner], race.errs[winner])
+		}
+		for i := range raceWriters {
+			if i != winner {
+				done.Add(1)
+				go write(i)
+			}
+		}
+	}
 	done.Wait()
 
-	reader, err := Open(path)
+	race.reader, err = Open(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer reader.Close()
-	ru, err := reader.ForUser("u1")
-	if err != nil {
+	t.Cleanup(func() { race.reader.Close() })
+	if race.user, err = race.reader.ForUser("u1"); err != nil {
 		t.Fatal(err)
 	}
-	all, err := portfolioOf(t, ru).AllRecommendations()
-	if err != nil || len(all) != 1 {
-		t.Fatalf("Recommendations = %d, %v; want exactly one commit", len(all), err)
+	stored, err := portfolioOf(t, race.user).ServedRecommendationForKey(context.Background(), "k")
+	if err != nil || stored == nil {
+		t.Fatalf("ServedRecommendationForKey(k) = %v, %v; want the committed answer", stored, err)
 	}
-	committed := all[0]
-	if *committed.RequestHash != "same" {
-		// The conflicting writer won the race; every identical one must then
-		// have been refused instead.
-		for i := 0; i < writers-1; i++ {
+	race.stored = *stored
+	return race
+}
+
+// servedRaceFailures checks every caller's outcome against the committed
+// answer, expecting winner's render to be the one stored: each caller whose
+// payload matches the winner's gets the stored nonzero id, hash and bytes,
+// only winner reports a fresh commit, and every other payload is refused
+// with ErrRequestKeyConflict.
+func servedRaceFailures(stored ServedRecommendation, winner int, results []ServedRecommendation, errs []error) []string {
+	var failures []string
+	if stored.RecommendationID == 0 || stored.RequestHash != raceHash(winner) ||
+		string(stored.Response) != raceBody(stored.RecommendationID, winner) {
+		failures = append(failures, fmt.Sprintf("stored %+v (%s), want writer %d's nonzero commit", stored, stored.Response, winner))
+	}
+	for i := range raceWriters {
+		if raceHash(i) != raceHash(winner) {
 			if !errors.Is(errs[i], ErrRequestKeyConflict) {
-				t.Errorf("writer %d = %v after the conflicting payload committed, want ErrRequestKeyConflict", i, errs[i])
+				failures = append(failures, fmt.Sprintf("writer %d = %v after writer %d committed, want ErrRequestKeyConflict", i, errs[i], winner))
 			}
+			continue
 		}
-		return
-	}
-	commits := 0
-	for i := 0; i < writers-1; i++ {
-		if errs[i] != nil {
-			t.Fatalf("identical writer %d: %v", i, errs[i])
-		}
-		if !results[i].Replayed {
-			commits++
-		}
-		if results[i].RecommendationID != committed.RecommendationID || string(results[i].Response) != *committed.ResponseJSON {
-			t.Errorf("writer %d got %+v, want the committed %d %s", i, results[i], committed.RecommendationID, *committed.ResponseJSON)
+		got := results[i]
+		if errs[i] != nil || got.RecommendationID != stored.RecommendationID || got.RequestHash != stored.RequestHash ||
+			string(got.Response) != string(stored.Response) || got.Replayed != (i != winner) {
+			failures = append(failures, fmt.Sprintf("writer %d = %+v (%s), %v; want the stored %d %q %s with replayed %v",
+				i, got, got.Response, errs[i], stored.RecommendationID, stored.RequestHash, stored.Response, i != winner))
 		}
 	}
-	if commits != 1 {
-		t.Errorf("%d identical writers report a first commit, want exactly 1", commits)
+	return failures
+}
+
+// assertServedRaceJournal checks the journal holds only winner's
+// Recommendation, with winner's two Suggestions and none of a loser's.
+func assertServedRaceJournal(t *testing.T, race servedRace, winner int) {
+	t.Helper()
+	all, err := portfolioOf(t, race.user).AllRecommendations()
+	if err != nil || len(all) != 1 || all[0].RecommendationID != race.stored.RecommendationID {
+		t.Fatalf("Recommendations = %+v, %v; want only %d", all, err, race.stored.RecommendationID)
 	}
-	if !errors.Is(errs[writers-1], ErrRequestKeyConflict) {
-		t.Errorf("conflicting writer = %v, want ErrRequestKeyConflict", errs[writers-1])
+	rows, err := portfolioOf(t, race.user).LoadSuggestions(nil, nil)
+	if err != nil {
+		t.Fatal(err)
 	}
-	assertServedWhole(t, reader, ru, "k", ServedRecommendation{
-		RecommendationID: committed.RecommendationID, RequestHash: "same", Response: []byte(*committed.ResponseJSON),
-	}, 2)
+	var items []int64
+	for _, row := range rows {
+		if row.RecommendationID != race.stored.RecommendationID {
+			t.Errorf("Suggestion %+v outside the committed Recommendation %d", row, race.stored.RecommendationID)
+		}
+		items = append(items, row.ItemID)
+	}
+	slices.Sort(items)
+	if !slices.Equal(items, raceItems(winner)) {
+		t.Errorf("Suggestion items = %v, want writer %d's %v", items, winner, raceItems(winner))
+	}
+}
+
+// TestConcurrentServedRecommendationsWithOneKeyConverge leaves the race to
+// the scheduler: whichever payload commits, every caller agrees with it and
+// no uniqueness or foreign-key error escapes.
+func TestConcurrentServedRecommendationsWithOneKeyConverge(t *testing.T) {
+	race := runServedRace(t, -1)
+	var tag struct{ Writer *int }
+	if err := json.Unmarshal(race.stored.Response, &tag); err != nil || tag.Writer == nil {
+		t.Fatalf("stored response %s names no writer: %v", race.stored.Response, err)
+	}
+	for _, failure := range servedRaceFailures(race.stored, *tag.Writer, race.results, race.errs) {
+		t.Error(failure)
+	}
+	assertServedRaceJournal(t, race, *tag.Writer)
+}
+
+// TestScheduledServedRecommendationsWithOneKeyConverge fixes which payload
+// commits first, so the lone competing request's success is checked as
+// strictly as a matching one's.
+func TestScheduledServedRecommendationsWithOneKeyConverge(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		winner int
+	}{
+		{name: "a matching request commits first", winner: 4},
+		{name: "the lone competing request commits first", winner: loneWriter},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			race := runServedRace(t, tc.winner)
+			for _, failure := range servedRaceFailures(race.stored, tc.winner, race.results, race.errs) {
+				t.Error(failure)
+			}
+			assertServedRaceJournal(t, race, tc.winner)
+
+			// The stored data stays correct below, so only the check of
+			// each caller's outcome can catch these.
+			damages := []struct {
+				name   string
+				writer int
+				damage func(*ServedRecommendation)
+			}{
+				{"a zero id", tc.winner, func(s *ServedRecommendation) { s.RecommendationID = 0 }},
+				{"an empty response", tc.winner, func(s *ServedRecommendation) { s.Response = nil }},
+				{"another hash", tc.winner, func(s *ServedRecommendation) { s.RequestHash += "-damaged" }},
+				{"a fresh commit marked replayed", tc.winner, func(s *ServedRecommendation) { s.Replayed = true }},
+			}
+			if tc.winner != loneWriter {
+				damages = append(damages, struct {
+					name   string
+					writer int
+					damage func(*ServedRecommendation)
+				}{"a matching retry marked fresh", 0, func(s *ServedRecommendation) { s.Replayed = false }})
+			}
+			for _, d := range damages {
+				results := slices.Clone(race.results)
+				d.damage(&results[d.writer])
+				if failures := servedRaceFailures(race.stored, tc.winner, results, race.errs); len(failures) == 0 {
+					t.Errorf("%s for writer %d passed the check", d.name, d.writer)
+				}
+			}
+		})
+	}
 }
 
 // -- served recommendations: building outside the write lock -----------------

@@ -6,8 +6,9 @@ package evaluate
 // inferred default. Six of them (marked TRAP below) are frozen at a value
 // that differs from the nearest operator-config default in Config, so a
 // reimplementer reaching for that default instead would get it wrong.
-// TestConstantsPinned pins all of them against a fixture, so a change to
-// any of them is a visible diff, never a silent drift.
+// Tests reach each through a decision it moves rather than through its
+// declared value; scoring_examples_test.go works the ones no frozen fixture
+// reaches.
 
 const (
 	// BuyLimitWindowHours is the fixed GE rolling purchase-limit window.

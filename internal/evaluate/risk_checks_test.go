@@ -7,24 +7,6 @@ import (
 	"github.com/zachjustice/osrs-trader/internal/config"
 )
 
-func TestVolumeConcentrationBoundary(t *testing.T) {
-	cases := []struct {
-		name    string
-		maxFrac float64
-		want    bool
-	}{
-		{name: "below", maxFrac: math.Nextafter(MaxBucketVolumeFrac, math.Inf(-1)), want: true},
-		{name: "at", maxFrac: MaxBucketVolumeFrac, want: true},
-		{name: "above", maxFrac: math.Nextafter(MaxBucketVolumeFrac, math.Inf(1)), want: false},
-	}
-
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			assertBoundaryCheck(t, "volume_concentration", volumeConcentrationPasses(tc.maxFrac), tc.want)
-		})
-	}
-}
-
 func TestMinQtyBoundary(t *testing.T) {
 	cases := []struct {
 		name string

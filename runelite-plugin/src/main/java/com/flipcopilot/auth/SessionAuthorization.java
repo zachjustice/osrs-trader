@@ -17,15 +17,17 @@ public final class SessionAuthorization
 {
 	private final PluginSession issuer;
 	private final long generation;
+	private final long bindingEpoch;
 	private final ServerOrigin origin;
 	private final PluginIdentity identity;
 	private final AccessToken token;
 
-	SessionAuthorization(PluginSession issuer, long generation, ServerOrigin origin, PluginIdentity identity,
+	SessionAuthorization(PluginSession issuer, long generation, long bindingEpoch, ServerOrigin origin, PluginIdentity identity,
 		AccessToken token)
 	{
 		this.issuer = issuer;
 		this.generation = generation;
+		this.bindingEpoch = bindingEpoch;
 		this.origin = origin;
 		this.identity = identity;
 		this.token = token;
@@ -34,6 +36,12 @@ public final class SessionAuthorization
 	public long generation()
 	{
 		return generation;
+	}
+
+	/** Distinguishes a replacement connection from an in-place renewal of this binding. */
+	public long bindingEpoch()
+	{
+		return bindingEpoch;
 	}
 
 	/** True when {@code session} issued this; generations are counted per session instance. */
