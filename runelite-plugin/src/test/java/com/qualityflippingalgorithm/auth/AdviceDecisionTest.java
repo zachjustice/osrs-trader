@@ -142,7 +142,7 @@ public class AdviceDecisionTest
 				runnable.run();
 			}
 		};
-		tracker = new OfferTracker(client, null);
+		tracker = new OfferTracker(client, null, GSON);
 		tracker.configureAuthenticated(SessionHarness.pluginPath(temp.getRoot().toPath().resolve("authenticated")));
 		tracker.setSlotReader((origin, userId, deviceId, listener) -> {
 			OfferObservation.SlotsResponse view = new OfferObservation.SlotsResponse();
