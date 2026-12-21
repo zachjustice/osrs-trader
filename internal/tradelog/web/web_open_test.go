@@ -1,6 +1,7 @@
 package web
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -45,5 +46,39 @@ func TestOpenRetryCooldownDoublesUpToACap(t *testing.T) {
 		if got := openRetryCooldown(failures); got != want {
 			t.Errorf("openRetryCooldown(%d) = %v, want %v", failures, got, want)
 		}
+	}
+}
+
+// Close is terminal: a handler still running past its response deadline, or a
+// late OpenJournal, must not open a pool the shut-down Server no longer owns.
+func TestClosedServerNeverReopensItsJournal(t *testing.T) {
+	for name, openFirst := range map[string]bool{"after opening": true, "before opening": false} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "journal.db")
+			s := NewServer(Config{JournalPath: path})
+			if openFirst {
+				if err := s.OpenJournal(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := s.Close(); err != nil {
+				t.Fatalf("Close: %v", err)
+			}
+			if err := s.OpenJournal(); !errors.Is(err, errServerClosed) {
+				t.Fatalf("OpenJournal after Close = %v, want errServerClosed", err)
+			}
+			if _, err := s.rawJournal(); !errors.Is(err, errServerClosed) {
+				t.Fatalf("rawJournal after Close = %v, want errServerClosed", err)
+			}
+			if j := s.openJournal.Load(); j != nil {
+				t.Fatal("a pool was published after Close")
+			}
+			if _, err := os.Stat(path); !openFirst && !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("journal.db was created after Close: %v", err)
+			}
+			if err := s.Close(); err != nil {
+				t.Fatalf("second Close: %v", err)
+			}
+		})
 	}
 }

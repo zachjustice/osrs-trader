@@ -146,12 +146,15 @@ type Server struct {
 	openErr      error
 	openErrAt    time.Time
 	openFailures int
-	cfg          *config.Config
-	market       Market
-	generations  *generationLoader
-	interval     time.Duration
-	logger       *log.Logger
-	taxRules     matching.TaxRules
+	// journalClosed is the terminal state Close records under journalMu: no
+	// later Open may create or publish a pool for a shut-down Server.
+	journalClosed bool
+	cfg           *config.Config
+	market        Market
+	generations   *generationLoader
+	interval      time.Duration
+	logger        *log.Logger
+	taxRules      matching.TaxRules
 
 	// SecureHandler checks the canonical origin and per-pattern policy.
 	security SecurityConfig
@@ -346,6 +349,9 @@ func (s *Server) rawJournal() (*journal.Journal, error) {
 // openJournalLocked opens the pool on first use and caches it on s.journal.
 // Callers must hold s.journalMu.
 func (s *Server) openJournalLocked() (*journal.Journal, error) {
+	if s.journalClosed {
+		return nil, errServerClosed
+	}
 	if s.journal != nil {
 		return s.journal, nil
 	}
@@ -367,6 +373,10 @@ func (s *Server) openJournalLocked() (*journal.Journal, error) {
 	return opened, nil
 }
 
+// errServerClosed refuses a journal Open after Close, including one from a
+// handler still running past its response deadline.
+var errServerClosed = errors.New("web: server is closed")
+
 // openRetryCooldown is how long a failed lazy journal Open is remembered
 // before the next request may try again: 5 seconds after the first failure,
 // doubling with each consecutive one up to 5 minutes, so a persistently failing
@@ -380,12 +390,14 @@ func openRetryCooldown(failures int) time.Duration {
 }
 
 // Close cancels and joins mail delivery and Quote evaluation before closing
-// the journal. Stop HTTP and the generation loader first.
+// the journal. Stop HTTP and the generation loader first. Close is terminal
+// and idempotent: the journal stays closed.
 func (s *Server) Close() error {
 	s.mailQueue.close()
 	s.quoteEvals.close()
 	s.journalMu.Lock()
 	defer s.journalMu.Unlock()
+	s.journalClosed = true
 	if s.journal == nil {
 		return nil
 	}
