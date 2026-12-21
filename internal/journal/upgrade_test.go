@@ -498,6 +498,7 @@ var upgradeFixtures = map[int]func(t *testing.T, db *sql.DB){
 	55: seedV53Rows,
 	56: seedV53Rows,
 	57: seedV57Rows,
+	58: seedV57Rows,
 }
 
 func seedV57Rows(t *testing.T, db *sql.DB) {
@@ -686,8 +687,18 @@ func seedV24Rows(t *testing.T, db *sql.DB) {
 func seedV25Rows(t *testing.T, db *sql.DB) {
 	t.Helper()
 	seedV24Rows(t, db)
+	var version int
+	if err := db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	end := 86400005
+	if version >= 58 {
+		end = 604800005
+	}
+	if _, err := db.Exec(`INSERT INTO usage_windows (user_id, opened_at_ms, ends_at_ms) VALUES ('u1', 5, ?)`, end); err != nil {
+		t.Fatal(err)
+	}
 	for _, stmt := range []string{
-		`INSERT INTO usage_windows (user_id, opened_at_ms, ends_at_ms) VALUES ('u1', 5, 86400005)`,
 		`INSERT INTO usage_ideas (user_id, window_opened_at_ms, character_id, item_id, first_served_at_ms, last_served_at_ms)
 			VALUES ('u1', 5, 'c1', 561, 10, 10)`,
 		`INSERT INTO usage_uses (user_id, window_opened_at_ms, character_id, item_id, recorded_at_ms) VALUES ('u1', 5, 'c1', 561, 11)`,
