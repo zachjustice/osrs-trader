@@ -56,7 +56,6 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.UnaryOperator;
-import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
@@ -293,7 +292,6 @@ public class FlipCopilotPlugin extends Plugin
 	// and uploads never wait behind the session's or RuneLite's executors.
 	private EvidenceDelivery evidenceDelivery;
 	private ScheduledExecutorService evidenceExecutor;
-	private ExecutorService recordingExecutor;
 	private PersonalRecommendations personal;
 	// The Account's on-demand Quotes (Viewing item, pinned item, in-game
 	// highlighters through QuoteCache); null until the session starts.
@@ -961,12 +959,6 @@ public class FlipCopilotPlugin extends Plugin
 	 */
 	private void startEvidenceDelivery()
 	{
-		recordingExecutor = Executors.newSingleThreadExecutor(task -> {
-			Thread thread = new Thread(task, "flip-copilot-recording");
-			thread.setDaemon(true);
-			return thread;
-		});
-		offerTracker.setRecordingExecutors(recordingExecutor, clientThread::invokeLater);
 		evidenceExecutor = Executors.newSingleThreadScheduledExecutor(task -> {
 			Thread thread = new Thread(task, "flip-copilot-evidence");
 			thread.setDaemon(true);
@@ -3265,11 +3257,6 @@ public class FlipCopilotPlugin extends Plugin
 		geOverviewHighlighter.unregister(eventBus);
 		overlayManager.remove(shiftedOfferOverlay);
 		offerTracker.unregister(eventBus);
-		if (recordingExecutor != null)
-		{
-			recordingExecutor.shutdown();
-			recordingExecutor = null;
-		}
 		clientToolbar.removeNavigation(navButton);
 		currentItems = Collections.emptyList();
 		session.startNewSession();

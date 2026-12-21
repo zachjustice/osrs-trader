@@ -3,6 +3,7 @@ package com.flipcopilot.offers;
 import com.flipcopilot.api.DetectedCharacter;
 import java.io.IOException;
 import java.util.Map;
+import net.runelite.api.GameState;
 import net.runelite.client.util.Filepath;
 
 /**
@@ -54,10 +55,10 @@ final class OfferRecording
 		return stopped;
 	}
 
-	void gameChanged(boolean interrupt, boolean clear)
+	void gameChanged(GameState state)
 	{
-		if (interrupt) evidence.interruptPlacementChecks();
-		if (clear) pass.clearGameSnapshots();
+		if (state != GameState.LOADING) evidence.interruptPlacementChecks();
+		if (state == GameState.HOPPING || state == GameState.LOADING) pass.clearGameSnapshots();
 	}
 
 	boolean slots(OfferObservation.SlotsResponse view, boolean loggedIn, long now) throws IOException

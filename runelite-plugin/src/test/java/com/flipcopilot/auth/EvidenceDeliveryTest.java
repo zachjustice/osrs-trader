@@ -95,6 +95,7 @@ public class EvidenceDeliveryTest
 	private Path root;
 	private FlipApiClient api;
 	private OfferTracker tracker;
+	private java.util.concurrent.Executor recordingWork = Runnable::run;
 	private EvidenceDelivery delivery;
 
 	@Before
@@ -123,7 +124,7 @@ public class EvidenceDeliveryTest
 
 	private void openTracker() throws Exception
 	{
-		tracker = new OfferTracker(null, null);
+		tracker = new OfferTracker(null, null, task -> recordingWork.execute(task), Runnable::run);
 		tracker.configureAuthenticated(evidenceRoot());
 		Field clock = OfferTracker.class.getDeclaredField("clock");
 		clock.setAccessible(true);
@@ -143,7 +144,7 @@ public class EvidenceDeliveryTest
 	{
 		immediateDelivery = true;
 		ArrayDeque<Runnable> writes = new ArrayDeque<>();
-		tracker.setRecordingExecutors(writes::add, Runnable::run);
+		recordingWork = writes::add;
 		change(0, offer(GrandExchangeOfferState.BUYING, 554, 0, 10));
 		change(0, offer(GrandExchangeOfferState.BOUGHT, 554, 10, 10));
 		writes.remove().run();
@@ -161,7 +162,7 @@ public class EvidenceDeliveryTest
 	{
 		immediateDelivery = true;
 		ArrayDeque<Runnable> writes = new ArrayDeque<>();
-		tracker.setRecordingExecutors(writes::add, Runnable::run);
+		recordingWork = writes::add;
 		change(0, offer(GrandExchangeOfferState.BUYING, 554, 0, 10));
 		change(0, offer(GrandExchangeOfferState.BOUGHT, 554, 10, 10));
 		Path path = Files.createDirectory(outbox());

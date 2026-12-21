@@ -154,9 +154,11 @@ public class OfferTrackerTest
 	private final ArrayDeque<Runnable> writes = new ArrayDeque<>();
 	private final ArrayDeque<Runnable> callbacks = new ArrayDeque<>();
 
+	private Executor recordingWork = writes::add;
+
 	private void startQueuedRecording() throws Exception
 	{
-		tracker.setRecordingExecutors(writes::add, callbacks::add);
+		tracker = new OfferTracker(null, null, task -> recordingWork.execute(task), callbacks::add);
 		tracker.configureAuthenticated(evidenceRoot());
 		tracker.connected("https://example.com", "account-a", "device-a");
 		emptyServer(tracker);
@@ -181,10 +183,10 @@ public class OfferTrackerTest
 		startQueuedRecording();
 		ExecutorService recorder = Executors.newSingleThreadExecutor();
 		CountDownLatch started = new CountDownLatch(1);
-		tracker.setRecordingExecutors(task -> recorder.execute(() -> {
+		recordingWork = task -> recorder.execute(() -> {
 			started.countDown();
 			task.run();
-		}), callbacks::add);
+		});
 		try
 		{
 			Filepath outbox = tracker.authenticatedOutboxPath();
@@ -234,6 +236,34 @@ public class OfferTrackerTest
 		assertFalse(tracker.characterVerified());
 		assertNull(tracker.heldBuyPrice(555));
 		assertEquals(List.of("posted", "terminal"), kinds(new OfferObservationOutbox().readAll(second)));
+	}
+
+	@Test
+	public void renewedDetectionSettlesTheLatestCheckWithoutReopening() throws Exception
+	{
+		startQueuedRecording();
+		tracker.characterLogout();
+		List<Integer> settled = new ArrayList<>();
+		tracker.connectedInGame(A, () -> settled.add(1));
+		tracker.connectedInGame(A, () -> settled.add(2));
+		drainRecording();
+		assertEquals(List.of(2), settled);
+	}
+
+	@Test
+	public void reenableReadsTheLastWriteAcceptedBeforeShutdown() throws Exception
+	{
+		startQueuedRecording();
+		EventBus bus = new EventBus();
+		tracker.register(bus);
+		liveCallback(tracker, 0, offer(GrandExchangeOfferState.BOUGHT, 554, 5, 10, 10));
+		tracker.unregister(bus);
+		tracker.configureAuthenticated(evidenceRoot());
+		tracker.register(bus);
+		tracker.connected("https://example.com", "account-a", "device-a");
+		tracker.connectedInGame(A);
+		drainRecording();
+		assertEquals(Long.valueOf(5), tracker.heldBuyPrice(554));
 	}
 
 	@Test

@@ -6,6 +6,9 @@ import com.flipcopilot.auth.SessionView;
 import java.io.IOException;
 import java.util.Arrays;
 import java.util.concurrent.Executor;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.LongSupplier;
 import java.util.function.UnaryOperator;
@@ -21,6 +24,7 @@ import net.runelite.api.ItemComposition;
 import net.runelite.api.events.GameStateChanged;
 import net.runelite.api.events.GameTick;
 import net.runelite.api.events.GrandExchangeOfferChanged;
+import net.runelite.client.callback.ClientThread;
 import net.runelite.client.eventbus.EventBus;
 import net.runelite.client.eventbus.Subscribe;
 import net.runelite.client.game.ItemManager;
@@ -74,8 +78,11 @@ public class OfferTracker
 	LongSupplier clock = System::currentTimeMillis;
 
 	private volatile Filepath root;
-	private Executor worker = Runnable::run;
-	private Executor clientThread = Runnable::run;
+	private final Executor worker;
+	private final Executor clientThread;
+	// Client thread only. A membership recheck can supersede detection during
+	// an open. Only the opening that wins the binding CAS runs this callback.
+	private Runnable latestCheck;
 	private final AtomicReference<RecordingBinding> binding = new AtomicReference<>(RecordingBinding.DISCONNECTED);
 	private volatile EvidenceDelivery evidenceDelivery;
 	private volatile SlotReader slotReader;
@@ -85,10 +92,30 @@ public class OfferTracker
 	private final CapturedOffer[] liveSlots = new CapturedOffer[SlotReconciliation.SLOTS];
 
 	@Inject
+	OfferTracker(Client client, ItemManager itemManager, ClientThread clientThread)
+	{
+		// One FIFO for the singleton's lifetime. Re-enabling must queue behind
+		// writes from before shutdown. The thread exits when the queue stays idle.
+		this(client, itemManager, new ThreadPoolExecutor(0, 1, 30, TimeUnit.SECONDS,
+			new LinkedBlockingQueue<>(), task -> {
+				Thread thread = new Thread(task, "flip-copilot-recording");
+				thread.setDaemon(true);
+				return thread;
+			}), clientThread::invokeLater);
+	}
+
+	/** Synchronous harness for tests that drive one event at a time. */
 	public OfferTracker(Client client, ItemManager itemManager)
+	{
+		this(client, itemManager, Runnable::run, Runnable::run);
+	}
+
+	public OfferTracker(Client client, ItemManager itemManager, Executor worker, Executor clientThread)
 	{
 		this.client = client;
 		this.itemManager = itemManager;
+		this.worker = worker;
+		this.clientThread = clientThread;
 	}
 
 	/** Names the root the partitions live under. Must precede {@link #register}. */
@@ -96,13 +123,6 @@ public class OfferTracker
 	{
 		transition(b -> RecordingBinding.DISCONNECTED);
 		this.root = root;
-	}
-
-	/** Installed at startup before registration. Tests can script both queues. */
-	public void setRecordingExecutors(Executor worker, Executor clientThread)
-	{
-		this.worker = worker;
-		this.clientThread = clientThread;
 	}
 
 	/**
@@ -181,8 +201,15 @@ public class OfferTracker
 
 	public void connectedInGame(DetectedCharacter character, Runnable settled)
 	{
-		if (binding.get().login() != null)
+		RecordingBinding current = binding.get();
+		if (current.phase() == RecordingBinding.Phase.OPENING)
 		{
+			latestCheck = settled;
+			return;
+		}
+		if (current.isRecording())
+		{
+			settled.run();
 			return;
 		}
 		startLogin(character, settled);
@@ -257,6 +284,7 @@ public class OfferTracker
 			settled.run();
 			return;
 		}
+		latestCheck = settled;
 		worker.execute(() -> {
 			RecordingBinding result;
 			try
@@ -276,8 +304,10 @@ public class OfferTracker
 			RecordingBinding completed = result;
 			clientThread.execute(() -> {
 				if (!binding.compareAndSet(opening, completed)) return;
+				Runnable check = latestCheck;
+				latestCheck = null;
 				if (completed.isRecording()) reconcileSlots(login, completed.partition());
-				settled.run();
+				check.run();
 			});
 		});
 	}
@@ -454,8 +484,7 @@ public class OfferTracker
 		OfferRecording login = binding.get().login();
 		if (login != null && state != GameState.LOGGED_IN)
 		{
-			worker.execute(() -> login.gameChanged(state != GameState.LOADING,
-				state == GameState.HOPPING || state == GameState.LOADING));
+			worker.execute(() -> login.gameChanged(state));
 		}
 		if (state == GameState.HOPPING) clearLiveSlots();
 		if (event.getGameState() == GameState.LOGIN_SCREEN)

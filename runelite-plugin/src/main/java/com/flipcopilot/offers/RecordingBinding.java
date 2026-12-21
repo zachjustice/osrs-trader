@@ -89,7 +89,6 @@ final class RecordingBinding
 		return phase == Phase.RECORDING;
 	}
 
-
 	boolean isConnectedAs(String origin, String userId, String deviceId)
 	{
 		return partition != null && Objects.equals(partition[0], origin)
