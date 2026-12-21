@@ -250,17 +250,13 @@ func TestSizeSearchCeilingOnAFractionalCapacity(t *testing.T) {
 		t.Fatalf("capacity %v, want 10.25", got)
 	}
 
-	// A single recent bucket with this volume contributes eight units over
-	// a one-hour horizon after the same decayed-grid normalization SizeQty
-	// uses. The order-fill ladder above is deliberately separate: it makes
-	// the search bound's historical capacity a fractional 10.25 units.
+	// This market observed 45.77380850372517 units on each side in its most
+	// recent five-minute bucket. Over the intended one-hour scenario that
+	// yields an eight-unit full flow. Keep the observed volume literal: it is
+	// market evidence, rather than a value derived from SizeQty's decay
+	// settings, so a change to those settings moves this outcome.
 	const horizonH = 1.0
-	var gridWeight float64
-	for age := 0; age < 288; age++ {
-		gridWeight += math.Pow(0.5, float64(age)*Bucket5mHours/VolumeHalfLifeH)
-	}
-	flowPerBucket := 8 * gridWeight / (horizonH / Bucket5mHours)
-	s := exampleMarketVolumes(map[int]float64{287: flowPerBucket})
+	s := exampleMarketVolumes(map[int]float64{287: 45.77380850372517})
 	curve, err := estimators.NewFillCurve(s, series.Bid, 100, estimators.NewWindow(horizonH), exampleNow, estimators.BuyQueueShare)
 	if err != nil {
 		t.Fatal(err)
