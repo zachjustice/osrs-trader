@@ -66,7 +66,7 @@ import org.slf4j.LoggerFactory;
  * <b>Threads.</b> Every method and every {@link Context} and {@link Listener}
  * call runs on the {@code ui} executor (the EDT in the plugin). HTTP runs on
  * OkHttp's dispatcher and hops back to {@code ui}. Nothing here reads the game
- * client: Fill and Focus stay direct-action-only, and no reply opens or writes
+ * client: Fill stays direct-action-only, and no reply opens or writes
  * a Grand Exchange prompt.
  */
 public final class PersonalRecommendations

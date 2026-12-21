@@ -16,7 +16,12 @@ import com.flipcopilot.auth.SessionView;
 import com.flipcopilot.auth.SessionViews;
 import com.flipcopilot.api.SellGuidance;
 import com.flipcopilot.api.ShortlistItem;
+import com.flipcopilot.fill.OfferFiller;
 import com.flipcopilot.ui.FlipCopilotPanel;
+import java.awt.Canvas;
+import java.awt.event.KeyEvent;
+import net.runelite.client.config.Keybind;
+import net.runelite.client.input.KeyListener;
 import com.flipcopilot.ui.TradeHorizonTier;
 import com.google.gson.Gson;
 import java.lang.reflect.Field;
@@ -66,6 +71,57 @@ public class FlipCopilotPluginTest
 		assertFalse(names.contains("serverHost"));
 		assertFalse(names.contains("serverPort"));
 		assertEquals("", new FlipCopilotConfig() { }.serverOrigin());
+	}
+
+	@Test
+	public void enterAcceptsThePromptEvenWhenConfiguredAsFill() throws Exception
+	{
+		FlipCopilotPlugin plugin = new FlipCopilotPlugin();
+		AtomicReference<Keybind> binding = new AtomicReference<>(new Keybind(KeyEvent.VK_ENTER, 0));
+		setField(plugin, "config", new FlipCopilotConfig()
+		{
+			@Override
+			public Keybind fillHotkey()
+			{
+				return binding.get();
+			}
+		});
+		setField(plugin, "client", java.lang.reflect.Proxy.newProxyInstance(
+			getClass().getClassLoader(), new Class<?>[] {net.runelite.api.Client.class},
+			(proxy, method, args) -> 7)); // Open quantity prompt.
+		AtomicInteger fills = new AtomicInteger();
+		setField(plugin, "offerFiller", new OfferFiller(null, null)
+		{
+			@Override
+			public boolean fillSuggestion()
+			{
+				fills.incrementAndGet();
+				return true;
+			}
+		});
+		KeyListener listener = (KeyListener) getField(plugin, "hotkeyListener");
+		KeyEvent enter = keyPress(KeyEvent.VK_ENTER, '\n');
+		listener.keyPressed(enter);
+		assertFalse(enter.isConsumed());
+		assertEquals(0, fills.get());
+
+		binding.set(new Keybind(KeyEvent.VK_E, 0));
+		KeyEvent fill = keyPress(KeyEvent.VK_E, 'e');
+		listener.keyPressed(fill);
+		assertTrue(fill.isConsumed());
+		assertEquals(1, fills.get());
+	}
+
+	private static KeyEvent keyPress(int code, char character)
+	{
+		return new KeyEvent(new Canvas(), KeyEvent.KEY_PRESSED, 0, 0, code, character)
+		{
+			@Override
+			public int getExtendedKeyCode()
+			{
+				return getKeyCode();
+			}
+		};
 	}
 
 	@Test
