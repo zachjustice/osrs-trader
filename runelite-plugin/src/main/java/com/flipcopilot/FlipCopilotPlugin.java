@@ -1243,7 +1243,7 @@ public class FlipCopilotPlugin extends Plugin
 				{
 					return applyInactiveAccess(character, revision);
 				}
-			}, accessRevision::incrementAndGet, () -> adviceMode);
+			}, accessRevision::incrementAndGet, () -> adviceMode, () -> gameSession.get().contextGeneration());
 		quoteCache.setPersonalSource(new QuoteCache.PersonalSource()
 		{
 			@Override

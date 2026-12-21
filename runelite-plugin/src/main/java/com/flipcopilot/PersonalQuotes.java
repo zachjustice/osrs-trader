@@ -105,7 +105,8 @@ import org.slf4j.LoggerFactory;
  * any thread (the highlighters read on the client thread, the Sidebar on the
  * EDT); all state is under one lock, and no call out runs while a reply
  * waits for it. {@link Listener} calls run on the {@code ui} executor, after
- * the state they report is in place. Nothing here reads the game client or
+ * the state they report is in place, if the game-context generation has not
+ * been retired since the request. Nothing here reads the game client or
  * touches a Grand Exchange prompt: a Quote only ever changes what the Sidebar
  * and the highlighters show, and Fill and Focus stay direct-action-only
  * (ADR-0004).
@@ -180,6 +181,7 @@ public final class PersonalQuotes
 	private final Scheduler scheduler;
 	private final Listener listener;
 	private final LongSupplier accessRevision;
+	private final LongSupplier contextGeneration;
 	private final Supplier<AdviceMode> mode;
 
 	private final Object lock = new Object();
@@ -201,7 +203,7 @@ public final class PersonalQuotes
 	private long wakeSeq;
 
 	public PersonalQuotes(FlipApiClient api, PluginSession session, Executor ui, Clock clock, Scheduler scheduler,
-		Listener listener, LongSupplier accessRevision, Supplier<AdviceMode> mode)
+		Listener listener, LongSupplier accessRevision, Supplier<AdviceMode> mode, LongSupplier contextGeneration)
 	{
 		this.api = api;
 		this.session = session;
@@ -211,6 +213,7 @@ public final class PersonalQuotes
 		this.listener = listener;
 		this.accessRevision = accessRevision;
 		this.mode = mode;
+		this.contextGeneration = contextGeneration;
 	}
 
 	/**
@@ -337,6 +340,7 @@ public final class PersonalQuotes
 			return;
 		}
 		long revision = accessRevision.getAsLong();
+		long generation = contextGeneration.getAsLong();
 		askedAt.put(key, revision);
 		LiveContext live = key.context;
 		api.fetchQuote(auth.credential(), key.itemId, key.horizonMinutes, live.gold(), live.freeSlots(), live.activeOffers(),
@@ -346,22 +350,22 @@ public final class PersonalQuotes
 				@Override
 				public void onSuccess(PersonalQuote quote)
 				{
-					received(auth, key, flight, quote, revision);
+					received(auth, key, flight, quote, revision, generation);
 				}
 
 				@Override
 				public void onFailure(IOException e)
 				{
-					refused(auth, key, flight, e, revision);
+					refused(auth, key, flight, e, revision, generation);
 				}
 			});
 	}
 
-	private void received(SessionAuthorization auth, Key key, FetchState.Ticket flight, PersonalQuote quote, long revision)
+	private void received(SessionAuthorization auth, Key key, FetchState.Ticket flight, PersonalQuote quote, long revision, long generation)
 	{
 		synchronized (lock)
 		{
-			if (!settle(key, flight, auth))
+			if (!settle(key, flight, auth, generation))
 			{
 				return;
 			}
@@ -379,12 +383,12 @@ public final class PersonalQuotes
 		}
 		CharacterAccess access = quote.currentAccess();
 		Long resetAtMs = quote.allowance() == null ? null : quote.allowance().windowEndMs();
-		ui.execute(() -> listener.onAnswer(access, quote.isExhausted(), resetAtMs, revision));
-		ui.execute(listener::onChanged);
-		ui.execute(listener::onAvailable);
+		deliver(generation, () -> listener.onAnswer(access, quote.isExhausted(), resetAtMs, revision));
+		deliver(generation, listener::onChanged);
+		deliver(generation, listener::onAvailable);
 	}
 
-	private void refused(SessionAuthorization auth, Key key, FetchState.Ticket flight, IOException failure, long revision)
+	private void refused(SessionAuthorization auth, Key key, FetchState.Ticket flight, IOException failure, long revision, long generation)
 	{
 		TransportException transport = failure instanceof TransportException ? (TransportException) failure : null;
 		if (transport != null && transport.kind() == TransportException.Kind.AUTHENTICATION)
@@ -398,7 +402,7 @@ public final class PersonalQuotes
 		boolean unreachable = false;
 		synchronized (lock)
 		{
-			if (!settle(key, flight, auth))
+			if (!settle(key, flight, auth, generation))
 			{
 				return;
 			}
@@ -438,7 +442,7 @@ public final class PersonalQuotes
 		if (transport != null && transport.kind() == TransportException.Kind.CHARACTER_INACTIVE)
 		{
 			CharacterDetection.Character character = transport.character();
-			ui.execute(() -> {
+			deliver(generation, () -> {
 				if (listener.onInactive(character, revision))
 				{
 					synchronized (lock)
@@ -453,22 +457,33 @@ public final class PersonalQuotes
 			});
 			return;
 		}
-		ui.execute(listener::onChanged);
+		deliver(generation, listener::onChanged);
 		if (unreachable)
 		{
-			ui.execute(listener::onUnavailable);
+			deliver(generation, listener::onUnavailable);
 		}
 	}
 
+	/** A reply that has already been queued still belongs to the game context that asked for it. */
+	private void deliver(long generation, Runnable callback)
+	{
+		ui.execute(() -> {
+			if (contextGeneration.getAsLong() == generation)
+			{
+				callback.run();
+			}
+		});
+	}
+
 	/** Ends a call's flight; false when its reply must be dropped (a reset, or the session moved on). */
-	private boolean settle(Key key, FetchState.Ticket flight, SessionAuthorization auth)
+	private boolean settle(Key key, FetchState.Ticket flight, SessionAuthorization auth, long generation)
 	{
 		FetchState fetch = fetches.get(key);
 		if (fetch == null || !fetch.settle(flight))
 		{
 			return false;
 		}
-		return session.isCurrent(auth);
+		return session.isCurrent(auth) && contextGeneration.getAsLong() == generation;
 	}
 
 	private boolean anyInFlight()
