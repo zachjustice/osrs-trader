@@ -59,16 +59,17 @@ public class BuyOfferHighlighter
 	private final QuoteCache quoteCache;
 	private final TaxConfigCache taxConfigCache;
 
-	private final PaintedWidget chatboxInput = new PaintedWidget();
-	private final PaintedWidget priceField = new PaintedWidget();
+	private final OfferWidgetColors colors;
 
 	@Inject
-	public BuyOfferHighlighter(Client client, ClientThread clientThread, QuoteCache quoteCache, TaxConfigCache taxConfigCache)
+	public BuyOfferHighlighter(Client client, ClientThread clientThread, QuoteCache quoteCache, TaxConfigCache taxConfigCache,
+		OfferWidgetColors colors)
 	{
 		this.client = client;
 		this.clientThread = clientThread;
 		this.quoteCache = quoteCache;
 		this.taxConfigCache = taxConfigCache;
+		this.colors = colors;
 	}
 
 	public void register(EventBus eventBus)
@@ -85,8 +86,8 @@ public class BuyOfferHighlighter
 	{
 		eventBus.unregister(this);
 		clientThread.invoke(() -> {
-			priceField.release();
-			chatboxInput.release();
+			colors.priceField.release(PaintedWidget.Owner.BUY);
+			colors.chatboxInput.release(PaintedWidget.Owner.BUY);
 		});
 	}
 
@@ -111,7 +112,7 @@ public class BuyOfferHighlighter
 		}
 		else
 		{
-			chatboxInput.release();
+			colors.chatboxInput.release(PaintedWidget.Owner.BUY);
 		}
 	}
 
@@ -158,10 +159,10 @@ public class BuyOfferHighlighter
 		// itself is visible.
 		if (field == null || field.isHidden() || !isBuyOfferOpen())
 		{
-			priceField.release();
+			colors.priceField.release(PaintedWidget.Owner.BUY);
 			return;
 		}
-		int defaultColor = priceField.claim(field);
+		int defaultColor = colors.priceField.claim(PaintedWidget.Owner.BUY, field);
 
 		int itemId = client.getVarpValue(VARP_CURRENT_GE_ITEM);
 		applyBreakEvenColor(field, itemId, defaultColor);
@@ -172,10 +173,10 @@ public class BuyOfferHighlighter
 		Widget input = client.getWidget(CHATBOX_GROUP, CHATBOX_FULL_INPUT_CHILD);
 		if (input == null)
 		{
-			chatboxInput.release();
+			colors.chatboxInput.release(PaintedWidget.Owner.BUY);
 			return;
 		}
-		int defaultColor = chatboxInput.claim(input);
+		int defaultColor = colors.chatboxInput.claim(PaintedWidget.Owner.BUY, input);
 
 		int itemId = client.getVarpValue(VARP_CURRENT_GE_ITEM);
 		applyBreakEvenColor(input, itemId, defaultColor);

@@ -79,16 +79,17 @@ public class SellOfferHighlighter
 	private final LastBuyPriceCache lastBuyPriceCache;
 	private final TaxConfigCache taxConfigCache;
 
-	private final PaintedWidget chatboxInput = new PaintedWidget();
-	private final PaintedWidget priceField = new PaintedWidget();
+	private final OfferWidgetColors colors;
 
 	@Inject
-	public SellOfferHighlighter(Client client, ClientThread clientThread, LastBuyPriceCache lastBuyPriceCache, TaxConfigCache taxConfigCache)
+	public SellOfferHighlighter(Client client, ClientThread clientThread, LastBuyPriceCache lastBuyPriceCache, TaxConfigCache taxConfigCache,
+		OfferWidgetColors colors)
 	{
 		this.client = client;
 		this.clientThread = clientThread;
 		this.lastBuyPriceCache = lastBuyPriceCache;
 		this.taxConfigCache = taxConfigCache;
+		this.colors = colors;
 	}
 
 	public void register(EventBus eventBus)
@@ -105,8 +106,8 @@ public class SellOfferHighlighter
 	{
 		eventBus.unregister(this);
 		clientThread.invoke(() -> {
-			priceField.release();
-			chatboxInput.release();
+			colors.priceField.release(PaintedWidget.Owner.SELL);
+			colors.chatboxInput.release(PaintedWidget.Owner.SELL);
 		});
 	}
 
@@ -131,7 +132,7 @@ public class SellOfferHighlighter
 		}
 		else
 		{
-			chatboxInput.release();
+			colors.chatboxInput.release(PaintedWidget.Owner.SELL);
 		}
 	}
 
@@ -179,10 +180,10 @@ public class SellOfferHighlighter
 		// child under the offer container hides/shows together.
 		if (field == null || field.isHidden() || !isSellOfferOpen())
 		{
-			priceField.release();
+			colors.priceField.release(PaintedWidget.Owner.SELL);
 			return;
 		}
-		int defaultColor = priceField.claim(field);
+		int defaultColor = colors.priceField.claim(PaintedWidget.Owner.SELL, field);
 
 		int itemId = client.getVarpValue(VARP_CURRENT_GE_ITEM);
 		applyBreakEvenColor(field, itemId, defaultColor);
@@ -193,10 +194,10 @@ public class SellOfferHighlighter
 		Widget input = client.getWidget(CHATBOX_GROUP, CHATBOX_FULL_INPUT_CHILD);
 		if (input == null)
 		{
-			chatboxInput.release();
+			colors.chatboxInput.release(PaintedWidget.Owner.SELL);
 			return;
 		}
-		int defaultColor = chatboxInput.claim(input);
+		int defaultColor = colors.chatboxInput.claim(PaintedWidget.Owner.SELL, input);
 
 		int itemId = client.getVarpValue(VARP_CURRENT_GE_ITEM);
 		applyBreakEvenColor(input, itemId, defaultColor);

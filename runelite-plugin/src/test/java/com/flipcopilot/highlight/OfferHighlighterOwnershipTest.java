@@ -24,12 +24,13 @@ public class OfferHighlighterOwnershipTest
 	private static final int CHATBOX_BLACK = 0x000000;
 	private static final int REPLACEMENT_COLOR = 0x123456;
 	private static final int BLUE = SellOfferHighlighter.HIGHLIGHT_BLUE.getRGB();
+	private static final int RED = SellOfferHighlighter.HIGHLIGHT_RED.getRGB();
 
 	@Test
 	public void unregisteringTheBuyHighlighterRestoresOnlyThePaintedWidgets()
 	{
 		GeScreen screen = new GeScreen("Buy offer", "500 coins", "500");
-		BuyOfferHighlighter highlighter = new BuyOfferHighlighter(screen.client(), immediateClientThread(), quotes(), taxes());
+		BuyOfferHighlighter highlighter = new BuyOfferHighlighter(screen.client(), immediateClientThread(), quotes(), taxes(), new OfferWidgetColors());
 		assertUnregisterRestoresOnlyPaintedWidgets(screen, () -> highlighter.onGameTick(null), highlighter::register, highlighter::unregister);
 	}
 
@@ -37,7 +38,7 @@ public class OfferHighlighterOwnershipTest
 	public void unregisteringTheSellHighlighterRestoresOnlyThePaintedWidgets()
 	{
 		GeScreen screen = new GeScreen("Sell offer", "200 coins", "200");
-		SellOfferHighlighter highlighter = new SellOfferHighlighter(screen.client(), immediateClientThread(), lastBuys(), taxes());
+		SellOfferHighlighter highlighter = new SellOfferHighlighter(screen.client(), immediateClientThread(), lastBuys(), taxes(), new OfferWidgetColors());
 		assertUnregisterRestoresOnlyPaintedWidgets(screen, () -> highlighter.onGameTick(null), highlighter::register, highlighter::unregister);
 	}
 
@@ -45,7 +46,7 @@ public class OfferHighlighterOwnershipTest
 	public void aReplacedWidgetIsRestoredAndTheReplacementKeepsItsOwnColor()
 	{
 		GeScreen screen = new GeScreen("Sell offer", "200 coins", "200");
-		SellOfferHighlighter highlighter = new SellOfferHighlighter(screen.client(), immediateClientThread(), lastBuys(), taxes());
+		SellOfferHighlighter highlighter = new SellOfferHighlighter(screen.client(), immediateClientThread(), lastBuys(), taxes(), new OfferWidgetColors());
 		FakeWidget original = screen.input;
 
 		highlighter.onGameTick(null);
@@ -60,6 +61,38 @@ public class OfferHighlighterOwnershipTest
 		highlighter.onGameTick(null);
 		assertEquals("closing restores the replacement's own color, not the replaced widget's", REPLACEMENT_COLOR, replacement.textColor);
 		assertEquals(CHATBOX_BLACK, original.textColor);
+	}
+
+	@Test
+	public void aBuyToSellTransitionTransfersOwnershipOfReusedWidgets()
+	{
+		GeScreen screen = new GeScreen("Buy offer", "50 coins", "50");
+		Client client = screen.client();
+		OfferWidgetColors sharedColors = new OfferWidgetColors();
+		BuyOfferHighlighter buy = new BuyOfferHighlighter(client, immediateClientThread(), quotes(), taxes(), sharedColors);
+		SellOfferHighlighter sell = new SellOfferHighlighter(client, immediateClientThread(), lastBuys(), taxes(), sharedColors);
+		EventBus eventBus = new EventBus();
+		sell.register(eventBus);
+		buy.register(eventBus);
+
+		sell.onGameTick(null);
+		buy.onGameTick(null);
+		assertEquals(BLUE, screen.priceField.textColor);
+		assertEquals(BLUE, screen.input.textColor);
+
+		// Sell handles the same tick first, before Buy can release its highlight.
+		screen.offerType.text = "Sell offer";
+		sell.onGameTick(null);
+		buy.onGameTick(null);
+		assertEquals(RED, screen.priceField.textColor);
+		assertEquals(RED, screen.input.textColor);
+
+		buy.unregister(eventBus);
+		assertEquals(RED, screen.priceField.textColor);
+		assertEquals(RED, screen.input.textColor);
+		sell.unregister(eventBus);
+		assertEquals(GAME_YELLOW, screen.priceField.textColor);
+		assertEquals(CHATBOX_BLACK, screen.input.textColor);
 	}
 
 	private static void assertUnregisterRestoresOnlyPaintedWidgets(GeScreen screen, Runnable tick,
@@ -209,7 +242,7 @@ public class OfferHighlighterOwnershipTest
 	private static final class FakeWidget
 	{
 		private final Widget widget;
-		private final String text;
+		private String text;
 		private int textColor;
 		private int colorWrites;
 
