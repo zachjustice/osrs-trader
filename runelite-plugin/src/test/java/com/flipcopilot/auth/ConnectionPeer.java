@@ -1,5 +1,7 @@
 package com.flipcopilot.auth;
 
+import static net.runelite.http.api.RuneLiteAPI.GSON;
+
 import com.flipcopilot.FlipCopilotPlugin;
 import com.flipcopilot.GameSession;
 import com.flipcopilot.api.FlipApiClient;
@@ -195,7 +197,7 @@ public final class ConnectionPeer
 		AtomicReference<GameSession> current = (AtomicReference<GameSession>) gameSession.get(plugin);
 		current.set(GameSession.initial().login().accountRead(1L).membershipRead(14).validate());
 		set(plugin, "apiClient", new FlipApiClient(null, new Gson()));
-		set(plugin, "offerTracker", new OfferTracker(client, null));
+		set(plugin, "offerTracker", new OfferTracker(client, null, GSON));
 		set(plugin, "panel", new FlipCopilotPanel(() -> { }, window -> { }, tier -> { }));
 		set(plugin, "lastBuyPriceCache", new LastBuyPriceCache());
 		set(plugin, "quoteCache", new QuoteCache(null));

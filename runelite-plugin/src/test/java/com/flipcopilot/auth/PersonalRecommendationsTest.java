@@ -2,6 +2,7 @@ package com.flipcopilot.auth;
 
 import static com.flipcopilot.auth.SessionHarness.DEVICE_B;
 import static com.flipcopilot.auth.SessionHarness.me;
+import static net.runelite.http.api.RuneLiteAPI.GSON;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNotNull;
@@ -1019,7 +1020,7 @@ public class PersonalRecommendationsTest
 			}
 		};
 		FlipCopilotPlugin plugin = new FlipCopilotPlugin();
-		OfferTracker tracker = new OfferTracker(null, null);
+		OfferTracker tracker = new OfferTracker(null, null, GSON);
 		tracker.configureAuthenticated(SessionHarness.pluginPath(temp.getRoot().toPath().resolve("cadence-evidence")));
 		tracker.connected(h.origin(), "u-1", SessionHarness.DEVICE_A);
 		tracker.characterLogin(SessionHarness.CHARACTER);

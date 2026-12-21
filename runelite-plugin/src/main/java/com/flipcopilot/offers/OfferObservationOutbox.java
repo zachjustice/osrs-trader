@@ -54,7 +54,12 @@ public class OfferObservationOutbox
 	// this monitor first. A thread already holding a partition re-enters it.
 	private static final ConcurrentHashMap<Filepath, ReentrantLock> PROCESS_LOCKS = new ConcurrentHashMap<>();
 	private static final ThreadLocal<Map<Filepath, PartitionLock>> HELD = ThreadLocal.withInitial(HashMap::new);
-	private final Gson gson = new Gson();
+	private final Gson gson;
+
+	public OfferObservationOutbox(Gson gson)
+	{
+		this.gson = gson;
+	}
 
 	/**
 	 * Takes the partition lock of {@code directory}, waiting for another

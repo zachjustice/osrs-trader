@@ -96,13 +96,13 @@ final class PartitionedOfferEvidence
 	private static final String SEQUENCES_FILE = "offer-observation-sequences.json";
 	private static final String DEAD_LETTER_FILE = "offer-observations.dead-letter.jsonl";
 	private static final String UNRESOLVED_FILE = "offer-observations.unresolved.jsonl";
-	private static final Gson GSON = new Gson();
 	// The server's fill audit reads an unfilled observation this long after
 	// posting as resting evidence (calibrate restingEvidenceMillis).
 	static final long PLACEMENT_CHECK_MS = 3_000;
 	// The fill audit's fixed UTC grid (calibrate observationBucketMillis).
 	static final long PERIOD_MS = 300_000;
-	private final OfferObservationOutbox outbox = new OfferObservationOutbox();
+	private final Gson gson;
+	private final OfferObservationOutbox outbox;
 	private final Filepath root;
 	private Binding binding;
 	private String characterBinding;
@@ -157,9 +157,11 @@ final class PartitionedOfferEvidence
 	{
 	}
 
-	PartitionedOfferEvidence(Filepath root)
+	PartitionedOfferEvidence(Gson gson, Filepath root)
 	{
+		this.gson = gson;
 		this.root = root;
+		this.outbox = new OfferObservationOutbox(gson);
 	}
 
 	void connected(String origin, String userId)
@@ -198,13 +200,13 @@ final class PartitionedOfferEvidence
 		{
 			characterBinding = key;
 			characterId = id;
-			Map<String, Long> loadedSequences = readSequenceCheckpoint(selectedSequences, binding, key, id, false);
+			Map<String, Long> loadedSequences = readSequenceCheckpoint(gson, selectedSequences, binding, key, id, false);
 			if (selectedSnapshot.exists())
 			{
 				OfferSnapshot saved;
 				try
 				{
-					saved = GSON.fromJson(readString(selectedSnapshot), OfferSnapshot.class);
+					saved = gson.fromJson(readString(selectedSnapshot), OfferSnapshot.class);
 				}
 				catch (RuntimeException e)
 				{
@@ -307,7 +309,7 @@ final class PartitionedOfferEvidence
 				}
 			}
 		}
-		Marker saved = readMarker(marker);
+		Marker saved = readMarker(gson, marker);
 		if (saved == null || saved.formatVersion != FORMAT_VERSION || !binding.matches(saved)
 			|| !key.equals(saved.characterBinding) || !id.equals(saved.characterId))
 		{
@@ -593,7 +595,7 @@ final class PartitionedOfferEvidence
 		// high-water mark another process (or a delivery repair) saved.
 		try (OfferObservationOutbox.PartitionLock ignored = OfferObservationOutbox.lock(outboxPath.getParent()))
 		{
-			readSequenceCheckpoint(sequencePath, binding, characterBinding, characterId, false)
+			readSequenceCheckpoint(gson, sequencePath, binding, characterBinding, characterId, false)
 				.forEach((uuid, seq) -> highWater.merge(uuid, seq, Math::max));
 			event.offerSeq = highWater.getOrDefault(parent.uuid, -1L) + 1;
 			outbox.append(outboxPath, pending);
@@ -625,7 +627,7 @@ final class PartitionedOfferEvidence
 	 * pending events and Offer snapshot back in; {@code strict} callers have
 	 * only the queue and so must not replace one.
 	 */
-	private static Map<String, Long> readSequenceCheckpoint(Filepath path, Binding binding, String selectedCharacter,
+	private static Map<String, Long> readSequenceCheckpoint(Gson gson, Filepath path, Binding binding, String selectedCharacter,
 		String selectedId, boolean strict) throws IOException
 	{
 		if (!path.exists())
@@ -635,7 +637,7 @@ final class PartitionedOfferEvidence
 		SequenceCheckpoint saved;
 		try
 		{
-			saved = GSON.fromJson(readString(path), SequenceCheckpoint.class);
+			saved = gson.fromJson(readString(path), SequenceCheckpoint.class);
 		}
 		catch (RuntimeException e)
 		{
@@ -665,7 +667,7 @@ final class PartitionedOfferEvidence
 
 	private void writeSequenceCheckpoint(Filepath path) throws IOException
 	{
-		writeAtomic(path, GSON.toJson(new SequenceCheckpoint(binding, characterBinding, characterId, highWater)));
+		writeAtomic(path, gson.toJson(new SequenceCheckpoint(binding, characterBinding, characterId, highWater)));
 	}
 
 	private static Filepath accountDirectory(Filepath root, Binding binding)
@@ -673,11 +675,11 @@ final class PartitionedOfferEvidence
 		return root.joinSegment(digest(binding.origin + "\n" + binding.userId));
 	}
 
-	private static Marker readMarker(Filepath marker) throws IOException
+	private static Marker readMarker(Gson gson, Filepath marker) throws IOException
 	{
 		try
 		{
-			return GSON.fromJson(readString(marker), Marker.class);
+			return gson.fromJson(readString(marker), Marker.class);
 		}
 		catch (RuntimeException e)
 		{
@@ -690,7 +692,7 @@ final class PartitionedOfferEvidence
 	 * order. A directory without a readable marker for exactly this identity
 	 * is skipped, never read or delivered.
 	 */
-	static List<Partition> selectAll(Filepath root, String origin, String userId) throws IOException
+	static List<Partition> selectAll(Gson gson, Filepath root, String origin, String userId) throws IOException
 	{
 		Binding binding = new Binding(ServerOrigin.parse(origin).toString(), userId);
 		Filepath account = accountDirectory(root, binding);
@@ -711,7 +713,7 @@ final class PartitionedOfferEvidence
 				Marker saved;
 				try
 				{
-					saved = readMarker(marker);
+					saved = readMarker(gson, marker);
 				}
 				catch (IOException e)
 				{
@@ -723,7 +725,7 @@ final class PartitionedOfferEvidence
 				{
 					continue;
 				}
-				result.add(new Partition(binding, saved.characterBinding, saved.characterId, directory));
+				result.add(new Partition(gson, binding, saved.characterBinding, saved.characterId, directory));
 			}
 		}
 		result.sort(java.util.Comparator.comparing(partition -> partition.characterId));
@@ -740,12 +742,14 @@ final class PartitionedOfferEvidence
 		final Filepath deadLetter;
 		final Filepath unresolved;
 		private final Filepath sequences;
+		private final Gson gson;
 
-		private Partition(Binding binding, String characterBinding, String characterId, Filepath directory)
+		private Partition(Gson gson, Binding binding, String characterBinding, String characterId, Filepath directory)
 		{
 			this.binding = binding;
 			this.characterBinding = characterBinding;
 			this.characterId = characterId;
+			this.gson = gson;
 			this.outbox = directory.joinSegment(OUTBOX_FILE);
 			this.sequences = directory.joinSegment(SEQUENCES_FILE);
 			this.deadLetter = directory.joinSegment(DEAD_LETTER_FILE);
@@ -771,7 +775,7 @@ final class PartitionedOfferEvidence
 		{
 			try (OfferObservationOutbox.PartitionLock ignored = OfferObservationOutbox.lock(outbox.getParent()))
 			{
-				Map<String, Long> saved = readSequenceCheckpoint(sequences, binding, characterBinding, characterId, true);
+				Map<String, Long> saved = readSequenceCheckpoint(gson, sequences, binding, characterBinding, characterId, true);
 				Map<String, Long> covered = new HashMap<>(saved);
 				for (OfferObservationOutbox.PendingEvent event : pending)
 				{
@@ -779,7 +783,7 @@ final class PartitionedOfferEvidence
 				}
 				if (!covered.equals(saved) || !sequences.exists())
 				{
-					writeAtomic(sequences, GSON.toJson(new SequenceCheckpoint(binding, characterBinding, characterId,
+					writeAtomic(sequences, gson.toJson(new SequenceCheckpoint(binding, characterBinding, characterId,
 						covered)));
 				}
 			}
@@ -833,7 +837,7 @@ final class PartitionedOfferEvidence
 	private void writeMarker(Filepath path, Marker marker) throws IOException
 	{
 		createDirectoryDurably(path.getParent());
-		writeAtomic(path, GSON.toJson(marker));
+		writeAtomic(path, gson.toJson(marker));
 	}
 
 	private static void createDirectoryDurably(Filepath directory) throws IOException
@@ -876,7 +880,7 @@ final class PartitionedOfferEvidence
 		}
 		try (OfferObservationOutbox.PartitionLock ignored = OfferObservationOutbox.lock(snapshotPath.getParent()))
 		{
-			writeAtomic(snapshotPath, GSON.toJson(new OfferSnapshot(binding, characterBinding, characterId,
+			writeAtomic(snapshotPath, gson.toJson(new OfferSnapshot(binding, characterBinding, characterId,
 				new ArrayList<>(allOffers.values()), occupants)));
 		}
 	}

@@ -1,5 +1,7 @@
 package com.flipcopilot;
 
+import static net.runelite.http.api.RuneLiteAPI.GSON;
+
 import net.runelite.api.GameState;
 import net.runelite.api.ItemContainer;
 import net.runelite.api.GrandExchangeOffer;
@@ -392,7 +394,7 @@ public class FlipCopilotPluginTest
 		com.flipcopilot.auth.PluginSession.Listener previous = plugin.sessionListener();
 		setField(plugin, "panel", new FlipCopilotPanel(() -> { }, window -> { }, tier -> { }));
 		setField(plugin, "sessionPhase", SessionView.Phase.CONNECTED);
-		setField(plugin, "offerTracker", new com.flipcopilot.offers.OfferTracker(null, null));
+		setField(plugin, "offerTracker", new com.flipcopilot.offers.OfferTracker(null, null, GSON));
 		setField(plugin, "shownFirstSessionView", true);
 
 		previous.onChange(SessionViews.of(SessionView.Phase.STOPPED, SessionView.Outcome.NONE));
@@ -405,7 +407,7 @@ public class FlipCopilotPluginTest
 		FlipCopilotPlugin plugin = new FlipCopilotPlugin();
 		FlipCopilotPanel panel = new FlipCopilotPanel(() -> { }, window -> { }, tier -> { });
 		setField(plugin, "panel", panel);
-		setField(plugin, "offerTracker", new com.flipcopilot.offers.OfferTracker(null, null));
+		setField(plugin, "offerTracker", new com.flipcopilot.offers.OfferTracker(null, null, GSON));
 		setField(plugin, "config", (FlipCopilotConfig) java.lang.reflect.Proxy.newProxyInstance(
 			getClass().getClassLoader(), new Class<?>[] {FlipCopilotConfig.class},
 			(proxy, method, args) -> "serverOrigin".equals(method.getName()) ? "https://example.com" : null));
