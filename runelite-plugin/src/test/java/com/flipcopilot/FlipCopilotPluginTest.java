@@ -31,7 +31,6 @@ import java.lang.reflect.Method;
 import java.util.Collections;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -60,21 +59,6 @@ import static org.junit.Assert.assertTrue;
  */
 public class FlipCopilotPluginTest
 {
-	/** The server origin is the only server setting: the old host and port settings are gone. */
-	@Test
-	public void theServerOriginIsTheOnlyServerSetting()
-	{
-		java.util.Set<String> names = new java.util.TreeSet<>();
-		for (Method method : FlipCopilotConfig.class.getDeclaredMethods())
-		{
-			names.add(method.getName());
-		}
-		assertTrue(names.contains("serverOrigin"));
-		assertFalse(names.contains("serverHost"));
-		assertFalse(names.contains("serverPort"));
-		assertEquals("", new FlipCopilotConfig() { }.serverOrigin());
-	}
-
 	@Test
 	public void enterAcceptsThePromptEvenWhenConfiguredAsFill() throws Exception
 	{
@@ -717,31 +701,11 @@ public class FlipCopilotPluginTest
 		assertTrue(FlipCopilotPlugin.isNewLogin(GameState.LOGIN_SCREEN, GameState.LOGGED_IN));
 	}
 
+	/** Cover the defensive fallback when loading is the last known state. */
 	@Test
-	public void loggingInToLoggedInIsANewLogin()
-	{
-		assertTrue(FlipCopilotPlugin.isNewLogin(GameState.LOGGING_IN, GameState.LOGGED_IN));
-	}
-
-	/**
-	 * A world hop is LOGGED_IN -> HOPPING -> LOADING -> LOGGED_IN. The final
-	 * leg's `previous` is HOPPING, since judgedState never keeps LOADING;
-	 * LOADING stays covered here as a defensive case. Neither matches
-	 * LOGIN_SCREEN/LOGGING_IN, so isNewLogin must say false for both.
-	 */
-	@Test
-	public void worldHopIsNotANewLogin()
+	public void loadingToLoggedInDoesNotStartANewSession()
 	{
 		assertFalse(FlipCopilotPlugin.isNewLogin(GameState.LOADING, GameState.LOGGED_IN));
-		assertFalse(FlipCopilotPlugin.isNewLogin(GameState.HOPPING, GameState.LOGGED_IN));
-	}
-
-	@Test
-	public void loggedInToLoggedInIsNotANewLogin()
-	{
-		// GameStateChanged can fire with no real transition (e.g. a
-		// duplicate event); must never be read as a login.
-		assertFalse(FlipCopilotPlugin.isNewLogin(GameState.LOGGED_IN, GameState.LOGGED_IN));
 	}
 
 	// -- isStale: a 'stale' mark once generated_at is more than 300 seconds

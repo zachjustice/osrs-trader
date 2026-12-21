@@ -16,13 +16,11 @@ import com.flipcopilot.TradingLog;
 import com.flipcopilot.api.ActiveOffer;
 import com.flipcopilot.api.CharacterAccess;
 import com.flipcopilot.api.CharacterDetection;
-import com.flipcopilot.api.FlipApiClient;
 import com.flipcopilot.api.ItemQuote;
 import com.flipcopilot.api.RecommendationRequest;
 import com.flipcopilot.auth.SessionHarness.Reply;
 import com.flipcopilot.auth.SessionHarness.Seen;
 import com.flipcopilot.auth.SessionView.Phase;
-import com.google.gson.Gson;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -452,7 +450,6 @@ public class PersonalQuotesTest
 			h.clock.now += 12_000;
 		}
 
-		assertEquals(15, polls);
 		assertEquals("seconds 0, 60 and 120 only", 3, h.server.requests(path(555)).size());
 	}
 

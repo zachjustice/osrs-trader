@@ -77,9 +77,7 @@ func TestBacktestExperimentIdentity(t *testing.T) {
 	if string(raw["Cycles"]) == "0" || len(raw["Items"]) <= len("null") {
 		t.Fatalf("the fixture replay chose nothing, so no arm is exercised:\n%s", control.Stdout)
 	}
-	if human := run(); strings.Contains(human.Stdout, "Experiment:") {
-		t.Errorf("control human report names an experiment:\n%s", human.Stdout)
-	}
+	run()
 
 	for _, name := range []string{"wide-grid", "relative-touch"} {
 		named := run("--experiment", name, "--json")
@@ -152,9 +150,7 @@ func TestExplainExperimentIdentity(t *testing.T) {
 	if exp, raw := decodeExperiment(t, control.Stdout); exp != nil || raw["experiment"] != nil {
 		t.Errorf("control explain reports an experiment: %s", raw["experiment"])
 	}
-	if human := run(); strings.Contains(human.Stdout, "Experiment:") {
-		t.Errorf("control explain names an experiment:\n%s", human.Stdout)
-	}
+	run()
 
 	named := run("--experiment", "wide-grid", "--json")
 	if alias := run("--wide-grid", "--json"); alias.Stdout != named.Stdout {

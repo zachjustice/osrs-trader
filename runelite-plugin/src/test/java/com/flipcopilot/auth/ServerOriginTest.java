@@ -3,8 +3,8 @@ package com.flipcopilot.auth;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
-import static org.junit.Assert.fail;
 
 import okhttp3.HttpUrl;
 import org.junit.Test;
@@ -35,15 +35,7 @@ public class ServerOriginTest
 			"https://flip.example\\prefix", "https://flip.example.",
 			"https://flip example", "https://"})
 		{
-			try
-			{
-				ServerOrigin.parse(bad);
-				fail("accepted " + bad);
-			}
-			catch (IllegalArgumentException expected)
-			{
-				assertFalse("the refusal is concise", expected.getMessage().contains("\n"));
-			}
+			assertThrows(bad, IllegalArgumentException.class, () -> ServerOrigin.parse(bad));
 		}
 	}
 

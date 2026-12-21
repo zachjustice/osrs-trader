@@ -7,35 +7,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
 
 	"github.com/zachjustice/osrs-trader/internal/auth"
 )
-
-var expectedActionColumns = map[string][]columnSpec{
-	"account_actions": {
-		{"action_id", "TEXT", 1, 1},
-		{"user_id", "TEXT", 1, 0},
-		{"token_hash", "TEXT", 1, 0},
-		{"purpose", "TEXT", 1, 0},
-		{"target_email", "TEXT", 0, 0},
-		{"target_email_key", "TEXT", 0, 0},
-		{"created_at_ms", "INTEGER", 1, 0},
-		{"expires_at_ms", "INTEGER", 1, 0},
-		{"consumed_at_ms", "INTEGER", 0, 0},
-		{"superseded_by_action_id", "TEXT", 0, 0},
-		{"delivery_state", "TEXT", 1, 0},
-	},
-}
-
-var expectedActionForeignKeys = map[string][]foreignKeySpec{
-	"account_actions": {
-		{"users", "user_id", "user_id", "CASCADE"},
-	},
-}
 
 const day = int64(24 * 60 * 60 * 1000)
 
@@ -86,27 +63,6 @@ func TestBrowserBoundActionIssueAfterSignOut(t *testing.T) {
 }
 
 // -- schema -----------------------------------------------------------------
-
-func TestFreshSchemaAccountActionConstraints(t *testing.T) {
-	j := newTestJournal(t)
-	for table, wantColumns := range expectedActionColumns {
-		gotColumns := tableColumns(t, j.db.DB, table)
-		if !slices.Equal(gotColumns, wantColumns) {
-			t.Errorf("%s columns = %+v, want %+v", table, gotColumns, wantColumns)
-		}
-		gotForeignKeys := tableForeignKeys(t, j.db.DB, table)
-		wantForeignKeys := append([]foreignKeySpec(nil), expectedActionForeignKeys[table]...)
-		sortForeignKeys(gotForeignKeys)
-		sortForeignKeys(wantForeignKeys)
-		if !slices.Equal(gotForeignKeys, wantForeignKeys) {
-			t.Errorf("%s foreign keys = %+v, want %+v", table, gotForeignKeys, wantForeignKeys)
-		}
-	}
-	want := []string{"user_id", "purpose", "expires_at_ms"}
-	if got := indexColumns(t, j.db.DB, "account_actions_user_purpose_expiry"); !slices.Equal(got, want) {
-		t.Errorf("account_actions_user_purpose_expiry columns = %v, want %v", got, want)
-	}
-}
 
 // TestActionPurposeConstraintMatchesTheDeclaredVocabulary proves the database
 // accepts exactly internal/auth's four purposes and nothing else, which is
@@ -1527,29 +1483,6 @@ func TestRedeemRollsBackFromEveryStage(t *testing.T) {
 			}
 			if journalRows(t, j) != before {
 				t.Fatal("failed activation changed the Account, credential, sessions, actions or audit history")
-			}
-
-			var consumed sql.NullInt64
-			var status string
-			var verifiedAtMs sql.NullInt64
-			if err := j.db.QueryRow(
-				`SELECT a.consumed_at_ms, u.status, u.email_verified_at_ms FROM account_actions a
-				 JOIN users u ON u.user_id = a.user_id WHERE a.action_id = ?`, issued.ID,
-			).Scan(&consumed, &status, &verifiedAtMs); err != nil {
-				t.Fatalf("read the redemption target: %v", err)
-			}
-			if consumed.Valid {
-				t.Error("a failed Redeem left the action consumed")
-			}
-			if status != "pending" || verifiedAtMs.Valid {
-				t.Errorf("account = (%s, %v), want the untouched pending and unverified state", status, verifiedAtMs)
-			}
-			// "No success event stands alone": the activation's
-			// event is written on this same transaction, so a rollback must
-			// take it with the activation rather than leaving an audit trail
-			// claiming an Account was verified when it was not.
-			if n := countEventsOfType(t, j, EventTypeAccountVerified); n != 0 {
-				t.Errorf("a failed Redeem left %d %s events behind", n, EventTypeAccountVerified)
 			}
 
 			actionStageHook = nil

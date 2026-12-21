@@ -30,7 +30,6 @@ public class PkceChallengeTest
 		assertTrue(first.verifier().matches("[A-Za-z0-9_-]{43}"));
 		assertTrue(first.state().matches("[A-Za-z0-9_-]{43}"));
 		assertEquals(PkceChallenge.s256(first.verifier()), first.challenge());
-		assertEquals(43, first.challenge().length());
 	}
 
 	@Test

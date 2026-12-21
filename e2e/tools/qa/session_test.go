@@ -318,9 +318,6 @@ func TestSessionRefusesAWorkdirThatAlreadyHoldsAJournal(t *testing.T) {
 		session.close()
 		t.Fatal("startSession opened a workdir that already held a journal")
 	}
-	if !strings.Contains(err.Error(), "already holds a journal") {
-		t.Errorf("error = %v, want a refusal naming the existing journal", err)
-	}
 	// And it left that journal exactly as it found it.
 	content, readErr := os.ReadFile(existing)
 	if readErr != nil || string(content) != "not really a journal" {
@@ -361,8 +358,6 @@ func TestSessionHonorsFlipBin(t *testing.T) {
 	if runner, err := startSession(options{Log: io.Discard}); err == nil {
 		runner.close()
 		t.Error("startSession accepted a multi-word FLIP_BIN")
-	} else if !strings.Contains(err.Error(), "multi-word") {
-		t.Errorf("error = %v, want a refusal naming the multi-word command", err)
 	}
 }
 

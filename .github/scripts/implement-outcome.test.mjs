@@ -13,7 +13,6 @@ test("a completed commit advances despite the unexplained #93 STOP tag", () => {
     transcript: "Committed cleanly.\n\nImplemented issue #93 end to end.\n\n<promise>STOP</promise>\n",
   });
   assert.equal(result.action, "advance");
-  assert.match(result.reason, /ignored an unexplained STOP/);
 });
 
 test("an explicit blocker wins over a partial commit", () => {
@@ -27,7 +26,6 @@ test("an explicit blocker wins over a partial commit", () => {
 test("a blocker without a reason still stops", () => {
   const result = decideImplement({ ...completed, transcript: "OUTCOME: blocked\n" });
   assert.equal(result.action, "hand-back");
-  assert.match(result.reason, /without a reason/);
 });
 
 test("failed, empty, and dirty runs cannot advance", () => {

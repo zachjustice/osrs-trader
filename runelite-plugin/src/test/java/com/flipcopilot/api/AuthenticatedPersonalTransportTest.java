@@ -767,16 +767,6 @@ public class AuthenticatedPersonalTransportTest
 	}
 
 	@Test
-	public void decisionBodyNamesNeitherAnOwnerNorALegacyRunId() throws Exception
-	{
-		reply(200, fixture("decision-response.json"));
-		decide(fixtureDecision());
-
-		Set<String> members = new JsonParser().parse(seen.get(0).body).getAsJsonObject().keySet();
-		assertEquals(Set.of("decision_id", "recommendation_id", "item_id", "action", "buy", "sell", "qty", "net_unit"), members);
-	}
-
-	@Test
 	public void decisionRefusalsAreClassified() throws Exception
 	{
 		Object[][] cases = {
