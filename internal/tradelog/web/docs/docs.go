@@ -1220,7 +1220,7 @@ const docTemplate = `{
                         "BrowserSession": []
                     }
                 ],
-                "description": "Verified Browser with CSRF. A mutation key is scoped to the Account and fixed input. A pending intent is saved before redirect; paid access waits for server reconciliation. Clients cannot supply a Stripe Customer, Price, quantity or amount. While a renewal is unpaid, in grace or after it, the answer is 409 payment_overdue: paying the overdue invoice through the portal restores the plan instead.",
+                "description": "Verified Browser with CSRF. A mutation key is scoped to the Account and fixed input. Replaying a key resumes the same Checkout only while that purchase is pending and its Checkout unexpired; otherwise next is status and url is the purchase's status page, and no replacement Checkout is created. A pending intent is saved before redirect; paid access waits for server reconciliation. Clients cannot supply a Stripe Customer, Price, quantity or amount. While a renewal is unpaid, in grace or after it, the answer is 409 payment_overdue: paying the overdue invoice through the portal restores the plan instead.",
                 "consumes": [
                     "application/json"
                 ],
@@ -3170,7 +3170,7 @@ const docTemplate = `{
                         }
                     },
                     "409": {
-                        "description": "the Character's access state changed while serving the Quote (access_changed); request fresh advice",
+                        "description": "the Character's access state or assignment changed while serving the Quote (access_changed); request fresh advice",
                         "schema": {
                             "$ref": "#/definitions/web.errorBody"
                         }
@@ -3286,7 +3286,7 @@ const docTemplate = `{
                         }
                     },
                     "409": {
-                        "description": "the Idempotency-Key already answered a different request for this Account and Character (code idempotency_key_reused; nothing is saved), or the Character's access decision changed since the stored response was committed (code access_changed); start a new logical request under a fresh Idempotency-Key",
+                        "description": "the Idempotency-Key already answered a different request for this Account and Character (code idempotency_key_reused; nothing is saved), or the Character's access decision or assignment changed while serving or since the stored response was committed, or the stored assignment is unknown (code access_changed); start a new logical request under a fresh Idempotency-Key",
                         "schema": {
                             "$ref": "#/definitions/web.errorBody"
                         }
@@ -6511,6 +6511,14 @@ const docTemplate = `{
         "web.checkoutResponse": {
             "type": "object",
             "properties": {
+                "next": {
+                    "description": "Next says what URL leads to: the purchase's Checkout while it is live,\notherwise the purchase's status page.",
+                    "type": "string",
+                    "enum": [
+                        "checkout",
+                        "status"
+                    ]
+                },
                 "purchase_id": {
                     "type": "string"
                 },

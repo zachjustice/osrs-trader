@@ -111,7 +111,7 @@ type quoteResponse struct {
 // @Failure      401  {object}  errorBody
 // @Failure      403  {object}  adviceForbiddenBody  "inactive Character (character_inactive, carrying the Character with its current access_decision, billing_notice, allowance and slot_capacity), or insufficient scope (insufficient_scope, the plain error body)"
 // @Failure      404  {object}  errorBody  "unknown or foreign Character, or unknown item id"
-// @Failure      409  {object}  errorBody  "the Character's access state changed while serving the Quote (access_changed); request fresh advice"
+// @Failure      409  {object}  errorBody  "the Character's access state or assignment changed while serving the Quote (access_changed); request fresh advice"
 // @Failure      422  {object}  errorBody
 // @Failure      429  {object}  errorBody  "Quote allowance exhausted for this Account; Retry-After gives the whole seconds to wait"
 // @Failure      500  {object}  errorBody
@@ -123,9 +123,12 @@ func (s *Server) handleQuote(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	decision, allowed := s.adviceDecision(w, r, j, pf)
+	decision, assignmentID, allowed := s.adviceDecision(w, r, j, pf)
 	if !allowed {
 		return
+	}
+	if s.adviceAfterPreflight != nil {
+		s.adviceAfterPreflight()
 	}
 	req, detail, ok := s.decodeQuoteRequest(r)
 	if !ok {
@@ -208,7 +211,7 @@ func (s *Server) handleQuote(w http.ResponseWriter, r *http.Request) {
 
 	var response quoteResponse
 	usage, err := pf.ServeAdvice(r.Context(), nowMS, func(gate journal.AdviceGate) ([]int64, error) {
-		served, err := gatedDecision(decision, gate)
+		served, err := gatedDecision(decision, assignmentID, gate)
 		if err != nil {
 			return nil, err
 		}
@@ -228,14 +231,21 @@ func (s *Server) handleQuote(w http.ResponseWriter, r *http.Request) {
 				return nil, fmt.Errorf("read allocated Holdings: %w", err)
 			}
 			response.applySellGuidanceOnly(personal, holdings[ev.Item.ID])
-			return nil, nil
+			return nil, response.checkVariant()
 		}
 		response.applyPlan(personal, profile, capacity)
+		if err := response.checkVariant(); err != nil {
+			return nil, err
+		}
 		if response.offersNewBuy() {
 			return []int64{ev.Item.ID}, nil
 		}
 		return nil, nil
 	})
+	if errors.Is(err, journal.ErrAdviceAssignmentChanged) {
+		s.settleAssignmentChanged(w, r, j, pf)
+		return
+	}
 	if err != nil {
 		s.logRecommendationFailure("serve quote", err)
 		writeError(w, http.StatusInternalServerError, "could not quote the item")
@@ -247,11 +257,11 @@ func (s *Server) handleQuote(w http.ResponseWriter, r *http.Request) {
 	}
 	// The Account may have released or reassigned this Character while the
 	// Quote waited for the journal.
-	current, ok := s.adviceDecision(w, r, j, pf)
+	current, currentAssignmentID, ok := s.adviceDecision(w, r, j, pf)
 	if !ok {
 		return
 	}
-	if response.AccessDecision.State != current.AccessDecision.State {
+	if currentAssignmentID != assignmentID || response.AccessDecision.State != current.AccessDecision.State {
 		writeErrorCode(w, http.StatusConflict, "access_changed", "Character access changed; request fresh advice.")
 		return
 	}
@@ -355,6 +365,66 @@ func (q *quoteResponse) applyPlan(ev evaluate.Evaluation, profile evaluate.Profi
 // Offer of the game read is sized to zero, so it is never one.
 func (q *quoteResponse) offersNewBuy() bool {
 	return q.Rejected == nil && q.Qty != nil && *q.Qty > 0
+}
+
+// checkVariant reports a response that is not exactly one Quote variant, so
+// a mixed payload is a server failure rather than advice:
+//
+//   - sell-only (an access decision that offers no new buys): no buy price,
+//     plan quantity, net_unit, e_profit, score, full_qty, rejection,
+//     insta_buy, capacity reason or remaining buy limit; sell, insta_sell
+//     and sell_guidance only for an item whose allocated buys need action,
+//     with the guidance carrying the Quote's own sell price;
+//   - no proposal: every plan member null and not live_capped;
+//   - a proposal: every plan member present, 0 <= qty <= full_qty, live_capped
+//     exactly when qty differs from full_qty, and zero e_profit and score
+//     when nothing fits (a capped proposal of zero quantity).
+//
+// Neither buy variant carries sell_guidance. A proposal may still name a
+// rejection: the market priced it but a check failed.
+func (q *quoteResponse) checkVariant() error {
+	if !q.AccessDecision.OffersNewBuys() {
+		switch {
+		case q.Buy != nil || q.Qty != nil || q.NetUnit != nil || q.EProfit != nil || q.Score != nil || q.FullQty != nil:
+			return errors.New("sell-only Quote carries a buy plan")
+		case q.Rejected != nil || q.InstaBuy != nil || q.LiveCapped || len(q.CapacityReasons) != 0 || q.RemainingBuyLimit != 0:
+			return errors.New("sell-only Quote carries buy advice")
+		case q.SellGuidance == nil && (q.Sell != nil || q.InstaSell != nil):
+			return errors.New("sell-only Quote prices an item without sell guidance")
+		case q.SellGuidance != nil && !equalPtr(q.SellGuidance.Sell, q.Sell):
+			return errors.New("sell-only Quote's guidance disagrees with its sell price")
+		}
+		return nil
+	}
+	if q.SellGuidance != nil {
+		return errors.New("buy Quote carries sell guidance")
+	}
+	present := 0
+	for _, member := range []bool{q.Buy != nil, q.Sell != nil, q.Qty != nil, q.NetUnit != nil, q.EProfit != nil, q.Score != nil, q.FullQty != nil} {
+		if member {
+			present++
+		}
+	}
+	switch {
+	case present == 0:
+		if q.LiveCapped {
+			return errors.New("quote without a proposal is live_capped")
+		}
+		return nil
+	case present != 7:
+		return errors.New("quote carries part of a proposal")
+	case *q.Qty < 0 || *q.Qty > *q.FullQty:
+		return fmt.Errorf("quote qty %d is outside its full_qty %d", *q.Qty, *q.FullQty)
+	case q.LiveCapped != (*q.Qty != *q.FullQty):
+		return errors.New("quote live_capped disagrees with its quantities")
+	case *q.Qty == 0 && (*q.EProfit != 0 || *q.Score != 0):
+		return errors.New("zero-quantity Quote carries a profit or score")
+	}
+	return nil
+}
+
+func equalPtr[T comparable](a, b *T) bool {
+	return (a == nil) == (b == nil) && (a == nil || *a == *b)
 }
 
 // decodeQuoteRequest validates the whole request before anything personal is

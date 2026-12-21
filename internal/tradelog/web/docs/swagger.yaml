@@ -1574,6 +1574,14 @@ definitions:
     type: object
   web.checkoutResponse:
     properties:
+      next:
+        description: |-
+          Next says what URL leads to: the purchase's Checkout while it is live,
+          otherwise the purchase's status page.
+        enum:
+        - checkout
+        - status
+        type: string
       purchase_id:
         type: string
       url:
@@ -3164,11 +3172,13 @@ paths:
       consumes:
       - application/json
       description: 'Verified Browser with CSRF. A mutation key is scoped to the Account
-        and fixed input. A pending intent is saved before redirect; paid access waits
-        for server reconciliation. Clients cannot supply a Stripe Customer, Price,
-        quantity or amount. While a renewal is unpaid, in grace or after it, the answer
-        is 409 payment_overdue: paying the overdue invoice through the portal restores
-        the plan instead.'
+        and fixed input. Replaying a key resumes the same Checkout only while that
+        purchase is pending and its Checkout unexpired; otherwise next is status and
+        url is the purchase''s status page, and no replacement Checkout is created.
+        A pending intent is saved before redirect; paid access waits for server reconciliation.
+        Clients cannot supply a Stripe Customer, Price, quantity or amount. While
+        a renewal is unpaid, in grace or after it, the answer is 409 payment_overdue:
+        paying the overdue invoice through the portal restores the plan instead.'
       parameters:
       - description: Purchase
         in: body
@@ -4533,23 +4543,24 @@ paths:
         aliases, owner or device fields, unknown fields, query parameters and invalid
         numbers are 422 with nothing written. BOUGHT and SOLD Parents must have qty_filled
         equal to qty_total, while open BUYING and SELLING Parents must have a null
-        completed_at_ms. Each Parent merges monotonically into the Character''s Offer: item, side, price and total quantity are fixed on
-        first establishment, slot once from null, and origin is kept from first establishment
-        without being compared; fill and spend take their furthest value; state moves
-        open to terminal at most once; posted_at_ms and completed_at_ms keep their
-        earliest non-null value. A Parent behind current state is accepted with no
-        effect. A Parent that contradicts fixed identity or a terminal outcome changes
-        nothing and is counted in `unresolved`. A Parent that first establishes an
-        Offer is paired with an Offer on the other side of the adopted/non-adopted
-        line when exactly one has the same slot and fixed identity, is unpaired, has
-        non-adopted progress at or behind the adopted side''s first progress, and
-        was not reported departed by its posting device: the new Offer is then a retained
-        duplicate excluded from occupancy, matching and totals, and its later evidence
-        also advances the counted Offer. Several candidates make it an ambiguous duplicate,
-        whose Observations stay unresolved. `accepted` counts the Parents merged or
-        acknowledged as no-ops. Shares the per-device (36/min, burst 12) and per-Account
-        (60/min) upload budgets with POST /api/offer-observations. A counted buy Offer
-        this upload first stores is attributed, in the same transaction, to the latest
+        completed_at_ms. Each Parent merges monotonically into the Character''s Offer:
+        item, side, price and total quantity are fixed on first establishment, slot
+        once from null, and origin is kept from first establishment without being
+        compared; fill and spend take their furthest value; state moves open to terminal
+        at most once; posted_at_ms and completed_at_ms keep their earliest non-null
+        value. A Parent behind current state is accepted with no effect. A Parent
+        that contradicts fixed identity or a terminal outcome changes nothing and
+        is counted in `unresolved`. A Parent that first establishes an Offer is paired
+        with an Offer on the other side of the adopted/non-adopted line when exactly
+        one has the same slot and fixed identity, is unpaired, has non-adopted progress
+        at or behind the adopted side''s first progress, and was not reported departed
+        by its posting device: the new Offer is then a retained duplicate excluded
+        from occupancy, matching and totals, and its later evidence also advances
+        the counted Offer. Several candidates make it an ambiguous duplicate, whose
+        Observations stay unresolved. `accepted` counts the Parents merged or acknowledged
+        as no-ops. Shares the per-device (36/min, burst 12) and per-Account (60/min)
+        upload budgets with POST /api/offer-observations. A counted buy Offer this
+        upload first stores is attributed, in the same transaction, to the latest
         idea served to this Character for its item no later than its receipt and at
         most 24 hours earlier: that records one use in the idea''s Usage window (even
         one that has ended) and allocates the Offer to it. Later fills, repeats, duplicates,
@@ -4809,8 +4820,8 @@ paths:
           schema:
             $ref: '#/definitions/web.errorBody'
         "409":
-          description: the Character's access state changed while serving the Quote
-            (access_changed); request fresh advice
+          description: the Character's access state or assignment changed while serving
+            the Quote (access_changed); request fresh advice
           schema:
             $ref: '#/definitions/web.errorBody'
         "422":
@@ -4950,8 +4961,9 @@ paths:
         "409":
           description: the Idempotency-Key already answered a different request for
             this Account and Character (code idempotency_key_reused; nothing is saved),
-            or the Character's access decision changed since the stored response was
-            committed (code access_changed); start a new logical request under a fresh
+            or the Character's access decision or assignment changed while serving
+            or since the stored response was committed, or the stored assignment is
+            unknown (code access_changed); start a new logical request under a fresh
             Idempotency-Key
           schema:
             $ref: '#/definitions/web.errorBody'
