@@ -34,8 +34,12 @@ func TestFailedJournalOpenIsNotRetriedWithinTheCooldown(t *testing.T) {
 	s.journalMu.Lock()
 	s.openErrAt = s.openErrAt.Add(-time.Hour)
 	s.journalMu.Unlock()
-	if _, err := s.rawJournal(); err != nil {
+	opened, err := s.rawJournal()
+	if err != nil {
 		t.Fatalf("after the cooldown: %v", err)
+	}
+	if cached, err := s.rawJournal(); err != nil || cached != opened {
+		t.Fatalf("after a successful retry: got (%p, %v), want the same pool %p", cached, err, opened)
 	}
 }
 
@@ -52,13 +56,31 @@ func TestOpenRetryCooldownDoublesUpToACap(t *testing.T) {
 // Close is terminal: a handler still running past its response deadline, or a
 // late OpenJournal, must not open a pool the shut-down Server no longer owns.
 func TestClosedServerNeverReopensItsJournal(t *testing.T) {
-	for name, openFirst := range map[string]bool{"after opening": true, "before opening": false} {
-		t.Run(name, func(t *testing.T) {
+	for _, start := range []string{"before opening", "after opening", "during backoff", "after backoff expires"} {
+		t.Run(start, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "journal.db")
 			s := NewServer(Config{JournalPath: path})
-			if openFirst {
+			t.Cleanup(func() { _ = s.Close() })
+			switch start {
+			case "after opening":
 				if err := s.OpenJournal(); err != nil {
 					t.Fatal(err)
+				}
+			case "during backoff", "after backoff expires":
+				if err := os.WriteFile(path, []byte("not a database"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if err := s.OpenJournal(); err == nil {
+					t.Fatal("opening a corrupt file succeeded")
+				}
+				// Remove the corrupt file so an erroneous retry would create a pool.
+				if err := os.Remove(path); err != nil {
+					t.Fatal(err)
+				}
+				if start == "after backoff expires" {
+					s.journalMu.Lock()
+					s.openErrAt = s.openErrAt.Add(-time.Hour)
+					s.journalMu.Unlock()
 				}
 			}
 			if err := s.Close(); err != nil {
@@ -73,7 +95,7 @@ func TestClosedServerNeverReopensItsJournal(t *testing.T) {
 			if j := s.openJournal.Load(); j != nil {
 				t.Fatal("a pool was published after Close")
 			}
-			if _, err := os.Stat(path); !openFirst && !errors.Is(err, os.ErrNotExist) {
+			if _, err := os.Stat(path); start != "after opening" && !errors.Is(err, os.ErrNotExist) {
 				t.Fatalf("journal.db was created after Close: %v", err)
 			}
 			if err := s.Close(); err != nil {
