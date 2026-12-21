@@ -14,6 +14,8 @@ import net.runelite.client.callback.ClientThread;
 import org.junit.Test;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertArrayEquals;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
@@ -54,6 +56,7 @@ public class GeSearchSuggestionTest
 		assertEquals(4, layer.dynamicChildren.size());
 		assertEquals(124, layer.dynamicChildren.get(0).originalX);
 		assertEquals(20, layer.dynamicChildren.get(0).originalY);
+		assertClickable(layer.dynamicChildren.get(0), 554);
 	}
 
 	@Test
@@ -72,6 +75,7 @@ public class GeSearchSuggestionTest
 
 		assertEquals("Suggested item:", results.indexed.get(1).text);
 		assertEquals("Fire rune", results.indexed.get(2).text);
+		assertClickable(results.indexed.get(0), 554);
 		assertEquals("the native row is reused, so no second row may be created", 0, layer.dynamicChildren.size());
 	}
 
@@ -94,7 +98,7 @@ public class GeSearchSuggestionTest
 		FakeWidget results = new FakeWidget(WidgetType.LAYER);
 		results.parent = layer.widget;
 		AtomicReference<String> query = new AtomicReference<>("");
-		Client client = client(results, -1, 1, query);
+		Client client = client(results, 12900, 1, query);
 		GeSearchSuggestion suggestion = new GeSearchSuggestion(client, new ImmediateClientThread());
 
 		suggestion.show(fireRune());
@@ -129,14 +133,15 @@ public class GeSearchSuggestionTest
 		results.parent = layer.widget;
 		AtomicReference<String> query = new AtomicReference<>("");
 		GeSearchSuggestion suggestion = new GeSearchSuggestion(
-			client(results, -1, 1, query), new ImmediateClientThread());
+			client(results, 12900, 1, query), new ImmediateClientThread());
 
 		suggestion.show(fireRune());
 		query.set("fire");
 		suggestion.show(fireRune());
 		query.set("");
-		suggestion.show(fireRune());
+		suggestion.show(waterRune());
 
+		assertClickable(layer.dynamicChildren.get(0), 555);
 		assertEquals("the hidden rows are reused, not stacked", 4, layer.dynamicChildren.size());
 		for (FakeWidget child : layer.dynamicChildren)
 		{
@@ -165,42 +170,49 @@ public class GeSearchSuggestionTest
 	}
 
 	@Test
-	public void selectPreviousIgnoresAHiddenOwnRow()
-	{
-		FakeWidget layer = new FakeWidget(WidgetType.LAYER);
-		FakeWidget results = new FakeWidget(WidgetType.LAYER);
-		results.parent = layer.widget;
-		AtomicReference<String> query = new AtomicReference<>("");
-		List<String> clicks = new ArrayList<>();
-		Client client = client(results, -1, 1, query, clicks);
-		GeSearchSuggestion suggestion = new GeSearchSuggestion(client, new ImmediateClientThread());
-
-		suggestion.show(fireRune());
-		query.set("fire");
-		suggestion.show(fireRune());
-		suggestion.selectPrevious();
-
-		assertTrue("a hidden suggestion must not be selectable by hotkey", clicks.isEmpty());
-	}
-
-	@Test
-	public void clearHidesPluginOwnedSuggestionAndStopsItsHotkey()
+	public void hidingTheSearchResultsHidesTheSiblingSuggestion()
 	{
 		FakeWidget layer = new FakeWidget(WidgetType.LAYER);
 		FakeWidget results = new FakeWidget(WidgetType.TEXT);
 		results.parent = layer.widget;
-		List<String> clicks = new ArrayList<>();
 		GeSearchSuggestion suggestion = new GeSearchSuggestion(
-			client(results, -1, 1, new AtomicReference<>(""), clicks), new ImmediateClientThread());
+			client(results, -1, 1, new AtomicReference<>("")), new ImmediateClientThread());
 		suggestion.show(fireRune());
-		suggestion.clear();
-		suggestion.selectPrevious();
+		results.hidden = true;
+		suggestion.show(waterRune());
+
 		for (FakeWidget child : layer.dynamicChildren) assertTrue(child.hidden);
-		assertTrue(clicks.isEmpty());
 	}
 
 	@Test
-	public void clearHidesRewrittenNativeSuggestionAndStopsItsHotkey()
+	public void gameHiddenNativeRowIsNotMadeVisibleOrReplaced()
+	{
+		FakeWidget results = nativeResults();
+		results.indexed.get(0).hidden = true;
+		results.indexed.get(1).text = "Previous search:";
+		GeSearchSuggestion suggestion = new GeSearchSuggestion(
+			client(results, 12900), new ImmediateClientThread());
+		suggestion.show(fireRune());
+
+		assertTrue(results.indexed.get(0).hidden);
+		assertEquals("Previous search:", results.indexed.get(1).text);
+	}
+
+	@Test
+	public void clearHidesPluginOwnedSuggestion()
+	{
+		FakeWidget layer = new FakeWidget(WidgetType.LAYER);
+		FakeWidget results = new FakeWidget(WidgetType.TEXT);
+		results.parent = layer.widget;
+		GeSearchSuggestion suggestion = new GeSearchSuggestion(
+			client(results, -1, 1, new AtomicReference<>("")), new ImmediateClientThread());
+		suggestion.show(fireRune());
+		suggestion.clear();
+		for (FakeWidget child : layer.dynamicChildren) assertTrue(child.hidden);
+	}
+
+	@Test
+	public void clearHidesRewrittenNativeSuggestion()
 	{
 		FakeWidget layer = new FakeWidget(WidgetType.LAYER);
 		FakeWidget results = new FakeWidget(WidgetType.LAYER);
@@ -209,14 +221,71 @@ public class GeSearchSuggestionTest
 		{
 			results.indexed.put(i, new FakeWidget(WidgetType.TEXT));
 		}
-		List<String> clicks = new ArrayList<>();
 		GeSearchSuggestion suggestion = new GeSearchSuggestion(
-			client(results, 12900, 0, new AtomicReference<>(""), clicks), new ImmediateClientThread());
+			client(results, 12900, 0, new AtomicReference<>("")), new ImmediateClientThread());
 		suggestion.show(fireRune());
 		suggestion.clear();
-		suggestion.selectPrevious();
 		for (FakeWidget child : results.indexed.values()) assertTrue(child.hidden);
-		assertTrue(clicks.isEmpty());
+	}
+
+	@Test
+	public void aPartiallyGameHiddenNativeSuggestionCannotRetainTheOldCandidate()
+	{
+		FakeWidget results = nativeResults();
+		GeSearchSuggestion suggestion = new GeSearchSuggestion(
+			client(results, 12900), new ImmediateClientThread());
+		suggestion.show(fireRune());
+		results.indexed.get(3).hidden = true;
+		suggestion.show(waterRune());
+
+		for (FakeWidget child : results.indexed.values()) assertTrue(child.hidden);
+		suggestion.show(waterRune());
+		for (FakeWidget child : results.indexed.values()) assertTrue(child.hidden);
+
+		// The game reveals its icon without rebuilding the row.
+		results.indexed.get(3).hidden = false;
+		suggestion.show(waterRune());
+
+		for (FakeWidget child : results.indexed.values()) assertFalse(child.hidden);
+		assertEquals("Water rune", results.indexed.get(2).text);
+		assertClickable(results.indexed.get(0), 555);
+	}
+
+	@Test
+	public void aNewCandidateReplacesAClearedNativeSuggestion()
+	{
+		FakeWidget results = nativeResults();
+		GeSearchSuggestion suggestion = new GeSearchSuggestion(
+			client(results, 12900), new ImmediateClientThread());
+		suggestion.show(fireRune());
+		suggestion.clear();
+		suggestion.show(waterRune());
+
+		assertEquals("Water rune", results.indexed.get(2).text);
+		assertClickable(results.indexed.get(0), 555);
+	}
+
+	@Test
+	public void typingHidesARewrittenNativeRowUntilTheGameRebuildsResults()
+	{
+		FakeWidget results = nativeResults();
+		AtomicReference<String> query = new AtomicReference<>("");
+		GeSearchSuggestion suggestion = new GeSearchSuggestion(
+			client(results, 12900, 0, query), new ImmediateClientThread());
+		suggestion.show(fireRune());
+		query.set("water");
+		suggestion.show(fireRune());
+		for (FakeWidget child : results.indexed.values()) assertTrue(child.hidden);
+
+		// The game rebuilds the row as a real result, which remains visible.
+		for (FakeWidget child : results.indexed.values())
+		{
+			child.hidden = false;
+			child.text = "Water rune";
+			child.name = "Water rune";
+		}
+		suggestion.show(fireRune());
+		for (FakeWidget child : results.indexed.values()) assertFalse(child.hidden);
 	}
 
 	@Test
@@ -347,6 +416,14 @@ public class GeSearchSuggestionTest
 		assertEquals(0, layer.dynamicChildren.size());
 	}
 
+	private static void assertClickable(FakeWidget row, int itemId)
+	{
+		assertEquals("Select", row.actions[0]);
+		assertArrayEquals(new Object[] {754, itemId, 84}, row.onOp);
+		assertNull(row.onKey);
+		assertFalse(row.hidden);
+	}
+
 	private static FakeWidget nativeResults()
 	{
 		FakeWidget layer = new FakeWidget(WidgetType.LAYER);
@@ -376,23 +453,11 @@ public class GeSearchSuggestionTest
 
 	private static Client client(FakeWidget results, int lastSearchItem, int showLastSearchVarbit, AtomicReference<String> query)
 	{
-		return client(results, lastSearchItem, showLastSearchVarbit, query, new ArrayList<>());
-	}
-
-	private static Client client(FakeWidget results, int lastSearchItem, int showLastSearchVarbit,
-		AtomicReference<String> query, List<String> menuActions)
-	{
-		return client(new AtomicReference<>(results), lastSearchItem, showLastSearchVarbit, query, menuActions);
+		return client(new AtomicReference<>(results), lastSearchItem, showLastSearchVarbit, query);
 	}
 
 	private static Client client(AtomicReference<FakeWidget> results, int lastSearchItem, int showLastSearchVarbit,
 		AtomicReference<String> query)
-	{
-		return client(results, lastSearchItem, showLastSearchVarbit, query, new ArrayList<>());
-	}
-
-	private static Client client(AtomicReference<FakeWidget> results, int lastSearchItem, int showLastSearchVarbit,
-		AtomicReference<String> query, List<String> menuActions)
 	{
 		return (Client) Proxy.newProxyInstance(
 			GeSearchSuggestionTest.class.getClassLoader(), new Class<?>[] {Client.class},
@@ -404,7 +469,7 @@ public class GeSearchSuggestionTest
 					case "getVarpValue": return lastSearchItem;
 					case "getVarbitValue": return showLastSearchVarbit;
 					case "getVarcStrValue": return (Integer) args[0] == VarClientID.MESLAYERINPUT ? query.get() : "";
-					case "menuAction": menuActions.add((String) args[5]); return null;
+					case "menuAction": throw new AssertionError("GE action dispatched by plugin");
 					default: return defaultValue(method.getReturnType());
 				}
 			});
@@ -457,6 +522,8 @@ public class GeSearchSuggestionTest
 		private int createCalls;
 		private boolean hidden;
 		private String[] actions;
+		private Object[] onOp;
+		private Object[] onKey;
 		private String name;
 		private String text = "";
 		private final java.util.Map<Integer, FakeWidget> indexed = new java.util.HashMap<>();
@@ -474,7 +541,8 @@ public class GeSearchSuggestionTest
 			{
 				case "getType": return type;
 				case "getParent": return parent;
-				case "isHidden": return hidden;
+				case "isHidden":
+				case "isSelfHidden": return hidden;
 				case "getRelativeX": return relativeX;
 				case "getRelativeY": return relativeY;
 				case "getDynamicChildren": return dynamicChildren.stream().map(child -> child.widget).toArray(Widget[]::new);
@@ -508,9 +576,9 @@ public class GeSearchSuggestionTest
 				case "setTextColor":
 				case "setOpacity":
 				case "setFilled":
-				case "setHasListener":
-				case "setOnOpListener":
-				case "setOnKeyListener":
+				case "setHasListener": return widget;
+				case "setOnOpListener": onOp = (Object[]) args[0]; return widget;
+				case "setOnKeyListener": onKey = (Object[]) args[0]; return widget;
 				case "setOnMouseOverListener":
 				case "setOnMouseLeaveListener": return widget;
 				case "getActions": return actions;

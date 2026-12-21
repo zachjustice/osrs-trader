@@ -2,11 +2,14 @@ package web
 
 import (
 	"bytes"
+	"database/sql"
 	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -594,4 +597,249 @@ func TestAbandonedAndFailedInitialPaymentsLeaveFreeAccess(t *testing.T) {
 		t.Fatal(err)
 	}
 	reconcile(failed, "failed")
+}
+
+func TestCheckoutReplayResumesOnlyLivePurchases(t *testing.T) {
+	fake := stripefake.New(stripefake.Options{SecretKey: "sk_test_flip", WebhookSecret: "whsec_test_flip"})
+	var priceUnavailable atomic.Bool
+	var advanceClockOnLookup atomic.Int64
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/checkout/sessions/") {
+			if deadline := advanceClockOnLookup.Swap(0); deadline != 0 {
+				if err := os.Setenv("FLIP_NOW", strconv.FormatInt(deadline, 10)); err != nil {
+					http.Error(w, err.Error(), http.StatusInternalServerError)
+					return
+				}
+			}
+		}
+		if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/prices/") && priceUnavailable.Load() {
+			http.Error(w, "price unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		fake.Handler().ServeHTTP(w, r)
+	}))
+	defer provider.Close()
+	fake.SetPublicURL(provider.URL)
+	s := mustNewServer(t, Config{JournalPath: journaltest.Fresh(t, createFreshJournal), Billing: billing.NewClient(billing.Config{
+		SecretKey: "sk_test_flip", WebhookSecret: "whsec_test_flip", ProductID: "prod_test_flip",
+		Prices: billing.Prices{Monthly: "price_test_monthly", Annual: "price_test_annual"},
+	}, provider.URL)})
+	s.security = SecurityConfig{Origin: "https://example.com", scheme: "https", host: "example.com"}
+	hash, err := auth.HashPassword([]byte(authTestPassword))
+	if err != nil {
+		t.Fatal(err)
+	}
+	db := openJournalFile(t, s.journalPath)
+	if _, err := db.Exec(`UPDATE users SET email_verified_at_ms=1 WHERE user_id=?`, testOwnerID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO password_credentials(user_id,password_hash,changed_at_ms) VALUES(?,?,1)`, testOwnerID, string(hash)); err != nil {
+		t.Fatal(err)
+	}
+	client := loginAs(t, s, string(testOwnerID)+"@example.com")
+	checkout := func(key string) checkoutResponse {
+		t.Helper()
+		request := []byte(`{"characters":3,"interval":"monthly","mutation_key":"` + key + `"}`)
+		rr := client.do(http.MethodPost, "/api/billing/checkout", request, map[string]string{"Content-Type": "application/json", "X-CSRF-Token": client.csrfToken()})
+		if rr.Code != http.StatusOK {
+			t.Fatalf("checkout %s = %d: %s", key, rr.Code, rr.Body.String())
+		}
+		var out checkoutResponse
+		if err := json.Unmarshal(rr.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	reconcile := func(id, want string) {
+		t.Helper()
+		rr := client.postCSRF("/api/billing/purchases/"+id+"/reconcile", nil)
+		var p purchaseResponse
+		if rr.Code != http.StatusOK || json.Unmarshal(rr.Body.Bytes(), &p) != nil || p.Status != want {
+			t.Fatalf("reconcile = %d: %s, want %s", rr.Code, rr.Body.String(), want)
+		}
+	}
+	replayEnded := func(key string, first checkoutResponse) {
+		t.Helper()
+		sessions := len(fake.Snapshot().Sessions)
+		got := checkout(key)
+		want := checkoutResponse{PurchaseID: first.PurchaseID, Next: "status", URL: "https://example.com/billing?purchase=" + first.PurchaseID}
+		if got != want {
+			t.Fatalf("replay %s = %+v, want %+v", key, got, want)
+		}
+		if after := len(fake.Snapshot().Sessions); after != sessions {
+			t.Fatalf("replay %s created a Checkout: %d sessions, had %d", key, after, sessions)
+		}
+	}
+
+	live := checkout("live-purchase")
+	if live.Next != "checkout" || live.URL == "" {
+		t.Fatalf("live checkout = %+v", live)
+	}
+	if again := checkout("live-purchase"); again != live {
+		t.Fatalf("live replay = %+v, want %+v", again, live)
+	}
+	if err := fake.Expire(fake.Snapshot().Sessions[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	replayEnded("live-purchase", live) // Stripe expired before the journal reconciled.
+	reconcile(live.PurchaseID, "abandoned")
+	replayEnded("live-purchase", live)
+
+	failed := checkout("failed-purchase")
+	if err := fake.Pay(fake.Snapshot().Sessions[1].ID, stripefake.Processing); err != nil {
+		t.Fatal(err)
+	}
+	replayEnded("failed-purchase", failed) // Completed Checkout, payment still processing.
+	if err := fake.Settle(fake.Snapshot().Subscriptions[0].ID, false); err != nil {
+		t.Fatal(err)
+	}
+	reconcile(failed.PurchaseID, "failed")
+	replayEnded("failed-purchase", failed)
+
+	// Stripe has a Session, but the journal lost its identity. The recovered
+	// URL must not be presented after Stripe closes that Session.
+	recovered := checkout("recovered-purchase")
+	recoveredSession := fake.Snapshot().Sessions[len(fake.Snapshot().Sessions)-1].ID
+	if _, err := db.Exec("UPDATE billing_purchases SET session_id=NULL,checkout_url=NULL WHERE purchase_id=?", recovered.PurchaseID); err != nil {
+		t.Fatal(err)
+	}
+	if err := fake.Expire(recoveredSession); err != nil {
+		t.Fatal(err)
+	}
+	replayEnded("recovered-purchase", recovered)
+	stored, err := ownerOf(t, s.journalPath).Billing().PurchaseByMutationKey(t.Context(), "recovered-purchase")
+	if err != nil || stored.SessionID != recoveredSession {
+		t.Fatalf("recovered closed Session was not saved: %+v, %v", stored, err)
+	}
+	reconcile(recovered.PurchaseID, "abandoned")
+
+	// No Session was created before the fixed deadline. Recovery checks
+	// Stripe, abandons the intent, and directs the replay to status.
+	plan, _ := billing.ParsePlan(3, "monthly")
+	createdAt := time.Now().Unix()
+	unstarted, err := ownerOf(t, s.journalPath).Billing().StartPurchase(t.Context(), "unstarted-purchase", plan, "", s.security.Origin, createdAt*1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FLIP_NOW", strconv.FormatInt(createdAt+41*60, 10))
+	replayEnded("unstarted-purchase", checkoutResponse{PurchaseID: unstarted.ID})
+	stored, err = ownerOf(t, s.journalPath).Billing().PurchaseByMutationKey(t.Context(), "unstarted-purchase")
+	if err != nil || stored.Status != "abandoned" || stored.SessionID != "" {
+		t.Fatalf("expired unstarted purchase: %+v, %v", stored, err)
+	}
+	t.Setenv("FLIP_NOW", "")
+
+	// A pending purchase whose Checkout has passed its fixed expiry is not
+	// live, even before reconciliation records the outcome.
+	createdAt = time.Now().Unix()
+	t.Setenv("FLIP_NOW", strconv.FormatInt(createdAt, 10))
+	stale := checkout("stale-purchase")
+	if stale.Next != "checkout" {
+		t.Fatalf("stale checkout = %+v", stale)
+	}
+	// Stripe still reports an open Session, but the deadline passes during
+	// the lookup. A replay must use the status destination even then.
+	stored, err = ownerOf(t, s.journalPath).Billing().PurchaseByMutationKey(t.Context(), "stale-purchase")
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadline := stored.CheckoutExpiresAtMs / 1000
+	t.Setenv("FLIP_NOW", strconv.FormatInt(deadline-1, 10))
+	advanceClockOnLookup.Store(deadline)
+	replayEnded("stale-purchase", stale)
+	if advanceClockOnLookup.Load() != 0 {
+		t.Fatal("saved Checkout was not looked up before expiry")
+	}
+	replayEnded("stale-purchase", stale)
+	t.Setenv("FLIP_NOW", "")
+	if err := fake.Pay(fake.Snapshot().Sessions[len(fake.Snapshot().Sessions)-1].ID, stripefake.Paid); err != nil {
+		t.Fatal(err)
+	}
+	reconcile(stale.PurchaseID, "completed")
+	replayEnded("stale-purchase", stale)
+
+	// Terminal keys keep their durable destination when Price reads fail.
+	priceUnavailable.Store(true)
+	replayEnded("live-purchase", live)
+	replayEnded("failed-purchase", failed)
+	replayEnded("stale-purchase", stale)
+	replayEnded("unstarted-purchase", checkoutResponse{PurchaseID: unstarted.ID})
+	mismatch := []byte(`{"characters":1,"interval":"annual","mutation_key":"stale-purchase"}`)
+	rr := client.do(http.MethodPost, "/api/billing/checkout", mismatch, map[string]string{"Content-Type": "application/json", "X-CSRF-Token": client.csrfToken()})
+	if rr.Code != http.StatusConflict {
+		t.Fatalf("mismatched terminal replay with unavailable Price = %d: %s", rr.Code, rr.Body.String())
+	}
+}
+
+func TestCheckoutRecoveryReturnsStatusWhenReconciliationFinishesPurchase(t *testing.T) {
+	for _, terminal := range []string{"completed", "failed"} {
+		t.Run(terminal, func(t *testing.T) {
+			fake := stripefake.New(stripefake.Options{SecretKey: "sk_test_flip"})
+			var transition atomic.Bool
+			var dbTransitionErr error
+			var dbTransitionMu sync.Mutex
+			var purchaseID string
+			var db *sql.DB
+			provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodGet && r.URL.Path == "/v1/checkout/sessions" && transition.CompareAndSwap(true, false) {
+					_, err := db.Exec(`UPDATE billing_purchases SET status=? WHERE purchase_id=?`, terminal, purchaseID)
+					dbTransitionMu.Lock()
+					dbTransitionErr = err
+					dbTransitionMu.Unlock()
+				}
+				fake.Handler().ServeHTTP(w, r)
+			}))
+			defer provider.Close()
+			fake.SetPublicURL(provider.URL)
+			s := mustNewServer(t, Config{JournalPath: journaltest.Fresh(t, createFreshJournal), Billing: billing.NewClient(billing.Config{SecretKey: "sk_test_flip", ProductID: "prod_test_flip", Prices: billing.Prices{Monthly: "price_test_monthly", Annual: "price_test_annual"}}, provider.URL)})
+			s.security = SecurityConfig{Origin: "https://example.com", scheme: "https", host: "example.com"}
+			db = openJournalFile(t, s.journalPath)
+			hash, err := auth.HashPassword([]byte(authTestPassword))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.Exec(`UPDATE users SET email_verified_at_ms=1 WHERE user_id=?`, testOwnerID); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.Exec(`INSERT INTO password_credentials(user_id,password_hash,changed_at_ms) VALUES(?,?,1)`, testOwnerID, string(hash)); err != nil {
+				t.Fatal(err)
+			}
+			client := loginAs(t, s, string(testOwnerID)+"@example.com")
+			repo := ownerOf(t, s.journalPath).Billing()
+			plan, _ := billing.ParsePlan(1, "monthly")
+			p, err := repo.StartPurchase(t.Context(), "recovery-key", plan, "", s.security.Origin, nowMS())
+			if err != nil {
+				t.Fatal(err)
+			}
+			purchaseID = p.ID
+			customer, err := s.billing.CreateCustomer(t.Context(), string(testOwnerID))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := repo.SetCustomer(t.Context(), customer); err != nil {
+				t.Fatal(err)
+			}
+			path := "/billing?purchase=" + p.ID
+			if _, err := s.billing.CreateCheckout(t.Context(), billing.CheckoutRequest{AccountRef: string(testOwnerID), PurchaseID: p.ID, CustomerID: customer, Plan: plan, SuccessURL: s.security.Origin + path, CancelURL: s.security.Origin + path, ExpiresAt: time.UnixMilli(p.CheckoutExpiresAtMs)}); err != nil {
+				t.Fatal(err)
+			}
+			transition.Store(true)
+			request := []byte(`{"characters":1,"interval":"monthly","mutation_key":"recovery-key"}`)
+			rr := client.do(http.MethodPost, "/api/billing/checkout", request, map[string]string{"Content-Type": "application/json", "X-CSRF-Token": client.csrfToken()})
+			dbTransitionMu.Lock()
+			transitionErr := dbTransitionErr
+			dbTransitionMu.Unlock()
+			if transitionErr != nil || transition.Load() {
+				t.Fatalf("transition = %v, called %v", transitionErr, !transition.Load())
+			}
+			var out checkoutResponse
+			if rr.Code != http.StatusOK || json.Unmarshal(rr.Body.Bytes(), &out) != nil || out.Next != "status" || out.PurchaseID != p.ID || out.URL != s.security.Origin+path {
+				t.Fatalf("checkout after %s = %d %s, %+v", terminal, rr.Code, rr.Body.String(), out)
+			}
+			stored, err := repo.PurchaseByMutationKey(t.Context(), "recovery-key")
+			if err != nil || stored.Status != terminal || stored.SessionID != "" || len(fake.Snapshot().Sessions) != 1 {
+				t.Fatalf("purchase after transition = %+v, %v", stored, err)
+			}
+		})
+	}
 }

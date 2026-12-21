@@ -1,0 +1,37 @@
+{
+  "character_id": "3d0c8a2e-5b1f-4c7a-9e2d-8f6b4a1c0e93",
+  "user_id": "f0000000-0000-4000-8000-0000000166a1",
+  "score_generated_at_ms": 1787273002000,
+  "item_id": 557,
+  "name": "Earth rune",
+  "buy": 3,
+  "sell": 6,
+  "qty": 8000,
+  "net_unit": 2.25,
+  "e_profit": 17000.5,
+  "score": 900.5,
+  "full_qty": 8000,
+  "live_capped": false,
+  "rejected": null,
+  "insta_buy": 5,
+  "insta_sell": 3,
+  "last_buy_price": null,
+  "last_sell_price": null,
+  "remaining_gold": 1000000,
+  "remaining_slots": 3,
+  "open_offers": 0,
+  "remaining_buy_limit": 10000,
+  "capacity_reasons": [],
+  "sell_guidance": null,
+  "access_decision": {
+    "state": "free",
+    "reassignment_deadline_ms": null,
+    "reason": null
+  },
+  "billing_notice": null,
+  "allowance": {
+    "uses": 3,
+    "limit": 10,
+    "window_end_ms": 1787359402000
+  }
+}

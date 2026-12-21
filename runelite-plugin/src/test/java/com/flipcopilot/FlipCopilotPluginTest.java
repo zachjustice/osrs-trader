@@ -16,7 +16,12 @@ import com.flipcopilot.auth.SessionView;
 import com.flipcopilot.auth.SessionViews;
 import com.flipcopilot.api.SellGuidance;
 import com.flipcopilot.api.ShortlistItem;
+import com.flipcopilot.fill.OfferFiller;
 import com.flipcopilot.ui.FlipCopilotPanel;
+import java.awt.Canvas;
+import java.awt.event.KeyEvent;
+import net.runelite.client.config.Keybind;
+import net.runelite.client.input.KeyListener;
 import com.flipcopilot.ui.TradeHorizonTier;
 import com.google.gson.Gson;
 import java.lang.reflect.Field;
@@ -69,6 +74,57 @@ public class FlipCopilotPluginTest
 	}
 
 	@Test
+	public void enterAcceptsThePromptEvenWhenConfiguredAsFill() throws Exception
+	{
+		FlipCopilotPlugin plugin = new FlipCopilotPlugin();
+		AtomicReference<Keybind> binding = new AtomicReference<>(new Keybind(KeyEvent.VK_ENTER, 0));
+		setField(plugin, "config", new FlipCopilotConfig()
+		{
+			@Override
+			public Keybind fillHotkey()
+			{
+				return binding.get();
+			}
+		});
+		setField(plugin, "client", java.lang.reflect.Proxy.newProxyInstance(
+			getClass().getClassLoader(), new Class<?>[] {net.runelite.api.Client.class},
+			(proxy, method, args) -> 7)); // Open quantity prompt.
+		AtomicInteger fills = new AtomicInteger();
+		setField(plugin, "offerFiller", new OfferFiller(null, null)
+		{
+			@Override
+			public boolean fillSuggestion()
+			{
+				fills.incrementAndGet();
+				return true;
+			}
+		});
+		KeyListener listener = (KeyListener) getField(plugin, "hotkeyListener");
+		KeyEvent enter = keyPress(KeyEvent.VK_ENTER, '\n');
+		listener.keyPressed(enter);
+		assertFalse(enter.isConsumed());
+		assertEquals(0, fills.get());
+
+		binding.set(new Keybind(KeyEvent.VK_E, 0));
+		KeyEvent fill = keyPress(KeyEvent.VK_E, 'e');
+		listener.keyPressed(fill);
+		assertTrue(fill.isConsumed());
+		assertEquals(1, fills.get());
+	}
+
+	private static KeyEvent keyPress(int code, char character)
+	{
+		return new KeyEvent(new Canvas(), KeyEvent.KEY_PRESSED, 0, 0, code, character)
+		{
+			@Override
+			public int getExtendedKeyCode()
+			{
+				return getKeyCode();
+			}
+		};
+	}
+
+	@Test
 	public void oldTaxConfigReplyCannotReplaceNewOriginsRules() throws Exception
 	{
 		FlipCopilotPlugin plugin = new FlipCopilotPlugin();
@@ -95,6 +151,46 @@ public class FlipCopilotPluginTest
 		replies.get(1).onSuccess(fresh);
 		replies.get(0).onSuccess(old);
 		assertEquals(fresh, cache.get());
+	}
+
+	@Test
+	public void sameOriginTaxRepliesOutOfOrderNeverRollTheRulesBack() throws Exception
+	{
+		FlipCopilotPlugin plugin = new FlipCopilotPlugin();
+		TaxConfigCache cache = new TaxConfigCache();
+		TaxConfig older = new TaxConfig(0.01, 100, 1, Collections.emptyList());
+		TaxConfig newer = new TaxConfig(0.02, 200, 2, Collections.emptyList());
+		TaxConfig other = new TaxConfig(0.03, 300, 3, Collections.emptyList());
+		setField(plugin, "taxConfigCache", cache);
+		List<FlipApiClient.TaxConfigCallback> replies = new ArrayList<>();
+		setField(plugin, "apiClient", new FlipApiClient(null, new Gson())
+		{
+			@Override
+			public void fetchTaxConfig(HttpUrl origin, TaxConfigCallback callback)
+			{
+				replies.add(callback);
+			}
+		});
+		Method fetch = FlipCopilotPlugin.class.getDeclaredMethod("fetchTaxConfig", String.class);
+		fetch.setAccessible(true);
+
+		fetch.invoke(plugin, "http://127.0.0.1:1234");
+		fetch.invoke(plugin, "http://127.0.0.1:1234");
+		replies.get(1).onSuccess(newer);
+		replies.get(0).onSuccess(older);
+		assertEquals("the older poll's late answer is dropped", newer, cache.get());
+
+		fetch.invoke(plugin, "http://127.0.0.1:1234");
+		replies.get(2).onFailure(new java.io.IOException("offline"));
+		assertEquals("a failed refresh keeps the last good rules", newer, cache.get());
+
+		fetch.invoke(plugin, "http://127.0.0.1:1235");
+		assertNull("the old origin's rules are retired", cache.get());
+		replies.get(0).onSuccess(older);
+		replies.get(1).onSuccess(newer);
+		assertNull("replies sent to the old origin never apply", cache.get());
+		replies.get(3).onSuccess(other);
+		assertEquals(other, cache.get());
 	}
 
 	@Test

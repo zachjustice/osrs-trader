@@ -1,13 +1,20 @@
 package com.flipcopilot.fill;
 
-import com.flipcopilot.TradingLog;
+import com.flipcopilot.FlipCopilotConfig;
+import com.flipcopilot.FlipCopilotPlugin;
+import java.awt.Canvas;
+import java.awt.event.KeyEvent;
+import java.lang.reflect.Field;
 import java.lang.reflect.Proxy;
 import java.util.ArrayList;
 import java.util.List;
 import net.runelite.api.Client;
 import net.runelite.api.widgets.Widget;
+import net.runelite.api.widgets.JavaScriptCallback;
 import net.runelite.api.widgets.WidgetType;
 import net.runelite.client.callback.ClientThread;
+import net.runelite.client.config.Keybind;
+import net.runelite.client.input.KeyListener;
 import org.junit.Test;
 
 import static org.junit.Assert.assertEquals;
@@ -19,20 +26,10 @@ public class OfferFillerTest
 	@Test
 	public void suggestionIsAppendedToTheLayerAndReusedWithoutChangingTheNativeTitle()
 	{
-		FakeWidget layer = new FakeWidget(WidgetType.LAYER);
-		FakeWidget title = new FakeWidget(WidgetType.TEXT);
-		title.parent = layer.widget;
-		title.text = "Set a price for each item:";
-		title.relativeX = 31;
-		title.relativeY = 7;
-		title.width = 190;
-		FakeWidget offerContainer = new FakeWidget(WidgetType.LAYER);
-		FakeWidget offerType = new FakeWidget(WidgetType.TEXT);
-		offerType.text = "Buy offer";
-		offerContainer.indexedChild = offerType.widget;
-
-		Client client = client(7, title.widget, offerContainer.widget, new FakeWidget(WidgetType.TEXT).widget);
-		OfferFiller filler = new OfferFiller(client, null);
+		Prompt prompt = new Prompt();
+		FakeWidget layer = prompt.layer;
+		FakeWidget title = prompt.title;
+		OfferFiller filler = prompt.filler;
 
 		filler.labelPricePrompt(155, 160, "E");
 		filler.labelPricePrompt(156, 161, "E");
@@ -56,69 +53,212 @@ public class OfferFillerTest
 	public void pricePromptIsRecognisedWhenTheClientReportsChatboxState30()
 	{
 		// Live capture after the client update: the GE price prompt reports 30, the quantity prompt 7.
-		FakeWidget layer = new FakeWidget(WidgetType.LAYER);
-		FakeWidget title = new FakeWidget(WidgetType.TEXT);
-		title.parent = layer.widget;
-		title.text = "Set a price for each item:";
-		FakeWidget offerContainer = new FakeWidget(WidgetType.LAYER);
-		FakeWidget offerType = new FakeWidget(WidgetType.TEXT);
-		offerType.text = "Buy offer";
-		offerContainer.indexedChild = offerType.widget;
+		Prompt prompt = new Prompt();
+		prompt.filler.labelPricePrompt(155, 160, "E");
 
-		Client client = client(30, title.widget, offerContainer.widget, new FakeWidget(WidgetType.TEXT).widget);
-		new OfferFiller(client, null).labelPricePrompt(155, 160, "E");
-
-		assertEquals("Suggested price (E): 155", layer.dynamicChildren.get(0).text);
+		assertEquals("Suggested price (E): 155", prompt.line().text);
 	}
 
 	@Test
-	public void missingFocusActionDoesNotDumpPrivateWidgetText()
+	public void clicksFillPriceAndQuantityWithNoKeyConfigured() throws Exception
 	{
-		FakeWidget offer = new FakeWidget(WidgetType.LAYER);
-		offer.hidden = false;
-		offer.text = "Synthetic candidate 835219";
-		ClientThread immediate = new ClientThread()
-		{
-			@Override public void invokeLater(Runnable task) { task.run(); }
-		};
-		try (TradingLog log = new TradingLog())
-		{
-			new OfferFocuser(client(0, null, offer.widget, null), immediate).focusPrice();
-			assertTrue(log.text().contains("focus click"));
-			log.assertOmits("Synthetic candidate", "835219");
-		}
+		Prompt prompt = new Prompt();
+		prompt.filler.labelPricePrompt(155, 160, null);
+		assertEquals("Suggested price: 155", prompt.line().text);
+		KeyListener listener = prompt.listener(Keybind.NOT_SET);
+		listener.keyPressed(fillKeyEvent());
+		assertEquals("", prompt.value);
+		prompt.line().click.run(null);
+		assertEquals("155", prompt.value);
+		assertEquals("155*", prompt.input.text);
+		assertEquals(30, prompt.state);
+
+		prompt.openQuantity();
+		prompt.filler.labelQuantityPrompt(5000, null);
+		prompt.line().click.run(null);
+		assertEquals("5000", prompt.value);
+		assertEquals("5000*", prompt.input.text);
+		assertEquals(7, prompt.state);
 	}
 
-	private static Client client(int chatboxState, Widget title, Widget offerContainer, Widget offerText)
+	@Test
+	public void configuredFillKeyFillsOnlyTheDisplayedNumericPrompt() throws Exception
 	{
-		return (Client) Proxy.newProxyInstance(
-			OfferFillerTest.class.getClassLoader(),
-			new Class<?>[] {Client.class},
-			(proxy, method, args) -> {
-				if ("getVarcIntValue".equals(method.getName()))
-				{
-					return chatboxState;
-				}
-				if ("getWidget".equals(method.getName()))
-				{
-					int group = (Integer) args[0];
-					int child = (Integer) args[1];
-					if (group == 162 && child == 43)
-					{
-						return title;
-					}
-					if (group == 465 && child == 26)
-					{
-						return offerContainer;
-					}
-					if (group == 465 && child == 27)
-					{
-						return offerText;
-					}
-					return null;
-				}
-				return defaultValue(method.getReturnType());
+		Prompt prompt = new Prompt();
+		KeyListener listener = prompt.listener(new Keybind(KeyEvent.VK_E, 0));
+		prompt.offerType.text = "Sell offer";
+		prompt.filler.labelPricePrompt(155, 160, "E");
+		KeyEvent key = fillKeyEvent();
+		listener.keyPressed(key);
+		assertTrue(key.isConsumed());
+		assertEquals("160", prompt.value);
+		assertEquals("160*", prompt.input.text);
+		assertEquals(30, prompt.state);
+
+		prompt.openQuantity();
+		prompt.filler.labelQuantityPrompt(5000, "E");
+		listener.keyPressed(fillKeyEvent());
+		assertEquals("5000", prompt.value);
+		assertEquals("5000*", prompt.input.text);
+		assertEquals(7, prompt.state);
+
+		prompt.state = 0;
+		KeyEvent closed = fillKeyEvent();
+		listener.keyPressed(closed);
+		assertFalse(closed.isConsumed());
+		assertEquals("5000", prompt.value);
+	}
+
+	@Test
+	public void queuedFillKeySurvivesAnUnchangedRedrawAndRejectsChangedAdvice() throws Exception
+	{
+		List<Runnable> pending = new ArrayList<>();
+		Prompt prompt = new Prompt(new ClientThread()
+		{
+			@Override public void invokeLater(Runnable task) { pending.add(task); }
+		});
+		KeyListener listener = prompt.listener(new Keybind(KeyEvent.VK_E, 0));
+		prompt.filler.labelPricePrompt(155, 160, "E");
+		listener.keyPressed(fillKeyEvent());
+		prompt.filler.labelPricePrompt(155, 160, "E");
+		pending.remove(0).run();
+		assertEquals("155", prompt.value);
+
+		listener.keyPressed(fillKeyEvent());
+		prompt.item = 555;
+		prompt.filler.labelPricePrompt(166, 170, "E");
+		pending.remove(0).run();
+		assertEquals("155", prompt.value);
+	}
+
+	@Test
+	public void staleSuggestionCannotFillADifferentItemOrPrompt()
+	{
+		Prompt prompt = new Prompt();
+		prompt.filler.labelPricePrompt(155, 160, null);
+		JavaScriptCallback click = prompt.line().click;
+		prompt.item = 555;
+		click.run(null);
+		assertEquals("", prompt.value);
+		prompt.item = 554;
+		prompt.offerType.text = "Sell offer";
+		click.run(null);
+		assertEquals("", prompt.value);
+		prompt.offerType.text = "Buy offer";
+		prompt.openQuantity();
+		click.run(null);
+		assertEquals("", prompt.value);
+		prompt.filler.labelQuantityPrompt(5000, null);
+		click.run(null);
+		assertEquals("", prompt.value);
+		prompt.line().click.run(null);
+		assertEquals("5000", prompt.value);
+	}
+
+	@Test
+	public void clearedOrGameHiddenSuggestionCannotWrite()
+	{
+		Prompt prompt = new Prompt();
+		prompt.filler.labelPricePrompt(155, 160, null);
+		JavaScriptCallback click = prompt.line().click;
+		prompt.input.hidden = true;
+		click.run(null);
+		assertEquals("", prompt.value);
+		prompt.input.hidden = false;
+		prompt.filler.clearSuggestion();
+		click.run(null);
+		assertEquals("", prompt.value);
+	}
+
+	private static KeyEvent fillKeyEvent()
+	{
+		return new KeyEvent(new Canvas(), KeyEvent.KEY_PRESSED, 0, 0, KeyEvent.VK_E, 'e')
+		{
+			@Override public int getExtendedKeyCode() { return KeyEvent.VK_E; }
+		};
+	}
+
+	private static final class Prompt
+	{
+		final FakeWidget layer = new FakeWidget(WidgetType.LAYER);
+		final FakeWidget title = new FakeWidget(WidgetType.TEXT);
+		final FakeWidget offer = new FakeWidget(WidgetType.LAYER);
+		final FakeWidget offerType = new FakeWidget(WidgetType.TEXT);
+		final FakeWidget input = new FakeWidget(WidgetType.TEXT);
+		final Client client;
+		final OfferFiller filler;
+		int item = 554;
+		int state = 30;
+		String value = "";
+
+		Prompt()
+		{
+			this(new ClientThread()
+			{
+				@Override public void invokeLater(Runnable task) { task.run(); }
 			});
+		}
+
+		Prompt(ClientThread thread)
+		{
+			title.parent = layer.widget;
+			title.text = "Set a price for each item:";
+			offerType.text = "Buy offer";
+			offer.indexedChild = offerType.widget;
+			client = (Client) Proxy.newProxyInstance(getClass().getClassLoader(), new Class<?>[] {Client.class},
+				(proxy, method, args) -> {
+					switch (method.getName())
+					{
+						case "getVarcIntValue": return state;
+						case "getVarpValue": return item;
+						case "setVarcStrValue": value = (String) args[1]; return null;
+						case "getWidget":
+							int group = (Integer) args[0];
+							int child = (Integer) args[1];
+							if (group == 162 && child == 43) return title.widget;
+							if (group == 162 && child == 44) return input.widget;
+							if (group == 465 && child == 26) return offer.widget;
+							if (group == 465 && child == 27) return offerType.widget;
+							return null;
+						case "menuAction": throw new AssertionError("GE action dispatched by plugin");
+						default: return defaultValue(method.getReturnType());
+					}
+				});
+			filler = new OfferFiller(client, thread);
+		}
+
+		FakeWidget line()
+		{
+			return layer.dynamicChildren.get(0);
+		}
+
+		void openQuantity()
+		{
+			state = 7;
+			title.text = "How many do you wish to buy?";
+		}
+
+		KeyListener listener(Keybind key) throws Exception
+		{
+			// Script the plugin's registered RuneLite key-listener boundary.
+			FlipCopilotPlugin plugin = new FlipCopilotPlugin();
+			inject(plugin, "client", client);
+			inject(plugin, "offerFiller", filler);
+			inject(plugin, "config", new FlipCopilotConfig()
+			{
+				@Override public Keybind fillHotkey() { return key; }
+			});
+			Field field = FlipCopilotPlugin.class.getDeclaredField("hotkeyListener");
+			field.setAccessible(true);
+			return (KeyListener) field.get(plugin);
+		}
+
+		private static void inject(FlipCopilotPlugin plugin, String name, Object value) throws Exception
+		{
+			Field field = FlipCopilotPlugin.class.getDeclaredField(name);
+			field.setAccessible(true);
+			field.set(plugin, value);
+		}
 	}
 
 	private static Object defaultValue(Class<?> type)
@@ -142,6 +282,7 @@ public class OfferFillerTest
 		private Widget parent;
 		private Widget indexedChild;
 		private String name;
+		private JavaScriptCallback click;
 		private String text = "";
 		private int relativeX;
 		private int relativeY;
@@ -149,7 +290,7 @@ public class OfferFillerTest
 		private int originalX;
 		private int originalY;
 		private int originalWidth;
-		private boolean hidden = true;
+		private boolean hidden;
 		private int createCalls;
 		private int createIndex;
 
@@ -183,6 +324,7 @@ public class OfferFillerTest
 					dynamicChildren.add(child);
 					return child.widget;
 				case "getName": return name;
+				case "setOnOpListener": click = (JavaScriptCallback) ((Object[]) args[0])[0]; return widget;
 				case "setName": name = (String) args[0]; return widget;
 				case "getText": return text;
 				case "setText": text = (String) args[0]; return widget;
@@ -193,7 +335,8 @@ public class OfferFillerTest
 				case "setOriginalY": originalY = (Integer) args[0]; return widget;
 				case "setOriginalWidth": originalWidth = (Integer) args[0]; return widget;
 				case "setHidden": hidden = (Boolean) args[0]; return widget;
-				case "isHidden": return hidden;
+				case "isHidden":
+				case "isSelfHidden": return hidden;
 				case "setFontId":
 				case "setTextColor":
 				case "setXTextAlignment":
