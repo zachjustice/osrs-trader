@@ -437,7 +437,7 @@ public class ConnectionCardTest
 			{access("inactive", "no_capacity", null, null, 7), "All 7 character slots are in use.", Action.MANAGE_CHARACTERS},
 			{access("inactive", "cooldown", deadline, null, 7), "This slot can be reassigned on " + date, Action.MANAGE_CHARACTERS},
 			{access("inactive", "no_capacity", null, notice("renewal_grace", deadline), 3), "by " + time, Action.FIX_PAYMENT},
-			{access("free_exhausted", null, null, null, 1), "You used all free ideas", Action.UPGRADE},
+			{access("free_exhausted", null, null, null, 1), "You used all 100 free recommendations", Action.UPGRADE},
 			{access("free_exhausted", null, null, notice("payment_pending", null), 1), "Stripe is confirming your payment", null},
 			{access("paid", null, null, notice("payment_pending", null), 3), "Your advice continues while Stripe confirms it.", null},
 			{access("paid", null, null, notice("payment_failed", null), 3), "did not go through", Action.FIX_PAYMENT},
@@ -541,7 +541,7 @@ public class ConnectionCardTest
 			+ "\"access\":\"active\",\"slot_capacity\":" + capacity + ",\"access_decision\":{\"state\":\"" + state + "\","
 			+ "\"reason\":" + (reason == null ? "null" : "\"" + reason + "\"") + ",\"reassignment_deadline_ms\":" + deadline + "},"
 			+ "\"billing_notice\":" + (notice == null ? "null" : notice) + ",\"allowance\":"
-			+ ("free_exhausted".equals(state) ? "{\"uses\":10,\"limit\":10,\"window_end_ms\":1802592000000}" : "null") + "}",
+			+ ("free_exhausted".equals(state) ? "{\"uses\":100,\"limit\":100,\"window_end_ms\":1802592000000}" : "null") + "}",
 			CharacterDetection.Character.class).currentAccess();
 	}
 

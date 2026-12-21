@@ -32,7 +32,7 @@ CREATE TABLE IF NOT EXISTS usage_windows (
     opened_at_ms INTEGER NOT NULL CHECK (opened_at_ms >= 0),
     ends_at_ms   INTEGER NOT NULL,
     PRIMARY KEY (user_id, opened_at_ms),
-    CHECK (ends_at_ms = opened_at_ms + 86400000)
+    CHECK (ends_at_ms = opened_at_ms + 604800000)
 ) WITHOUT ROWID;
 
 CREATE TRIGGER IF NOT EXISTS usage_windows_never_overlap
@@ -54,7 +54,7 @@ CREATE TABLE IF NOT EXISTS usage_ideas (
     FOREIGN KEY (user_id, window_opened_at_ms) REFERENCES usage_windows (user_id, opened_at_ms),
     FOREIGN KEY (user_id, character_id) REFERENCES characters (user_id, character_id),
     CHECK (window_opened_at_ms <= first_served_at_ms AND first_served_at_ms <= last_served_at_ms
-        AND last_served_at_ms < window_opened_at_ms + 86400000)
+        AND last_served_at_ms < window_opened_at_ms + 604800000)
 ) WITHOUT ROWID;
 
 CREATE INDEX IF NOT EXISTS usage_ideas_by_item
@@ -297,9 +297,11 @@ func readFreeUsage(ctx context.Context, q rowQuerier, userID auth.UserID, nowMs 
 	return usage, rows.Err()
 }
 
+const buyAttributionMs = 24 * 60 * 60 * 1000
+
 // allocateEstablishedBuys attributes each Offer this transaction first
 // received to the latest idea served to its Character for its item no later
-// than that receipt and at most one Usage window earlier, recording the use
+// than that receipt and at most 24 hours earlier, recording the use
 // and allocating the Offer. Attribution happens only at first receipt, so
 // fills, repeats, retries, late Decisions and other devices never revisit it,
 // and an Offer the server held before the idea was served can never follow
@@ -323,7 +325,7 @@ func (s *Offers) allocateEstablishedBuys(ctx context.Context, conn *sql.Conn, es
 			WHERE user_id = ?1 AND character_id = ?2 AND item_id = ?3
 			  AND first_served_at_ms <= ?4 AND last_served_at_ms >= ?4 - ?5
 			ORDER BY first_served_at_ms DESC LIMIT 1`,
-			s.owner, s.character, itemID, nowMs, access.UsageWindowMs).Scan(&window)
+			s.owner, s.character, itemID, nowMs, buyAttributionMs).Scan(&window)
 		if errors.Is(err, sql.ErrNoRows) {
 			continue
 		}

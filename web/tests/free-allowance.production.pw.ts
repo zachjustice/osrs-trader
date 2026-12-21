@@ -61,12 +61,12 @@ test('the billing destination and Characters show acted-on ideas and the reset',
   await page.goto('/account')
   const plan = page.getByRole('region', { name: 'Plan and billing' })
   await expect(plan).toContainText(
-    'Free tier: 10 acted-on ideas per Usage window. Your next advice request from the Character on the free slot starts a 24-hour window.',
+    'Free tier: 100 recommendations per week. The week starts when you first ask for advice on your free character. Only buy offers based on a recommendation count.',
   )
   await expect(plan.locator('time')).toHaveCount(0)
   expect(await billing(page)).toEqual({
     plan: 'free',
-    allowance: { uses: 0, limit: 10, window_end_ms: null },
+    allowance: { uses: 0, limit: 100, window_end_ms: null },
   })
 
   const journal = process.env.FLIP_QA_JOURNAL
@@ -90,11 +90,11 @@ test('the billing destination and Characters show acted-on ideas and the reset',
   ).toBeVisible()
   await page.goto('/account')
   await expect(plan).toContainText(
-    'Paid plan. Free slot: 10 acted-on ideas per Usage window.',
+    'Paid plan. Free slot: 100 recommendations per week.',
   )
   expect(await billing(page)).toEqual({
     plan: 'paid',
-    allowance: { uses: 0, limit: 10, window_end_ms: null },
+    allowance: { uses: 0, limit: 100, window_end_ms: null },
   })
 
   // The QA deployment has no market to advise from, so the idea a
@@ -127,7 +127,7 @@ test('the billing destination and Characters show acted-on ideas and the reset',
     plan: 'paid',
     allowance: {
       uses: 1,
-      limit: 10,
+      limit: 100,
       window_end_ms: opened.allowance.window_end_ms,
     },
   })
@@ -139,7 +139,7 @@ test('the billing destination and Characters show acted-on ideas and the reset',
     page.getByRole('region', { name: 'Characters' }),
   ]) {
     const allowance = section.getByText(
-      /Paid plan\. Free slot: 1 of 10 acted-on ideas used\. Resets/,
+      /Paid plan\. Free slot: 1 of 100 recommendations used this week\. Resets/,
     )
     await expect(allowance).toBeVisible()
     await expect(allowance.locator('time')).toHaveAttribute(

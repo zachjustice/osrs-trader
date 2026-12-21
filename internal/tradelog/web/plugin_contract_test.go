@@ -168,7 +168,7 @@ func TestPluginContractPersonalResponsesEncode(t *testing.T) {
 		RemainingGold: 904_000, RemainingSlots: 1, OpenOffers: 4,
 	})
 	exhausted := mustSucceed[access.Contract](t)(access.Decide(access.Input{Assignment: access.AssignmentFree,
-		Allowance: allowanceOf(&journal.FreeUsage{Uses: 11, WindowEndMs: int64p(1_787_359_402_000)})}))
+		Allowance: allowanceOf(&journal.FreeUsage{Uses: 101, WindowEndMs: int64p(1_787_359_402_000)})}))
 	assertSameJSON(t, "recommendation-response-exhausted.json", recommendationResponse{
 		AccessDecision: exhausted.AccessDecision, Allowance: exhausted.Allowance,
 		CharacterID: contractCharacter, UserID: user, RecommendationID: 43, ScoreGeneratedAtMs: 1_787_273_002_000, RequestedAtMs: 1_787_273_010_123,
@@ -180,7 +180,7 @@ func TestPluginContractPersonalResponsesEncode(t *testing.T) {
 		RemainingGold: 904_000, RemainingSlots: 1, OpenOffers: 4,
 	})
 	spent := mustSucceed[access.Contract](t)(access.Decide(access.Input{Assignment: access.AssignmentFree,
-		Allowance: allowanceOf(&journal.FreeUsage{Uses: 10, WindowEndMs: int64p(1_787_359_402_000)})}))
+		Allowance: allowanceOf(&journal.FreeUsage{Uses: 100, WindowEndMs: int64p(1_787_359_402_000)})}))
 	assertSameJSON(t, "quote-response-exhausted.json", quoteResponse{CapacityReasons: []capacityReason{},
 		AccessDecision: spent.AccessDecision, Allowance: spent.Allowance,
 		CharacterID: contractCharacter, UserID: user, ScoreGeneratedAtMs: 1_787_273_002_000, ItemID: 555, Name: "Water rune",

@@ -24,8 +24,8 @@ public final class AccessGuide
 	/** A day in the player's own zone and locale. */
 	static final DateTimeFormatter DATE = DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM)
 		.withZone(ZoneId.systemDefault());
-	/** A Usage window's reset, at most a day away, in the player's own zone. */
-	static final DateTimeFormatter RESET_TIME = DateTimeFormatter.ofPattern("EEE HH:mm")
+	/** A Usage window's reset, up to a week away, in the player's own zone. */
+	static final DateTimeFormatter RESET_TIME = DateTimeFormatter.ofPattern("MMM d, HH:mm")
 		.withZone(ZoneId.systemDefault());
 	/** A moment in the player's own zone and locale. */
 	static final DateTimeFormatter TIME = DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM, FormatStyle.SHORT)
@@ -113,8 +113,8 @@ public final class AccessGuide
 	public static AccessGuide exhausted(@Nullable Long resetAtMs, @Nullable String notice)
 	{
 		String used = resetAtMs == null
-			? "You used all free ideas for now."
-			: "You used all free ideas. More arrive " + RESET_TIME.format(Instant.ofEpochMilli(resetAtMs)) + ".";
+			? "You used all 100 free recommendations this week."
+			: "You used all 100 free recommendations this week. Resets " + RESET_TIME.format(Instant.ofEpochMilli(resetAtMs)) + ".";
 		if (CharacterAccess.PAYMENT_PENDING.equals(notice))
 		{
 			return new AccessGuide("Payment pending", used + " Stripe is confirming your payment; advice returns once it does.",
