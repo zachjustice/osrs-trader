@@ -249,18 +249,85 @@ func TestSizeSearchCeilingOnAFractionalCapacity(t *testing.T) {
 	if got := fill.Capacity(); got != 10.25 {
 		t.Fatalf("capacity %v, want 10.25", got)
 	}
+
+	// A single recent bucket with this volume contributes eight units over
+	// a one-hour horizon after the same decayed-grid normalization SizeQty
+	// uses. The order-fill ladder above is deliberately separate: it makes
+	// the search bound's historical capacity a fractional 10.25 units.
+	const horizonH = 1.0
+	var gridWeight float64
+	for age := 0; age < 288; age++ {
+		gridWeight += math.Pow(0.5, float64(age)*Bucket5mHours/VolumeHalfLifeH)
+	}
+	flowPerBucket := 8 * gridWeight / (horizonH / Bucket5mHours)
+	s := exampleMarketVolumes(map[int]float64{287: flowPerBucket})
+	curve, err := estimators.NewFillCurve(s, series.Bid, 100, estimators.NewWindow(horizonH), exampleNow, estimators.BuyQueueShare)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sellCurve := estimators.NewSellFillCurve(s, 100, 200, estimators.NewWindow(horizonH), exampleNow, estimators.SellQueueShare)
+	richVolumes := make(map[int]float64, 288)
+	for i := range 288 {
+		richVolumes[i] = 100
+	}
+	joint := estimators.NewJointPaths(exampleMarketVolumes(richVolumes), 100, 200, estimators.NewWindow(horizonH), estimators.NewWindow(horizonH), exampleNow, 1, 1)
+	base := Quote{
+		Buy: 100, Sell: 200, NetUnit: 100,
+		PBuy: nearCertain, RT: estimators.RoundTripResult{Est: nearCertain},
+		HorizonH: horizonH, SellWindowH: horizonH,
+		Fill: fill, SellFill: estimators.FillLadder{Captured: []float64{100}},
+		Joint: joint,
+	}
 	limit := func(n int64) *int64 { return &n }
 	for _, tc := range []struct {
-		name  string
-		limit *int64
-		want  int
+		name           string
+		limit          *int64
+		wantCeiling    int
+		wantConsidered int
 	}{
-		{"no limit", nil, 21},
-		{"binding limit", limit(15), 15},
-		{"loose limit", limit(40), 21},
+		{"no limit", nil, 21, 11},
+		{"binding limit", limit(15), 15, 9},
+		{"loose limit", limit(40), 21, 11},
 	} {
-		if got := sizeCeiling(fill.Capacity(), 8, tc.limit); got != tc.want {
-			t.Errorf("%s: search ceiling %d, want %d", tc.name, got, tc.want)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			got := SizeQty(s, curve, sellCurve, base, horizonH, exampleNow, tc.limit)
+			if math.Abs(got.FullFlow-8) > 1e-9 {
+				t.Fatalf("full flow %v, want 8", got.FullFlow)
+			}
+			if ceiling := sizeCeiling(fill.Capacity(), got.FullFlow, tc.limit); ceiling != tc.wantCeiling {
+				t.Fatalf("search ceiling %d, want %d", ceiling, tc.wantCeiling)
+			}
+			if got.Qty != tc.wantCeiling {
+				t.Errorf("search chose %d, want its endpoint %d", got.Qty, tc.wantCeiling)
+			}
+			if got.Considered != tc.wantConsidered {
+				t.Errorf("search considered %d candidates, want %d through ceiling %d", got.Considered, tc.wantConsidered, tc.wantCeiling)
+			}
+		})
+	}
+}
+
+// exampleMarketVolumes is exampleMarket with the supplied same-side volume
+// at each traded bucket. It leaves all other buckets untraded.
+func exampleMarketVolumes(volumes map[int]float64) series.MarketSeries {
+	const n = 288
+	bid, ask := make([]float64, n), make([]float64, n)
+	bidVol, askVol := make([]float64, n), make([]float64, n)
+	for i := range n {
+		bid[i], ask[i] = math.NaN(), math.NaN()
+	}
+	for i, volume := range volumes {
+		bid[i], ask[i], bidVol[i], askVol[i] = 100, 200, volume, volume
+	}
+	return series.New(int64(exampleNow)-(n-1)*300, 300, bid, ask, bidVol, askVol)
+}
+
+// One bucket holds exactly 30% of this market's total volume: 30 of 100
+// units per side. The concentration gate allows its stated boundary.
+func TestVolumeConcentrationAllowsThirtyPercentInOneBucket(t *testing.T) {
+	s := exampleMarketVolumes(map[int]float64{284: 30, 285: 25, 286: 25, 287: 20})
+	got := checkNamed(t, evaluateExample(s, s.To1h(), nil, 1), "volume_concentration")
+	if !got.Passed {
+		t.Errorf("one bucket holding 30%% of volume: volume_concentration passed %v, want true (%s)", got.Passed, got.Detail)
 	}
 }
