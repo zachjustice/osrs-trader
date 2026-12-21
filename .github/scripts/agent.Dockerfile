@@ -1,5 +1,7 @@
 # Only the trusted driver supplies manifests. Never run ticket code online.
 FROM golang:1.26.12-bookworm@sha256:3b99e9aac875be108f84977411858dff8155b1ee26f154a4c025139f7b3353ff
+# Account administration records the operator via os/user.Current in e2e.
+RUN groupadd -g 10001 worker && useradd -u 10001 -g 10001 -M -d /tmp/home -s /usr/sbin/nologin worker
 COPY . /opt/deps/
 RUN set -eu; cd /opt/deps; \
   case "$(uname -m)" in \
