@@ -95,6 +95,12 @@ public final class CharacterAccess
 		return notice == null ? null : notice.deadlineMs();
 	}
 
+	@Nullable
+	public AccessDecision.Allowance allowance()
+	{
+		return allowance;
+	}
+
 	/** When the Free allowance's Usage window ends, or null when none is open or the Character is not on the free slot. */
 	@Nullable
 	public Long allowanceResetMs()
