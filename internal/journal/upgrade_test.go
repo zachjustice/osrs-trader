@@ -497,6 +497,15 @@ var upgradeFixtures = map[int]func(t *testing.T, db *sql.DB){
 	54: seedV53Rows,
 	55: seedV53Rows,
 	56: seedV53Rows,
+	57: seedV57Rows,
+}
+
+func seedV57Rows(t *testing.T, db *sql.DB) {
+	t.Helper()
+	seedV53Rows(t, db)
+	if _, err := db.Exec(`UPDATE recommendations SET served_assignment_id='a1' WHERE request_key='key-1'`); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func seedV53Rows(t *testing.T, db *sql.DB) {
