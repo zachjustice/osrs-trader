@@ -15,6 +15,7 @@ import com.flipcopilot.PersonalQuotes;
 import com.flipcopilot.TradingLog;
 import com.flipcopilot.api.ActiveOffer;
 import com.flipcopilot.api.CharacterAccess;
+import com.flipcopilot.api.CharacterDetection;
 import com.flipcopilot.api.FlipApiClient;
 import com.flipcopilot.api.ItemQuote;
 import com.flipcopilot.api.RecommendationRequest;
@@ -22,12 +23,15 @@ import com.flipcopilot.auth.SessionHarness.Reply;
 import com.flipcopilot.auth.SessionHarness.Seen;
 import com.flipcopilot.auth.SessionView.Phase;
 import com.google.gson.Gson;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
@@ -60,11 +64,13 @@ public class PersonalQuotesTest
 	private final AtomicInteger unavailable = new AtomicInteger();
 	private final AtomicInteger available = new AtomicInteger();
 	private final AtomicInteger exhausted = new AtomicInteger();
+	private final AtomicInteger inactive = new AtomicInteger();
 	private volatile Long resetAt;
 	/** The plugin's advice mode, changed as the plugin changes it from each accepted answer. */
 	private volatile AdviceMode mode = AdviceMode.initial();
 	/** The access revisions Quotes and the plugin's other answers share. */
 	private final AtomicLong revisions = new AtomicLong();
+	private final AtomicLong contextGeneration = new AtomicLong();
 
 	@Before
 	public void setUp() throws Exception
@@ -94,6 +100,12 @@ public class PersonalQuotesTest
 				}
 
 				@Override
+				public void onInactive(CharacterDetection.Character character)
+				{
+					inactive.incrementAndGet();
+				}
+
+				@Override
 				public void onAnswer(CharacterAccess access, boolean exhaustedAnswer, Long resetAtMs, long revision)
 				{
 					if (!mode.accepts(revision))
@@ -108,7 +120,7 @@ public class PersonalQuotesTest
 						exhausted.incrementAndGet();
 					}
 				}
-			}, revisions::incrementAndGet, () -> mode);
+			}, revisions::incrementAndGet, () -> mode, contextGeneration::get);
 	}
 
 	@After
@@ -174,6 +186,47 @@ public class PersonalQuotesTest
 		assertNull("accepted fills invalidate unchanged gold and Slots", quotes.get(555, HORIZON, new LiveContext(GOLD, SLOTS, active, 1)));
 		h.untilRequested(path(555), 3);
 		untilChanged(2);
+	}
+
+	@Test
+	public void aQueuedQuoteAnswerCannotExhaustAdviceAfterContextRetires() throws Exception
+	{
+		h.server.script(path(555), new Reply(200, exhaustedQuoteJson(555)));
+		quotes.get(555, HORIZON, live(GOLD, SLOTS));
+		Runnable answer = h.ui.queue.poll(20, TimeUnit.SECONDS);
+		assertNotNull("the transport completed and queued its answer", answer);
+		contextGeneration.incrementAndGet();
+		answer.run();
+		quotes.reset();
+		pumpUntilQuiet();
+		assertEquals("the retired context cannot exhaust advice", AdviceMode.Kind.BUY, mode.kind());
+
+		h.server.script(path(555), new Reply(200, exhaustedQuoteJson(555)));
+		quotes.get(555, HORIZON, live(GOLD, SLOTS));
+		awaitUi(() -> mode.kind() == AdviceMode.Kind.SELL_ONLY);
+	}
+
+	@Test
+	public void aQueuedInactiveRefusalCannotDeactivateTheRetiredContext() throws Exception
+	{
+		String refusal;
+		try (InputStream fixture = getClass().getResourceAsStream("/contract/character-inactive-response.json"))
+		{
+			refusal = new String(fixture.readAllBytes(), StandardCharsets.UTF_8);
+		}
+		h.server.script(path(555), new Reply(403, refusal));
+		quotes.get(555, HORIZON, live(GOLD, SLOTS));
+		Runnable answer = h.ui.queue.poll(20, TimeUnit.SECONDS);
+		assertNotNull("the transport completed and queued its refusal", answer);
+		contextGeneration.incrementAndGet();
+		answer.run();
+		quotes.reset();
+		pumpUntilQuiet();
+		assertEquals("the retired context cannot apply inactive access", 0, inactive.get());
+
+		h.server.script(path(555), new Reply(403, refusal));
+		quotes.get(555, HORIZON, live(GOLD, SLOTS));
+		awaitUi(() -> inactive.get() == 1);
 	}
 
 	// --- Free allowance exhaustion -------------------------------------------
