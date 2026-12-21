@@ -554,3 +554,58 @@ func TestCompareExportingKeepsTheComparisonAndExportsEachArm(t *testing.T) {
 		}
 	}
 }
+
+// The second market has the same extent and IDs, but new prices and a
+// collection gap after the first Decision. Exercise both load orders.
+func TestCompareHistoryMatchesIndependentReplays(t *testing.T) {
+	cfg := compareFixture(t)
+	m := compareManifest(t)
+	var first map[ReplayKind]*Result
+	for snapshot := 0; snapshot < 2; snapshot++ {
+		if snapshot == 1 {
+			cfg.DBPath = seedClockStoreHours(t, compareHours, func(r *clockRow) bool {
+				if r.ts > compareDecisions[0] {
+					r.low *= 2
+					r.high *= 2
+					return r.ts != compareDecisions[0]+600
+				}
+				return true
+			})
+		}
+		tier, err := cfg.TierConfig(60)
+		if err != nil {
+			t.Fatal(err)
+		}
+		independent := make(map[ReplayKind]*Result)
+		for kind, mode := range map[ReplayKind]UniverseMode{ReplayDBPrefilter: UniversePrefilter, ReplayDBTopVolume: UniverseTopVolume} {
+			direct, err := Run(context.Background(), tier, Options{
+				Source: SourceDB, Universe: mode, TopN: 3, RankByScore: true,
+				Schedule:    &Schedule{Decisions: compareDecisions, CutoffTS: compareCutoff, Revisit: &RevisitSchedule{EverySeconds: 1800}},
+				HoldingMark: MarkBid, ReplayFillRate: 0.1, Personal: &m.Personal, ExportConservation: true, ExportDecisions: true,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			independent[kind] = direct
+		}
+		for order := 0; order < 2; order++ {
+			slices.Reverse(m.Replays)
+			_, exports, err := CompareExporting(context.Background(), cfg, m)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, e := range exports {
+				if e.Role != "control" {
+					continue
+				}
+				if !reflect.DeepEqual(e.Result, independent[e.Replay]) {
+					t.Errorf("%s control differs from independent replay on snapshot %d, order %d", e.Replay, snapshot, order)
+				}
+				if first != nil && !reflect.DeepEqual(selectionsThrough(e.Result, compareDecisions[0]), selectionsThrough(first[e.Replay], compareDecisions[0])) {
+					t.Errorf("%s first Decision changed with later prices", e.Replay)
+				}
+			}
+		}
+		first = independent
+	}
+}

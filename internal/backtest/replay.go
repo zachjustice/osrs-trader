@@ -341,6 +341,7 @@ func gridBoundaryTS(grid decisionGrid, cfg *config.Config) int64 {
 // admitted is evaluated on its history alone, and every selected Offer
 // stays in the report with the collection evidence behind its outcome.
 type dbEvidence struct {
+	shared    *comparisonInputs
 	admission *AdmissionSummary
 	audit     []AdmissionAuditRow
 	// collected is the collection record from the first decision through
@@ -639,6 +640,8 @@ func replayOnGridPortfolio(items []itemSeries, cfg *config.Config, grid decision
 		for j := range decisions[i].Items {
 			row := &decisions[i].Items[j]
 			if tr := row.trade; tr != nil {
+				// An exported result must not retain the trade and its market history.
+				row.trade = nil
 				row.Outcome = &DecisionOutcome{
 					Buy: tr.quote.Buy, Sell: tr.quote.Sell, Qty: tr.qty,
 					Bought: tr.bought, Sold: tr.sold, PnL: tr.pnl,

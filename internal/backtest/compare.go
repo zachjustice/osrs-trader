@@ -962,12 +962,12 @@ func compare(ctx context.Context, cfg *config.Config, m Manifest, export bool, r
 		}
 	}
 
-	// Every durable arm replay must use the same mapping as its input pin,
-	// even if another process refreshes the Wiki cache during the run.
-	if replays.durable() {
-		for i := range arms {
-			arms[i].mapping = mapping
-		}
+	// Keep all replay inputs scoped to these pins, even if the mapping
+	// cache is refreshed by another process during the comparison.
+	shared := &comparisonInputs{}
+	for i := range arms {
+		arms[i].mapping = mapping
+		arms[i].shared = shared
 	}
 
 	scenarios := []scenario{{name: "declared", personal: ct.personal}}
@@ -1117,6 +1117,7 @@ type compareArm struct {
 	topN    int
 	profile Profile
 	mapping []evaluate.MappingItem
+	shared  *comparisonInputs
 }
 
 // run replays the arm on one DB replay under terms: its decisions, cutoff,
@@ -1133,7 +1134,7 @@ func (a compareArm) run(ctx context.Context, kind ReplayKind, terms armTerms, ex
 		Schedule:    terms.schedule(),
 		HoldingMark: terms.execution.HoldingMark, ReplayFillRate: terms.execution.ReplayFillRate,
 		Experiment: a.exp, Personal: terms.personal, RankByScore: true, ExcludeItemIDs: exclude,
-		ExportConservation: export, ExportDecisions: export, mapping: a.mapping,
+		ExportConservation: export, ExportDecisions: export, mapping: a.mapping, shared: a.shared,
 	})
 	if err != nil {
 		return nil, err
@@ -1158,7 +1159,7 @@ func pinnedArm(a ManifestArm, p Profile) ManifestArm {
 }
 
 // pinInputs computes the run's input pins and returns the decoded mapping
-// used for stress scenarios and durable (checkpointed or reused) replays.
+// used for stress scenarios and all arm replays.
 func pinInputs(ctx context.Context, cfg *config.Config, cutoffTS int64, durable bool) (*Pins, []evaluate.MappingItem, error) {
 	st, err := store.Open(cfg.DBPath)
 	if err != nil {

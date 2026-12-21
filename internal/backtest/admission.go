@@ -299,7 +299,7 @@ func runDBPrefilter(ctx context.Context, cfg *config.Config, opts Options) (*Res
 	}
 	defer st.Close()
 
-	coverage, err := st.DerivedCoverageSummary(0)
+	coverage, err := opts.shared.coverage(st)
 	if err != nil {
 		return nil, err
 	}
@@ -386,12 +386,9 @@ func runDBPrefilter(ctx context.Context, cfg *config.Config, opts Options) (*Res
 	if admission.shadow != nil {
 		loadIDs = shadowPopulation(admission.shadow, admission.union)
 	}
-	seriesByItem := make(map[int64][]store.SeriesPoint)
-	if len(loadIDs) > 0 {
-		seriesByItem, err = st.LoadAllSeries(loadIDs, &firstTS, &lastTS)
-		if err != nil {
-			return nil, err
-		}
+	seriesByItem, err := opts.shared.histories(st, loadIDs, firstTS, lastTS)
+	if err != nil {
+		return nil, err
 	}
 	loaded := make(map[int64]*itemSeries, len(loadIDs))
 	for _, id := range loadIDs {
@@ -399,8 +396,8 @@ func runDBPrefilter(ctx context.Context, cfg *config.Config, opts Options) (*Res
 		if !ok {
 			continue
 		}
-		rows5m := toSeriesRows(seriesByItem[id])
-		loaded[id] = &itemSeries{Meta: meta, Buckets5m: rows5m, Buckets1h: aggregate1h(rows5m)}
+		history := seriesByItem[id]
+		loaded[id] = &itemSeries{Meta: meta, Buckets5m: history.five, Buckets1h: history.hourly}
 	}
 	items := make([]itemSeries, 0, len(admission.union))
 	for _, id := range admission.union {
