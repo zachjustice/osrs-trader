@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -236,6 +237,62 @@ func jsonEqual(a, b any) bool {
 	x, _ := json.Marshal(a)
 	y, _ := json.Marshal(b)
 	return string(x) == string(y)
+}
+
+// fixturePosting is the shared contract fixture's Parent restated as a
+// freshly posted Offer: its own identity, posting time and Slot, nothing filled.
+func fixturePosting(t *testing.T, uuid string, slot any) map[string]any {
+	t.Helper()
+	var body struct{ Offers []map[string]any }
+	if err := json.Unmarshal([]byte(pluginContractFixture(t, "offer-upload-request.json")), &body); err != nil || len(body.Offers) != 1 {
+		t.Fatalf("contract fixture: %v %v", err, body.Offers)
+	}
+	p := body.Offers[0]
+	p["uuid"], p["origin"], p["slot"], p["qty_filled"], p["posted_at_ms"] = uuid, "posted", slot, 0, 1765432100123
+	return p
+}
+
+func TestOfferUploadStoresAZeroFillInSlotZeroAndRefusesAnUnknownQuantity(t *testing.T) {
+	s := secureTestServer(t)
+	client, token, _ := uploadFixture(t, s, "12121212-1212-4212-8212-121212121212", "zero-slot@example.com")
+
+	if got := mustUpload(t, s, token, fixturePosting(t, "posted-slot-zero", 0)); got != (uploadCounts{Accepted: 1}) {
+		t.Fatalf("slot zero counts = %+v", got)
+	}
+	// A Slot the plugin genuinely does not know stays a valid null.
+	if got := mustUpload(t, s, token, fixturePosting(t, "posted-slot-unknown", nil)); got != (uploadCounts{Accepted: 1}) {
+		t.Fatalf("unknown slot counts = %+v", got)
+	}
+	rows := uploadedRows(t, client)
+	want := func(uuid string, slot any) map[string]any {
+		return map[string]any{
+			"uuid": uuid, "item_id": float64(554), "item_name": "Fire rune", "is_buy": true, "price": float64(5),
+			"qty_filled": float64(0), "qty_total": float64(10), "slot": slot, "state": "BUYING",
+			"completed_at_ms": nil, "posted_at_ms": float64(1765432100123), "spent": nil, "override": nil,
+		}
+	}
+	for uuid, slot := range map[string]any{"posted-slot-zero": float64(0), "posted-slot-unknown": nil} {
+		if !reflect.DeepEqual(rows[uuid], want(uuid, slot)) {
+			t.Errorf("stored %s = %v, want %v", uuid, rows[uuid], want(uuid, slot))
+		}
+	}
+
+	// Zero fills and an unknown fill count differ; neither quantity may be guessed.
+	for _, field := range []string{"qty_filled", "qty_total"} {
+		missing := fixturePosting(t, "missing-"+field, 0)
+		delete(missing, field)
+		null := fixturePosting(t, "null-"+field, 0)
+		null[field] = nil
+		for _, p := range []map[string]any{missing, null} {
+			resetUploadBudgets(s)
+			if rr := uploadAsPlugin(s, token, parentUploadBody(p)); rr.Code != http.StatusUnprocessableEntity {
+				t.Errorf("%s: status = %d, want 422: %s", p["uuid"], rr.Code, rr.Body.String())
+			}
+		}
+	}
+	if rows := uploadedRows(t, client); len(rows) != 2 {
+		t.Errorf("refused quantities wrote rows: %v", rows)
+	}
 }
 
 func TestOfferUploadRefusesTheRemovedLegacyShape(t *testing.T) {

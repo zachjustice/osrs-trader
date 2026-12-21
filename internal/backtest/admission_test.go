@@ -6,10 +6,12 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -597,9 +599,38 @@ func TestTopVolumeResultJSONRemainsByteIdentical(t *testing.T) {
 	}
 }
 
+// admissionKey names one item's admission record at one epoch.
+type admissionKey struct{ epoch, itemID int64 }
+
+// checkAdmissionMembership reports how rows differ from want: a key without
+// exactly one record, a record want does not name, or a wrong decision.
+func checkAdmissionMembership(rows []AdmissionAuditRow, want map[admissionKey]bool) []string {
+	seen := make(map[admissionKey]int, len(rows))
+	var problems []string
+	for _, row := range rows {
+		k := admissionKey{row.Epoch, row.ItemID}
+		seen[k]++
+		admitted, ok := want[k]
+		switch {
+		case !ok:
+			problems = append(problems, fmt.Sprintf("unexpected record epoch=%d item=%d", k.epoch, k.itemID))
+		case seen[k] == 1 && row.Admitted != admitted:
+			problems = append(problems, fmt.Sprintf("epoch=%d item=%d admitted=%v, want %v", k.epoch, k.itemID, row.Admitted, admitted))
+		}
+	}
+	for k := range want {
+		if seen[k] != 1 {
+			problems = append(problems, fmt.Sprintf("epoch=%d item=%d has %d records, want 1", k.epoch, k.itemID, seen[k]))
+		}
+	}
+	return problems
+}
+
 // TestRunDBPrefilterExcludeItemIDsRemovesItemFromAdmission: an excluded item
-// is rejected by the Prefilter as though blacklisted, so the admitted
-// universe and its hash change, while the caller's blacklist is untouched.
+// is rejected by the Prefilter as though blacklisted, so exactly that item
+// leaves each epoch's admitted universe and the hash changes, while the
+// caller's blacklist is untouched. The market selects no trade either way, so
+// only the per-item admission records can tell which item was excluded.
 func TestRunDBPrefilterExcludeItemIDsRemovesItemFromAdmission(t *testing.T) {
 	st, path := newTestStore(t)
 	const first = int64(3000 * 3600)
@@ -627,30 +658,62 @@ func TestRunDBPrefilterExcludeItemIDsRemovesItemFromAdmission(t *testing.T) {
 	cfg.HorizonHours = 1
 	cfg.SellWindowHours = 1
 	cfg.BlacklistIDs = []int64{99}
-	opts := Options{Source: SourceDB, Universe: UniversePrefilter, TopN: 75, RankByScore: true}
+	run := func(name string, exclude []int64) *Result {
+		t.Helper()
+		opts := Options{Source: SourceDB, Universe: UniversePrefilter, TopN: 75, RankByScore: true,
+			AdmissionAuditIDs: []int64{1, 2}, ExcludeItemIDs: exclude}
+		res, err := Run(context.Background(), &cfg, opts)
+		if err != nil {
+			t.Fatalf("%s run: %v", name, err)
+		}
+		if res.Admission == nil {
+			t.Fatalf("%s run: admission metadata missing", name)
+		}
+		if len(res.Trace) != 0 || len(res.Items) != 0 {
+			t.Fatalf("%s run selected a trade (trace %+v, items %+v); the fixture must stay trade-free", name, res.Trace, res.Items)
+		}
+		return res
+	}
+	base := run("unexcluded", nil)
+	res := run("excluded", []int64{1})
+	neighbor := run("neighbor-excluded", []int64{2})
 
-	base, err := Run(context.Background(), &cfg, opts)
-	if err != nil {
-		t.Fatalf("unexcluded run: %v", err)
+	// The first decision epoch is the first with a full 168-hour window.
+	h168, h169 := first+168*bucketSeconds1h, first+169*bucketSeconds1h
+	wantBase := map[admissionKey]bool{{h168, 1}: true, {h168, 2}: true, {h169, 1}: true, {h169, 2}: true}
+	wantExcluded := map[admissionKey]bool{{h168, 1}: false, {h168, 2}: true, {h169, 1}: false, {h169, 2}: true}
+	if problems := checkAdmissionMembership(base.AdmissionAudit, wantBase); len(problems) > 0 {
+		t.Errorf("unexcluded admission: %v", problems)
 	}
-	opts.ExcludeItemIDs = []int64{1}
-	res, err := Run(context.Background(), &cfg, opts)
-	if err != nil {
-		t.Fatalf("excluded run: %v", err)
+	if problems := checkAdmissionMembership(res.AdmissionAudit, wantExcluded); len(problems) > 0 {
+		t.Errorf("excluded admission: %v", problems)
 	}
-	if base.Admission == nil || res.Admission == nil {
-		t.Fatalf("admission metadata missing: base=%+v excluded=%+v", base.Admission, res.Admission)
+	for _, row := range res.AdmissionAudit {
+		if row.ItemID == 1 && row.StructuralReason != evaluate.CheckBlacklist {
+			t.Errorf("excluded item 1 at epoch %d refused for %q, want %q", row.Epoch, row.StructuralReason, evaluate.CheckBlacklist)
+		}
 	}
-	if base.Admission.MaxItems != 2 || res.Admission.MaxItems != 1 {
-		t.Errorf("admitted items per epoch: base max %d (want 2), excluded max %d (want 1)", base.Admission.MaxItems, res.Admission.MaxItems)
+
+	// The membership check itself must see an ignored exclusion, one applied
+	// to the neighboring ID, and a missing or duplicated record.
+	if checkAdmissionMembership(base.AdmissionAudit, wantExcluded) == nil {
+		t.Error("ignoring the exclusion passed the excluded membership check")
 	}
+	if checkAdmissionMembership(neighbor.AdmissionAudit, wantExcluded) == nil {
+		t.Error("excluding neighboring item 2 passed the excluded membership check")
+	}
+	if len(res.AdmissionAudit) > 0 {
+		if checkAdmissionMembership(res.AdmissionAudit[1:], wantExcluded) == nil {
+			t.Error("a missing admission record passed the membership check")
+		}
+		duplicated := append(slices.Clone(res.AdmissionAudit), res.AdmissionAudit[0])
+		if checkAdmissionMembership(duplicated, wantExcluded) == nil {
+			t.Error("a duplicated admission record passed the membership check")
+		}
+	}
+
 	if base.Admission.SHA256 == res.Admission.SHA256 {
 		t.Errorf("admission hash did not change when item 1 was excluded: %s", res.Admission.SHA256)
-	}
-	for _, it := range res.Items {
-		if it.ItemID == 1 {
-			t.Errorf("excluded item 1 present in res.Items: %+v", it)
-		}
 	}
 	if !reflect.DeepEqual(cfg.BlacklistIDs, []int64{99}) {
 		t.Errorf("caller's BlacklistIDs mutated: %v", cfg.BlacklistIDs)

@@ -69,7 +69,7 @@ public class SharedLogoutTest
 
 	private Long tombstone() throws ConnectionStore.StoreException
 	{
-		return new ConnectionStore(a.connectionsDir).locked(ServerOrigin.parse(a.origin()), Duration.ofSeconds(5),
+		return SessionHarness.store(a.connectionsDir).locked(ServerOrigin.parse(a.origin()), Duration.ofSeconds(5),
 			ConnectionStore.Locked::logoutRevision);
 	}
 
@@ -195,7 +195,7 @@ public class SharedLogoutTest
 	{
 		a.start();
 		a.connectAndApprove(Phase.CONNECTED);
-		new ConnectionStore(a.connectionsDir).locked(ServerOrigin.parse(a.origin()), Duration.ofSeconds(5), file -> {
+		SessionHarness.store(a.connectionsDir).locked(ServerOrigin.parse(a.origin()), Duration.ofSeconds(5), file -> {
 			file.delete();
 			return null;
 		});
@@ -471,7 +471,7 @@ public class SharedLogoutTest
 		a.settle();
 		SavedConnection left = saved();
 		// A Log out durably recorded its tombstone, then the process died.
-		new ConnectionStore(a.connectionsDir).locked(ServerOrigin.parse(a.origin()), Duration.ofSeconds(5), file -> {
+		SessionHarness.store(a.connectionsDir).locked(ServerOrigin.parse(a.origin()), Duration.ofSeconds(5), file -> {
 			file.writeLogout(left.revision() + 1);
 			return null;
 		});
@@ -494,7 +494,7 @@ public class SharedLogoutTest
 		a.settle();
 		long revision = saved().revision();
 		Path tombstone = a.connectionsDir.resolve(ConnectionStore.key(ServerOrigin.parse(a.origin())) + ".logout.json");
-		new ConnectionStore(a.connectionsDir).locked(ServerOrigin.parse(a.origin()), Duration.ofSeconds(5), file -> {
+		SessionHarness.store(a.connectionsDir).locked(ServerOrigin.parse(a.origin()), Duration.ofSeconds(5), file -> {
 			file.writeLogout(revision + 1);
 			return null;
 		});

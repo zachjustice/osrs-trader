@@ -139,7 +139,7 @@ type recommendationItem struct {
 }
 
 // @Summary      Create personal Recommendations
-// @Description  Verified Browser with X-CSRF-Token, or Plugin bearer with recommendations:read. The Character comes from the path and is resolved inside the caller's Account before the query, any other path record or the body is read: an unknown Character and another Account's get the same 404 not_found. The response names it as character_id. The current Character access decision is checked before new or replayed advice; a linked inactive Character receives 403 character_inactive, whose character member is that Character as detection shows it now. The response carries access_decision, billing_notice and allowance. Owner comes only from the Principal. A missing scope is 403 insufficient_scope; a request presenting both a cookie and a bearer token is 400. No query. JSON body: required gold (spendable, nonnegative safe integer), slots (free, 0-8), membership (current game signal: member or f2p), f2p_world (current world restriction), active_offers (complete current BUYING and SELLING snapshot, explicit [] for none); optional skip and holding (manual additional exclusion sets, at most 1000 distinct positive safe item ids), horizon_minutes (configured tier, defaults to the operator-configured horizon). Each active Offer is exactly slot (0-7, distinct), item_id (positive safe integer), is_buy (boolean); terminal or cancelled Offers awaiting collection are inactive but consume the client's free Slots. slots plus the number of active Offers must not exceed the usable Slots (8 for a member Character, otherwise 3). Missing, null, repeated, unknown or malformed fields return 422. The Plugin waits for its first complete game-state read; it sends no historical holding set. Gold and free Slots are used directly. Active count and excluded item ids come from that snapshot alone; stale journal Offers never add exclusions. Shared counted cumulative Offer evidence derives unsold holdings, including prior devices and partial fills; sales consume earlier purchases. Departures, collection and logout never erase held units. The Character's trailing-four-hour buys cap the estimated remaining buy limit; its recorded history supplies last prices. Operator filters and joint allocation apply to a usable Market Snapshot (503 otherwise); zero gold or Slots yields []. Saved config includes effective configuration and personal context. One Idempotency-Key UUID per logical request, scoped by Account and Character. Normalized gold, slots, membership, f2p_world, active_offers sorted by Slot, skip/holding sets, and the resolved Horizon define its hash. History changes do not change the request hash. Same key and hash replays the committed response bytes, including original id and times, without snapshot work, but only while the current access decision's state matches the one in the stored bytes; a missing recorded state or different inputs return 409. Recommendation, Suggestions and response commit atomically before 200. For the Character on the free slot, the same transaction opens the Account's Usage window when none is current (ending exactly 24 hours later; later requests never extend it) and records each Suggestion as an idea for this Character and item in that window, one idea however often it is served there; allowance is the Account's usage after that write. A replay meters nothing. The access decision a new response is served under is read in that same transaction: once the Account's current window holds ten or more uses (ideas served earlier may still be acted on, so the count can exceed ten), the state is free_exhausted and the response has empty items, saves no Suggestions and records no idea. Its sell_guidance lists this Character's allocated Holdings needing action, by item: units of allocated buys that FIFO matching of recorded sales has not sold, less the unsold remainder of active sell Offers in active_offers (an active sell the server has not yet recorded covers every unit of its item), and active_buy_offers, the allocated buy Offers still active in active_offers; sell is the Snapshot's proposed sell price or null. It never carries a buy price, buy quantity or buy plan and continues across later windows until the units are sold. sell_guidance is [] for every other response. New requests are limited to 60/minute, burst 24 per Account, with Retry-After on 429. Every response is Cache-Control: no-store.
+// @Description  Verified Browser with X-CSRF-Token, or Plugin bearer with recommendations:read. The Character comes from the path and is resolved inside the caller's Account before the query, any other path record or the body is read: an unknown Character and another Account's get the same 404 not_found. The response names it as character_id. The current Character access decision is checked before new or replayed advice; a linked inactive Character receives 403 character_inactive, whose character member is that Character as detection shows it now. The response carries access_decision, billing_notice and allowance. Owner comes only from the Principal. A missing scope is 403 insufficient_scope; a request presenting both a cookie and a bearer token is 400. No query. JSON body: required gold (spendable, nonnegative safe integer), slots (free, 0-8), membership (current game signal: member or f2p), f2p_world (current world restriction), active_offers (complete current BUYING and SELLING snapshot, explicit [] for none); optional skip and holding (manual additional exclusion sets, at most 1000 distinct positive safe item ids), horizon_minutes (configured tier, defaults to the operator-configured horizon). Each active Offer is exactly slot (0-7, distinct), item_id (positive safe integer), is_buy (boolean); terminal or cancelled Offers awaiting collection are inactive but consume the client's free Slots. slots plus the number of active Offers must not exceed the usable Slots (8 for a member Character, otherwise 3). Missing, null, repeated, unknown or malformed fields return 422. The Plugin waits for its first complete game-state read; it sends no historical holding set. Gold and free Slots are used directly. Active count and excluded item ids come from that snapshot alone; stale journal Offers never add exclusions. Shared counted cumulative Offer evidence derives unsold holdings, including prior devices and partial fills; sales consume earlier purchases. Departures, collection and logout never erase held units. The Character's trailing-four-hour buys cap the estimated remaining buy limit; its recorded history supplies last prices. Operator filters and joint allocation apply to a usable Market Snapshot (503 otherwise); zero gold or Slots yields []. Saved config includes effective configuration and personal context. One Idempotency-Key UUID per logical request, scoped by Account and Character. Normalized gold, slots, membership, f2p_world, active_offers sorted by Slot, skip/holding sets, and the resolved Horizon define its hash. History changes do not change the request hash. Same key and hash replays the committed response bytes, including original id and times, without snapshot work, but only while the current access decision's state matches the one in the stored bytes; a missing recorded state or different inputs return 409. Recommendation, Suggestions and response commit atomically before 200. For the Character on the free slot, the same transaction opens the Account's Usage window when none is current (100 recommendations per week, ending exactly 168 hours later; later requests never extend it) and records each Suggestion as an idea for this Character and item in that window, one idea however often it is served there; allowance is the Account's usage after that write. A replay meters nothing. The access decision a new response is served under is read in that same transaction: once the Account's current window holds 100 or more uses (ideas served earlier may still be acted on, so the count can exceed 100), the state is free_exhausted and the response has empty items, saves no Suggestions and records no idea. Its sell_guidance lists this Character's allocated Holdings needing action, by item: units of allocated buys that FIFO matching of recorded sales has not sold, less the unsold remainder of active sell Offers in active_offers (an active sell the server has not yet recorded covers every unit of its item), and active_buy_offers, the allocated buy Offers still active in active_offers; sell is the Snapshot's proposed sell price or null. It never carries a buy price, buy quantity or buy plan and continues across later windows until the units are sold. sell_guidance is [] for every other response. New requests are limited to 60/minute, burst 24 per Account, with Retry-After on 429. Every response is Cache-Control: no-store.
 // @Tags         recommendations
 // @Accept       json
 // @Produce      json
@@ -154,7 +154,7 @@ type recommendationItem struct {
 // @Failure      401  {object}  errorBody
 // @Failure      403  {object}  adviceForbiddenBody  "inactive Character (character_inactive, carrying the Character with its current access_decision, billing_notice, allowance and slot_capacity), or insufficient scope (insufficient_scope, the plain error body)"
 // @Failure      404  {object}  errorBody  "unknown or foreign Character (indistinguishable)"
-// @Failure      409  {object}  errorBody  "the Idempotency-Key already answered a different request for this Account and Character (code idempotency_key_reused; nothing is saved), or the Character's access decision changed since the stored response was committed (code access_changed); start a new logical request under a fresh Idempotency-Key"
+// @Failure      409  {object}  errorBody  "the Idempotency-Key already answered a different request for this Account and Character (code idempotency_key_reused; nothing is saved), or the Character's access decision or assignment changed while serving or since the stored response was committed, or the stored assignment is unknown (code access_changed); start a new logical request under a fresh Idempotency-Key"
 // @Failure      413  {object}  errorBody
 // @Failure      422  {object}  errorBody
 // @Failure      429  {object}  errorBody  "more than 60 new requests per minute (burst 24) for this Account across all of its sessions; allowance is checked without charge before the work queue and charged after admission, where a concurrent request can win the last token; Retry-After gives the whole seconds to wait, nothing is saved, and a retry of an already answered key is never limited"
@@ -168,9 +168,12 @@ func (s *Server) handleRecommendations(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	decision, allowed := s.adviceDecision(w, r, j, pf)
+	decision, assignmentID, allowed := s.adviceDecision(w, r, j, pf)
 	if !allowed {
 		return
+	}
+	if s.adviceAfterPreflight != nil {
+		s.adviceAfterPreflight()
 	}
 	if r.URL.RawQuery != "" {
 		writeError(w, http.StatusUnprocessableEntity, "POST /api/recommendations accepts no query parameters")
@@ -208,9 +211,10 @@ func (s *Server) handleRecommendations(w http.ResponseWriter, r *http.Request) {
 
 	// The callback runs outside the journal write lock, only after the key
 	// read absent, so a request beyond the allowance is refused without
-	// waiting for that lock or a work slot. No snapshot or allowance is consulted for a
-	// key already committed. The journal may call it again when the
-	// AdviceGate moved before the commit; the allowance is charged once.
+	// waiting for that lock or a work slot. For a key already committed,
+	// the journal rechecks the assignment without consulting the snapshot
+	// or allowance. It may call build again when usage changes before
+	// commit; the allowance is charged once.
 	var reject func()
 	charged := false
 	workAcquired := false
@@ -220,7 +224,7 @@ func (s *Server) handleRecommendations(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 	served, err := pf.ServeRecommendation(r.Context(), key, hash, nowMS, func(gate journal.AdviceGate) (journal.ServedRecommendationDraft, error) {
-		decision, err := gatedDecision(decision, gate)
+		decision, err := gatedDecision(decision, assignmentID, gate)
 		if err != nil {
 			return journal.ServedRecommendationDraft{}, err
 		}
@@ -343,6 +347,10 @@ func (s *Server) handleRecommendations(w http.ResponseWriter, r *http.Request) {
 		writeIdempotencyConflict(w)
 		return
 	}
+	if errors.Is(err, journal.ErrAdviceAssignmentChanged) {
+		s.settleAssignmentChanged(w, r, j, pf)
+		return
+	}
 	if err != nil {
 		s.logRecommendationFailure("save recommendation", err)
 		writeError(w, http.StatusInternalServerError, "could not create recommendations")
@@ -353,7 +361,7 @@ func (s *Server) handleRecommendations(w http.ResponseWriter, r *http.Request) {
 	}
 	// The transaction and any cross-process replay may have waited while the
 	// Account released or reassigned this Character.
-	current, ok := s.adviceDecision(w, r, j, pf)
+	current, currentAssignmentID, ok := s.adviceDecision(w, r, j, pf)
 	if !ok {
 		return
 	}
@@ -365,7 +373,8 @@ func (s *Server) handleRecommendations(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "could not create recommendations")
 		return
 	}
-	if committed.AccessDecision.State == "" || committed.AccessDecision.State != current.AccessDecision.State {
+	if served.AssignmentID == nil || *served.AssignmentID != currentAssignmentID || assignmentID != currentAssignmentID ||
+		committed.AccessDecision.State == "" || committed.AccessDecision.State != current.AccessDecision.State {
 		writeErrorCode(w, http.StatusConflict, "access_changed", "Character access changed; request fresh advice.")
 		return
 	}

@@ -839,7 +839,9 @@ it('lists every Character with its status, last-known membership and slot use', 
   )
   expect(inactive.textContent).not.toContain('(Primary)')
   expect(
-    await screen.findAllByText(/Free tier: 1 of 10 acted-on ideas used./),
+    await screen.findAllByText(
+      /Free tier: 1 of 100 recommendations used this week./,
+    ),
   ).toHaveLength(2)
   screen.getByText(/1 of 1 Character slot in use/)
 })
@@ -854,10 +856,10 @@ it('shows the Free allowance and its reset in Characters and billing', async () 
   const billing = screen.getByRole('region', { name: 'Plan and billing' })
   for (const section of [characters, billing]) {
     const shown = await within(section).findByText(
-      /Free tier: 1 of 10 acted-on ideas used\. Resets/,
+      /Free tier: 1 of 100 recommendations used this week\. Resets/,
     )
     expect(shown.querySelector('time')?.getAttribute('dateTime')).toBe(
-      new Date(1787359402000).toISOString(),
+      new Date(1787877802000).toISOString(),
     )
   }
 })
@@ -874,10 +876,10 @@ it('shows the free-slot allowance in Characters and billing on a paid plan', asy
   const billing = screen.getByRole('region', { name: 'Plan and billing' })
   for (const section of [characters, billing]) {
     const shown = await within(section).findByText(
-      /Paid plan\. Free slot: 2 of 10 acted-on ideas used\. Resets/,
+      /Paid plan\. Free slot: 2 of 100 recommendations used this week\. Resets/,
     )
     expect(shown.querySelector('time')?.getAttribute('dateTime')).toBe(
-      new Date(1787359402000).toISOString(),
+      new Date(1787877802000).toISOString(),
     )
   }
 })
@@ -892,7 +894,7 @@ it('shows no reset date for an unopened paid allowance', async () => {
 
   const billing = screen.getByRole('region', { name: 'Plan and billing' })
   const shown = await within(billing).findByText(
-    'Paid plan. Free slot: 10 acted-on ideas per Usage window. Your next advice request from the Character on the free slot starts a 24-hour window.',
+    /Free slot: 100 recommendations per week/,
   )
   expect(shown.querySelector('time')).toBeNull()
 })
@@ -970,10 +972,10 @@ it('shows Character times in the browser zone across a date boundary and a dayli
   expect(
     (
       await within(characterSection).findByText(
-        /Free tier: 1 of 10 acted-on ideas used\. Resets/,
+        /Free tier: 1 of 100 recommendations used this week\. Resets/,
       )
     ).textContent,
-  ).toContain('Resets Aug 21, 2026, 8:43 PM.')
+  ).toContain('Resets Aug 27, 2026, 8:43 PM.')
   expect(view.fetcher).not.toHaveBeenCalledWith(
     '/api/preferences',
     expect.anything(),

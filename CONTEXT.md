@@ -132,6 +132,16 @@ The game's single reusable dialog. The plugin reads its title text to tell
 which job — Price Prompt, Quantity Prompt, bank entry, shop entry — it is
 currently performing.
 
+**Price History graph**:
+The Chatbox chart of an item's market prices over a selected period.
+It shows what players paid to buy immediately (insta-buy) and received
+for selling immediately (insta-sell), in GP per item.
+
+**Price History mode**:
+The player's preference for which graph occupies the Chatbox. Off keeps
+Flip's graph hidden, Auto gives another plugin's graph priority, and
+Override gives Flip's graph priority.
+
 **Price Prompt**:
 The Chatbox titled "Set a price for each item:", for both a buy and a sell
 offer.
@@ -200,17 +210,15 @@ The item ID of the Offer Setup screen currently open; may differ from the
 skip pointer's candidate.
 
 **Fill (plugin action)**:
-Writing a suggested value into an open Price or Quantity Prompt, run only
-from a hotkey press. Distinct from an order "filling" on the Grand Exchange.
+Writing a suggested value into an open Price or Quantity Prompt by clicking
+the Suggestion line or pressing the optional Fill hotkey. The player accepts
+the value and confirms the Offer. Distinct from an order "filling" on the
+Grand Exchange.
 _Avoid_: auto-fill
 
-**Focus**:
-Opening the Price or Quantity Prompt for the user, empty, so they type the
-value by hand. Runs only from a hotkey press.
-
 **Suggestion line**:
-The text the plugin writes over a prompt's native title, e.g. "Suggested
-price (E): 155", naming the fill hotkey.
+A clickable line alongside the prompt's native title, e.g. "Suggested price
+(E): 155". It displays the suggested value and, if configured, the Fill hotkey.
 
 **Break-even price**:
 The sell price at which a sell offer nets zero profit after tax against

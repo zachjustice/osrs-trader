@@ -1,5 +1,7 @@
 package com.flipcopilot.auth;
 
+import static net.runelite.http.api.RuneLiteAPI.GSON;
+
 import com.flipcopilot.FlipCopilotPlugin;
 import com.flipcopilot.GameSession;
 import com.flipcopilot.api.FlipApiClient;
@@ -111,7 +113,7 @@ public final class ConnectionPeer
 		};
 		Duration lockWait = options.containsKey("lock-wait")
 			? Duration.ofMillis(Long.parseLong(options.get("lock-wait"))) : SavedConnections.LOCK_WAIT;
-		SavedConnections connections = new SavedConnections(new ConnectionStore(Paths.get(args[0]), null, faults),
+		SavedConnections connections = new SavedConnections(new ConnectionStore(SessionHarness.pluginPath(Paths.get(args[0])), null, faults),
 			refresher, new SecureRandom(), lockWait);
 		BufferedReader in = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8));
 		switch (command)
@@ -121,19 +123,19 @@ public final class ConnectionPeer
 				break;
 			case "resume":
 				say("STARTED");
-				say(describe(connections.resume(origin)));
+				say(describe(connections.resume(origin, () -> true)));
 				break;
 			case "connect":
-				Long baseline = connections.revision(origin);
+				Long baseline = connections.revision(origin, () -> true);
 				say("BASELINE " + baseline);
 				in.readLine();
 				say("SAVE " + connections.save(origin, baseline, args[3], args[4], () -> true).result);
 				break;
 			case "resume-then-resume":
-				say(describe(connections.resume(origin)));
+				say(describe(connections.resume(origin, () -> true)));
 				in.readLine();
 				say("SINCE " + connections.loggedOutSince(origin).loggedOut);
-				say(describe(connections.resume(origin)));
+				say(describe(connections.resume(origin, () -> true)));
 				break;
 			case "logout":
 				say("STARTED");
@@ -141,7 +143,7 @@ public final class ConnectionPeer
 				say("LOGOUT " + logout.result + " " + (logout.refreshToken == null ? "none" : logout.refreshToken));
 				break;
 			case "resume-then-forget":
-				say(describe(connections.resume(origin)));
+				say(describe(connections.resume(origin, () -> true)));
 				in.readLine();
 				say("FORGET " + connections.forget(origin));
 				break;
@@ -162,7 +164,7 @@ public final class ConnectionPeer
 			@Override public void unset(String key) { }
 		});
 		PluginSession session = new PluginSession(new OkHttpClient(), work, Runnable::run, hints,
-			connections, "Window", view -> { });
+			SessionHarness.pluginPath(connections), "Window", view -> { });
 		session.configure(origin.toString());
 		long deadline = System.nanoTime() + Duration.ofSeconds(15).toNanos();
 		while (session.view().phase() != SessionView.Phase.CONNECTED && System.nanoTime() < deadline)
@@ -195,7 +197,7 @@ public final class ConnectionPeer
 		AtomicReference<GameSession> current = (AtomicReference<GameSession>) gameSession.get(plugin);
 		current.set(GameSession.initial().login().accountRead(1L).membershipRead(14).validate());
 		set(plugin, "apiClient", new FlipApiClient(null, new Gson()));
-		set(plugin, "offerTracker", new OfferTracker(client, null));
+		set(plugin, "offerTracker", new OfferTracker(client, null, GSON));
 		set(plugin, "panel", new FlipCopilotPanel(() -> { }, window -> { }, tier -> { }));
 		set(plugin, "lastBuyPriceCache", new LastBuyPriceCache());
 		set(plugin, "quoteCache", new QuoteCache(null));

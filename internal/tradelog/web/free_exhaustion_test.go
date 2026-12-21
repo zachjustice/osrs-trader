@@ -20,7 +20,7 @@ import (
 func seedUses(t *testing.T, journalPath string, owner auth.UserID, character string, openedMs int64, n int) {
 	t.Helper()
 	db := openJournalFile(t, journalPath)
-	if _, err := db.Exec(`INSERT INTO usage_windows (user_id, opened_at_ms, ends_at_ms) SELECT ?1, ?2, ?2 + 86400000
+	if _, err := db.Exec(`INSERT INTO usage_windows (user_id, opened_at_ms, ends_at_ms) SELECT ?1, ?2, ?2 + 604800000
 		WHERE NOT EXISTS (SELECT 1 FROM usage_windows WHERE user_id = ?1 AND opened_at_ms = ?2)`,
 		string(owner), openedMs); err != nil {
 		t.Fatal(err)
@@ -74,7 +74,7 @@ func guidanceUnits(entries []sellGuidance) map[int64]sellGuidance {
 	return out
 }
 
-// At ten uses both advice paths stop new-buy advice for the Plugin and the
+// At 100 uses both advice paths stop new-buy advice for the Plugin and the
 // website alike, from the use count read where advice is saved. Stored or
 // cached buy advice is never replayed, truthful evidence is still recorded and
 // still allocated, and the only advice left is sell guidance for allocated
@@ -85,6 +85,7 @@ func TestExhaustedAllowanceStopsBuyAdviceOnEveryPath(t *testing.T) {
 	start := time.Now().UnixMilli()
 	setNowMs(t, start)
 	token := issuePluginBearer(t, f.s, f.a, "")
+
 	key, browserKey := uuid.NewString(), uuid.NewString()
 	rec := decodeRecs(t, postRecsAsPluginKeyed(f.s, token, key, adviceBody))
 	if rec.AccessDecision.State != access.StateFree || len(rec.Items) < 2 || len(rec.SellGuidance) != 0 {
@@ -94,11 +95,14 @@ func TestExhaustedAllowanceStopsBuyAdviceOnEveryPath(t *testing.T) {
 		t.Fatalf("website Recommendation = %d: %s", rr.Code, rr.Body.String())
 	}
 	acted, late := rec.Items[0], rec.Items[1]
+	seedUses(t, f.s.journalPath, recOwnerA, characterOf(recOwnerA), start, 99)
+	if before := decodeRecs(t, postRecs(f.a, adviceBody)); before.AccessDecision.State != access.StateFree || len(before.Items) == 0 {
+		t.Fatalf("expected buy advice at 99 uses, got %+v", before)
+	}
 
 	setNowMs(t, start+1_000)
 	mustUploadAs(t, f.s, token, buyParent("acted", acted.ItemID, 0, 0, "BUYING"))
 	mustUploadAs(t, f.s, token, buyParent("acted", acted.ItemID, 0, 40, "CANCELLED_BUY"))
-	seedUses(t, f.s.journalPath, recOwnerA, characterOf(recOwnerA), start, access.FreeAllowanceLimit-1)
 	end := start + access.UsageWindowMs
 	wantAllowance(t, "billing at the limit", billingOf(t, f.a).Allowance, access.FreeAllowanceLimit, &end)
 
@@ -194,7 +198,7 @@ func TestQuoteRejectsAccessChangeBetweenCommitAndResponse(t *testing.T) {
 	defer func() { f.s.adviceAfterServe = nil }()
 	rr := getQuote(f.a, recFree, adviceQuery)
 	if rr.Code != http.StatusConflict || decode[errorBody](t, rr.Body.Bytes()).Code != "access_changed" {
-		t.Fatalf("Quote after use ten = %d %s, want 409 access_changed", rr.Code, rr.Body.String())
+		t.Fatalf("Quote after use 100 = %d %s, want 409 access_changed", rr.Code, rr.Body.String())
 	}
 }
 
@@ -203,10 +207,11 @@ func TestQuoteRejectsAccessChangeBetweenCommitAndResponse(t *testing.T) {
 // on the free slot shares the Account's count but never another Portfolio's
 // allocations.
 func TestAllocatedGuidanceCrossesWindowsAndStaysWithItsPortfolio(t *testing.T) {
+	// Keep the second login within the session store's wall-clock lifetime.
+	start := time.Now().Add(-7 * 24 * time.Hour).UnixMilli()
+	setNowMs(t, start)
 	f := newRecFixture(t)
 	f.tick(t)
-	start := time.Now().UnixMilli()
-	setNowMs(t, start)
 	token := issuePluginBearer(t, f.s, f.a, "")
 	rec := decodeRecs(t, postRecsAsPlugin(f.s, token, adviceBody))
 	item := rec.Items[0].ItemID

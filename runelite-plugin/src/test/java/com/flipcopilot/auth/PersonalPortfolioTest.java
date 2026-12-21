@@ -5,6 +5,7 @@ import static com.flipcopilot.auth.SessionHarness.me;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
 
 import com.flipcopilot.PersonalPortfolio;
 import com.flipcopilot.FlipCopilotConfig;
@@ -13,6 +14,7 @@ import com.flipcopilot.api.FlipApiClient;
 import com.flipcopilot.api.FlipStats;
 import com.flipcopilot.api.PluginCredential;
 import com.flipcopilot.api.TaxConfig;
+import com.flipcopilot.api.TransportException;
 import com.flipcopilot.auth.SessionHarness.Reply;
 import com.flipcopilot.auth.SessionHarness.Seen;
 import com.flipcopilot.auth.SessionView.Phase;
@@ -26,11 +28,13 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.time.Duration;
 import java.util.List;
+import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Future;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -64,6 +68,8 @@ public class PersonalPortfolioTest
 	private final AtomicInteger available = new AtomicInteger();
 	private final AtomicBoolean offline = new AtomicBoolean();
 	private final AtomicBoolean characterAllowed = new AtomicBoolean(true);
+	/** What each Flips callback was given (a FlipStats or an IOException), queued once the portfolio's handler returns. */
+	private final BlockingQueue<Object> flipsCallbacks = new LinkedBlockingQueue<>();
 
 	@Before
 	public void setUp() throws Exception
@@ -71,7 +77,30 @@ public class PersonalPortfolioTest
 		h = new SessionHarness(temp.getRoot().toPath().resolve("runelite.properties"));
 		h.start();
 		h.connectAndApprove(Phase.CONNECTED);
-		api = h.detectedApi();
+		api = new FlipApiClient(h.http, new Gson())
+		{
+			@Override
+			public void fetchFlips(PluginCredential credential, FlipStatsCallback callback)
+			{
+				super.fetchFlips(credential, new FlipStatsCallback()
+				{
+					@Override
+					public void onSuccess(FlipStats flipStats)
+					{
+						callback.onSuccess(flipStats);
+						flipsCallbacks.add(flipStats);
+					}
+
+					@Override
+					public void onFailure(IOException e)
+					{
+						callback.onFailure(e);
+						flipsCallbacks.add(e);
+					}
+				});
+			}
+		};
+		api.setDetectedCharacter(SessionHarness.CHARACTER);
 		portfolio = new PersonalPortfolio(api, h.session, h.ui, h.clock, h.scheduler, new PersonalPortfolio.Listener()
 		{
 			@Override
@@ -163,16 +192,22 @@ public class PersonalPortfolioTest
 	{
 		h.server.script(FLIPS, new Reply(200, flipsJson()));
 		portfolio.refreshFlips();
-		awaitUi(() -> ledgers.get() == 1);
-		h.server.script(FLIPS, new Reply(200,
-			"{\"items\":[{\"lots\":[{\"sell_completed_at_ms\":1000,\"profit\":5}]}],\"totals\":{}}"));
+		assertTrue(nextFlipsCallback() instanceof FlipStats);
+		assertEquals(1, ledgers.get());
+		CountDownLatch hold = new CountDownLatch(1);
+		Reply malformed = new Reply(200, flipsJson().replace("\"buy_cost\":500,", ""));
+		malformed.hold = hold;
+		h.server.script(FLIPS, malformed);
 
 		portfolio.refreshFlips();
 		h.untilRequested(FLIPS, 2);
-		awaitUi(() -> h.http.dispatcher().runningCallsCount() == 0);
+		hold.countDown();
+		Object failure = nextFlipsCallback();
 
-		assertEquals("a malformed reply did not publish a second ledger", 1, ledgers.get());
-		assertEquals(150, portfolio.ledger().slice(0).profit);
+		assertTrue(failure instanceof TransportException);
+		assertEquals(TransportException.Kind.MALFORMED_RESPONSE, ((TransportException) failure).kind());
+		assertEquals("the valid ledger stays", 150, portfolio.ledger().slice(0).profit);
+		assertEquals("a malformed reply did not publish the old ledger again", 1, ledgers.get());
 	}
 
 	@Test
@@ -702,21 +737,28 @@ public class PersonalPortfolioTest
 		CountDownLatch hold = new CountDownLatch(1);
 		Reply stale = new Reply(200, flipsJson());
 		stale.hold = hold;
+		CountDownLatch holdSuccessor = new CountDownLatch(1);
+		Reply successor = new Reply(200, flipsJson(37));
+		successor.hold = holdSuccessor;
 		h.server.script(FLIPS, stale);
-		h.server.script(FLIPS, new Reply(200, flipsJson()));
+		h.server.script(FLIPS, successor);
 		portfolio.refreshFlips();
 		h.untilRequested(FLIPS, 1);
 		renewForAnotherRequest();
 		// The plugin asks again once the session is connected; the old read is still in flight.
 		portfolio.refreshFlips();
 		hold.countDown();
+		assertTrue("the old read succeeded", nextFlipsCallback() instanceof FlipStats);
 
 		h.untilRequested(FLIPS, 2);
 		assertEquals("Bearer bearer-2", h.server.requests(FLIPS).get(1).authorization);
-		awaitUi(() -> ledgers.get() == 1);
-		pumpUntilQuiet();
-		assertEquals("only the successor's answer was applied", 1, ledgers.get());
-		assertEquals(150, portfolio.ledger().slice(0).profit);
+		assertEquals("the old read did not populate the ledger", 0, portfolio.ledger().slice(0).profit);
+		assertEquals("the old read published no ledger", 0, ledgers.get());
+		assertEquals("the old read reported no availability", 0, available.get());
+		holdSuccessor.countDown();
+		assertTrue(nextFlipsCallback() instanceof FlipStats);
+		assertEquals(1, ledgers.get());
+		assertEquals(187, portfolio.ledger().slice(0).profit);
 	}
 
 	@Test
@@ -863,6 +905,18 @@ public class PersonalPortfolioTest
 			+ "\"buy_completed_at_ms\":null,\"sell_completed_at_ms\":3000,\"buy_uuid\":\"b2\",\"sell_uuid\":\"s2\","
 			+ "\"buy_cost\":500,\"tax\":1,\"sell_revenue_net\":600,\"profit\":100,\"standing_ms\":null}]}],"
 			+ "\"totals\":{\"qty\":2,\"profit\":150,\"buy_cost\":900,\"tax\":2,\"lot_count\":2}}";
+	}
+
+	/** Waits for the portfolio's next Flips callback to return, then runs the UI work it queued. */
+	private Object nextFlipsCallback() throws InterruptedException
+	{
+		Object given = flipsCallbacks.poll(20, TimeUnit.SECONDS);
+		if (given == null)
+		{
+			throw new AssertionError("no Flips callback finished");
+		}
+		h.settle();
+		return given;
 	}
 
 	/** Runs hops as they arrive until {@code done}. */

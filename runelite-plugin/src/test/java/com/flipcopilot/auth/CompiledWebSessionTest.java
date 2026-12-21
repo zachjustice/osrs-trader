@@ -187,7 +187,7 @@ public class CompiledWebSessionTest
 
 	private SavedConnection read(Path dir, ServerOrigin target) throws Exception
 	{
-		return new ConnectionStore(dir).locked(target, Duration.ofSeconds(5), ConnectionStore.Locked::read);
+		return SessionHarness.store(dir).locked(target, Duration.ofSeconds(5), ConnectionStore.Locked::read);
 	}
 
 	/** The driver reads a signal as soon as it exists, so it appears already written. */

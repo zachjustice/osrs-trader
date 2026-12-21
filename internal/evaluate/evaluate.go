@@ -24,7 +24,7 @@
 //	MaxStalenessMin   = 60.0    (config default would suggest 30.0)
 //	DriftWindowHours  = 12.0    (config default would suggest 48.0)
 //
-// TestConstantsPinned pins each against a fixture.
+// Tests reach each through a decision it moves, not its declared value.
 //
 // # Research variants have identities
 //

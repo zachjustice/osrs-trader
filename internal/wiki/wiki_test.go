@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -32,8 +33,9 @@ type fakeWiki struct {
 	oneHour        json.RawMessage
 	timeseries     map[string]json.RawMessage
 	fiveMinute     map[string]json.RawMessage
-	failTimeseries map[string]bool
+	failTimeseries map[string]int // remaining injected failures; negative fails forever
 	fail5m         map[string]bool
+	seriesRequests map[string]int
 
 	requestCount atomic.Int64
 }
@@ -61,8 +63,9 @@ func newFakeWiki(t *testing.T) *fakeWiki {
 	fw := &fakeWiki{
 		timeseries:     map[string]json.RawMessage{},
 		fiveMinute:     map[string]json.RawMessage{},
-		failTimeseries: map[string]bool{},
+		failTimeseries: map[string]int{},
 		fail5m:         map[string]bool{},
+		seriesRequests: map[string]int{},
 	}
 	fw.mapping = mustRead(t, filepath.Join(dataDir, "mapping.json"))
 	fw.latest = mustRead(t, filepath.Join(dataDir, "latest.json"))
@@ -104,9 +107,41 @@ func newFakeWiki(t *testing.T) *fakeWiki {
 func (fw *fakeWiki) baseURL() string { return fw.server.URL }
 
 func (fw *fakeWiki) failNextTimeseries(itemID int, timestep string) {
+	fw.failTimeseriesTimes(itemID, timestep, -1)
+}
+
+// failTimeseriesTimes fails the next n requests for the series, then serves it.
+func (fw *fakeWiki) failTimeseriesTimes(itemID int, timestep string, n int) {
 	fw.mu.Lock()
 	defer fw.mu.Unlock()
-	fw.failTimeseries[fmt.Sprintf("%d-%s", itemID, timestep)] = true
+	fw.failTimeseries[fmt.Sprintf("%d-%s", itemID, timestep)] = n
+}
+
+// setSeriesPrice serves a one-row series whose prices identify it.
+func (fw *fakeWiki) setSeriesPrice(itemID int, timestep string, price int) {
+	fw.mu.Lock()
+	defer fw.mu.Unlock()
+	fw.timeseries[fmt.Sprintf("%d-%s", itemID, timestep)] = json.RawMessage(fmt.Sprintf(
+		`{"data":[{"avgHighPrice":%d,"avgLowPrice":%d,"highPriceVolume":1,"lowPriceVolume":1,"timestamp":1787163300}]}`,
+		price, price-1))
+}
+
+func (fw *fakeWiki) seriesRequestCount(itemID int, timestep string) int {
+	fw.mu.Lock()
+	defer fw.mu.Unlock()
+	return fw.seriesRequests[fmt.Sprintf("%d-%s", itemID, timestep)]
+}
+
+// seriesPrice returns the high price of a series served by setSeriesPrice.
+func seriesPrice(t *testing.T, raw json.RawMessage) int {
+	t.Helper()
+	var rows []struct {
+		AvgHighPrice int `json:"avgHighPrice"`
+	}
+	if err := json.Unmarshal(raw, &rows); err != nil || len(rows) != 1 {
+		t.Fatalf("series %s: %d rows, %v", raw, len(rows), err)
+	}
+	return rows[0].AvgHighPrice
 }
 
 func (fw *fakeWiki) failFiveMinute(ts string) {
@@ -143,7 +178,11 @@ func (fw *fakeWiki) handleTimeseries(w http.ResponseWriter, r *http.Request) {
 	key := fmt.Sprintf("%s-%s", id, timestep)
 
 	fw.mu.Lock()
-	fail := fw.failTimeseries[key]
+	fw.seriesRequests[key]++
+	fail := fw.failTimeseries[key] != 0
+	if fw.failTimeseries[key] > 0 {
+		fw.failTimeseries[key]--
+	}
 	body, ok := fw.timeseries[key]
 	fw.mu.Unlock()
 
@@ -377,23 +416,51 @@ func TestLatestIsCached(t *testing.T) {
 	}
 }
 
-// TestCachePathIsStableAndURLSpecific: same URL -> same cache file; a
-// different URL -> a different cache file. Pins the derivation (sha256(url)
-// hex[:24] + ".json") without depending on the exact hash bytes.
-func TestCachePathIsStableAndURLSpecific(t *testing.T) {
-	c := &Client{cacheDir: "/tmp/whatever"}
-	p1 := c.cachePath("https://example.com/a")
-	p2 := c.cachePath("https://example.com/a")
-	p3 := c.cachePath("https://example.com/b")
-	if p1 != p2 {
-		t.Errorf("cachePath not stable: %q != %q", p1, p2)
+// TestCacheSharedAcrossClientsKeepsSeriesDistinct: every item and
+// timestep gets its own entry, and a client sharing the directory reads
+// them back without reaching the origin.
+func TestCacheSharedAcrossClientsKeepsSeriesDistinct(t *testing.T) {
+	fw := newFakeWiki(t)
+	fw.setSeriesPrice(1079, "5m", 101)
+	fw.setSeriesPrice(1079, "1h", 202)
+	fw.setSeriesPrice(11212, "5m", 303)
+	ctx := context.Background()
+	reqs := []struct {
+		id       int
+		timestep string
+		price    int
+	}{{1079, "5m", 101}, {1079, "1h", 202}, {11212, "5m", 303}}
+
+	first := newTestClient(t, fw)
+	for _, r := range reqs {
+		got, err := first.Timeseries(ctx, r.id, r.timestep)
+		if err != nil {
+			t.Fatalf("first client %d %s: %v", r.id, r.timestep, err)
+		}
+		if p := seriesPrice(t, got); p != r.price {
+			t.Errorf("first client %d %s price = %d, want %d", r.id, r.timestep, p, r.price)
+		}
 	}
-	if p1 == p3 {
-		t.Errorf("cachePath collided across different URLs: %q", p1)
+	if got := fw.requestCount.Load(); got != 3 {
+		t.Fatalf("first client requests = %d, want 3", got)
 	}
-	base := filepath.Base(p1)
-	if len(base) != len("xxxxxxxxxxxxxxxxxxxxxxxx.json") {
-		t.Errorf("unexpected cache filename shape: %q", base)
+
+	second, err := NewClient(first.cacheDir, "flip-test/1.0", 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := len(reqs) - 1; i >= 0; i-- {
+		r := reqs[i]
+		got, err := second.Timeseries(ctx, r.id, r.timestep)
+		if err != nil {
+			t.Fatalf("second client %d %s: %v", r.id, r.timestep, err)
+		}
+		if p := seriesPrice(t, got); p != r.price {
+			t.Errorf("second client %d %s price = %d, want %d", r.id, r.timestep, p, r.price)
+		}
+	}
+	if got := fw.requestCount.Load(); got != 3 {
+		t.Errorf("requests after shared-cache reads = %d, want 3", got)
 	}
 }
 
@@ -422,17 +489,90 @@ func TestFetchAllTimeseriesDropsFailingItems(t *testing.T) {
 	}
 }
 
-func TestGetRetriesThenFails(t *testing.T) {
+// A later interval's failure must discard the item's earlier success.
+func TestFetchAllTimeseriesDropsItemWithPartialSeries(t *testing.T) {
 	fw := newFakeWiki(t)
-	fw.failNextTimeseries(1079, "5m")
+	fw.setSeriesPrice(1079, "5m", 101)
+	fw.failNextTimeseries(1079, "1h")
+	fw.setSeriesPrice(11212, "5m", 303)
+	fw.setSeriesPrice(11212, "1h", 404)
 	c := newTestClient(t, fw)
 
-	_, err := c.Timeseries(context.Background(), 1079, "5m")
-	if err == nil {
-		t.Fatalf("expected error after exhausting retries")
+	out, err := c.FetchAllTimeseries(context.Background(), []int{1079, 11212}, []string{"5m", "1h"})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if got := fw.requestCount.Load(); got != maxAttempts {
-		t.Errorf("requests = %d, want %d", got, maxAttempts)
+	if n := fw.seriesRequestCount(1079, "5m"); n != 1 {
+		t.Fatalf("item 1079 5m requests = %d, want 1 successful first interval", n)
+	}
+	if res, ok := out[1079]; ok {
+		t.Errorf("kept incomplete item 1079: %v", res)
+	}
+	res := out[11212]
+	if len(res) != 2 {
+		t.Fatalf("item 11212 series = %v, want 5m and 1h", res)
+	}
+	if p := seriesPrice(t, res["5m"]); p != 303 {
+		t.Errorf("item 11212 5m price = %d, want 303", p)
+	}
+	if p := seriesPrice(t, res["1h"]); p != 404 {
+		t.Errorf("item 11212 1h price = %d, want 404", p)
+	}
+}
+
+// The policy allows three attempts: success on the second or third is
+// returned without retrying again, and a fourth-attempt success is never seen.
+func TestGetRetryOutcomes(t *testing.T) {
+	for _, tc := range []struct {
+		failures, requests, waits int
+		ok                        bool
+	}{
+		{failures: 1, requests: 2, waits: 1, ok: true},
+		{failures: 2, requests: 3, waits: 2, ok: true},
+		{failures: 3, requests: 3, waits: 2, ok: false},
+	} {
+		t.Run(strconv.Itoa(tc.failures), func(t *testing.T) {
+			fw := newFakeWiki(t)
+			fw.setSeriesPrice(1079, "5m", 101)
+			fw.failTimeseriesTimes(1079, "5m", tc.failures)
+			c := newTestClient(t, fw)
+			waits := 0
+			c.wait = func(context.Context, time.Duration) error {
+				waits++
+				return nil
+			}
+
+			got, err := c.Timeseries(context.Background(), 1079, "5m")
+			if tc.ok {
+				if err != nil {
+					t.Fatalf("Timeseries: %v", err)
+				}
+				if p := seriesPrice(t, got); p != 101 {
+					t.Errorf("price = %d, want 101", p)
+				}
+			} else if err == nil || got != nil {
+				t.Fatalf("reached fourth-attempt success: %s, %v", got, err)
+			}
+			if n := fw.requestCount.Load(); n != int64(tc.requests) {
+				t.Errorf("requests = %d, want %d", n, tc.requests)
+			}
+			if waits != tc.waits {
+				t.Errorf("waits = %d, want %d", waits, tc.waits)
+			}
+		})
+	}
+}
+
+func TestOversizedResponseIsNotRetried(t *testing.T) {
+	fw := newFakeWiki(t)
+	fw.timeseries["1079-5m"] = json.RawMessage(`{"data":[]}` + strings.Repeat(" ", 128<<10))
+	c := newTestClient(t, fw)
+
+	if _, err := c.Timeseries(context.Background(), 1079, "5m"); !errors.Is(err, ErrResponseTooLarge) {
+		t.Fatalf("Timeseries error = %v, want ErrResponseTooLarge", err)
+	}
+	if got := fw.requestCount.Load(); got != 1 {
+		t.Errorf("requests = %d, want 1", got)
 	}
 }
 
@@ -444,6 +584,9 @@ func TestFiveMinuteRetriesThenFails(t *testing.T) {
 	_, err := c.FiveMinute(context.Background(), nil)
 	if err == nil {
 		t.Fatalf("expected error after exhausting retries")
+	}
+	if got := fw.requestCount.Load(); got != 3 {
+		t.Errorf("requests = %d, want 3", got)
 	}
 }
 

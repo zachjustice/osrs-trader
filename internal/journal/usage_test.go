@@ -110,18 +110,18 @@ func TestUsageWindowOpensOnceAndIsNeverExtended(t *testing.T) {
 		t.Fatalf("paid advice opened %d windows", n)
 	}
 	first := meter(t, f.main, 1_000)
-	if first == nil || first.WindowEndMs == nil || *first.WindowEndMs != 1_000+day {
-		t.Fatalf("first advice usage = %+v, want a window ending at %d", first, 1_000+day)
+	if first == nil || first.WindowEndMs == nil || *first.WindowEndMs != 1_000+7*day {
+		t.Fatalf("first advice usage = %+v, want a window ending at %d", first, 1_000+7*day)
 	}
 	f.upload(t, f.main, 2_000) // an empty upload is no use
-	if again := meter(t, f.main, 1_000+day-1, 561); *again.WindowEndMs != 1_000+day {
+	if again := meter(t, f.main, 1_000+7*day-1, 561); *again.WindowEndMs != 1_000+7*day {
 		t.Errorf("a later request moved the window end to %d", *again.WindowEndMs)
 	}
-	if got := f.usage(t, 1_000+day); got.WindowEndMs != nil {
+	if got := f.usage(t, 1_000+7*day); got.WindowEndMs != nil {
 		t.Errorf("usage at the window end = %+v, want none open", got)
 	}
-	if next := meter(t, f.main, 5_000+day); *next.WindowEndMs != 5_000+2*day {
-		t.Errorf("request after expiry window end = %d, want a fresh window ending at %d", *next.WindowEndMs, 5_000+2*day)
+	if next := meter(t, f.main, 5_000+7*day); *next.WindowEndMs != 5_000+14*day {
+		t.Errorf("request after expiry window end = %d, want a fresh window ending at %d", *next.WindowEndMs, 5_000+14*day)
 	}
 }
 
@@ -170,15 +170,15 @@ func TestAnIdeaActedOnIsOneUseInItsOwnWindow(t *testing.T) {
 	}
 
 	// After the window ends, a buy following its idea still counts there.
-	meter(t, f.main, 1_000+day-10, 562)
-	f.upload(t, f.main, 1_000+day+5, buy("o4", 562, 3))
+	meter(t, f.main, 1_000+7*day-10, 562)
+	f.upload(t, f.main, 1_000+7*day+5, buy("o4", 562, 3))
 	if n := countRowsIn(t, f.j, "usage_uses"); n != 2 {
 		t.Errorf("late evidence recorded %d uses, want 2", n)
 	}
 	if got := f.allocated(t)["alice-main/o4"]; got != 1_000 {
 		t.Errorf("late buy allocated to window %d, want 1000", got)
 	}
-	if got := f.usage(t, 1_000+day+5); got.WindowEndMs != nil {
+	if got := f.usage(t, 1_000+7*day+5); got.WindowEndMs != nil {
 		t.Errorf("late evidence opened a window: %+v", got)
 	}
 }
@@ -193,9 +193,9 @@ func TestOnlyEvidenceFirstReceivedAfterAnIdeaWithinADayFollowsIt(t *testing.T) {
 	if n := countRowsIn(t, f.j, "usage_uses"); n != 0 {
 		t.Fatalf("recorded %d uses, want none", n)
 	}
-	meter(t, f.main, 2_000+day, 563)
-	f.upload(t, f.main, 3_000+day, buy("latest", 563, 2))
-	if got := f.allocated(t); !sameWindows(got, map[string]int64{"alice-main/latest": 2_000 + day}) {
+	meter(t, f.main, 2_000+7*day, 563)
+	f.upload(t, f.main, 3_000+7*day, buy("latest", 563, 2))
+	if got := f.allocated(t); !sameWindows(got, map[string]int64{"alice-main/latest": 2_000 + 7*day}) {
 		t.Errorf("allocated = %v, want the latest idea's window", got)
 	}
 }
@@ -253,11 +253,11 @@ func TestUsageConstraintsHoldAgainstHandWrittenSQL(t *testing.T) {
 		t.Fatalf("seed use: %v", err)
 	}
 	for name, stmt := range map[string]string{
-		"an overlapping window":            `INSERT INTO usage_windows VALUES ('alice', 2000, 2000 + 86400000)`,
+		"an overlapping window":            `INSERT INTO usage_windows VALUES ('alice', 2000, 2000 + 604800000)`,
 		"a second use of one idea":         `INSERT INTO usage_uses VALUES ('alice', 1000, 'alice-main', 561, 3000)`,
 		"a use with no idea":               `INSERT INTO usage_uses VALUES ('alice', 1000, 'alice-main', 999, 3000)`,
 		"another Account's Character":      `INSERT INTO usage_ideas VALUES ('alice', 1000, 'bob-main', 561, 1000, 1000)`,
-		"an idea outside its window":       `INSERT INTO usage_ideas VALUES ('alice', 1000, 'alice-main', 700, 1000, 1000 + 86400000)`,
+		"an idea outside its window":       `INSERT INTO usage_ideas VALUES ('alice', 1000, 'alice-main', 700, 1000, 1000 + 604800000)`,
 		"another Character's Offer":        `INSERT INTO usage_allocated_buys VALUES ('alice', 'alice-alt', 'main-buy', 1000, 561, 3000)`,
 		"another Account's Offer":          `INSERT INTO usage_allocated_buys VALUES ('alice', 'alice-main', 'bob-buy', 1000, 561, 3000)`,
 		"an Offer of another item":         `INSERT INTO usage_allocated_buys VALUES ('alice', 'alice-main', 'main-buy', 1000, 562, 3000)`,
@@ -333,11 +333,11 @@ func TestAllocatedHoldingsEndAsFIFOSalesReachThem(t *testing.T) {
 	}
 
 	// A later window's sale reaches the unallocated 30 first.
-	f.upload(t, f.main, 2*day, sell("sold", 561, 2, 50, 50, "SOLD"))
+	f.upload(t, f.main, 14*day, sell("sold", 561, 2, 50, 50, "SOLD"))
 	if got := f.allocatedHoldings(t, f.main); got[561].Units != 80 {
 		t.Fatalf("after selling 50 = %+v, want 80 allocated units", got)
 	}
-	f.upload(t, f.main, 2*day+1, sell("selling", 561, 3, 10, 70, "SELLING"))
+	f.upload(t, f.main, 14*day+1, sell("selling", 561, 3, 10, 70, "SELLING"))
 	if got := f.allocatedHoldings(t, f.main, LiveOffer{Slot: 3, ItemID: 561}); got[561].Units != 10 {
 		t.Errorf("with 60 units pending in an active sell = %+v, want 10 needing action", got)
 	}
@@ -347,17 +347,17 @@ func TestAllocatedHoldingsEndAsFIFOSalesReachThem(t *testing.T) {
 	if got := f.allocatedHoldings(t, f.main, LiveOffer{Slot: 3, ItemID: 562}); got[561].Units != 70 {
 		t.Errorf("with another item's sell = %+v, want 70", got)
 	}
-	f.upload(t, f.main, 2*day+2, sell("selling", 561, 3, 70, 70, "SOLD"))
+	f.upload(t, f.main, 14*day+2, sell("selling", 561, 3, 70, 70, "SOLD"))
 	if got := f.allocatedHoldings(t, f.main); got[561].Units != 10 {
 		t.Errorf("after the sell completed = %+v, want 10", got)
 	}
-	f.upload(t, f.main, 2*day+3, sell("last", 561, 4, 10, 10, "SOLD"))
+	f.upload(t, f.main, 14*day+3, sell("last", 561, 4, 10, 10, "SOLD"))
 	if got := f.allocatedHoldings(t, f.main); len(got) != 0 {
 		t.Errorf("after the allocated units sold = %+v, want none", got)
 	}
 
 	// Another Character's identical item and another Account's are their own.
-	f.upload(t, f.alt, 3*day, buy("alt-buy", 561, 0))
+	f.upload(t, f.alt, 21*day, buy("alt-buy", 561, 0))
 	if got := f.allocatedHoldings(t, f.alt, LiveOffer{Slot: 0, ItemID: 561, IsBuy: true}); len(got) != 0 {
 		t.Errorf("unallocated buy = %+v, want none", got)
 	}
@@ -382,17 +382,23 @@ func serveGate(t *testing.T, pf *Portfolio, atMs int64, ideas ...int64) (AdviceG
 func TestServeAdviceGatesOnUsageReadInItsTransaction(t *testing.T) {
 	f := newUsageFixture(t)
 	gate, usage := serveGate(t, f.main, 1_000, 561)
-	if gate.FreeUsage == nil || gate.FreeUsage.Uses != 0 || gate.FreeUsage.WindowEndMs != nil || gate.ServedAtMs != 1_000 {
-		t.Fatalf("first gate = %+v, want no window yet", gate.FreeUsage)
+	if gate.FreeUsage == nil || gate.FreeUsage.Uses != 0 || gate.FreeUsage.WindowEndMs != nil || gate.ServedAtMs != 1_000 ||
+		gate.Assignment != (AdviceAssignment{State: AdviceFree, ID: "alice-main-slot"}) {
+		t.Fatalf("first gate = %+v, want the free assignment with no window yet", gate)
 	}
-	if usage == nil || usage.WindowEndMs == nil || *usage.WindowEndMs != 1_000+day {
+	if usage == nil || usage.WindowEndMs == nil || *usage.WindowEndMs != 1_000+7*day {
 		t.Fatalf("usage after = %+v, want the window it opened", usage)
 	}
 	f.upload(t, f.main, 2_000, buy("o1", 561, 0))
 	if gate, _ := serveGate(t, f.main, 3_000); gate.FreeUsage.Uses != 1 {
 		t.Errorf("gate after a use = %+v", gate.FreeUsage)
 	}
-	if gate, usage := serveGate(t, portfolioOf(t, f.bob), 3_000, 561); gate.FreeUsage != nil || usage != nil {
-		t.Errorf("paid gate = %+v, usage %+v, want ungated", gate.FreeUsage, usage)
+	if gate, usage := serveGate(t, portfolioOf(t, f.bob), 3_000, 561); gate.FreeUsage != nil || usage != nil ||
+		gate.Assignment != (AdviceAssignment{State: AdvicePaid, ID: "bob-main-slot"}) {
+		t.Errorf("paid gate = %+v, usage %+v, want ungated on its assignment", gate, usage)
+	}
+	if gate, usage := serveGate(t, f.alt, 3_000, 561); gate.FreeUsage != nil || usage != nil ||
+		gate.Assignment != (AdviceAssignment{State: AdviceInactive}) {
+		t.Errorf("inactive gate = %+v, usage %+v, want ungated without an assignment", gate, usage)
 	}
 }

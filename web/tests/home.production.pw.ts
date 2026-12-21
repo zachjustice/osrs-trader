@@ -119,6 +119,9 @@ test('Home works through the compiled HTTPS deployment', async ({
   const pricing = page.locator('#pricing')
   await expect(pricing).toBeInViewport()
   await expect(
+    pricing.getByText(/Unlimited.*\$1 a month or \$10 a year/),
+  ).toBeVisible()
+  await expect(
     pricing.getByRole('link', { name: 'Choose membership' }),
   ).toHaveAttribute('href', '/billing')
   const install = page.locator('#install')

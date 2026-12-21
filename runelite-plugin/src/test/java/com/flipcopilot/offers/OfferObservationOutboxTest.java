@@ -1,5 +1,6 @@
 package com.flipcopilot.offers;
 
+import static net.runelite.http.api.RuneLiteAPI.GSON;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
@@ -8,7 +9,6 @@ import static org.junit.Assert.fail;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
-import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.List;
@@ -16,6 +16,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import net.runelite.client.util.Filepath;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
@@ -26,16 +27,21 @@ public class OfferObservationOutboxTest
 	@Rule
 	public TemporaryFolder tmp = new TemporaryFolder();
 
+	private Filepath outboxPath()
+	{
+		return Filepath.Unchecked.getRooted(tmp.getRoot().toPath()).joinSegment("outbox.jsonl");
+	}
+
 	@Test
 	public void unsupportedWindowsDirectorySyncDoesNotFailAnOutboxWrite() throws Exception
 	{
-		Path directory = tmp.getRoot().toPath();
+		Filepath directory = Filepath.Unchecked.getRooted(tmp.getRoot().toPath());
 		OfferObservationOutbox.forceDirectory(directory, true, path ->
 		{
 			throw new IOException("directory channels are unsupported");
 		});
-		OfferObservationOutbox outbox = new OfferObservationOutbox();
-		Path path = directory.resolve("outbox.jsonl");
+		OfferObservationOutbox outbox = new OfferObservationOutbox(GSON);
+		Filepath path = directory.joinSegment("outbox.jsonl");
 		outbox.append(path, pending("after-directory-sync"));
 		assertEquals("after-directory-sync", outbox.readAll(path).get(0).observation.eventId);
 	}
@@ -45,7 +51,7 @@ public class OfferObservationOutboxTest
 	{
 		try
 		{
-			OfferObservationOutbox.forceDirectory(tmp.getRoot().toPath(), false, path ->
+			OfferObservationOutbox.forceDirectory(Filepath.Unchecked.getRooted(tmp.getRoot().toPath()), false, path ->
 			{
 				throw new IOException("disk failure");
 			});
@@ -60,10 +66,10 @@ public class OfferObservationOutboxTest
 	@Test
 	public void incompleteFinalWriteIsDiscardedWhileTheDurablePrefixRemainsReplayable() throws Exception
 	{
-		OfferObservationOutbox outbox = new OfferObservationOutbox();
-		Path path = tmp.getRoot().toPath().resolve("outbox.jsonl");
+		OfferObservationOutbox outbox = new OfferObservationOutbox(GSON);
+		Filepath path = outboxPath();
 		outbox.append(path, pending("durable-event"));
-		Files.writeString(path, "{\"parent\":", StandardCharsets.UTF_8, StandardOpenOption.APPEND);
+		Files.writeString(Filepath.Unchecked.getPath(path), "{\"parent\":", StandardCharsets.UTF_8, StandardOpenOption.APPEND);
 
 		List<OfferObservationOutbox.PendingEvent> recovered = outbox.readAll(path);
 
@@ -77,30 +83,30 @@ public class OfferObservationOutboxTest
 	@Test
 	public void partitionedEnvelopeSurvivesIncompleteAppendWithItsOwnershipStamp() throws Exception
 	{
-		OfferObservationOutbox outbox = new OfferObservationOutbox();
-		Path path = tmp.getRoot().toPath().resolve("partition").resolve("outbox.jsonl");
+		OfferObservationOutbox outbox = new OfferObservationOutbox(GSON);
+		Filepath path = Filepath.Unchecked.getRooted(tmp.getRoot().toPath()).joinSegment("partition").joinSegment("outbox.jsonl");
 		OfferObservationOutbox.PendingEvent first = pending("owned-event");
 		first.formatVersion = 1;
 		first.origin = "https://example.com";
 		first.userId = "account-a";
 		first.characterBinding = "local-character-hash";
 		outbox.append(path, first);
-		Files.writeString(path, "{\"format_version\":1,\"parent\":", StandardCharsets.UTF_8, StandardOpenOption.APPEND);
+		Files.writeString(Filepath.Unchecked.getPath(path), "{\"format_version\":1,\"parent\":", StandardCharsets.UTF_8, StandardOpenOption.APPEND);
 
-		OfferObservationOutbox.PendingEvent recovered = new OfferObservationOutbox().readAll(path).get(0);
+		OfferObservationOutbox.PendingEvent recovered = new OfferObservationOutbox(GSON).readAll(path).get(0);
 		assertEquals(1, recovered.formatVersion.intValue());
 		assertEquals("https://example.com", recovered.origin);
 		assertEquals("account-a", recovered.userId);
 		assertEquals("local-character-hash", recovered.characterBinding);
 		assertEquals("owned-event", recovered.observation.eventId);
-		assertTrue(Files.readString(path).endsWith("\n"));
+		assertTrue(Files.readString(Filepath.Unchecked.getPath(path)).endsWith("\n"));
 	}
 
 	@Test
 	public void completedPartitionedLineWithMissingOwnershipStampBlocksRecovery() throws Exception
 	{
-		OfferObservationOutbox outbox = new OfferObservationOutbox();
-		Path path = tmp.getRoot().toPath().resolve("outbox.jsonl");
+		OfferObservationOutbox outbox = new OfferObservationOutbox(GSON);
+		Filepath path = outboxPath();
 		OfferObservationOutbox.PendingEvent incomplete = pending("incomplete-ownership");
 		incomplete.formatVersion = 1;
 		incomplete.origin = "https://example.com";
@@ -120,20 +126,20 @@ public class OfferObservationOutboxTest
 	@Test
 	public void malformedCompletedLineStillBlocksTheQueue() throws Exception
 	{
-		OfferObservationOutbox outbox = new OfferObservationOutbox();
-		Path path = tmp.getRoot().toPath().resolve("outbox.jsonl");
+		OfferObservationOutbox outbox = new OfferObservationOutbox(GSON);
+		Filepath path = outboxPath();
 		outbox.append(path, pending("durable-event"));
-		Files.writeString(path, "{\"parent\":}\n", StandardCharsets.UTF_8, StandardOpenOption.APPEND);
+		Files.writeString(Filepath.Unchecked.getPath(path), "{\"parent\":}\n", StandardCharsets.UTF_8, StandardOpenOption.APPEND);
 
 		assertThrows(IOException.class, () -> outbox.readAll(path));
-		assertTrue(Files.readString(path).contains("{\"parent\":}\n"));
+		assertTrue(Files.readString(Filepath.Unchecked.getPath(path)).contains("{\"parent\":}\n"));
 	}
 
 	@Test
 	public void queuedEventKeepsParentOriginAndSequenceThroughRestartAndSiblingRemoval() throws Exception
 	{
-		OfferObservationOutbox outbox = new OfferObservationOutbox();
-		Path path = tmp.getRoot().toPath().resolve("outbox.jsonl");
+		OfferObservationOutbox outbox = new OfferObservationOutbox(GSON);
+		Filepath path = outboxPath();
 		OfferObservationOutbox.PendingEvent kept = pending("kept-event");
 		kept.parent.origin = "adopted";
 		kept.observation.offerSeq = 9;
@@ -141,7 +147,7 @@ public class OfferObservationOutboxTest
 		outbox.append(path, kept);
 
 		outbox.remove(path, java.util.Set.of("acknowledged-event"));
-		OfferObservationOutbox.PendingEvent reloaded = new OfferObservationOutbox().readAll(path).get(0);
+		OfferObservationOutbox.PendingEvent reloaded = new OfferObservationOutbox(GSON).readAll(path).get(0);
 
 		assertEquals("kept-event", reloaded.observation.eventId);
 		assertEquals("adopted", reloaded.parent.origin);
@@ -151,8 +157,8 @@ public class OfferObservationOutboxTest
 	@Test
 	public void departedObservationWithoutQtyFilledRoundTrips() throws Exception
 	{
-		OfferObservationOutbox outbox = new OfferObservationOutbox();
-		Path path = tmp.getRoot().toPath().resolve("outbox.jsonl");
+		OfferObservationOutbox outbox = new OfferObservationOutbox(GSON);
+		Filepath path = outboxPath();
 		OfferObservationOutbox.PendingEvent departed = pending("departed-event");
 		departed.observation.kind = OfferObservation.KIND_DEPARTED;
 		departed.observation.qtyFilled = null;
@@ -162,20 +168,21 @@ public class OfferObservationOutboxTest
 
 		assertEquals("departed", reloaded.observation.kind);
 		assertEquals(null, reloaded.observation.qtyFilled);
-		String observationJson = Files.readString(path).substring(Files.readString(path).indexOf("\"observation\""));
+		String json = Files.readString(Filepath.Unchecked.getPath(path));
+		String observationJson = json.substring(json.indexOf("\"observation\""));
 		assertTrue(!observationJson.contains("qty_filled"));
 	}
 
 	@Test
 	public void lineQueuedBeforeParentOriginsExistKeepsNoOrigin() throws Exception
 	{
-		Path path = tmp.getRoot().toPath().resolve("outbox.jsonl");
+		Filepath path = outboxPath();
 		String legacy = "{\"parent\":{\"uuid\":\"offer-a\",\"item_id\":554,\"item_name\":\"Fire rune\","
 			+ "\"buy\":true,\"price\":5,\"qty_total\":10,\"state\":\"BUYING\"},"
 			+ "\"observation\":{\"event_id\":\"old\",\"offer_uuid\":\"offer-a\",\"offer_seq\":0,"
 			+ "\"observed_at_ms\":1000,\"qty_filled\":0,\"state\":\"BUYING\",\"kind\":\"posted\"}}\n";
-		Files.writeString(path, legacy, StandardCharsets.UTF_8);
-		OfferObservationOutbox outbox = new OfferObservationOutbox();
+		Files.writeString(Filepath.Unchecked.getPath(path), legacy, StandardCharsets.UTF_8);
+		OfferObservationOutbox outbox = new OfferObservationOutbox(GSON);
 
 		OfferObservationOutbox.PendingEvent loaded = outbox.readAll(path).get(0);
 		outbox.remove(path, java.util.Set.of("unrelated"));
@@ -192,9 +199,9 @@ public class OfferObservationOutboxTest
 	@Test
 	public void unresolvedAndDeadLetterListsAreWrittenWhileTheRecorderHoldsThePartitionLock() throws Exception
 	{
-		OfferObservationOutbox outbox = new OfferObservationOutbox();
-		Path deadLetter = tmp.getRoot().toPath().resolve("partition").resolve("dead-letter.jsonl");
-		Path unresolved = deadLetter.resolveSibling("unresolved.jsonl");
+		OfferObservationOutbox outbox = new OfferObservationOutbox(GSON);
+		Filepath deadLetter = Filepath.Unchecked.getRooted(tmp.getRoot().toPath()).joinSegment("partition").joinSegment("dead-letter.jsonl");
+		Filepath unresolved = deadLetter.getParent().joinSegment("unresolved.jsonl");
 		int count = 500;
 		List<OfferObservationOutbox.DeadLetter> letters = new ArrayList<>();
 		List<OfferObservationOutbox.UnresolvedRecord> records = new ArrayList<>();
@@ -222,8 +229,8 @@ public class OfferObservationOutboxTest
 			delivery.shutdownNow();
 		}
 
-		assertEquals(count, Files.readAllLines(deadLetter, StandardCharsets.UTF_8).size());
-		assertEquals(count, Files.readAllLines(unresolved, StandardCharsets.UTF_8).size());
+		assertEquals(count, Files.readAllLines(Filepath.Unchecked.getPath(deadLetter), StandardCharsets.UTF_8).size());
+		assertEquals(count, Files.readAllLines(Filepath.Unchecked.getPath(unresolved), StandardCharsets.UTF_8).size());
 		assertEquals(count, outbox.unresolvedEventIds(unresolved).size());
 	}
 

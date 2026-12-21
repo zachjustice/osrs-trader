@@ -1,5 +1,6 @@
 package com.flipcopilot.offers;
 
+import static net.runelite.http.api.RuneLiteAPI.GSON;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
@@ -21,8 +22,6 @@ import org.junit.Test;
  */
 public class EvidenceBatchTest
 {
-	private static final Gson GSON = new Gson();
-
 	@Test
 	public void aThousandAndFirstParentWaitsForTheNextBatch()
 	{
@@ -32,7 +31,7 @@ public class EvidenceBatchTest
 			pending.add(event("offer-" + i, 0, "x"));
 		}
 
-		EvidenceBatch built = EvidenceBatch.build(pending, EvidenceDelivery.Limits.SERVER, "batch-1", 5_000);
+		EvidenceBatch built = EvidenceBatch.build(GSON, pending, EvidenceDelivery.Limits.SERVER, "batch-1", 5_000);
 
 		assertFalse(built.oversizedHead());
 		assertEquals(1_000, built.batch().offers.size());
@@ -49,7 +48,7 @@ public class EvidenceBatchTest
 			pending.add(event("offer-" + (i % 7), i / 7, "x"));
 		}
 
-		EvidenceBatch built = EvidenceBatch.build(pending, EvidenceDelivery.Limits.SERVER, "batch-1", 5_000);
+		EvidenceBatch built = EvidenceBatch.build(GSON, pending, EvidenceDelivery.Limits.SERVER, "batch-1", 5_000);
 
 		assertEquals(5_000, built.batch().observations.size());
 		assertEquals(7, built.batch().offers.size());
@@ -66,7 +65,7 @@ public class EvidenceBatchTest
 			pending.add(event("offer-" + i, 0, name));
 		}
 
-		EvidenceBatch built = EvidenceBatch.build(pending, EvidenceDelivery.Limits.SERVER, "batch-1", 5_000);
+		EvidenceBatch built = EvidenceBatch.build(GSON, pending, EvidenceDelivery.Limits.SERVER, "batch-1", 5_000);
 
 		int exact = GSON.toJson(built.batch()).getBytes(StandardCharsets.UTF_8).length;
 		assertEquals(exact, built.bytes());
@@ -74,7 +73,7 @@ public class EvidenceBatchTest
 		assertTrue("the batch is not cut early", built.events().size() < pending.size());
 		List<OfferObservationOutbox.PendingEvent> oneMore = new ArrayList<>(built.events());
 		oneMore.add(pending.get(built.events().size()));
-		EvidenceBatch bigger = EvidenceBatch.build(oneMore, new EvidenceDelivery.Limits(Integer.MAX_VALUE, 1_000, 5_000),
+		EvidenceBatch bigger = EvidenceBatch.build(GSON, oneMore, new EvidenceDelivery.Limits(Integer.MAX_VALUE, 1_000, 5_000),
 			"batch-1", 5_000);
 		assertTrue(bigger.bytes() > 1 << 20);
 	}
@@ -90,7 +89,7 @@ public class EvidenceBatchTest
 			before.add(GSON.toJson(event));
 		}
 
-		EvidenceBatch built = EvidenceBatch.build(pending, EvidenceDelivery.Limits.SERVER, "batch-1", 5_000);
+		EvidenceBatch built = EvidenceBatch.build(GSON, pending, EvidenceDelivery.Limits.SERVER, "batch-1", 5_000);
 
 		String text = GSON.toJson(built.batch());
 		String offersText = "\"offers\":[" + GSON.toJson(pending.get(3).parent) + "," + GSON.toJson(pending.get(1).parent) + "]";
@@ -125,7 +124,7 @@ public class EvidenceBatchTest
 		List<OfferObservationOutbox.PendingEvent> pending = List.of(
 			event("offer-a", 0, "a".repeat(1 << 20)), event("offer-b", 0, "b"));
 
-		EvidenceBatch built = EvidenceBatch.build(pending, EvidenceDelivery.Limits.SERVER, "batch-1", 5_000);
+		EvidenceBatch built = EvidenceBatch.build(GSON, pending, EvidenceDelivery.Limits.SERVER, "batch-1", 5_000);
 
 		assertTrue(built.oversizedHead());
 		assertEquals(List.of(pending.get(0)), built.events());
@@ -135,10 +134,16 @@ public class EvidenceBatchTest
 	@Test
 	public void aHeadThatFitsAloneIsNeverReportedOversized()
 	{
-		List<OfferObservationOutbox.PendingEvent> pending = List.of(event("offer-a", 0, "a"));
-		EvidenceBatch exact = EvidenceBatch.build(pending, EvidenceDelivery.Limits.SERVER, "batch-1", 5_000);
+		Gson transport = GSON.newBuilder().disableHtmlEscaping().create();
+		List<OfferObservationOutbox.PendingEvent> pending = List.of(event("offer-a", 0, "A & B"));
+		OfferObservation.Batch body = new OfferObservation.Batch();
+		body.batchId = "batch-1";
+		body.sentAtMs = 5_000;
+		body.offers.add(pending.get(0).parent);
+		body.observations.add(pending.get(0).observation);
+		int bytes = transport.toJson(body).getBytes(StandardCharsets.UTF_8).length;
 
-		EvidenceBatch tight = EvidenceBatch.build(pending, new EvidenceDelivery.Limits(exact.bytes(), 1, 1),
+		EvidenceBatch tight = EvidenceBatch.build(transport, pending, new EvidenceDelivery.Limits(bytes, 1, 1),
 			"batch-1", 5_000);
 
 		assertFalse(tight.oversizedHead());

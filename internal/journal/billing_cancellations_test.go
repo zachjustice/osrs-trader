@@ -299,3 +299,160 @@ func cancellationAttempts(t *testing.T, j *Journal, customerID string) int {
 	}
 	return c.Attempts
 }
+
+// dueCancellations is what a worker listing due work at nowMs observes,
+// keyed by Customer.
+func dueCancellations(t *testing.T, j *Journal, nowMs int64) map[string]BillingCancellation {
+	t.Helper()
+	due, err := j.BillingCancellationsDue(t.Context(), nowMs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byCustomer := map[string]BillingCancellation{}
+	for _, c := range due {
+		byCustomer[c.CustomerID] = c
+	}
+	return byCustomer
+}
+
+// claimFresh is a worker claiming customerID at nowMs from a snapshot read
+// just before, whether or not the listing showed it due.
+func claimFresh(t *testing.T, j *Journal, customerID string, nowMs int64) (BillingCancellationAttempt, bool) {
+	t.Helper()
+	observed, ok, err := j.BillingCancellationFor(t.Context(), customerID)
+	if err != nil || !ok {
+		t.Fatalf("obligation for %s: ok=%v err=%v", customerID, ok, err)
+	}
+	a, claimed, err := j.ClaimDueBillingCancellation(t.Context(), observed, nowMs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return a, claimed
+}
+
+func deletedPaidAccount(t *testing.T, j *Journal, userID string, deletedAtMs int64) {
+	t.Helper()
+	if err := paidTestAccount(t, j, userID).Billing().EndAccessForDeletion(t.Context(), deletedAtMs); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A worker that exits mid-attempt never answers; its claim holds the work
+// for one minute, then another worker recovers it as the next attempt.
+func TestUnansweredCancellationAttemptIsRecoveredAfterOneMinute(t *testing.T) {
+	j := newTestJournal(t)
+	const start = int64(10_000)
+	deletedPaidAccount(t, j, "deleted", start)
+
+	if _, ok := claimFresh(t, j, "cus_deleted", start); !ok {
+		t.Fatal("first worker could not claim due work")
+	}
+	if due := dueCancellations(t, j, start+59_999); len(due) != 0 {
+		t.Fatalf("claimed work listed as due before its lease ends: %+v", due)
+	}
+	if a, ok := claimFresh(t, j, "cus_deleted", start+59_999); ok {
+		t.Fatalf("second worker claimed attempt %d before the lease ended", a.Attempts)
+	}
+	if due := dueCancellations(t, j, start+60_000); due["cus_deleted"].Attempts != 1 {
+		t.Fatalf("unanswered work not listed when its lease ends: %+v", due)
+	}
+	recovered, ok := claimFresh(t, j, "cus_deleted", start+60_000)
+	if !ok || recovered.Attempts != 2 || recovered.StartedAtMs != start+60_000 {
+		t.Fatalf("recovery: ok=%v %+v, want attempt 2 started at %d", ok, recovered, start+60_000)
+	}
+}
+
+// Each failure waits from when the failed attempt finished: doubling from a
+// minute, then holding at an hour.
+func TestFailedCancellationRetriesFromCompletionWithCappedDoubling(t *testing.T) {
+	j := newTestJournal(t)
+	const minute = int64(60_000)
+	// Longer than any difference between neighbouring waits' boundaries, so
+	// scheduling from the attempt's start is observed as early work.
+	const attemptTakesMs = int64(5_000)
+	claimAt := int64(10_000)
+	deletedPaidAccount(t, j, "deleted", claimAt)
+
+	for i, waitMinutes := range []int64{1, 2, 4, 8, 16, 32, 60, 60} {
+		attempt, ok := claimFresh(t, j, "cus_deleted", claimAt)
+		if !ok || attempt.Attempts != i+1 {
+			t.Fatalf("claim at %d: ok=%v attempt %d, want %d", claimAt, ok, attempt.Attempts, i+1)
+		}
+		failedAt := claimAt + attemptTakesMs
+		if err := j.DeferBillingCancellation(t.Context(), attempt, failedAt); err != nil {
+			t.Fatal(err)
+		}
+		retryAt := failedAt + waitMinutes*minute
+		if due := dueCancellations(t, j, retryAt-1); len(due) != 0 {
+			t.Fatalf("after failure %d: due 1 ms before the %d-minute wait: %+v", i+1, waitMinutes, due)
+		}
+		if a, ok := claimFresh(t, j, "cus_deleted", retryAt-1); ok {
+			t.Fatalf("after failure %d: claimed attempt %d 1 ms before the %d-minute wait", i+1, a.Attempts, waitMinutes)
+		}
+		if due := dueCancellations(t, j, retryAt); due["cus_deleted"].Attempts != i+1 {
+			t.Fatalf("after failure %d: not due after the %d-minute wait: %+v", i+1, waitMinutes, due)
+		}
+		claimAt = retryAt
+	}
+	if _, ok := claimFresh(t, j, "cus_deleted", claimAt); !ok {
+		t.Fatal("not claimable after the last wait")
+	}
+}
+
+// Two Customers' attempts share an attempt number, so only the Customer
+// tells their claims and answers apart.
+func TestCancellationAnswersMoveOnlyTheirOwnCustomersCurrentClaim(t *testing.T) {
+	j := newTestJournal(t)
+	const start = int64(10_000)
+	deletedPaidAccount(t, j, "first", start)
+	deletedPaidAccount(t, j, "second", start)
+
+	first, ok := claimFresh(t, j, "cus_first", start)
+	if !ok {
+		t.Fatal("could not claim the first Customer")
+	}
+	second, ok := claimFresh(t, j, "cus_second", start)
+	if !ok || second.Attempts != first.Attempts {
+		t.Fatalf("second claim: ok=%v attempt %d, want %d", ok, second.Attempts, first.Attempts)
+	}
+
+	// The second Customer fails promptly; the first's worker goes silent, so
+	// the first is recovered while the second still waits.
+	if err := j.DeferBillingCancellation(t.Context(), second, start+1_000); err != nil {
+		t.Fatal(err)
+	}
+	if due := dueCancellations(t, j, start+60_000); len(due) != 1 || due["cus_first"].Attempts != 1 {
+		t.Fatalf("due when the first lease ends: %+v, want only cus_first", due)
+	}
+	recovered, ok := claimFresh(t, j, "cus_first", start+60_000)
+	if !ok || recovered.Attempts != 2 {
+		t.Fatalf("recovery: ok=%v %+v", ok, recovered)
+	}
+
+	// The first Customer's original attempt answers late, as a failure and
+	// then as a clean Stripe answer. It matches the second Customer's attempt
+	// number and is older than the first Customer's current claim.
+	if err := j.DeferBillingCancellation(t.Context(), first, start+65_000); err != nil {
+		t.Fatal(err)
+	}
+	if confirmed, err := j.ConfirmBillingCancellation(t.Context(), first); err != nil || confirmed {
+		t.Fatalf("stale answer confirmed=%v err=%v", confirmed, err)
+	}
+
+	if due := dueCancellations(t, j, start+60_999); len(due) != 0 {
+		t.Fatalf("due before the second Customer's retry: %+v", due)
+	}
+	if due := dueCancellations(t, j, start+61_000); len(due) != 1 || due["cus_second"].Attempts != 1 {
+		t.Fatalf("due at the second Customer's retry: %+v, want only cus_second", due)
+	}
+	// The recovered claim holds the first Customer for two minutes.
+	if due := dueCancellations(t, j, start+179_999); len(due) != 1 {
+		t.Fatalf("first Customer due before its recovered lease ends: %+v", due)
+	}
+	if due := dueCancellations(t, j, start+180_000); due["cus_first"].Attempts != 2 {
+		t.Fatalf("first Customer not due when its recovered lease ends: %+v", due)
+	}
+	if a, ok := claimFresh(t, j, "cus_second", start+61_000); !ok || a.Attempts != 2 {
+		t.Fatalf("second Customer retry: ok=%v %+v", ok, a)
+	}
+}

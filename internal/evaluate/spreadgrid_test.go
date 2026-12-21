@@ -40,14 +40,14 @@ func TestSpreadPlansWideSpread(t *testing.T) {
 	now := nowFor(10)
 
 	plans := spreadPlans(s, now)
-	if len(plans) != len(SpreadAlphas) {
-		t.Fatalf("len(plans) = %d, want %d", len(plans), len(SpreadAlphas))
-	}
 	want := []spreadPlan{
 		{Buy: 100, Sell: 200, Alpha: 0},
 		{Buy: 115, Sell: 185, Alpha: 0.15},
 		{Buy: 130, Sell: 170, Alpha: 0.30},
 		{Buy: 145, Sell: 155, Alpha: 0.45},
+	}
+	if len(plans) != len(want) {
+		t.Fatalf("len(plans) = %d, want %d: %+v", len(plans), len(want), plans)
 	}
 	for i, w := range want {
 		if plans[i] != w {

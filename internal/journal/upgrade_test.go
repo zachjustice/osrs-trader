@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/zachjustice/osrs-trader/internal/auth"
+	"github.com/zachjustice/osrs-trader/internal/billing"
 )
 
 // The upgrade mechanism is exercised with a schemaSpec one version ahead of
@@ -492,6 +493,17 @@ var upgradeFixtures = map[int]func(t *testing.T, db *sql.DB){
 	53: seedV53Rows,
 	54: seedV53Rows,
 	55: seedV53Rows,
+	56: seedV53Rows,
+	57: seedV57Rows,
+	58: seedV57Rows,
+}
+
+func seedV57Rows(t *testing.T, db *sql.DB) {
+	t.Helper()
+	seedV53Rows(t, db)
+	if _, err := db.Exec(`UPDATE recommendations SET served_assignment_id='a1' WHERE request_key='key-1'`); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func seedV53Rows(t *testing.T, db *sql.DB) {
@@ -596,8 +608,8 @@ func seedV19Rows(t *testing.T, db *sql.DB) {
 
 // seedV21Rows is an Account with Plugin credentials and a linked Character
 // that is the Primary character and holds the Account's free slot, and no
-// trading records: the upgrade to v22 needs a legacy mapping for any, and
-// that mapping is rehearsed by hand rather than tested here.
+// trading records: the upgrade to v22 needs a legacy mapping for any, which
+// upgrade_v22_test.go supplies for its own populated journal.
 func seedV21Rows(t *testing.T, db *sql.DB) {
 	t.Helper()
 	seedIdentityRows(t, db)
@@ -672,8 +684,18 @@ func seedV24Rows(t *testing.T, db *sql.DB) {
 func seedV25Rows(t *testing.T, db *sql.DB) {
 	t.Helper()
 	seedV24Rows(t, db)
+	var version int
+	if err := db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	end := 86400005
+	if version >= 58 {
+		end = 604800005
+	}
+	if _, err := db.Exec(`INSERT INTO usage_windows (user_id, opened_at_ms, ends_at_ms) VALUES ('u1', 5, ?)`, end); err != nil {
+		t.Fatal(err)
+	}
 	for _, stmt := range []string{
-		`INSERT INTO usage_windows (user_id, opened_at_ms, ends_at_ms) VALUES ('u1', 5, 86400005)`,
 		`INSERT INTO usage_ideas (user_id, window_opened_at_ms, character_id, item_id, first_served_at_ms, last_served_at_ms)
 			VALUES ('u1', 5, 'c1', 561, 10, 10)`,
 		`INSERT INTO usage_uses (user_id, window_opened_at_ms, character_id, item_id, recorded_at_ms) VALUES ('u1', 5, 'c1', 561, 11)`,
@@ -991,6 +1013,11 @@ func upgradeProblems(t *testing.T, spec schemaSpec) (problems []string) {
 		delete(oldColumns, "user_preferences")
 		oldColumns["recommendations"] = slices.DeleteFunc(oldColumns["recommendations"], func(c string) bool { return c == "preferences_version" })
 	}
+	if from == 57 {
+		for _, table := range []string{"usage_windows", "usage_ideas", "usage_uses", "usage_allocated_buys"} {
+			delete(oldColumns, table)
+		}
+	}
 	before := rowDigest(t, db, oldColumns, nil)
 	beforeSeq := autoincrementCounters(t, db, renames)
 	if err := db.Close(); err != nil {
@@ -1016,6 +1043,9 @@ func upgradeProblems(t *testing.T, spec schemaSpec) (problems []string) {
 	}
 	if afterSeq := autoincrementCounters(t, j.db.DB, nil); afterSeq != beforeSeq {
 		problems = append(problems, fmt.Sprintf("AUTOINCREMENT counters changed:\nbefore: %s\nafter:  %s", beforeSeq, afterSeq))
+	}
+	if from == 57 && countRowsIn(t, j, "usage_windows") != 0 {
+		problems = append(problems, "daily usage survived the weekly cutover")
 	}
 	if after := rowDigest(t, j.db.DB, oldColumns, renames); after != before {
 		problems = append(problems, fmt.Sprintf("rows did not survive the upgrade:\nbefore:\n%s\nafter:\n%s", before, after))
@@ -1664,62 +1694,172 @@ func TestUpgradeToV43RefusesAnOpenAssignmentOnARetiredSlot(t *testing.T) {
 // v44 keeps a request key and its hash together on later writes. The v22
 // upgrade left hashes without keys, which nothing reads, so the upgrade clears
 // them; a key without its hash has no faithful repair, so the upgrade refuses
-// it and leaves the journal at v43.
+// it and leaves the journal at v43. A retry of a Recommendation keyed before
+// v44 must still find it, so a valid pair survives with its exact values.
+const (
+	v44KeptID, v44OrphanID, v44EmptyID = 1, 2, 3
+	v44Key, v44Hash                    = "key-1", "hash-1"
+)
+
+// v43JournalWithRequests writes a v43 journal holding Recommendations whose
+// request columns are given as SQL literals, by recommendation id.
+func v43JournalWithRequests(t *testing.T, requests map[int64][2]string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "journal.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stmts := []string{
+		string(readFile(t, goldenPath(43))),
+		`PRAGMA user_version=43`,
+		`INSERT INTO users(user_id,email,email_key,display_name,status,role,email_verified_at_ms,created_at_ms,updated_at_ms)
+			VALUES('u1','a@example.com','a@example.com','A','active','user',1,1,1)`,
+		`INSERT INTO characters(character_id,user_id,account_hash,membership,linked_at_ms) VALUES('c1','u1',1001,'unknown',1)`,
+	}
+	for id, req := range requests {
+		stmts = append(stmts, fmt.Sprintf(`INSERT INTO recommendations(recommendation_id,user_id,character_id,created_at_ms,source,git_sha,semantics,config_json,request_key,request_hash,response_json)
+			VALUES(%d,'u1','c1',1,'recommendation','sha',%d,'{}',%s,%s,'{"recommendation_id":%d}')`, id, SemanticsServedRecommendation, req[0], req[1], id))
+	}
+	for _, stmt := range stmts {
+		if _, err := db.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func v43JournalWithMixedRequests(t *testing.T) string {
+	return v43JournalWithRequests(t, map[int64][2]string{
+		v44KeptID:   {"'" + v44Key + "'", "'" + v44Hash + "'"},
+		v44OrphanID: {"NULL", "'hash-2'"},
+		v44EmptyID:  {"NULL", "NULL"},
+	})
+}
+
+func upgradedPortfolio(t *testing.T, j *Journal) *Portfolio {
+	t.Helper()
+	u, err := j.ForUser("u1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pf, err := u.CharacterPortfolio(t.Context(), "c1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pf
+}
+
+// v44RequestPairKept reports how the upgrade lost the valid pair, read back
+// both by id and by the key a retry would send.
+func v44RequestPairKept(ctx context.Context, pf *Portfolio) error {
+	rec, err := pf.GetRecommendation(v44KeptID)
+	if err != nil {
+		return err
+	}
+	if rec == nil {
+		return errors.New("keyed Recommendation is gone")
+	}
+	if rec.RequestKey == nil || *rec.RequestKey != v44Key || rec.RequestHash == nil || *rec.RequestHash != v44Hash {
+		return fmt.Errorf("keyed Recommendation holds key %v and hash %v, want %q and %q",
+			deref(rec.RequestKey), deref(rec.RequestHash), v44Key, v44Hash)
+	}
+	served, err := pf.ServedRecommendationForKey(ctx, v44Key)
+	if err != nil {
+		return err
+	}
+	if served == nil || served.RecommendationID != v44KeptID || served.RequestHash != v44Hash {
+		return fmt.Errorf("retry with %q reads %+v, want Recommendation %d with hash %q", v44Key, served, v44KeptID, v44Hash)
+	}
+	return nil
+}
+
+func deref(s *string) any {
+	if s == nil {
+		return nil
+	}
+	return *s
+}
+
 func TestUpgradeToV44KeepsARequestKeyWithItsHash(t *testing.T) {
+	j, err := Open(v43JournalWithMixedRequests(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer j.Close()
+	pf := upgradedPortfolio(t, j)
+	if err := v44RequestPairKept(t.Context(), pf); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []int64{v44OrphanID, v44EmptyID} {
+		rec, err := pf.GetRecommendation(id)
+		if err != nil || rec == nil {
+			t.Fatalf("Recommendation %d = %+v, %v", id, rec, err)
+		}
+		if rec.RequestKey != nil || rec.RequestHash != nil {
+			t.Errorf("Recommendation %d holds key %v and hash %v, want neither", id, deref(rec.RequestKey), deref(rec.RequestHash))
+		}
+	}
+	for name, set := range map[string]string{
+		"a key without its hash": `request_key='key-2', request_hash=NULL`,
+		"a hash without its key": `request_key=NULL, request_hash='hash-2'`,
+	} {
+		if _, err := j.db.Exec(`UPDATE recommendations SET `+set+` WHERE recommendation_id=?`, v44EmptyID); err == nil {
+			t.Errorf("upgraded journal stored %s", name)
+		}
+	}
+}
+
+func TestUpgradeToV44RefusesARequestKeyWithoutItsHash(t *testing.T) {
+	path := v43JournalWithRequests(t, map[int64][2]string{1: {"'key-1'", "NULL"}})
+	j, err := Open(path)
+	if err == nil {
+		j.Close()
+		t.Fatal("Open upgraded a journal holding a request key without its hash")
+	}
+	if got := userVersion(t, path); got != 43 {
+		t.Fatalf("user_version = %d, want 43", got)
+	}
+}
+
+// The preservation check must catch a v44 step that erases or rewrites a valid
+// pair -- a both-or-neither check accepts erasure -- and pass the shipped step.
+func TestV44RequestPairCheckCatchesALossyUpgrade(t *testing.T) {
 	for name, tc := range map[string]struct {
-		key, hash string
-		upgrades  bool
+		damage string
+		lossy  bool
 	}{
-		"a key with its hash":    {"'key-1'", "'hash-1'", true},
-		"a hash without its key": {"NULL", "'hash-1'", true},
-		"a key without its hash": {"'key-1'", "NULL", false},
+		"the shipped step":  {"", false},
+		"clearing both":     {`request_key=NULL, request_hash=NULL`, true},
+		"changing the key":  {`request_key='key-2'`, true},
+		"changing the hash": {`request_hash='hash-2'`, true},
 	} {
 		t.Run(name, func(t *testing.T) {
-			path := filepath.Join(t.TempDir(), "journal.db")
-			db, err := sql.Open("sqlite", path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			for _, stmt := range []string{
-				string(readFile(t, goldenPath(43))),
-				`PRAGMA user_version=43`,
-				`INSERT INTO users(user_id,email,email_key,display_name,status,role,email_verified_at_ms,created_at_ms,updated_at_ms)
-					VALUES('u1','a@example.com','a@example.com','A','active','user',1,1,1)`,
-				`INSERT INTO characters(character_id,user_id,account_hash,membership,linked_at_ms) VALUES('c1','u1',1001,'unknown',1)`,
-				`INSERT INTO recommendations(user_id,character_id,created_at_ms,source,git_sha,semantics,config_json,request_key,request_hash)
-					VALUES('u1','c1',1,'recommendation','sha',1,'{}',` + tc.key + `,` + tc.hash + `)`,
-			} {
-				if _, err := db.Exec(stmt); err != nil {
-					t.Fatal(err)
+			spec := productionSchema()
+			spec.steps = slices.Clone(spec.steps)
+			i := slices.IndexFunc(spec.steps, func(s upgradeStep) bool { return s.from == 43 })
+			shipped := spec.steps[i].run
+			spec.steps[i].run = func(ctx context.Context, conn *sql.Conn, env upgradeEnv) error {
+				if err := shipped(ctx, conn, env); err != nil || tc.damage == "" {
+					return err
 				}
+				_, err := conn.ExecContext(ctx, `UPDATE recommendations SET `+tc.damage+` WHERE request_hash IS NOT NULL`)
+				return err
 			}
-			if err := db.Close(); err != nil {
-				t.Fatal(err)
-			}
-			j, err := Open(path)
-			if !tc.upgrades {
-				if err == nil {
-					j.Close()
-					t.Fatal("Open upgraded a journal holding a request key without its hash")
-				}
-				if got := userVersion(t, path); got != 43 {
-					t.Fatalf("user_version = %d, want 43", got)
-				}
-				return
-			}
+			j, err := openWith(v43JournalWithMixedRequests(t), spec)
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer j.Close()
-			var key, hash sql.NullString
-			if err := j.db.QueryRow(`SELECT request_key, request_hash FROM recommendations`).Scan(&key, &hash); err != nil {
-				t.Fatal(err)
+			err = v44RequestPairKept(t.Context(), upgradedPortfolio(t, j))
+			if tc.lossy && err == nil {
+				t.Fatal("preservation check accepted a lossy upgrade")
 			}
-			if key.Valid != hash.Valid {
-				t.Fatalf("upgraded row holds key %v and hash %v, want both or neither", key, hash)
-			}
-			if _, err := j.db.Exec(`UPDATE recommendations SET request_key='key-2', request_hash=NULL`); err == nil {
-				t.Fatal("upgraded journal stored a request key without its hash")
+			if !tc.lossy && err != nil {
+				t.Fatalf("preservation check rejected the shipped upgrade: %v", err)
 			}
 		})
 	}
@@ -2233,5 +2373,129 @@ func TestUpgradeToV55RejectsOfferKeyReplacement(t *testing.T) {
 	if got := dumpRows(t, j, `SELECT uuid, pairing, COALESCE(duplicate_of, '-') FROM ge_offers ORDER BY uuid`); got !=
 		"duplicate paired target|fresh none -|other none -|source paired other|target none -" {
 		t.Errorf("offers after refused replacements = %q", got)
+	}
+}
+
+func TestV55PurchaseReplayBindsLiveContext(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "journal.db")
+	raw, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	schema, err := os.ReadFile("testdata/schema_v55.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(string(schema)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`PRAGMA user_version=55`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`INSERT INTO users(user_id,email,email_key,display_name,status,role,email_verified_at_ms,created_at_ms,updated_at_ms) VALUES(?,'a@example.com','a@example.com','Alice','active','user',1,1,1)`, aliceID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`INSERT INTO billing_purchases(purchase_id,user_id,mutation_key,characters,interval,status,created_at_ms,session_id,checkout_url) VALUES('purchase',?,'legacy-key',3,'monthly','pending',100,'cs_old','https://checkout.example/old')`, aliceID); err != nil {
+		t.Fatal(err)
+	}
+	if err := raw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	j, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer j.Close()
+	user, err := j.ForUser(auth.UserID(aliceID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo := user.Billing()
+	plan, _ := billing.ParsePlan(3, "monthly")
+	original, err := repo.PurchaseByMutationKey(t.Context(), "legacy-key")
+	if err != nil || !original.LegacyContext() {
+		t.Fatalf("upgraded purchase = %+v, %v", original, err)
+	}
+	const now = int64(1_700_000_000_000)
+	handle, err := j.CreateBillingContext(t.Context(), BillingContext{Plan: plan}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrong, err := j.CreateBillingContext(t.Context(), BillingContext{Plan: billing.Plan{Characters: 1, Interval: billing.Monthly}}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.StartPurchase(t.Context(), "legacy-key", plan, "", "https://example.com", now, wrong); !errors.Is(err, ErrBillingMutationConflict) {
+		t.Fatalf("wrong context = %v", err)
+	}
+	replay, err := repo.StartPurchase(t.Context(), "legacy-key", plan, "", "https://example.com", now, handle)
+	if err != nil || replay.ID != original.ID || replay.SessionID != original.SessionID || replay.CheckoutURL != original.CheckoutURL || replay.ContextDigest == "" || replay.LegacyContext() {
+		t.Fatalf("replay = %+v, %v", replay, err)
+	}
+	if _, err := repo.StartPurchase(t.Context(), "legacy-key", plan, "", "https://example.com", now+31*60*1000, handle); err != nil {
+		t.Fatalf("bound context replay after expiry: %v", err)
+	}
+	if _, err := repo.StartPurchase(t.Context(), "legacy-key", plan, "", "https://example.com", now, wrong); !errors.Is(err, ErrBillingMutationConflict) {
+		t.Fatalf("changed context = %v", err)
+	}
+	if _, err := j.db.Exec(`UPDATE billing_purchases SET status='abandoned' WHERE purchase_id='purchase'`); err != nil {
+		t.Fatal(err)
+	}
+	direct, err := repo.StartPurchase(t.Context(), "direct-key", plan, "", "https://example.com", now)
+	if err != nil || direct.LegacyContext() {
+		t.Fatalf("direct purchase = %+v, %v", direct, err)
+	}
+	if _, err := repo.StartPurchase(t.Context(), "direct-key", plan, "", "https://example.com", now, handle); !errors.Is(err, ErrBillingMutationConflict) {
+		t.Fatalf("direct context switch = %v", err)
+	}
+}
+
+func TestUpgradeToV57KeepsHistoryButRejectsUnboundReplay(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "journal.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, stmt := range []string{
+		string(readFile(t, goldenPath(56))),
+		`PRAGMA user_version=56`,
+		`INSERT INTO users(user_id,email,email_key,display_name,status,role,email_verified_at_ms,created_at_ms,updated_at_ms)
+			VALUES('u1','a@example.com','a@example.com','A','active','user',1,1,1)`,
+		`INSERT INTO characters(character_id,user_id,account_hash,membership,linked_at_ms) VALUES('c1','u1',1001,'unknown',1)`,
+		`INSERT INTO character_slots(slot_id,user_id,kind,created_at_ms) VALUES('s1','u1','purchased',1)`,
+		`INSERT INTO character_assignments(assignment_id,user_id,slot_id,character_id,assigned_at_ms) VALUES('a1','u1','s1','c1',1)`,
+		fmt.Sprintf(`INSERT INTO recommendations(user_id,character_id,created_at_ms,source,git_sha,semantics,config_json,request_key,request_hash,response_json)
+			VALUES('u1','c1',2,'recommendation','sha',%d,'{}','key-1','hash-1','{"recommendation_id":1}')`, SemanticsServedRecommendation),
+	} {
+		if _, err := db.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	j, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer j.Close()
+	u, err := j.ForUser("u1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	pf, err := u.CharacterPortfolio(ctx, "c1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pf.ServeRecommendation(ctx, "key-1", "hash-1", func() int64 { return 3 }, func(AdviceGate) (ServedRecommendationDraft, error) {
+		t.Fatal("an unbound legacy key must not build advice")
+		return ServedRecommendationDraft{}, nil
+	}); !errors.Is(err, ErrAdviceAssignmentChanged) {
+		t.Fatalf("legacy key replay = %v, want ErrAdviceAssignmentChanged", err)
+	}
+	saved, err := pf.GetRecommendation(1)
+	if err != nil || saved == nil || saved.ResponseJSON == nil || *saved.ResponseJSON != `{"recommendation_id":1}` {
+		t.Fatalf("legacy Recommendation = %+v, %v; want the original response retained in history", saved, err)
 	}
 }

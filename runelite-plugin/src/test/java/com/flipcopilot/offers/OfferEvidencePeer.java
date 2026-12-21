@@ -1,5 +1,7 @@
 package com.flipcopilot.offers;
 
+import static net.runelite.http.api.RuneLiteAPI.GSON;
+
 import com.flipcopilot.api.DetectedCharacter;
 import com.google.gson.Gson;
 import com.google.gson.JsonObject;
@@ -15,6 +17,7 @@ import java.util.List;
 import java.util.Set;
 import net.runelite.api.GrandExchangeOffer;
 import net.runelite.api.GrandExchangeOfferState;
+import net.runelite.client.util.Filepath;
 
 /**
  * One RuneLite process for {@link CrossProcessOfferEvidenceTest}: a real JVM
@@ -35,7 +38,7 @@ public final class OfferEvidencePeer
 
 	public static void main(String[] args) throws Exception
 	{
-		Path root = Path.of(args[0]);
+		Filepath root = Filepath.Unchecked.getRooted(Path.of(args[0]));
 		String mode = args[1];
 		Path barrier = Path.of(args[2]);
 		while (!Files.exists(barrier))
@@ -58,7 +61,7 @@ public final class OfferEvidencePeer
 				removeThenCrash(root);
 				break;
 			case "hold-lease":
-				holdLease(Path.of(args[3]), Path.of(args[4]));
+				holdLease(Filepath.Unchecked.getRooted(Path.of(args[3])), Path.of(args[4]));
 				break;
 			case "probe-lease":
 				System.exit(probeLease(root) ? 0 : 5);
@@ -68,9 +71,9 @@ public final class OfferEvidencePeer
 		}
 	}
 
-	static PartitionedOfferEvidence.Partition partition(Path root) throws IOException
+	static PartitionedOfferEvidence.Partition partition(Filepath root) throws IOException
 	{
-		return PartitionedOfferEvidence.selectAll(root, ORIGIN, ACCOUNT).get(0);
+		return PartitionedOfferEvidence.selectAll(GSON, root, ORIGIN, ACCOUNT).get(0);
 	}
 
 	/**
@@ -78,9 +81,9 @@ public final class OfferEvidencePeer
 	 * posted in slot 0 and collected, two observations. "RECORDED i" goes out
 	 * once both of Offer i's appends have returned, so they are durable.
 	 */
-	private static void record(Path root, int firstItem, int count, Path startRecording) throws Exception
+	private static void record(Filepath root, int firstItem, int count, Path startRecording) throws Exception
 	{
-		OfferTracker tracker = new OfferTracker(null, null);
+		OfferTracker tracker = new OfferTracker(null, null, GSON);
 		tracker.configureAuthenticated(root);
 		tracker.connected(ORIGIN, ACCOUNT, DEVICE);
 		tracker.setSlotReader((origin, userId, deviceId, listener) -> {
@@ -134,11 +137,11 @@ public final class OfferEvidencePeer
 	 * flight) removes the first few. Each removal is written to {@code out}
 	 * before it happens, as "eventId offerUuid seq itemId".
 	 */
-	private static void acknowledge(Path root, int count, Path out) throws Exception
+	private static void acknowledge(Filepath root, int count, Path out) throws Exception
 	{
 		PartitionedOfferEvidence.Partition partition = partition(root);
-		Path directory = partition.outbox.getParent();
-		OfferObservationOutbox outbox = new OfferObservationOutbox();
+		Filepath directory = partition.outbox.getParent();
+		OfferObservationOutbox outbox = new OfferObservationOutbox(GSON);
 		int removed = 0;
 		while (removed < count)
 		{
@@ -184,22 +187,22 @@ public final class OfferEvidencePeer
 	 * partition lock exactly as the recorder does, then dies before its
 	 * sequence checkpoint is written.
 	 */
-	private static void appendThenCrash(Path root, String offerUuid, long seq) throws Exception
+	private static void appendThenCrash(Filepath root, String offerUuid, long seq) throws Exception
 	{
 		PartitionedOfferEvidence.Partition partition = partition(root);
 		OfferObservationOutbox.PendingEvent event = event(partition.outbox.getParent(), offerUuid, seq);
 		try (OfferObservationOutbox.PartitionLock ignored = OfferObservationOutbox.lock(partition.outbox.getParent()))
 		{
-			new OfferObservationOutbox().append(partition.outbox, event);
+			new OfferObservationOutbox(GSON).append(partition.outbox, event);
 			Runtime.getRuntime().halt(9);
 		}
 	}
 
 	/** Removes every queued event, as an applied acknowledgement would, then dies. */
-	private static void removeThenCrash(Path root) throws Exception
+	private static void removeThenCrash(Filepath root) throws Exception
 	{
 		PartitionedOfferEvidence.Partition partition = partition(root);
-		OfferObservationOutbox outbox = new OfferObservationOutbox();
+		OfferObservationOutbox outbox = new OfferObservationOutbox(GSON);
 		Set<String> ids = new HashSet<>();
 		for (OfferObservationOutbox.PendingEvent event : outbox.readAll(partition.outbox))
 		{
@@ -210,7 +213,7 @@ public final class OfferEvidencePeer
 	}
 
 	/** Holds the delivery lease of the partition in {@code directory} until {@code release} exists. */
-	private static void holdLease(Path directory, Path release) throws Exception
+	private static void holdLease(Filepath directory, Path release) throws Exception
 	{
 		try (OfferObservationOutbox.DeliveryLease lease = OfferObservationOutbox.tryDeliveryLease(directory))
 		{
@@ -228,7 +231,7 @@ public final class OfferEvidencePeer
 	}
 
 	/** True when the lease is held elsewhere, so this process may not send the partition's batch. */
-	private static boolean probeLease(Path root) throws Exception
+	private static boolean probeLease(Filepath root) throws Exception
 	{
 		try (OfferObservationOutbox.DeliveryLease lease =
 			OfferObservationOutbox.tryDeliveryLease(partition(root).outbox.getParent()))
@@ -238,9 +241,9 @@ public final class OfferEvidencePeer
 	}
 
 	/** One event stamped for the partition in {@code directory}, as its recorder would write it. */
-	static OfferObservationOutbox.PendingEvent event(Path directory, String offerUuid, long seq) throws IOException
+	static OfferObservationOutbox.PendingEvent event(Filepath directory, String offerUuid, long seq) throws IOException
 	{
-		JsonObject marker = new Gson().fromJson(Files.readString(directory.resolve("character-binding.json")),
+		JsonObject marker = new Gson().fromJson(Files.readString(Filepath.Unchecked.getPath(directory).resolve("character-binding.json")),
 			JsonObject.class);
 		OfferObservation.ParentOffer parent = new OfferObservation.ParentOffer();
 		parent.uuid = offerUuid;

@@ -59,8 +59,8 @@ public class OfferFiller
 	// whether the current candidate's buy or sell price applies. Same ids
 	// SellOfferHighlighter already uses (live-verified there).
 	private static final int GE_GROUP = 465;
+	private static final int VARP_CURRENT_GE_ITEM = 1151;
 	private static final int GE_OFFER_CONTAINER_CHILD = 26;
-	private static final int GE_OFFER_TEXT_CHILD = 27;
 	private static final int GE_OFFER_TYPE_CHILD = 20;
 	private static final String BUY_OFFER_LABEL = "Buy offer";
 	private static final String SELL_OFFER_LABEL = "Sell offer";
@@ -99,6 +99,33 @@ public class OfferFiller
 
 	private final Client client;
 	private final ClientThread clientThread;
+	// The key listener captures the displayed suggestion on the AWT thread.
+	// Its identity and the live prompt are checked again on the client thread.
+	private volatile Suggestion currentSuggestion;
+
+	private static final class Suggestion
+	{
+		final Widget line;
+		final Widget title;
+		final Widget input;
+		final Widget offer;
+		final int itemId;
+		final String prompt;
+		final boolean buy;
+		final int value;
+
+		Suggestion(Widget line, Widget title, Widget input, Widget offer, int itemId, String prompt, boolean buy, int value)
+		{
+			this.line = line;
+			this.title = title;
+			this.input = input;
+			this.offer = offer;
+			this.itemId = itemId;
+			this.prompt = prompt;
+			this.buy = buy;
+			this.value = value;
+		}
+	}
 
 	@Inject
 	public OfferFiller(Client client, ClientThread clientThread)
@@ -108,35 +135,18 @@ public class OfferFiller
 	}
 
 	/**
-	 * Fills the open price prompt with `buyPrice` or `sellPrice`, matching
-	 * whichever offer type the setup screen is currently showing. No-op if
-	 * the price prompt isn't open. Safe to call from any thread.
+	 * Fills the displayed suggestion after a deliberate Fill key press.
+	 * Safe to call from any thread. The player accepts the value separately.
 	 */
-	public void fillPrice(int buyPrice, int sellPrice)
+	public boolean fillSuggestion()
 	{
-		clientThread.invokeLater(() -> {
-			if (!isPricePromptOpen())
-			{
-				return;
-			}
-			Boolean isBuyOffer = isBuyOfferOpen();
-			if (isBuyOffer == null)
-			{
-				return;
-			}
-			fillChatboxInput(isBuyOffer ? buyPrice : sellPrice);
-		});
-	}
-
-	/** Fills the open quantity prompt with `qty`. No-op if it isn't open. Safe to call from any thread. */
-	public void fillQuantity(int qty)
-	{
-		clientThread.invokeLater(() -> {
-			if (isQuantityPromptOpen())
-			{
-				fillChatboxInput(qty);
-			}
-		});
+		Suggestion suggestion = currentSuggestion;
+		if (suggestion == null)
+		{
+			return false;
+		}
+		clientThread.invokeLater(() -> fill(suggestion));
+		return true;
 	}
 
 	/**
@@ -146,23 +156,23 @@ public class OfferFiller
 	 * currently open. `hotkeyLabel` is the configured fill hotkey's display
 	 * text (e.g. "E"), or null/blank to omit the parenthetical when no
 	 * hotkey is configured. No-op if the price prompt isn't open. Client-
-	 * thread-only (no ClientThread hop), like SellOfferHighlighter's
-	 * per-tick recoloring -- callers are expected to reassert this every
-	 * GameTick so it stays current while the prompt sits open.
+	 * thread-only (no ClientThread hop), reasserted each GameTick. Returns
+	 * true when a suggestion is displayed. Identical redraws preserve the
+	 * binding captured by a pending Fill keypress.
 	 */
-	public void labelPricePrompt(int buyPrice, int sellPrice, @Nullable String hotkeyLabel)
+	public boolean labelPricePrompt(int buyPrice, int sellPrice, @Nullable String hotkeyLabel)
 	{
 		if (!isPricePromptOpen())
 		{
-			return;
+			return false;
 		}
 		Boolean isBuyOffer = isBuyOfferOpen();
 		if (isBuyOffer == null)
 		{
-			return;
+			return false;
 		}
 		int price = isBuyOffer ? buyPrice : sellPrice;
-		showSuggestion(suggestionText(PRICE_SUGGESTION_PREFIX, price, hotkeyLabel), price, PRICE_LINE_Y, "Set price");
+		return showSuggestion(suggestionText(PRICE_SUGGESTION_PREFIX, price, hotkeyLabel), price, PRICE_LINE_Y, "Set price", isBuyOffer);
 	}
 
 	/**
@@ -171,29 +181,28 @@ public class OfferFiller
 	 * "How many do you wish to buy?"). Client-thread-only, like
 	 * {@link #labelPricePrompt}.
 	 */
-	public void labelQuantityPrompt(int qty, @Nullable String hotkeyLabel)
+	public boolean labelQuantityPrompt(int qty, @Nullable String hotkeyLabel)
 	{
-		if (isQuantityPromptOpen())
+		Boolean isBuyOffer = isBuyOfferOpen();
+		if (isQuantityPromptOpen() && isBuyOffer != null)
 		{
-			showSuggestion(suggestionText(QUANTITY_SUGGESTION_PREFIX, qty, hotkeyLabel), qty, QUANTITY_LINE_Y, "Set quantity");
+			return showSuggestion(suggestionText(QUANTITY_SUGGESTION_PREFIX, qty, hotkeyLabel), qty, QUANTITY_LINE_Y, "Set quantity", isBuyOffer);
 		}
+		return false;
 	}
 
 	/**
 	 * Hides the suggestion line if it's currently showing. Callers are
-	 * expected to call this every GameTick regardless of whether a prompt is
-	 * open or a candidate is matched, so a suggestion from a previous prompt
-	 * (or a previous, different shortlisted item) can never linger into an
-	 * unrelated chatbox use (bank, shop, an unmatched item's own price
-	 * prompt, ...) -- {@link #labelPricePrompt}/{@link #labelQuantityPrompt}
-	 * re-show it the same tick when it's actually applicable. Client-thread-
-	 * only, like the label methods.
+	 * expected to call this on prompt transitions and whenever neither label
+	 * method can display advice. Client-thread-only, like the label methods.
 	 */
 	public void clearSuggestion()
 	{
+		Suggestion previous = currentSuggestion;
+		currentSuggestion = null;
 		Widget title = client.getWidget(CHATBOX_GROUP, CHATBOX_TITLE_CHILD);
-		Widget suggestion = findSuggestion(suggestionLayer(title));
-		if (suggestion != null && !suggestion.isHidden())
+		Widget suggestion = previous != null ? previous.line : findSuggestion(suggestionLayer(title));
+		if (suggestion != null && !suggestion.isSelfHidden())
 		{
 			suggestion.setHidden(true);
 			suggestion.revalidate();
@@ -208,13 +217,15 @@ public class OfferFiller
 	 * it is within ADR-0004's hotkey-or-click rule. `lineY` is the layer-
 	 * relative top of the free line below that plugin's own lines.
 	 */
-	private void showSuggestion(String text, int value, int lineY, String action)
+	private boolean showSuggestion(String text, int value, int lineY, String action, boolean buy)
 	{
 		Widget title = client.getWidget(CHATBOX_GROUP, CHATBOX_TITLE_CHILD);
 		Widget layer = suggestionLayer(title);
-		if (layer == null)
+		Widget input = client.getWidget(CHATBOX_GROUP, CHATBOX_FULL_INPUT_CHILD);
+		Widget offer = client.getWidget(GE_GROUP, GE_OFFER_CONTAINER_CHILD);
+		if (layer == null || !visible(input) || !visible(offer))
 		{
-			return;
+			return false;
 		}
 		Widget suggestion = findSuggestion(layer);
 		if (suggestion == null)
@@ -235,11 +246,25 @@ public class OfferFiller
 		suggestion.setHasListener(true);
 		suggestion.setAction(1, action);
 		final Widget line = suggestion;
-		suggestion.setOnOpListener((JavaScriptCallback) ev -> fillChatboxInput(value));
+		Suggestion previous = currentSuggestion;
+		// Keep an in-flight keypress valid across a redraw of the same advice.
+		if (previous == null || previous.line != line || previous.value != value || !matchesPrompt(previous))
+		{
+			if (previous != null && previous.line != line)
+			{
+				previous.line.setHidden(true);
+				previous.line.revalidate();
+			}
+			Suggestion binding = new Suggestion(line, title, input, offer,
+				client.getVarpValue(VARP_CURRENT_GE_ITEM), title.getText(), buy, value);
+			currentSuggestion = binding;
+			suggestion.setOnOpListener((JavaScriptCallback) ev -> fill(binding));
+		}
 		suggestion.setOnMouseOverListener((JavaScriptCallback) ev -> line.setTextColor(SUGGESTION_HOVER_COLOR));
 		suggestion.setOnMouseLeaveListener((JavaScriptCallback) ev -> line.setTextColor(SUGGESTION_TEXT_COLOR));
 		suggestion.setHidden(false);
 		suggestion.revalidate();
+		return true;
 	}
 
 	@Nullable
@@ -277,17 +302,32 @@ public class OfferFiller
 		return String.format("%s%s: %,d", prefix, suffix, value);
 	}
 
-	private void fillChatboxInput(int value)
+	/** A queued key press or click can only write into the prompt it was offered for. */
+	private void fill(Suggestion suggestion)
 	{
-		Widget input = client.getWidget(CHATBOX_GROUP, CHATBOX_FULL_INPUT_CHILD);
-		if (input == null)
+		if (currentSuggestion != suggestion || !visible(suggestion.line) || !matchesPrompt(suggestion))
 		{
 			return;
 		}
-		// "*" mimics the blinking text-entry cursor the game itself appends
-		// while the player is typing.
-		input.setText(value + "*");
-		client.setVarcStrValue(VarClientID.MESLAYERINPUT, String.valueOf(value));
+		// "*" mimics the blinking text-entry cursor the game appends.
+		suggestion.input.setText(suggestion.value + "*");
+		client.setVarcStrValue(VarClientID.MESLAYERINPUT, String.valueOf(suggestion.value));
+	}
+
+	private boolean matchesPrompt(Suggestion suggestion)
+	{
+		return isNumericPromptOpen() && suggestion.prompt.equals(chatboxTitle())
+			&& suggestion.title == client.getWidget(CHATBOX_GROUP, CHATBOX_TITLE_CHILD)
+			&& suggestion.input == client.getWidget(CHATBOX_GROUP, CHATBOX_FULL_INPUT_CHILD)
+			&& suggestion.offer == client.getWidget(GE_GROUP, GE_OFFER_CONTAINER_CHILD)
+			&& visible(suggestion.input) && visible(suggestion.offer)
+			&& client.getVarpValue(VARP_CURRENT_GE_ITEM) == suggestion.itemId
+			&& Boolean.valueOf(suggestion.buy).equals(isBuyOfferOpen());
+	}
+
+	private static boolean visible(@Nullable Widget widget)
+	{
+		return widget != null && !widget.isHidden();
 	}
 
 	private boolean isPricePromptOpen()
@@ -304,14 +344,14 @@ public class OfferFiller
 	{
 		int chatboxState = client.getVarcIntValue(VARC_CHATBOX_STATE_INDEX);
 		return (chatboxState == VARC_CHATBOX_STATE_NUMERIC_PROMPT || chatboxState == VARC_CHATBOX_STATE_PRICE_PROMPT)
-			&& client.getWidget(GE_GROUP, GE_OFFER_TEXT_CHILD) != null;
+			&& visible(client.getWidget(GE_GROUP, GE_OFFER_CONTAINER_CHILD));
 	}
 
 	@Nullable
 	private String chatboxTitle()
 	{
 		Widget title = client.getWidget(CHATBOX_GROUP, CHATBOX_TITLE_CHILD);
-		return title != null ? title.getText() : null;
+		return visible(title) ? title.getText() : null;
 	}
 
 	/** True for a buy offer, false for a sell offer, null if the offer type can't be read. */

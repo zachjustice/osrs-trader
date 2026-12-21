@@ -3,6 +3,7 @@ package com.flipcopilot.auth;
 import static com.flipcopilot.auth.SessionHarness.DEVICE_A;
 import static com.flipcopilot.auth.SessionHarness.DEVICE_B;
 import static com.flipcopilot.auth.SessionHarness.me;
+import static net.runelite.http.api.RuneLiteAPI.GSON;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
@@ -1322,18 +1323,18 @@ public class LoginReconciliationTest
 				});
 			h.start();
 			api = h.detectedApi();
-			delivery = new EvidenceDelivery(api, h.session, root, h.work,
+			delivery = new EvidenceDelivery(api, GSON, h.session, SessionHarness.pluginPath(root), h.work,
 				scheduler, h.ui, h.clock, EvidenceDelivery.Limits.SERVER, statuses::add);
 			tracker = newTracker();
 		}
 
 		private OfferTracker newTracker() throws Exception
 		{
-			OfferTracker built = new OfferTracker(game, null);
+			OfferTracker built = new OfferTracker(game, null, GSON);
 			Field field = OfferTracker.class.getDeclaredField("clock");
 			field.setAccessible(true);
 			field.set(built, (LongSupplier) clock::get);
-			built.configureAuthenticated(root);
+			built.configureAuthenticated(SessionHarness.pluginPath(root));
 			built.setEvidenceDelivery(delivery);
 			built.setSlotReader(new SessionSlotReader(api, h.session, client, retries));
 			return built;
@@ -1479,7 +1480,7 @@ public class LoginReconciliationTest
 				for (Path outbox : files.filter(p -> p.getFileName().toString()
 					.equals("offer-observations.outbox.jsonl")).collect(Collectors.toList()))
 				{
-					events.addAll(new OfferObservationOutbox().readAll(outbox));
+					events.addAll(new OfferObservationOutbox(GSON).readAll(SessionHarness.pluginPath(outbox)));
 				}
 			}
 			return events;

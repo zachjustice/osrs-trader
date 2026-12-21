@@ -93,7 +93,7 @@ type quoteResponse struct {
 }
 
 // @Summary      Quote one item for the caller
-// @Description  Verified Browser or Plugin bearer with recommendations:read; owner comes only from the Principal. The Character comes from the path and is resolved inside the caller's Account before the query, any other path record or the body is read: an unknown Character and another Account's get the same 404 not_found. The response names it as character_id. The current Character access decision is checked before advice, including a cached Quote; a linked inactive Character receives 403 character_inactive, whose character member is that Character as detection shows it now. The response carries access_decision, billing_notice and allowance. A missing scope is 403 insufficient_scope; a request presenting both a cookie and a bearer token is 400. Required query: horizon (configured tier), gold (spendable safe integer >=0), slots (free 0-8), membership (current game signal: member or f2p), f2p_world (current world restriction), active_offers (URL-encoded JSON array: complete BUYING/SELLING snapshot; explicit [] means none). Each active Offer is exactly slot (distinct 0-7), item_id (positive safe integer), is_buy (boolean). slots plus the number of active Offers must not exceed the usable Slots (8 for a member Character, otherwise 3). Missing, null, repeated, unknown or malformed input, or any body, returns 422. The Plugin waits for a complete game-state read. Personal context matches recommendations: use client gold and free Slots directly, derive active count and exclusions only from the snapshot, derive unsold holdings and last prices from this Character's shared reconciled cumulative Offer evidence. Collection, departure, logout and omission on a device do not erase purchases; sales reduce them without double-counting retries or paired Offers. remaining_buy_limit is the trailing-four-hour purchase estimate. The market proposal and prices remain visible for held/open items, whose new-buy qty is zero. capacity_reasons names personal constraints independently of rejected (market/profile check): held_item, open_offer, slots, gold, buy_limit_estimate; a cap that drops the plan below min_profit is explained by the gold or buy_limit_estimate reason that caused it. Null plan fields mean no market proposal; a non-null full_qty with zero qty means a proposal with zero capacity. A usable Horizon Snapshot is required (503 otherwise); Snapshot misses are evaluated on demand, coalesced and cached as market facts only. An on-demand request spends the Account's allowance of 90/minute, burst 30 (429 with Retry-After). No Recommendation is written. For the Character on the free slot, the Quote meters the Free tier in one transaction: it opens the Account's Usage window when none is current (ending exactly 24 hours later; later requests never extend it), and a buy plan (unrejected, qty > 0) records an idea for this Character and item in that window, the same idea however often it is quoted there. The response's allowance is read after that write, and its access decision in the same transaction. If the state changes before delivery, the response is 409 access_changed. A free_exhausted Character (ten or more uses in the current window) gets no plan: buy, qty, net_unit, e_profit, score, full_qty, rejected and insta_buy are null, capacity_reasons is [], remaining_buy_limit is 0 and no idea is recorded. For an item whose allocated buys still need action (see the Recommendation route), sell is the proposed sell price and sell_guidance carries that item's entry; any other item also gets null insta_sell and null sell_guidance. sell_guidance is null whenever buy advice is allowed. Unknown item is 404; failed evaluation 503; other failures generic 500. Every response is Cache-Control: no-store.
+// @Description  Verified Browser or Plugin bearer with recommendations:read; owner comes only from the Principal. The Character comes from the path and is resolved inside the caller's Account before the query, any other path record or the body is read: an unknown Character and another Account's get the same 404 not_found. The response names it as character_id. The current Character access decision is checked before advice, including a cached Quote; a linked inactive Character receives 403 character_inactive, whose character member is that Character as detection shows it now. The response carries access_decision, billing_notice and allowance. A missing scope is 403 insufficient_scope; a request presenting both a cookie and a bearer token is 400. Required query: horizon (configured tier), gold (spendable safe integer >=0), slots (free 0-8), membership (current game signal: member or f2p), f2p_world (current world restriction), active_offers (URL-encoded JSON array: complete BUYING/SELLING snapshot; explicit [] means none). Each active Offer is exactly slot (distinct 0-7), item_id (positive safe integer), is_buy (boolean). slots plus the number of active Offers must not exceed the usable Slots (8 for a member Character, otherwise 3). Missing, null, repeated, unknown or malformed input, or any body, returns 422. The Plugin waits for a complete game-state read. Personal context matches recommendations: use client gold and free Slots directly, derive active count and exclusions only from the snapshot, derive unsold holdings and last prices from this Character's shared reconciled cumulative Offer evidence. Collection, departure, logout and omission on a device do not erase purchases; sales reduce them without double-counting retries or paired Offers. remaining_buy_limit is the trailing-four-hour purchase estimate. The market proposal and prices remain visible for held/open items, whose new-buy qty is zero. capacity_reasons names personal constraints independently of rejected (market/profile check): held_item, open_offer, slots, gold, buy_limit_estimate; a cap that drops the plan below min_profit is explained by the gold or buy_limit_estimate reason that caused it. Null plan fields mean no market proposal; a non-null full_qty with zero qty means a proposal with zero capacity. A usable Horizon Snapshot is required (503 otherwise); Snapshot misses are evaluated on demand, coalesced and cached as market facts only. An on-demand request spends the Account's allowance of 90/minute, burst 30 (429 with Retry-After). No Recommendation is written. For the Character on the free slot, the Quote meters the Free tier in one transaction: it opens the Account's Usage window when none is current (100 recommendations per week, ending exactly 168 hours later; later requests never extend it), and a buy plan (unrejected, qty > 0) records an idea for this Character and item in that window, the same idea however often it is quoted there. The response's allowance is read after that write, and its access decision in the same transaction. If the state changes before delivery, the response is 409 access_changed. A free_exhausted Character (100 or more uses in the current window) gets no plan: buy, qty, net_unit, e_profit, score, full_qty, rejected and insta_buy are null, capacity_reasons is [], remaining_buy_limit is 0 and no idea is recorded. For an item whose allocated buys still need action (see the Recommendation route), sell is the proposed sell price and sell_guidance carries that item's entry; any other item also gets null insta_sell and null sell_guidance. sell_guidance is null whenever buy advice is allowed. Unknown item is 404; failed evaluation 503; other failures generic 500. Every response is Cache-Control: no-store.
 // @Tags         quote
 // @Produce      json
 // @Security     BrowserSession
@@ -111,7 +111,7 @@ type quoteResponse struct {
 // @Failure      401  {object}  errorBody
 // @Failure      403  {object}  adviceForbiddenBody  "inactive Character (character_inactive, carrying the Character with its current access_decision, billing_notice, allowance and slot_capacity), or insufficient scope (insufficient_scope, the plain error body)"
 // @Failure      404  {object}  errorBody  "unknown or foreign Character, or unknown item id"
-// @Failure      409  {object}  errorBody  "the Character's access state changed while serving the Quote (access_changed); request fresh advice"
+// @Failure      409  {object}  errorBody  "the Character's access state or assignment changed while serving the Quote (access_changed); request fresh advice"
 // @Failure      422  {object}  errorBody
 // @Failure      429  {object}  errorBody  "Quote allowance exhausted for this Account; Retry-After gives the whole seconds to wait"
 // @Failure      500  {object}  errorBody
@@ -123,9 +123,12 @@ func (s *Server) handleQuote(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	decision, allowed := s.adviceDecision(w, r, j, pf)
+	decision, assignmentID, allowed := s.adviceDecision(w, r, j, pf)
 	if !allowed {
 		return
+	}
+	if s.adviceAfterPreflight != nil {
+		s.adviceAfterPreflight()
 	}
 	req, detail, ok := s.decodeQuoteRequest(r)
 	if !ok {
@@ -208,7 +211,7 @@ func (s *Server) handleQuote(w http.ResponseWriter, r *http.Request) {
 
 	var response quoteResponse
 	usage, err := pf.ServeAdvice(r.Context(), nowMS, func(gate journal.AdviceGate) ([]int64, error) {
-		served, err := gatedDecision(decision, gate)
+		served, err := gatedDecision(decision, assignmentID, gate)
 		if err != nil {
 			return nil, err
 		}
@@ -239,6 +242,10 @@ func (s *Server) handleQuote(w http.ResponseWriter, r *http.Request) {
 		}
 		return nil, nil
 	})
+	if errors.Is(err, journal.ErrAdviceAssignmentChanged) {
+		s.settleAssignmentChanged(w, r, j, pf)
+		return
+	}
 	if err != nil {
 		s.logRecommendationFailure("serve quote", err)
 		writeError(w, http.StatusInternalServerError, "could not quote the item")
@@ -250,11 +257,11 @@ func (s *Server) handleQuote(w http.ResponseWriter, r *http.Request) {
 	}
 	// The Account may have released or reassigned this Character while the
 	// Quote waited for the journal.
-	current, ok := s.adviceDecision(w, r, j, pf)
+	current, currentAssignmentID, ok := s.adviceDecision(w, r, j, pf)
 	if !ok {
 		return
 	}
-	if response.AccessDecision.State != current.AccessDecision.State {
+	if currentAssignmentID != assignmentID || response.AccessDecision.State != current.AccessDecision.State {
 		writeErrorCode(w, http.StatusConflict, "access_changed", "Character access changed; request fresh advice.")
 		return
 	}

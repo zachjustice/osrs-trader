@@ -521,7 +521,7 @@ func (r *replayState) boundaryPositions(bs *BoundaryState) {
 		} else {
 			o.Side, o.PlacedTS, o.DeadlineTS, o.Qty, o.Filled = "sell", tr.sellPlacedTS, tr.sellDeadline, tr.finalBought, tr.sold
 			for _, s := range r.pf.OpenSellOffers() {
-				if s.SlotID == tr.sellSlot {
+				if s.Ref() == tr.sellOffer {
 					o.UncollectedGP = s.Uncollected
 				}
 			}

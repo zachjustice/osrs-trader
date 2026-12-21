@@ -10,7 +10,7 @@ import (
 	"github.com/zachjustice/osrs-trader/internal/auth"
 )
 
-// usageSchema is the Free tier's durable accounting (ADR 0016).
+// usageSchemaV58 is the Free tier's durable accounting (ADR 0016).
 //
 //   - usage_windows holds an Account's Usage windows. A window is named by the
 //     server time that opened it and lasts exactly access.UsageWindowMs; the
@@ -26,13 +26,13 @@ import (
 //     Offer is allocated at most once, and the composite keys keep the Offer,
 //     the use and its idea on one Character of one Account even against
 //     hand-written SQL; the trigger admits only a counted buy of the use's item.
-const usageSchema = `
+const usageSchemaV58 = `
 CREATE TABLE IF NOT EXISTS usage_windows (
     user_id      TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
     opened_at_ms INTEGER NOT NULL CHECK (opened_at_ms >= 0),
     ends_at_ms   INTEGER NOT NULL,
     PRIMARY KEY (user_id, opened_at_ms),
-    CHECK (ends_at_ms = opened_at_ms + 86400000)
+    CHECK (ends_at_ms = opened_at_ms + 604800000)
 ) WITHOUT ROWID;
 
 CREATE TRIGGER IF NOT EXISTS usage_windows_never_overlap
@@ -54,7 +54,7 @@ CREATE TABLE IF NOT EXISTS usage_ideas (
     FOREIGN KEY (user_id, window_opened_at_ms) REFERENCES usage_windows (user_id, opened_at_ms),
     FOREIGN KEY (user_id, character_id) REFERENCES characters (user_id, character_id),
     CHECK (window_opened_at_ms <= first_served_at_ms AND first_served_at_ms <= last_served_at_ms
-        AND last_served_at_ms < window_opened_at_ms + 86400000)
+        AND last_served_at_ms < window_opened_at_ms + 604800000)
 ) WITHOUT ROWID;
 
 CREATE INDEX IF NOT EXISTS usage_ideas_by_item
@@ -112,17 +112,42 @@ type AdviceMeter struct {
 	Ideas      []int64
 }
 
-// AdviceGate holds the server time and, for the Character on the free slot,
-// the Account's usage in the current window (nil for any other Character).
+// AdviceAssignmentState is the assignment a Character is served advice
+// under: none, the free slot, or a purchased slot.
+type AdviceAssignmentState string
+
+const (
+	AdviceInactive AdviceAssignmentState = "inactive"
+	AdviceFree     AdviceAssignmentState = "free"
+	AdvicePaid     AdviceAssignmentState = "paid"
+)
+
+// AdviceAssignment is the Character's current assignment as the Character
+// projection reads it: a retired slot, or the free slot of an Account with
+// purchased capacity, assigns nothing. ID is "" while inactive.
+type AdviceAssignment struct {
+	State AdviceAssignmentState
+	ID    string
+}
+
+// AdviceGate holds the server time, the Character's assignment and, on the
+// free slot only, the Account's usage in the current window.
 // ServeRecommendation reads it without the write lock before building and
-// rechecks access inside the commit transaction. If usage changed, it retries
-// the build outside the lock; the commit's own time is used for metering so
-// earlier evidence is not attributed to the response. ServeAdvice reads its
-// gate and shapes its response inside one transaction.
+// rechecks it inside the commit transaction. If the assignment changed,
+// nothing is written and the request settles with
+// ErrAdviceAssignmentChanged; if only usage changed, it retries the build
+// outside the lock. The commit's own time is used for metering so earlier
+// evidence is not attributed to the response. ServeAdvice reads its gate and
+// shapes its response inside one transaction.
 type AdviceGate struct {
 	ServedAtMs int64
+	Assignment AdviceAssignment
 	FreeUsage  *FreeUsage
 }
+
+// ErrAdviceAssignmentChanged reports a changed or unknown assignment on
+// a build or replay. No new advice is saved or metered.
+var ErrAdviceAssignmentChanged = errors.New("journal: character assignment changed while advice was served")
 
 // ServeAdvice runs serve inside one immediate transaction: it reads the gate,
 // lets serve shape the response from it, and records the new-buy ideas serve
@@ -155,9 +180,9 @@ func (u *Portfolio) MeterAdvice(ctx context.Context, m AdviceMeter) (*FreeUsage,
 }
 
 func readAdviceGate(ctx context.Context, conn *sql.Conn, userID auth.UserID, characterID string, nowMs int64) (AdviceGate, error) {
-	gate := AdviceGate{ServedAtMs: nowMs}
-	onFree, err := onFreeSlot(ctx, conn, userID, characterID)
-	if err != nil || !onFree {
+	assignment, err := readAdviceAssignment(ctx, conn, userID, characterID, nowMs)
+	gate := AdviceGate{ServedAtMs: nowMs, Assignment: assignment}
+	if err != nil || assignment.State != AdviceFree {
 		return gate, err
 	}
 	usage, err := readFreeUsage(ctx, conn, userID, nowMs)
@@ -165,27 +190,38 @@ func readAdviceGate(ctx context.Context, conn *sql.Conn, userID auth.UserID, cha
 	return gate, err
 }
 
-func onFreeSlot(ctx context.Context, conn *sql.Conn, userID auth.UserID, characterID string) (bool, error) {
-	var onFree int
-	err := conn.QueryRowContext(ctx, `SELECT 1 FROM character_assignments a
+// Once a renewal grace expires, its paid assignments cannot serve advice
+// even if the fall back has not yet been materialized. The web refusal
+// settles grace through its next Character access read.
+func readAdviceAssignment(ctx context.Context, conn *sql.Conn, userID auth.UserID, characterID string, nowMs int64) (AdviceAssignment, error) {
+	var id, kind string
+	err := conn.QueryRowContext(ctx, `SELECT a.assignment_id, s.kind FROM character_assignments a
 		JOIN character_slots s ON s.user_id = a.user_id AND s.slot_id = a.slot_id
-		WHERE a.user_id = ? AND a.character_id = ? AND a.ended_at_ms IS NULL AND s.kind = 'free'`,
-		string(userID), characterID).Scan(&onFree)
+		WHERE a.user_id = ?1 AND a.character_id = ?3 AND a.ended_at_ms IS NULL AND s.retired_at_ms IS NULL
+		AND NOT (`+graceDue+`)
+		AND (s.kind != 'free' OR coalesce((SELECT capacity FROM billing_accounts WHERE user_id = ?1), 0) = 0)`,
+		string(userID), nowMs, characterID).Scan(&id, &kind)
 	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
+		return AdviceAssignment{State: AdviceInactive}, nil
 	}
 	if err != nil {
-		return false, fmt.Errorf("journal: check free assignment: %w", err)
+		return AdviceAssignment{}, fmt.Errorf("journal: read assignment: %w", err)
 	}
-	return true, nil
+	switch SlotKind(kind) {
+	case SlotFree:
+		return AdviceAssignment{State: AdviceFree, ID: id}, nil
+	case SlotPurchased:
+		return AdviceAssignment{State: AdvicePaid, ID: id}, nil
+	}
+	return AdviceAssignment{}, fmt.Errorf("journal: assignment %s on a %q slot", id, kind)
 }
 
 // meterFreeAdvice opens the Account's window when none is current and records
 // m's ideas in it, inside the caller's immediate transaction. A request never
 // moves an open window's end.
 func meterFreeAdvice(ctx context.Context, conn *sql.Conn, userID auth.UserID, characterID string, m AdviceMeter) (*FreeUsage, error) {
-	onFree, err := onFreeSlot(ctx, conn, userID, characterID)
-	if err != nil || !onFree {
+	assignment, err := readAdviceAssignment(ctx, conn, userID, characterID, m.ServedAtMs)
+	if err != nil || assignment.State != AdviceFree {
 		return nil, err
 	}
 	opened, found, err := currentWindow(ctx, conn, userID, m.ServedAtMs)
@@ -261,9 +297,11 @@ func readFreeUsage(ctx context.Context, q rowQuerier, userID auth.UserID, nowMs 
 	return usage, rows.Err()
 }
 
+const buyAttributionMs = 24 * 60 * 60 * 1000
+
 // allocateEstablishedBuys attributes each Offer this transaction first
 // received to the latest idea served to its Character for its item no later
-// than that receipt and at most one Usage window earlier, recording the use
+// than that receipt and at most 24 hours earlier, recording the use
 // and allocating the Offer. Attribution happens only at first receipt, so
 // fills, repeats, retries, late Decisions and other devices never revisit it,
 // and an Offer the server held before the idea was served can never follow
@@ -287,7 +325,7 @@ func (s *Offers) allocateEstablishedBuys(ctx context.Context, conn *sql.Conn, es
 			WHERE user_id = ?1 AND character_id = ?2 AND item_id = ?3
 			  AND first_served_at_ms <= ?4 AND last_served_at_ms >= ?4 - ?5
 			ORDER BY first_served_at_ms DESC LIMIT 1`,
-			s.owner, s.character, itemID, nowMs, access.UsageWindowMs).Scan(&window)
+			s.owner, s.character, itemID, nowMs, buyAttributionMs).Scan(&window)
 		if errors.Is(err, sql.ErrNoRows) {
 			continue
 		}

@@ -105,9 +105,23 @@ func TestWebBillingIncreaseJourney(t *testing.T) {
 	}
 	var checkout struct {
 		PurchaseID string `json:"purchase_id"`
+		Next       string `json:"next"`
+		URL        string `json:"url"`
 	}
 	if err := json.Unmarshal([]byte(raw), &checkout); err != nil {
 		t.Fatal(err)
+	}
+	if checkout.Next != "checkout" || checkout.URL == "" {
+		t.Fatalf("initial Checkout response: %+v", checkout)
+	}
+	status, raw = post("/api/billing/checkout", `{"characters":1,"interval":"monthly","mutation_key":"initial-e2e"}`)
+	var liveReplay struct {
+		PurchaseID string `json:"purchase_id"`
+		Next       string `json:"next"`
+		URL        string `json:"url"`
+	}
+	if status != http.StatusOK || json.Unmarshal([]byte(raw), &liveReplay) != nil || liveReplay.PurchaseID != checkout.PurchaseID || liveReplay.Next != "checkout" || liveReplay.URL != checkout.URL {
+		t.Fatalf("live Checkout replay: %d %s", status, raw)
 	}
 	fakePost("/_fake/checkout/"+state().Sessions[0].ID+"/pay", `{"outcome":"paid"}`)
 	reconcile := func() {
@@ -117,6 +131,15 @@ func TestWebBillingIncreaseJourney(t *testing.T) {
 		}
 	}
 	reconcile()
+	status, raw = post("/api/billing/checkout", `{"characters":1,"interval":"monthly","mutation_key":"initial-e2e"}`)
+	var terminalReplay struct {
+		PurchaseID string `json:"purchase_id"`
+		Next       string `json:"next"`
+		URL        string `json:"url"`
+	}
+	if status != http.StatusOK || json.Unmarshal([]byte(raw), &terminalReplay) != nil || terminalReplay.PurchaseID != checkout.PurchaseID || terminalReplay.Next != "status" || terminalReplay.URL != baseURL+"/billing?purchase="+checkout.PurchaseID {
+		t.Fatalf("terminal Checkout replay: %d %s", status, raw)
+	}
 	billingState := func() struct {
 		Capacity          int    `json:"capacity"`
 		PendingIncreaseID string `json:"pending_increase_id"`

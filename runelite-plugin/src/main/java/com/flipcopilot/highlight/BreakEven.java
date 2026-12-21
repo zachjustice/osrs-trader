@@ -12,11 +12,6 @@ import com.flipcopilot.api.TaxConfig;
  */
 public final class BreakEven
 {
-	// Linear estimate (ignoring the floor) is off by at most a few gp; this
-	// window comfortably covers that rounding slack without an unbounded
-	// search.
-	private static final int SEARCH_WINDOW = 5;
-
 	private BreakEven()
 	{
 	}
@@ -49,20 +44,28 @@ public final class BreakEven
 		{
 			return 0;
 		}
-		// Exempt items owe no tax at any price, so the linear estimate must
-		// use rate 0 for them -- otherwise it lands ~2% away from the true
-		// (exact) break-even and the fixed search window below misses it.
-		double rate = taxConfig.getExemptItemIds().contains(itemId) ? 0.0 : taxConfig.getTaxRate();
-		long estimate = rate >= 1.0 ? lastBuyPrice : (long) Math.ceil(lastBuyPrice / (1.0 - rate));
-		long lo = Math.max(0, estimate - SEARCH_WINDOW);
-		long hi = estimate + SEARCH_WINDOW;
-		for (long s = lo; s <= hi; s++)
+		if (taxConfig.getExemptItemIds().contains(itemId) || lastBuyPrice < taxConfig.getTaxMinPrice())
 		{
-			if (netProceeds(s, itemId, taxConfig) >= lastBuyPrice)
+			return lastBuyPrice;
+		}
+		// Proceeds never exceed the price, and from the tax floor up they never
+		// fall as the price rises, so binary search between the cost and the
+		// cost plus the cap (which always covers it). A percentage estimate
+		// overshoots once the cap applies.
+		long lo = Math.max(lastBuyPrice, taxConfig.getTaxMinPrice());
+		long hi = lastBuyPrice + Math.max(0, taxConfig.getTaxCapPerItem());
+		while (lo < hi)
+		{
+			long mid = lo + (hi - lo) / 2;
+			if (netProceeds(mid, itemId, taxConfig) >= lastBuyPrice)
 			{
-				return s;
+				hi = mid;
+			}
+			else
+			{
+				lo = mid + 1;
 			}
 		}
-		return estimate;
+		return lo;
 	}
 }

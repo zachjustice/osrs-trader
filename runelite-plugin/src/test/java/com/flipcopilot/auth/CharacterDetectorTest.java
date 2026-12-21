@@ -26,6 +26,7 @@ import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
 import org.junit.After;
 import org.junit.Before;
@@ -64,7 +65,7 @@ public class CharacterDetectorTest
 		h.start();
 		api = new FlipApiClient(h.http, new Gson());
 		detector = new CharacterDetector(api, h.session, h.ui, h.scheduler,
-			detection -> shown.add(detection == null ? NONE : detection));
+			(detection, checkedBinding) -> shown.add(detection == null ? NONE : detection));
 		h.server.byDefault(DETECT, new Reply(200, fixture("character-detection-response.json")));
 	}
 
@@ -268,6 +269,184 @@ public class CharacterDetectorTest
 	}
 
 	@Test
+	public void aQueuedAnswerIsRetiredWhenTheGameLoginEnds() throws Exception
+	{
+		SessionHarness.QueueExecutor detectionUi = separateDetectionUi();
+		connect();
+		detectionUi.runAll();
+		detector.observe(new CharacterDetectionRequest(HASH, "Zezima", CharacterDetectionRequest.MEMBER));
+		await(() -> detectionUi.queue.size() == 2, "the reply was not checked and queued");
+
+		detector.logout();
+		detectionUi.runAll();
+		assertEquals("the current game login keeps the card clear", NONE, last());
+		assertTrue("a retired answer cannot restore Character or access: " + shown,
+			shown.stream().allMatch(c -> c == NONE));
+		assertNull(api.detectedCharacter());
+	}
+
+	@Test
+	public void aQueuedAnswerCannotReplaceTheNextGameCharactersDisplay() throws Exception
+	{
+		SessionHarness.QueueExecutor detectionUi = separateDetectionUi();
+		connect();
+		detectionUi.runAll();
+		detector.observe(new CharacterDetectionRequest(HASH, "Zezima", CharacterDetectionRequest.MEMBER));
+		await(() -> detectionUi.queue.size() == 2, "the first reply was not checked");
+
+		h.server.script(DETECT, new Reply(200, fixture("character-detection-response-confirmation.json")));
+		detector.observe(new CharacterDetectionRequest(2002, "Alt", CharacterDetectionRequest.UNKNOWN));
+		await(() -> detectionUi.queue.size() == 4, "the next Character's answer was not queued");
+		detectionUi.runAll();
+		assertEquals(CharacterDetection.CONFIRMATION_NEEDED, last().outcome());
+		assertTrue("the previous Character and access never return: " + shown,
+			shown.stream().allMatch(c -> c == NONE || CharacterDetection.CONFIRMATION_NEEDED.equals(c.outcome())));
+		assertNull(api.detectedCharacter());
+	}
+
+	@Test
+	public void aQueuedAnswerSurvivesRenewalOfItsBinding() throws Exception
+	{
+		SessionHarness.QueueExecutor detectionUi = separateDetectionUi();
+		connect();
+		detectionUi.runAll();
+		detector.observe(new CharacterDetectionRequest(HASH, "Zezima", CharacterDetectionRequest.MEMBER));
+		await(() -> detectionUi.queue.size() == 2, "the reply was not checked and queued");
+
+		h.storage.held = true;
+		h.session.reportUnauthorized(h.session.authorization());
+		h.until(SessionView.Phase.RESUMING);
+		views();
+		assertNull("no personal request can run during renewal", h.session.authorization());
+		detectionUi.runAll();
+		assertEquals(CharacterDetection.ASSIGNED, last().outcome());
+		assertEquals("Zezima", last().character().displayLabel());
+
+		h.storage.held = false;
+		h.until(view -> view.phase() == Phase.CONNECTED && h.refreshes.get() == 1);
+		views();
+		detectionUi.runAll();
+		assertEquals("the verified answer still stands after reconnection", CharacterDetection.ASSIGNED, last().outcome());
+		assertEquals("renewal does not repeat the answered observation", 1, h.server.requests(DETECT).size());
+	}
+
+	@Test
+	public void aQueuedAnswerCannotFollowRenewalOntoAnotherLinkedDevice() throws Exception
+	{
+		SessionHarness.QueueExecutor detectionUi = separateDetectionUi();
+		connect();
+		detectionUi.runAll();
+		detector.observe(new CharacterDetectionRequest(HASH, "Zezima", CharacterDetectionRequest.MEMBER));
+		await(() -> detectionUi.queue.size() == 2, "the original device's reply was not queued");
+
+		// Another RuneLite has installed a connection naming a replacement Linked device.
+		SavedConnection original = h.saved(h.origin());
+		String replacementRefresh = h.server.newSecret();
+		h.server.liveRefresh.put("family-replacement", replacementRefresh);
+		SavedConnection replacement = new SavedConnection(original.origin(), DEVICE_B, replacementRefresh,
+			original.revision() + 1, null);
+		SessionHarness.store(h.connectionsDir).locked(ServerOrigin.parse(h.origin()), Duration.ofSeconds(5), file -> {
+			file.write(replacement);
+			return null;
+		});
+		h.server.byDefault(OkHttpIdentityCheck.ME_PATH, new Reply(200, me("u-1", "Op Alpha", "active", DEVICE_B)));
+		h.server.script(DETECT, new Reply(200, fixture("character-detection-response-confirmation.json")));
+		h.session.reportUnauthorized(h.session.authorization());
+		h.until(view -> view.phase() == Phase.CONNECTED && DEVICE_B.equals(view.deviceId()));
+
+		detectionUi.runAll();
+		assertTrue("the original device's answer does not name a Character on the replacement device",
+			shown.stream().allMatch(c -> c == NONE));
+		views();
+		await(() -> detectionUi.queue.size() == 2, "the replacement device's reply was not queued");
+		detectionUi.runAll();
+		assertEquals(CharacterDetection.CONFIRMATION_NEEDED, last().outcome());
+	}
+
+	@Test
+	public void aQueuedAnswerCannotReachAnotherAccountsCard() throws Exception
+	{
+		SessionHarness.QueueExecutor detectionUi = separateDetectionUi();
+		connect();
+		detectionUi.runAll();
+		detector.observe(new CharacterDetectionRequest(HASH, "Zezima", CharacterDetectionRequest.MEMBER));
+		await(() -> detectionUi.queue.size() == 2, "Account A's reply was not checked and queued");
+
+		h.session.logout();
+		h.until(Phase.RECONNECT_REQUIRED);
+		h.server.byDefault(OkHttpIdentityCheck.ME_PATH, new Reply(200, me("u-2", "Op Beta", "active", DEVICE_B)));
+		h.server.script(DETECT, new Reply(200, fixture("character-detection-response-confirmation.json")));
+		h.connect();
+		h.approve("code-" + h.browser.opened.size());
+		SessionView view = h.until(v -> v.phase() == Phase.CONNECTED || v.phase() == Phase.DEVICE_CHANGED);
+		if (view.phase() == Phase.DEVICE_CHANGED)
+		{
+			h.session.acceptDeviceChange();
+			h.until(v -> v.phase() == Phase.CONNECTED && "Op Beta".equals(v.accountName()));
+		}
+		// Drain before forwarding the next session view: only the current binding check can reject A.
+		detectionUi.runAll();
+		assertTrue("the retired Account's Character and access never reach the card",
+			shown.stream().allMatch(c -> c == NONE));
+
+		views();
+		await(() -> detectionUi.queue.size() == 2, "Account B's reply was not queued");
+		detectionUi.runAll();
+		assertEquals(CharacterDetection.CONFIRMATION_NEEDED, last().outcome());
+		assertNull(last().character());
+	}
+
+	@Test
+	public void aQueuedAnswerCannotSurviveLogoutAndReconnectToTheSameAccount() throws Exception
+	{
+		SessionHarness.QueueExecutor detectionUi = separateDetectionUi();
+		connect();
+		detectionUi.runAll();
+		detector.observe(new CharacterDetectionRequest(HASH, "Zezima", CharacterDetectionRequest.MEMBER));
+		await(() -> detectionUi.queue.size() == 2, "the old reply was not checked and queued");
+
+		h.session.logout();
+		h.until(Phase.RECONNECT_REQUIRED);
+		h.server.script(DETECT, new Reply(200, fixture("character-detection-response-confirmation.json")));
+		h.connectAndApprove(Phase.CONNECTED);
+		// The Account and device match, but the old binding ended at logout.
+		detectionUi.runAll();
+		assertTrue("logout retired the earlier answer even after reconnecting to the same Account",
+			shown.stream().allMatch(c -> c == NONE));
+
+		views();
+		await(() -> detectionUi.queue.size() == 2, "the replacement connection's reply was not queued");
+		detectionUi.runAll();
+		assertEquals(CharacterDetection.CONFIRMATION_NEEDED, last().outcome());
+		assertEquals("the replacement connection needs its own Character detection", 2, h.server.requests(DETECT).size());
+	}
+
+	@Test
+	public void aQueuedRefreshDoesNotSettleWebsiteVisitAfterTheGameLoginEnds() throws Exception
+	{
+		SessionHarness.QueueExecutor detectionUi = separateDetectionUi();
+		connect();
+		detectionUi.runAll();
+		detector.observe(new CharacterDetectionRequest(HASH, "Zezima", CharacterDetectionRequest.MEMBER));
+		await(() -> detectionUi.queue.size() == 2, "the initial reply was not queued");
+		detectionUi.runAll();
+
+		AtomicBoolean refreshed = new AtomicBoolean();
+		detector.refresh(() -> refreshed.set(true));
+		await(() -> !detectionUi.queue.isEmpty(), "the current refresh reply was not queued");
+		detectionUi.runAll();
+		assertTrue("a current refresh settles its visit", refreshed.get());
+
+		refreshed.set(false);
+		detector.refresh(() -> refreshed.set(true));
+		await(() -> !detectionUi.queue.isEmpty(), "the later refresh reply was not queued");
+		detector.logout();
+		detectionUi.runAll();
+		assertFalse("the retired refresh must not settle a visit in a later login", refreshed.get());
+		assertEquals(NONE, last());
+	}
+
+	@Test
 	public void aGameLogoutClearsTheCardAndALateAnswerIsDropped() throws Exception
 	{
 		CountDownLatch release = new CountDownLatch(1);
@@ -406,6 +585,15 @@ public class CharacterDetectorTest
 	}
 
 	// --- helpers --------------------------------------------------------------
+
+	/** Hold only the detector's callbacks while SessionHarness continues to drain session views. */
+	private SessionHarness.QueueExecutor separateDetectionUi()
+	{
+		SessionHarness.QueueExecutor detectionUi = new SessionHarness.QueueExecutor();
+		detector = new CharacterDetector(api, h.session, detectionUi, h.scheduler,
+			(detection, checkedBinding) -> shown.add(detection == null ? NONE : detection));
+		return detectionUi;
+	}
 
 	private void connect() throws Exception
 	{

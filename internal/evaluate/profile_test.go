@@ -2,6 +2,7 @@ package evaluate
 
 import (
 	"encoding/json"
+	"fmt"
 	"math"
 	"reflect"
 	"slices"
@@ -422,7 +423,7 @@ func TestAdmitPrefilterMatchesFrozenFixtures(t *testing.T) {
 			want, _ := PrefilterFromMetrics(mapping, oneHour, cfg, hourly, nil)
 			got := AdmitPrefilter(MeasurePrefilter(mapping, oneHour, hourly), personal)
 			if !reflect.DeepEqual(got, want) {
-				t.Fatalf("got ids %v\nwant ids %v", idsOf(got), idsOf(want))
+				t.Fatalf("got ids %v\nwant ids %v\n%s", idsOf(got), idsOf(want), strings.Join(prefilterFieldDiffs(got, want), "\n"))
 			}
 			// And both are still the frozen output.
 			var wantIDs []int64
@@ -438,6 +439,46 @@ func TestAdmitPrefilterMatchesFrozenFixtures(t *testing.T) {
 				t.Errorf("frozen ids moved: got %v want %v", idsOf(got), wantIDs)
 			}
 		})
+	}
+}
+
+// prefilterFieldDiffs names each field that differs at the same position,
+// so a staged-result mismatch is legible when the item order agrees.
+func prefilterFieldDiffs(got, want []PrefilterItem) []string {
+	var diffs []string
+	for i := range min(len(got), len(want)) {
+		g, w := reflect.ValueOf(got[i]), reflect.ValueOf(want[i])
+		for f := range g.NumField() {
+			if gv, wv := g.Field(f).Interface(), w.Field(f).Interface(); gv != wv {
+				diffs = append(diffs, fmt.Sprintf("[%d] item %d %s: got %v want %v", i, want[i].ID, g.Type().Field(f).Name, gv, wv))
+			}
+		}
+	}
+	return diffs
+}
+
+// TestPrefilterFieldDiffsPairsTiesByPosition: tied items interleaved
+// against ID order are compared where they stand, so a swapped tie shows as
+// moved IDs and a same-order mismatch names the field that changed.
+func TestPrefilterFieldDiffsPairsTiesByPosition(t *testing.T) {
+	want := []PrefilterItem{
+		{ID: 30, Limit: 100, EdgeFlow: 5, PrefilterPath: "1h"},
+		{ID: 10, Limit: 100, EdgeFlow: 5, PrefilterPath: "1h"},
+		{ID: 20, Limit: 100, EdgeFlow: 5, PrefilterPath: "1h"},
+	}
+	swapped := []PrefilterItem{want[1], want[0], want[2]}
+	if got, wantDiffs := prefilterFieldDiffs(swapped, want), []string{
+		"[0] item 30 ID: got 10 want 30",
+		"[1] item 10 ID: got 30 want 10",
+	}; !slices.Equal(got, wantDiffs) {
+		t.Errorf("swapped tie: got %q want %q", got, wantDiffs)
+	}
+	sameOrder := slices.Clone(want)
+	sameOrder[1].Limit = 70
+	if got, wantDiffs := prefilterFieldDiffs(sameOrder, want), []string{
+		"[1] item 10 Limit: got 70 want 100",
+	}; !slices.Equal(got, wantDiffs) {
+		t.Errorf("same order: got %q want %q", got, wantDiffs)
 	}
 }
 

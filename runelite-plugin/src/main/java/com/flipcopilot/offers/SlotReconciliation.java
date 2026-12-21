@@ -10,7 +10,7 @@ import net.runelite.api.GrandExchangeOfferState;
 /**
  * One genuine game login's reconciliation of the eight slots against the
  * server's Slot occupancy, or one Connect's made while already in the game.
- * Client-thread-only.
+ * Confined to the recording worker.
  *
  * <p>It waits for two things. The game: a slot is initialized only by a live
  * offer callback while logged in, so the cleared array the client holds while
@@ -40,7 +40,7 @@ final class SlotReconciliation
 		.thenComparing(parent -> parent.uuid, Comparator.reverseOrder());
 
 	private final PartitionedOfferEvidence evidence;
-	private final GrandExchangeOffer[] latest = new GrandExchangeOffer[SLOTS];
+	private final CapturedOffer[] latest = new CapturedOffer[SLOTS];
 	private final boolean[] localContinuations = new boolean[SLOTS];
 	private OfferObservation.SlotsResponse view;
 	private boolean readFailed;
@@ -74,13 +74,13 @@ final class SlotReconciliation
 	}
 
 	/** A live callback, while logged in, for a slot not yet reconciled. */
-	void offer(int slot, GrandExchangeOffer offer, long atMs) throws IOException
+	void offer(int slot, CapturedOffer offer, long atMs) throws IOException
 	{
 		if (slot < 0 || slot >= SLOTS || offer == null)
 		{
 			return;
 		}
-		latest[slot] = new Snapshot(offer);
+		latest[slot] = offer;
 		run(atMs);
 	}
 
@@ -170,62 +170,5 @@ final class SlotReconciliation
 	{
 		return "BOUGHT".equals(state) || "SOLD".equals(state)
 			|| "CANCELLED_BUY".equals(state) || "CANCELLED_SELL".equals(state);
-	}
-
-	/** The values a live callback carried, read once on the client thread. */
-	private static final class Snapshot implements GrandExchangeOffer
-	{
-		private final int quantitySold;
-		private final int itemId;
-		private final int totalQuantity;
-		private final long price;
-		private final long spent;
-		private final GrandExchangeOfferState state;
-
-		Snapshot(GrandExchangeOffer offer)
-		{
-			quantitySold = offer.getQuantitySold();
-			itemId = offer.getItemId();
-			totalQuantity = offer.getTotalQuantity();
-			price = offer.getPrice();
-			spent = offer.getSpent();
-			state = offer.getState();
-		}
-
-		@Override
-		public int getQuantitySold()
-		{
-			return quantitySold;
-		}
-
-		@Override
-		public int getItemId()
-		{
-			return itemId;
-		}
-
-		@Override
-		public int getTotalQuantity()
-		{
-			return totalQuantity;
-		}
-
-		@Override
-		public long getPrice()
-		{
-			return price;
-		}
-
-		@Override
-		public long getSpent()
-		{
-			return spent;
-		}
-
-		@Override
-		public GrandExchangeOfferState getState()
-		{
-			return state;
-		}
 	}
 }

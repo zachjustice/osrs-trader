@@ -39,7 +39,7 @@ type adviseHoldingFixtureCase struct {
 
 // TestAdviseHoldingParity covers an underwater position (avg_cost far above
 // current levels), a profitable one (avg_cost far below), and a fully
-// empty series (NoData=True, every other field left at its zero value) --
+// empty series (NoData=True, every sale field left at its zero value) --
 // the three states advise_holding's SellAdvice.no_data flag distinguishes.
 func TestAdviseHoldingParity(t *testing.T) {
 	var cases []adviseHoldingFixtureCase
@@ -66,6 +66,9 @@ func TestAdviseHoldingParity(t *testing.T) {
 			if got.NoData != c.Output.NoData {
 				t.Fatalf("NoData: got %v want %v", got.NoData, c.Output.NoData)
 			}
+			if got.ID != c.Output.ID {
+				t.Errorf("ID: got %d want %d", got.ID, c.Output.ID)
+			}
 			if got.Name != c.Output.Name {
 				t.Errorf("Name: got %q want %q", got.Name, c.Output.Name)
 			}
@@ -73,9 +76,8 @@ func TestAdviseHoldingParity(t *testing.T) {
 				t.Errorf("Qty: got %d want %d", got.Qty, c.Output.Qty)
 			}
 			assertAlmostEqual(t, "AvgCost", got.AvgCost, c.Output.AvgCost, epsArith)
-			if got.NoData {
-				return // Ask/NetUnit/PFillSell/Underwater are zero-valued; nothing more to check.
-			}
+			// The no-data case records zeros here: an empty history must not
+			// invent an ask or a profitable sale.
 			if got.Ask != c.Output.Ask {
 				t.Errorf("Ask: got %d want %d", got.Ask, c.Output.Ask)
 			}

@@ -56,7 +56,7 @@ const decision = (
 ) => ({ state, reason, reassignment_deadline_ms })
 const uses = (n: number) => ({
   uses: n,
-  limit: 10,
+  limit: 100,
   window_end_ms: n === 0 ? null : 1_787_359_402_000,
 })
 const deadline = 1_802_592_000_000
@@ -76,9 +76,9 @@ it('accepts every access phase with any billing notice', () => {
   const phases = [
     character(decision('free')),
     character(decision('free'), uses(0)),
-    character(decision('free'), uses(9)),
-    character(decision('free_exhausted'), uses(10)),
-    character(decision('free_exhausted'), uses(13)),
+    character(decision('free'), uses(99)),
+    character(decision('free_exhausted'), uses(100)),
+    character(decision('free_exhausted'), uses(103)),
     character(decision('paid')),
     character(decision('paid', null, deadline)),
     character(decision('inactive', 'unassigned')),
@@ -114,14 +114,14 @@ it('rejects access payloads that mix phases', () => {
     character(decision('inactive', 'cooldown')),
     character(decision('inactive', 'unassigned', deadline)),
     character(decision('free_exhausted')),
-    character(decision('free_exhausted'), uses(9)),
-    character(decision('free'), uses(10)),
+    character(decision('free_exhausted'), uses(99)),
+    character(decision('free'), uses(100)),
     character(decision('free_exhausted'), {
       uses: 3,
       limit: 3,
       window_end_ms: deadline,
     }),
-    character(decision('free'), { uses: 2, limit: 10, window_end_ms: null }),
+    character(decision('free'), { uses: 2, limit: 100, window_end_ms: null }),
     { ...character(decision('paid')), slot_kind: 'free' },
     { ...character(decision('inactive', 'unassigned')), access: 'active' },
     {
