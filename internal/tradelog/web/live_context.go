@@ -5,9 +5,9 @@ import (
 	"encoding/json"
 	"slices"
 
-	"github.com/zachjustice/osrs-trader/internal/config"
-	"github.com/zachjustice/osrs-trader/internal/evaluate"
-	"github.com/zachjustice/osrs-trader/internal/journal"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/config"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/evaluate"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/journal"
 )
 
 // activeOffer is one active BUYING or SELLING Offer in the client's complete

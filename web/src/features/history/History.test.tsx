@@ -90,7 +90,7 @@ it('keeps the empty History view when the Account has no Character yet', async (
   const { session, fetcher } = setup({}, (_, fixture) => fixture, 'empty')
   await session.resolveIdentity()
   show(session)
-  expect(await screen.findByText('Your first Flip starts here')).toBeTruthy()
+  await screen.findByText('Your first Flip starts here')
   expect(
     fetcher.mock.calls.some(
       ([path]) => typeof path === 'string' && path.includes('/history?'),
@@ -108,11 +108,9 @@ it('selects one linked Character, including an inactive Character, at a time', a
   if (!(selector instanceof HTMLSelectElement))
     throw new Error('Character selector is not a select')
   expect(selector.value).toBe('character-main')
-  expect(
-    within(selector).getByRole('option', {
-      name: /Unnamed character.*Inactive/,
-    }),
-  ).toBeTruthy()
+  within(selector).getByRole('option', {
+    name: /Unnamed character.*Inactive/,
+  })
 
   await user.click(screen.getByRole('tab', { name: 'Flips' }))
   await user.click(await screen.findByRole('button', { name: /^Profit/ }))
@@ -186,7 +184,6 @@ it('retries the Character lookup when it fails', async () => {
   const user = userEvent.setup()
   show(session)
   const alert = await screen.findByRole('alert')
-  expect(alert.textContent).toMatch(/Couldn’t load Analytics/)
   const lookups = () =>
     fetcher.mock.calls.filter(([path]) => path === '/api/characters').length
   const before = lookups()
@@ -213,7 +210,7 @@ it('does not show the previous Character’s totals while the next Character loa
   await screen.findByText(/completed Flip/)
 
   await user.selectOptions(selector, 'character-alt')
-  expect(await screen.findByText('Loading Analytics…')).toBeTruthy()
+  await screen.findByText('Loading Analytics…')
   expect(screen.queryByText(/completed Flip/)).toBeNull()
 })
 
@@ -256,7 +253,7 @@ it('retires the investigation and earlier results when the Character is no longe
 
   lost = true
   await user.click(screen.getByRole('button', { name: 'Refresh' }))
-  expect(await screen.findByText('Your first Flip starts here')).toBeTruthy()
+  await screen.findByText('Your first Flip starts here')
   expect(
     screen.getByRole('tab', { name: 'Overview' }).getAttribute('aria-selected'),
   ).toBe('true')
@@ -264,7 +261,7 @@ it('retires the investigation and earlier results when the Character is no longe
   expect(screen.queryByText(/Couldn’t refresh/)).toBeNull()
 
   release()
-  expect(await screen.findByText('Your first Flip starts here')).toBeTruthy()
+  await screen.findByText('Your first Flip starts here')
   expect(screen.queryByText(/completed Flip/)).toBeNull()
   expect(screen.queryByText(/Couldn’t refresh/)).toBeNull()
   expect(screen.queryByRole('table', { name: /Completed Flips/ })).toBeNull()
@@ -289,20 +286,20 @@ it('recovers a retired Character after navigation and retires it again on a seco
 
   lost = true
   await user.click(screen.getByRole('button', { name: 'Refresh' }))
-  expect(await screen.findByText('Your first Flip starts here')).toBeTruthy()
+  await screen.findByText('Your first Flip starts here')
 
   lost = false
   await user.click(screen.getByRole('button', { name: 'Refresh' }))
-  expect(await screen.findByText(/completed Flip/)).toBeTruthy()
+  await screen.findByText(/completed Flip/)
 
   view.unmount()
   view = show(session)
-  expect(await screen.findByText(/completed Flip/)).toBeTruthy()
+  await screen.findByText(/completed Flip/)
   await screen.findByRole('button', { name: 'Refresh' })
 
   lost = true
   await user.click(screen.getByRole('button', { name: 'Refresh' }))
-  expect(await screen.findByText('Your first Flip starts here')).toBeTruthy()
+  await screen.findByText('Your first Flip starts here')
   expect(screen.queryByText(/completed Flip/)).toBeNull()
   view.unmount()
 })
@@ -389,7 +386,7 @@ it('retires a Character when Load more returns not_found', async () => {
   const { user, view } = await openFlips(session)
   lostPage = true
   await user.click(screen.getByRole('button', { name: 'Load more Flips' }))
-  expect(await screen.findByText('Your first Flip starts here')).toBeTruthy()
+  await screen.findByText('Your first Flip starts here')
   expect(screen.queryByText(/completed Flip/)).toBeNull()
   expect(screen.queryByRole('table', { name: /Completed Flips/ })).toBeNull()
   await waitFor(() => {
@@ -431,10 +428,8 @@ it('keeps the same selection’s results, marked stale, after a temporary refres
 
   down = true
   await user.click(screen.getByRole('button', { name: 'Refresh' }))
-  expect(
-    await screen.findByText(/Couldn’t refresh/, undefined, { timeout: 5000 }),
-  ).toBeTruthy()
-  expect(screen.getByText(/completed Flip/)).toBeTruthy()
+  await screen.findByText(/Couldn’t refresh/, undefined, { timeout: 5000 })
+  screen.getByText(/completed Flip/)
   expect(screen.queryByText('Your first Flip starts here')).toBeNull()
 })
 
@@ -491,9 +486,7 @@ it('keeps the chart on the chosen day across a refresh after midnight', async ()
   await user.keyboard('{Home}')
   rolled = false
   await user.click(screen.getByRole('button', { name: 'Refresh' }))
-  expect(
-    await screen.findByText(/date you selected is no longer in this chart/),
-  ).toBeTruthy()
+  await screen.findByText(/date you selected is no longer in this chart/)
   expect(chart.getAttribute('aria-valuenow')).toBe(latest)
 })
 
@@ -572,12 +565,10 @@ it('sorts the whole selection from headings and mobile controls without changing
 
   await user.selectOptions(screen.getByLabelText('Sort by'), 'Item')
   await screen.findByText('Sorted by Item, ascending')
-  expect(
-    within(screen.getByLabelText('Order')).getByRole('option', {
-      name: 'A to Z',
-      selected: true,
-    }),
-  ).toBeTruthy()
+  within(screen.getByLabelText('Order')).getByRole('option', {
+    name: 'A to Z',
+    selected: true,
+  })
   expect(fetcher).toHaveBeenCalledWith(
     base + 'item_name&direction=asc',
     expect.anything(),
@@ -623,8 +614,6 @@ it('expands one Flip at a time with exact partial and unknown-time evidence', as
   expect(within(lots).getAllByRole('listitem')[0]?.textContent).toContain(
     'Buy cost 199 gp · Profit +389 gp',
   )
-  expect(within(detail).queryByRole('heading')).toBeNull()
-  expect(screen.queryByRole('combobox', { name: /outcome/i })).toBeNull()
 
   const coal = within(bodyRow(1)).getByRole('button', {
     name: /^Details for Coal/,

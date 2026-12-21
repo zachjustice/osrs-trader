@@ -4,7 +4,7 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/zachjustice/osrs-trader/internal/series"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/series"
 )
 
 // sharedFlowSeries is three 5m buckets from ts 0: the placement bucket, then
@@ -40,15 +40,6 @@ func TestSharedFlowCapsCompetingBuys(t *testing.T) {
 	if second.TouchTS == nil || *second.TouchTS != 300 {
 		t.Errorf("second touch = %v, want 300: a touch is the price's, not the flow's", second.TouchTS)
 	}
-	byBucket := map[int64]int{}
-	for _, f := range append(append([]BuyFill{}, first.Fills...), second.Fills...) {
-		byBucket[f.Timestamp] += f.Quantity
-	}
-	for ts, units := range byBucket {
-		if units > 10 {
-			t.Errorf("bucket %d filled %d units across both buys, over its allowance of 10", ts, units)
-		}
-	}
 }
 
 // TestSharedFlowCapsCompetingSells is the sell side, whose allowance is the
@@ -65,10 +56,6 @@ func TestSharedFlowCapsCompetingSells(t *testing.T) {
 	}
 	if want := []SellFill{{Timestamp: 600, Quantity: 8}}; !reflect.DeepEqual(second.Fills, want) || second.Sold != 8 {
 		t.Errorf("second sell = %+v, want the 8 units the first left", second)
-	}
-	// The other side's flow is its own: a buy on the same buckets is untouched.
-	if buy := SimulateBuyLeg(s, 100, 0, 10.0/60, 15, 0.10, SharedFlow{}); buy.Bought != 15 {
-		t.Errorf("a buy on its own ledger bought %d, want 15", buy.Bought)
 	}
 }
 

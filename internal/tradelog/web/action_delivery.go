@@ -5,8 +5,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/zachjustice/osrs-trader/internal/journal"
-	"github.com/zachjustice/osrs-trader/internal/mail"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/journal"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/mail"
 )
 
 // At most one additional batch waits in memory. Jobs keep no request,

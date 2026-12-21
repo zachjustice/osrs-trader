@@ -576,13 +576,14 @@ function BillingChoices({
       {linked.data?.characters.length === 0 ? (
         <Notice>
           To use your Character slots, open RuneLite on your desktop, log in to
-          a Character and use the flip Plugin’s Connect action.
+          a Character and use the QFA Plugin’s Connect action.
         </Notice>
       ) : null}
       {confirmedFree && !grace ? (
         <section className="billing-free" aria-label="Current membership">
           <h2>Free tier</h2>
-          <p>1 Character · $0 · limited buy advice</p>
+          <p>1 character · $0 · 100 recommendations per week</p>
+          <p>Only buy offers based on a recommendation count.</p>
         </section>
       ) : null}
       {showForm ? (

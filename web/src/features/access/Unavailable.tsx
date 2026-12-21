@@ -10,7 +10,7 @@ export function Unavailable({
   return (
     <Page title={title}>
       <div className="placeholder">
-        <p>This part of flip is being rebuilt and is not available yet.</p>
+        <p>This part of QFA is being rebuilt and is not available yet.</p>
         {children}
       </div>
       <p className="page-actions">
@@ -31,7 +31,7 @@ export function Reactivate() {
       eyebrow="ACCOUNT ACCESS"
     >
       <p className="page-intro">
-        flip doesn’t reactivate Accounts from emailed links, so this link can’t
+        QFA doesn’t reactivate Accounts from emailed links, so this link can’t
         change anything. If your Account is active, sign in with your email
         address and password. If you’ve forgotten your password, reset it. A
         deactivated Account can’t be reactivated from the website.
@@ -52,7 +52,7 @@ export function NotFound({ signedIn }: { signedIn: boolean }) {
   return (
     <Page title="Page not found" eyebrow="404">
       <p className="page-intro">
-        There’s no flip page at this address. Check the link, or continue from
+        There’s no QFA page at this address. Check the link, or continue from
         one of these pages.
       </p>
       <nav aria-label="Suggested pages">

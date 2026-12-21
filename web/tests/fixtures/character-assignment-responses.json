@@ -10,7 +10,7 @@
           "state": "free"
         },
         "allowance": {
-          "limit": 10,
+          "limit": 100,
           "uses": 0,
           "window_end_ms": null
         },
@@ -39,7 +39,7 @@
           "state": "free"
         },
         "allowance": {
-          "limit": 10,
+          "limit": 100,
           "uses": 0,
           "window_end_ms": null
         },

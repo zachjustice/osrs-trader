@@ -1,6 +1,6 @@
 package evaluate
 
-import "github.com/zachjustice/osrs-trader/internal/config"
+import "github.com/zachjustice/quality-flipping-algorithm/internal/config"
 
 // PersonalContext is a Character's state when a personal Recommendation is
 // built: what beyond the shared market limits which Suggestions it may

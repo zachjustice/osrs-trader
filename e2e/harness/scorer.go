@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/zachjustice/osrs-trader/e2e/harness/hermetic"
+	"github.com/zachjustice/quality-flipping-algorithm/e2e/harness/hermetic"
 )
 
 // ScorerProcess is a `flip scorer` started by StartScorer. Stop (SIGINT),

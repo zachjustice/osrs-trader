@@ -18,7 +18,7 @@
     "billing_notice": null,
     "allowance": {
       "uses": 0,
-      "limit": 10,
+      "limit": 100,
       "window_end_ms": null
     },
     "slot_capacity": 1

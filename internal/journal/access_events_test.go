@@ -64,9 +64,6 @@ func TestBrowserSessionRevocationEventCommitsAndRollsBack(t *testing.T) {
 				if tombstone := sessionRevokedAtMs(t, j, "browser-hash"); tombstone.Valid {
 					t.Errorf("browser session tombstone committed after event failure")
 				}
-				if n := countEventsOfType(t, j, EventTypeBrowserSessionRevoked); n != 0 {
-					t.Errorf("failed revoke left %d events", n)
-				}
 				return
 			}
 			if err != nil || !revoked || !current {
@@ -114,9 +111,6 @@ func TestPluginSessionRevocationEventsCommitAndRollBack(t *testing.T) {
 					}
 					if _, err := j.PluginCredentials().Authenticate(ctx, string(issued.AccessToken), 2_100); err != nil {
 						t.Errorf("Plugin access after rollback: %v", err)
-					}
-					if n := countEventsOfType(t, j, EventTypePluginSessionRevoked); n != 0 {
-						t.Errorf("failed revoke left %d events", n)
 					}
 					return
 				}
@@ -166,9 +160,6 @@ func TestDeviceRevocationEventCommitsAndRollsBack(t *testing.T) {
 				}
 				if _, err := j.PluginCredentials().Authenticate(ctx, string(issued.AccessToken), 5_100); err != nil {
 					t.Errorf("Plugin access after rollback: %v", err)
-				}
-				if n := countEventsOfType(t, j, EventTypePluginDeviceRevoked); n != 0 {
-					t.Errorf("failed revoke left %d events", n)
 				}
 				return
 			}

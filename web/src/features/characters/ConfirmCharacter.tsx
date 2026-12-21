@@ -205,7 +205,7 @@ function Confirmation({
         </Notice>
       )}
       <p className="page-intro">
-        The flip Plugin found a Character that is not linked to your Account.
+        The QFA Plugin found a Character that is not linked to your Account.
         Confirm it to keep its trades and history under this Account.
       </p>
       <dl className="decision-list">

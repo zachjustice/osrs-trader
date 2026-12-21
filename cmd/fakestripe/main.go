@@ -12,7 +12,7 @@ import (
 	"net/http"
 	"os"
 
-	"github.com/zachjustice/osrs-trader/internal/billing/stripefake"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/billing/stripefake"
 )
 
 func main() {

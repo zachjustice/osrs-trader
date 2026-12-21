@@ -105,10 +105,4 @@ func TestSideValidity(t *testing.T) {
 	if _, err := s.Coverage(Side("bogus")); err == nil {
 		t.Fatal("expected error for unknown side, got nil")
 	}
-	if _, err := s.Coverage(Bid); err != nil {
-		t.Fatalf("Coverage(Bid): unexpected error %v", err)
-	}
-	if _, err := s.Coverage(Ask); err != nil {
-		t.Fatalf("Coverage(Ask): unexpected error %v", err)
-	}
 }

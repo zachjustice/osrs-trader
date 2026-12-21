@@ -1,6 +1,6 @@
 # Agent guide
 
-`flip` is an OSRS Grand Exchange web app and RuneLite plugin that advises
+Quality Flipping Algorithm (QFA) is an OSRS Grand Exchange web app and RuneLite plugin that advises
 manual offers; it never automates play. CLI tools serve internal research and
 operations (ADR 0019).
 

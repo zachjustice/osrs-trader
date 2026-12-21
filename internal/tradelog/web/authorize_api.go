@@ -53,7 +53,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/zachjustice/osrs-trader/internal/journal"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/journal"
 )
 
 // pluginRedirectCallbackPath is the one fixed local path every loopback

@@ -3,8 +3,8 @@ package evaluate
 import (
 	"math"
 
-	"github.com/zachjustice/osrs-trader/internal/estimators"
-	"github.com/zachjustice/osrs-trader/internal/series"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/estimators"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/series"
 )
 
 // conservativeFlow is the conservative capturable volume over the buy

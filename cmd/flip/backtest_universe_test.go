@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/zachjustice/osrs-trader/internal/backtest"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/backtest"
 )
 
 func TestResolveBacktestUniverse(t *testing.T) {

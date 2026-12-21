@@ -3,8 +3,8 @@ package journal
 import (
 	"testing"
 
-	"github.com/zachjustice/osrs-trader/internal/access"
-	"github.com/zachjustice/osrs-trader/internal/billing"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/access"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/billing"
 )
 
 // deferredIncrease is an Account whose capacity increase was paid after its

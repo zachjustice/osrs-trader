@@ -8,7 +8,7 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/zachjustice/osrs-trader/internal/series"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/series"
 )
 
 // jointFixture is eight 5m buckets, buy 100 / sell 110, two-bucket windows

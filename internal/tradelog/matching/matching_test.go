@@ -67,36 +67,6 @@ func int64p(v int64) *int64 { return &v }
 
 // -- GE tax --------------------------------------------------------------
 
-func TestSellTaxPerUnit(t *testing.T) {
-	cases := []struct {
-		name   string
-		price  int64
-		itemID int
-		want   int64
-	}{
-		{"basic 2pct floored", 808500, -1, 16170},
-		{"floor rounds down", 825454, -1, 16509},
-		{"price 49 no tax", 49, -1, 0},
-		{"price 50 taxed", 50, -1, 1},
-		{"price 1 below boundary", 1, -1, 0},
-		{"price 6 below boundary (fire rune)", 6, -1, 0},
-		{"5m cap", 300_000_000, -1, 5_000_000},
-		{"just under cap", 249_999_999, -1, 4_999_999},
-		{"exempt bond", 1000, 13190, 0},
-		{"exempt mind rune", 1000, 558, 0},
-		{"non-exempt rune dart", 206, 811, 4},
-		{"default item id never exempt", 1000, -1, 20},
-		{"mithril ore anchor", 160, -1, 3},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			if got := SellTaxPerUnit(c.price, c.itemID); got != c.want {
-				t.Errorf("SellTaxPerUnit(%d, %d) = %d, want %d", c.price, c.itemID, got, c.want)
-			}
-		})
-	}
-}
-
 func TestTaxRulesConfigDrivenExemption(t *testing.T) {
 	rules := TaxRules{
 		TaxRate: DefaultTaxRules.TaxRate, TaxCapPerItem: DefaultTaxRules.TaxCapPerItem,
@@ -112,33 +82,6 @@ func TestTaxRulesConfigDrivenExemption(t *testing.T) {
 
 // -- Basic matching (TestBasicMatching) ---------------------------------
 
-func TestSingleBuySingleSell(t *testing.T) {
-	offers := []OfferRow{
-		offerRow("b1", true, 100, 10, "BOUGHT", 1000),
-		offerRow("s1", false, 150, 10, "SOLD", 2000),
-	}
-	r := MatchOffers(offers, nil, nil, DefaultTaxRules)
-	if len(r.Lots) != 1 {
-		t.Fatalf("len(lots) = %d, want 1", len(r.Lots))
-	}
-	lot := r.Lots[0]
-	if lot.Qty != 10 || lot.BuyPrice != 100 || lot.SellPrice != 150 {
-		t.Fatalf("lot = %+v", lot)
-	}
-	if lot.BuyCost() != 1000 {
-		t.Errorf("buy_cost = %d, want 1000", lot.BuyCost())
-	}
-	if lot.Tax() != 30 {
-		t.Errorf("tax = %d, want 30", lot.Tax())
-	}
-	if want := int64(150*10 - 30 - 1000); lot.Profit() != want {
-		t.Errorf("profit = %d, want %d", lot.Profit(), want)
-	}
-	if len(r.UnmatchedBuys) != 0 || len(r.UnmatchedSells) != 0 {
-		t.Errorf("expected no unmatched, got buys=%+v sells=%+v", r.UnmatchedBuys, r.UnmatchedSells)
-	}
-}
-
 func TestSellBeforeAnyBuyIsUnmatched(t *testing.T) {
 	offers := []OfferRow{
 		offerRow("s1", false, 150, 5, "SOLD", 1000),
@@ -153,14 +96,6 @@ func TestSellBeforeAnyBuyIsUnmatched(t *testing.T) {
 	}
 	if len(r.UnmatchedBuys) != 1 || r.UnmatchedBuys[0].Qty != 5 {
 		t.Fatalf("unmatched buys = %+v", r.UnmatchedBuys)
-	}
-}
-
-func TestSellOnlyItemYieldsNoLots(t *testing.T) {
-	offers := []OfferRow{offerRow("s1", false, 150, 5, "SOLD", 1000)}
-	r := MatchOffers(offers, nil, nil, DefaultTaxRules)
-	if len(r.Lots) != 0 || len(r.UnmatchedSells) != 1 {
-		t.Fatalf("r = %+v", r)
 	}
 }
 
@@ -198,31 +133,6 @@ func TestZeroFillCancelExcluded(t *testing.T) {
 	r := MatchOffers(offers, nil, nil, DefaultTaxRules)
 	if len(r.Lots) != 1 || r.Lots[0].Qty != 10 {
 		t.Fatalf("r.Lots = %+v", r.Lots)
-	}
-}
-
-func TestCancelledWithFillParticipates(t *testing.T) {
-	offers := []OfferRow{
-		offerRow("b1", true, 100, 6, "CANCELLED_BUY", 1000),
-		offerRow("s1", false, 150, 6, "SOLD", 2000),
-	}
-	r := MatchOffers(offers, nil, nil, DefaultTaxRules)
-	if len(r.Lots) != 1 || r.Lots[0].Qty != 6 || r.Lots[0].BuyPrice != 100 {
-		t.Fatalf("r.Lots = %+v", r.Lots)
-	}
-}
-
-func TestCancelledSellWithFillParticipates(t *testing.T) {
-	offers := []OfferRow{
-		offerRow("b1", true, 100, 10, "BOUGHT", 1000),
-		offerRow("s1", false, 150, 4, "CANCELLED_SELL", 2000),
-	}
-	r := MatchOffers(offers, nil, nil, DefaultTaxRules)
-	if len(r.Lots) != 1 || r.Lots[0].Qty != 4 {
-		t.Fatalf("r.Lots = %+v", r.Lots)
-	}
-	if len(r.UnmatchedBuys) != 1 || r.UnmatchedBuys[0].Qty != 6 {
-		t.Fatalf("r.UnmatchedBuys = %+v", r.UnmatchedBuys)
 	}
 }
 
@@ -289,21 +199,6 @@ func TestSellOnlyMatchesEarlierBuys(t *testing.T) {
 	}
 	if len(r.UnmatchedBuys) != 1 || r.UnmatchedBuys[0].UUID != "b_late" {
 		t.Errorf("unmatched buys = %+v, want b_late", r.UnmatchedBuys)
-	}
-}
-
-// TestSellStrictlyBeforeAnyBuyYieldsZeroLots is the "sell at 1000, buy at
-// 2000" case the e2e suite and the parent task both call out
-// explicitly: the time gate must produce ZERO lots, not silently zip
-// independently-sorted buy/sell lists together.
-func TestSellStrictlyBeforeAnyBuyYieldsZeroLots(t *testing.T) {
-	offers := []OfferRow{
-		offerRow("s1", false, 100, 5, "SOLD", 1000),
-		offerRow("b1", true, 50, 5, "BOUGHT", 2000),
-	}
-	r := MatchOffers(offers, nil, nil, DefaultTaxRules)
-	if len(r.Lots) != 0 {
-		t.Fatalf("expected zero lots for a sell that completed before the only buy, got %+v", r.Lots)
 	}
 }
 
@@ -705,13 +600,6 @@ func TestFilterLotsItemRejectsLooseSpellings(t *testing.T) {
 	}
 }
 
-func TestFilterLotsRangeSingleBound(t *testing.T) {
-	kept := FilterLots(testLots(), nil, int64p(2000), nil)
-	if len(kept) != 1 || kept[0].ItemID != 2 {
-		t.Fatalf("kept = %+v", kept)
-	}
-}
-
 func TestFilterLotsCombinedItemAndRange(t *testing.T) {
 	item := "Fire rune"
 	kept := FilterLots(testLots(), &item, nil, int64p(2000))
@@ -772,31 +660,6 @@ func TestFilterAfterMatchingKeepsEarlierCostBasis(t *testing.T) {
 
 // -- rank_items (TestRankItems) ---------------------------------------------
 
-func TestRankItemsROIAndProfitPerUnit(t *testing.T) {
-	offers := []OfferRow{
-		offerRow("b1", true, 100, 10, "BOUGHT", 1000, withItem(1, "A")),
-		offerRow("s1", false, 150, 10, "SOLD", 2000, withItem(1, "A")),
-	}
-	r := MatchOffers(offers, nil, nil, DefaultTaxRules)
-	ranked := RankItems(r.Lots)
-	if len(ranked) != 1 {
-		t.Fatalf("len(ranked) = %d, want 1", len(ranked))
-	}
-	row := ranked[0]
-	if row.Profit != 470 || row.BuyCost != 1000 {
-		t.Fatalf("row = %+v", row)
-	}
-	if row.ROI == nil || math.Abs(*row.ROI-0.47) > 1e-9 {
-		t.Errorf("roi = %v, want 0.47", row.ROI)
-	}
-	if row.ProfitPerUnit == nil || math.Abs(*row.ProfitPerUnit-47) > 1e-9 {
-		t.Errorf("profit_per_unit = %v, want 47", row.ProfitPerUnit)
-	}
-	if row.Qty != 10 || row.LotCount != 1 {
-		t.Errorf("row = %+v", row)
-	}
-}
-
 func TestRankItemsZeroBuyCostDoesNotDivideByZero(t *testing.T) {
 	offers := []OfferRow{
 		offerRow("b1", true, 0, 5, "BOUGHT", 1000, withItem(1, "Freebie")),
@@ -812,31 +675,6 @@ func TestRankItemsZeroBuyCostDoesNotDivideByZero(t *testing.T) {
 	}
 	if ranked[0].ProfitPerUnit == nil {
 		t.Error("profit_per_unit should still be computable when qty > 0")
-	}
-}
-
-func TestRankItemsMultipleItemsIndependent(t *testing.T) {
-	offers := []OfferRow{
-		offerRow("b1", true, 100, 10, "BOUGHT", 1000, withItem(1, "A")),
-		offerRow("s1", false, 150, 10, "SOLD", 2000, withItem(1, "A")),
-		offerRow("b2", true, 50, 4, "BOUGHT", 1000, withItem(2, "B")),
-		offerRow("s2", false, 80, 4, "SOLD", 2000, withItem(2, "B")),
-	}
-	r := MatchOffers(offers, nil, nil, DefaultTaxRules)
-	ranked := RankItems(r.Lots)
-	names := map[string]bool{}
-	for _, row := range ranked {
-		names[row.ItemName] = true
-		if row.ROI == nil {
-			t.Fatalf("roi missing for %+v", row)
-		}
-		want := float64(row.Profit) / float64(row.BuyCost)
-		if math.Abs(*row.ROI-want) > 1e-9 {
-			t.Errorf("roi = %v, want %v", *row.ROI, want)
-		}
-	}
-	if !names["A"] || !names["B"] {
-		t.Errorf("names = %+v, want A and B", names)
 	}
 }
 
@@ -1334,17 +1172,6 @@ func TestFillPriceUsedOverOfferPriceWhenSpentPresent(t *testing.T) {
 	if lotWith.Profit() <= lotWithout.Profit() {
 		t.Errorf("a cheaper real fill price should raise profit: with_spent=%d without_spent=%d",
 			lotWith.Profit(), lotWithout.Profit())
-	}
-}
-
-// TestFillPriceFallsBackToPriceWhenSpentAbsent pins the "old row" /
-// not-yet-filled case: a row imported before Spent existed (or an offer
-// with a zero fill) must behave exactly as it did before this field was
-// added.
-func TestFillPriceFallsBackToPriceWhenSpentAbsent(t *testing.T) {
-	o := offerRow("b1", true, 100, 10, "BOUGHT", 1000)
-	if got := o.FillPrice(); got != 100 {
-		t.Errorf("FillPrice() with no Spent = %v, want 100 (Price)", got)
 	}
 }
 

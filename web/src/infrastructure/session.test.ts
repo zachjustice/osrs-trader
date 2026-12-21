@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
-import { QueryObserver } from '@tanstack/react-query'
+import { MutationObserver, QueryObserver } from '@tanstack/react-query'
 import { createSession } from './session'
 import type { Session } from './session'
 import {
@@ -581,6 +581,66 @@ describe('Account transport and lifetime', () => {
       )
   })
 
+  it('retires the lease and both caches before the first retirement notification', async () => {
+    const { session } = server()
+    await session.resolveIdentity()
+    const generation = session.getSnapshot().generation
+    const personalKey = ['personal', generation, 'sessions']
+    session.queryClient.setQueryData(
+      personalKey,
+      sessionsSchema.parse(
+        getFixture(accountSessionsFixtures, 'sessions').body,
+      ),
+    )
+    const mutation = new MutationObserver(session.queryClient, {
+      mutationKey: ['personal', generation, 'revoke'],
+      mutationFn: () => new Promise<never>(() => {}),
+    })
+    const unobserve = mutation.subscribe(() => {})
+    mutation.mutate().catch(() => {})
+    expect(session.queryClient.getMutationCache().getAll()).toHaveLength(1)
+    const lease = session.capture()
+    // Observers may render the next Account on notification, so everything
+    // is checked at that instant rather than after retirement returns.
+    const seen: {
+      leaseCurrent: boolean
+      leaseAborted: boolean
+      snapshot: ReturnType<Session['getSnapshot']>
+      personal: unknown
+      mutations: number
+    }[] = []
+    const unsubscribe = session.subscribe(() =>
+      seen.push({
+        leaseCurrent: session.isCurrent(lease),
+        leaseAborted: lease.signal.aborted,
+        snapshot: session.getSnapshot(),
+        personal: session.queryClient.getQueryData(personalKey),
+        mutations: session.queryClient.getMutationCache().getAll().length,
+      }),
+    )
+
+    session.retire('anonymous')
+    expect(seen).toEqual([
+      {
+        leaseCurrent: false,
+        leaseAborted: true,
+        snapshot: {
+          generation: generation + 1,
+          status: 'anonymous',
+          user: null,
+        },
+        personal: undefined,
+        mutations: 0,
+      },
+    ])
+
+    unsubscribe()
+    session.retire()
+    expect(session.getSnapshot().generation).toBe(generation + 2)
+    expect(seen).toHaveLength(1)
+    unobserve()
+  })
+
   it('lets a pending logout finish after page cache retirement', async () => {
     const { session, fetcher } = server()
     await session.resolveIdentity()
@@ -865,7 +925,6 @@ it('re-resolves a pending Account after authorization eligibility changes', asyn
     session.queryClient.fetchQuery(session.authorizationOptions('opaque-281')),
   ).rejects.toBeDefined()
   await vi.waitFor(() => expect(session.getSnapshot().status).toBe('pending'))
-  expect(session.getSnapshot().status).toBe('pending')
   expect(session.getSnapshot().user?.email).toBe('pending-shell@example.com')
   expect(
     session.queryClient.getQueryData(['personal', 'record']),

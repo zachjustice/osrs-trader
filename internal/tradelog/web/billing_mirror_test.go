@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/zachjustice/osrs-trader/internal/billing"
-	"github.com/zachjustice/osrs-trader/internal/billing/stripefake"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/billing"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/billing/stripefake"
 )
 
 // failFutureSync schedules an annual renewal, so the sync has a future to

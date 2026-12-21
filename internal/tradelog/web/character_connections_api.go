@@ -19,8 +19,8 @@ import (
 	"io"
 	"net/http"
 
-	"github.com/zachjustice/osrs-trader/internal/auth"
-	"github.com/zachjustice/osrs-trader/internal/journal"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/auth"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/journal"
 )
 
 // characterConnectionResponse is the exact 200 body of both routes.

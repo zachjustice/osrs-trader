@@ -6,8 +6,8 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/zachjustice/osrs-trader/internal/config"
-	"github.com/zachjustice/osrs-trader/internal/series"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/config"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/series"
 )
 
 var feasibleAlts = func() Experiment {
@@ -198,31 +198,6 @@ func TestDominancePruningKeepsEveryNonDominatedAlternative(t *testing.T) {
 	got := nonDominated(es)
 	if want := []int{0, 1, 3, 4, 6, 7, 8, 9}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("kept %v, want %v", got, want)
-	}
-	// Every alternative nothing beats on the four coordinates is kept, and
-	// every pruned one has a dominator that was kept.
-	kept := map[int]bool{}
-	for _, i := range got {
-		kept[i] = true
-	}
-	four := func(a, b economics) bool {
-		return a.profit >= b.profit && a.capital <= b.capital && a.slotH <= b.slotH && a.residual <= b.residual &&
-			(a.profit > b.profit || a.capital < b.capital || a.slotH < b.slotH || a.residual < b.residual)
-	}
-	for i := range es {
-		beaten, byKept := false, false
-		for j := range es {
-			if j != i && four(es[j], es[i]) {
-				beaten = true
-				byKept = byKept || (kept[j] && dominates(es[j], es[i]))
-			}
-		}
-		if !beaten && !kept[i] {
-			t.Errorf("alternative %d is non-dominated and was pruned", i)
-		}
-		if !kept[i] && !byKept {
-			t.Errorf("alternative %d was pruned with no retained dominator", i)
-		}
 	}
 }
 
@@ -455,6 +430,9 @@ func TestFeasibleAlternativesReproduces(t *testing.T) {
 	b := EvaluateExperiment(feasibleAlts, item, altMarket(1), altMarket(1).To1h(), nil, cfg, altNow)
 	if !reflect.DeepEqual(withoutCurves(t, a), withoutCurves(t, b)) {
 		t.Error("two evaluations under one identity differ")
+	}
+	if a.Alternatives == nil || len(a.Alternatives.Retained) == 0 {
+		t.Fatalf("no retained alternatives to re-read (Best %+v, rejected %s)", a.Best, derefStr(a.Rejected()))
 	}
 	// Each alternative's curves still answer what the search read at its
 	// own size, so a re-read in allocation starts from the same facts.

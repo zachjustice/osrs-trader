@@ -15,7 +15,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/zachjustice/osrs-trader/e2e/harness/hermetic"
+	"github.com/zachjustice/quality-flipping-algorithm/e2e/harness/hermetic"
 )
 
 // reporter receives what a session has to say, in order.

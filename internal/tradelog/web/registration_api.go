@@ -10,8 +10,8 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/zachjustice/osrs-trader/internal/accounts"
-	"github.com/zachjustice/osrs-trader/internal/auth"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/accounts"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/auth"
 )
 
 // registerRequest is the documented wire shape: exactly three JSON strings.

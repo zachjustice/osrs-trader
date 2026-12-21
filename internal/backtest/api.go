@@ -7,12 +7,12 @@ import (
 	"sort"
 	"strconv"
 
-	"github.com/zachjustice/osrs-trader/internal/clock"
-	"github.com/zachjustice/osrs-trader/internal/config"
-	"github.com/zachjustice/osrs-trader/internal/evaluate"
-	"github.com/zachjustice/osrs-trader/internal/series"
-	"github.com/zachjustice/osrs-trader/internal/store"
-	"github.com/zachjustice/osrs-trader/internal/wiki"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/clock"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/config"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/evaluate"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/series"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/store"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/wiki"
 )
 
 // apiNote is printed with every API-source result. It has to state the
@@ -52,7 +52,7 @@ type wikiTSRow struct {
 	LowPriceVolume  *float64 `json:"lowPriceVolume"`
 }
 
-// replayMapping returns a checkpointed comparison's decoded input, or
+// replayMapping returns a comparison's decoded input, or
 // fetches the current mapping for an ordinary DB replay.
 func replayMapping(ctx context.Context, cfg *config.Config, pinned []evaluate.MappingItem) ([]evaluate.MappingItem, error) {
 	if pinned != nil {

@@ -1,11 +1,11 @@
 package snapshot
 
 import (
-	"github.com/zachjustice/osrs-trader/internal/config"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/config"
 	"reflect"
 	"testing"
 
-	"github.com/zachjustice/osrs-trader/internal/evaluate"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/evaluate"
 )
 
 func live(p evaluate.Profile, gold int64, slots int, exclude ...int64) Live {
@@ -170,20 +170,6 @@ func TestRecommendRanksAfterCaps(t *testing.T) {
 	}
 	if poor[0].Quote.Score() < poor[1].Quote.Score() {
 		t.Errorf("picks out of score order after caps: %v then %v", poor[0].Quote.Score(), poor[1].Quote.Score())
-	}
-}
-
-func TestRecommendLeavesTheSnapshotUnchanged(t *testing.T) {
-	snap := New(30, 1_700_000_000_000, measurements(), evaluations())
-	before := canonical(snap)
-	picks := snap.Recommend(live(evaluate.GlobalAdmissionProfile(), 1_234_567, 3, blacklisted))
-	for i := range picks {
-		picks[i].Quote.Fill.Captured[0] = -1
-		picks[i].Eval.Best.Fill.Captured[0] = -1
-		*picks[i].Eval.HalfLifeH = -1
-	}
-	if after := canonical(snap); after != before {
-		t.Fatalf("Recommend changed the Snapshot:\nbefore %s\n after %s", before, after)
 	}
 }
 

@@ -1,6 +1,6 @@
 # Billing settings list verification
 
-Implementation of [#366](https://github.com/zachjustice/osrs-trader/issues/366), with the selected interaction, label and confirmation behavior from #365, #362 and #364. The prototype branch remains unchanged. Production implementation starts at main commit `78a5ad1d`.
+Implementation of [#366](https://github.com/zachjustice/quality-flipping-algorithm/issues/366), with the selected interaction, label and confirmation behavior from #365, #362 and #364. The prototype branch remains unchanged. Production implementation starts at main commit `78a5ad1d`.
 
 ## Layout evidence
 

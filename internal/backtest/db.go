@@ -6,10 +6,10 @@ import (
 	"slices"
 	"sort"
 
-	"github.com/zachjustice/osrs-trader/internal/config"
-	"github.com/zachjustice/osrs-trader/internal/evaluate"
-	"github.com/zachjustice/osrs-trader/internal/series"
-	"github.com/zachjustice/osrs-trader/internal/store"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/config"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/evaluate"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/series"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/store"
 )
 
 const dbNote = "Note: 5m-bucket replay from collected data (no staleness check); " +
@@ -115,7 +115,7 @@ func runDB(ctx context.Context, cfg *config.Config, topN int, endTS *int64, trac
 }
 
 // loadDBItems fetches market.db's 5m rows for ids plus /mapping (the
-// current names/buy limits or a checkpointed comparison's pinned copy),
+// current names/buy limits or a comparison's pinned copy),
 // and assembles the itemSeries the replay loop scores.
 // Missing-from-mapping, zero/nil-buy-limit and rowless items are dropped,
 // and the returned map names the reason (ReasonNotInMapping,
@@ -123,8 +123,8 @@ func runDB(ctx context.Context, cfg *config.Config, topN int, endTS *int64, trac
 // ascending item ID regardless of the order ids arrived in (see runDB's doc
 // comment for why iteration order must stay independent of the volume
 // selection order).
-func loadDBItems(ctx context.Context, cfg *config.Config, st *store.Store, ids []int64, firstTS, lastTS int64, pinnedMapping []evaluate.MappingItem) ([]itemSeries, map[int64]string, error) {
-	seriesByItem, err := st.LoadAllSeries(ids, &firstTS, &lastTS)
+func loadDBItems(ctx context.Context, cfg *config.Config, st *store.Store, ids []int64, firstTS, lastTS int64, pinnedMapping []evaluate.MappingItem, shared *comparisonInputs) ([]itemSeries, map[int64]string, error) {
+	seriesByItem, err := shared.histories(st, ids, firstTS, lastTS)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -154,11 +154,11 @@ func loadDBItems(ctx context.Context, cfg *config.Config, st *store.Store, ids [
 		if !ok || m.Limit == nil || *m.Limit == 0 {
 			continue
 		}
-		rows5m := toSeriesRows(seriesByItem[id])
+		history := seriesByItem[id]
 		items = append(items, itemSeries{
 			Meta:      evaluate.ItemMeta{ID: m.ID, Name: m.Name, Limit: *m.Limit, Members: m.Members},
-			Buckets5m: rows5m,
-			Buckets1h: aggregate1h(rows5m),
+			Buckets5m: history.five,
+			Buckets1h: history.hourly,
 		})
 	}
 
@@ -446,7 +446,7 @@ func runDBWithStart(ctx context.Context, cfg *config.Config, topN int, startTS, 
 	}
 	defer st.Close()
 
-	summary, err := st.DerivedCoverageSummary(0)
+	summary, err := exports.shared.coverage(st)
 	if err != nil {
 		return nil, err
 	}
@@ -483,7 +483,7 @@ func runDBWithStart(ctx context.Context, cfg *config.Config, topN int, startTS, 
 	note := dbNote
 
 	if itemIDsOverride != nil {
-		items, dropped, err := loadDBItems(ctx, cfg, st, itemIDsOverride, firstTS, lastTS, mapping)
+		items, dropped, err := loadDBItems(ctx, cfg, st, itemIDsOverride, firstTS, lastTS, mapping, exports.shared)
 		if err != nil {
 			return nil, err
 		}
@@ -514,15 +514,23 @@ func runDBWithStart(ctx context.Context, cfg *config.Config, topN int, startTS, 
 	}
 
 	firstEpoch, lastEpoch := scheduleEpochRange(grid, startTS, lastDecisionTS)
-	schedule, unionIDs, epochs, ranking, err := buildTopVolumeRanking(st, firstEpoch, lastEpoch, firstTS, topN, exports.decisions, exports.exclude)
+	key := scheduleKey{mode: UniverseTopVolume, first: firstEpoch, last: lastEpoch, topN: topN}
+	admission, err := exports.shared.schedule(key, exports.exclude, exports.decisions, func() (*historicalAdmission, error) {
+		schedule, unionIDs, epochs, ranking, err := buildTopVolumeRanking(st, firstEpoch, lastEpoch, firstTS, topN, exports.decisions, exports.exclude)
+		if err != nil {
+			return nil, err
+		}
+		return &historicalAdmission{byEpoch: schedule, union: unionIDs, ranking: ranking, summary: AdmissionSummary{SHA256: scheduleSHA256(epochs, schedule)}}, nil
+	})
 	if err != nil {
 		return nil, err
 	}
+	unionIDs := admission.union
 	if len(unionIDs) == 0 {
 		return nil, &InsufficientDataError{"No items with volume in the collected range."}
 	}
 
-	items, dropped, err := loadDBItems(ctx, cfg, st, unionIDs, firstTS, lastTS, mapping)
+	items, dropped, err := loadDBItems(ctx, cfg, st, unionIDs, firstTS, lastTS, mapping, exports.shared)
 	if err != nil {
 		return nil, err
 	}
@@ -535,14 +543,14 @@ func runDBWithStart(ctx context.Context, cfg *config.Config, topN int, startTS, 
 		return nil, err
 	}
 	if exports.decisions {
-		db.admissionAt = topVolumeAdmission(ranking, topN, dropped)
+		db.admissionAt = topVolumeAdmission(admission.ranking, topN, dropped)
 		db.epochOf = floorToHour
 	}
-	res, err := replayOnGrid(items, cfg, grid, trace, note, exp, rankByScore, schedule, floorToHour, len(unionIDs), db)
+	res, err := replayOnGrid(items, cfg, grid, trace, note, exp, rankByScore, admission.byEpoch, floorToHour, len(unionIDs), db)
 	if err != nil {
 		return nil, err
 	}
-	universeSHA := scheduleSHA256(epochs, schedule)
+	universeSHA := admission.summary.SHA256
 	res.UniverseSHA256 = &universeSHA
 	return res, nil
 }
@@ -556,7 +564,7 @@ func collectionEvidence(st *store.Store, cfg *config.Config, grid decisionGrid, 
 	if err != nil {
 		return nil, err
 	}
-	return &dbEvidence{collected: collected, conservation: exports.conservation, mark: exports.mark,
+	return &dbEvidence{evaluations: exports.evaluations, collected: collected, conservation: exports.conservation, mark: exports.mark,
 		fillRate: exports.fillRate, personal: exports.personal}, nil
 }
 

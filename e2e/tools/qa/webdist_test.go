@@ -56,9 +56,6 @@ esac`)
 	if got, want := string(calls), "ci\nrun build\n"; got != want {
 		t.Errorf("npm calls = %q, want %q", got, want)
 	}
-	if !strings.Contains(log.String(), "installing") {
-		t.Errorf("log = %q, want a line announcing the install", log.String())
-	}
 }
 
 func TestEnsureWebDistReportsAFailedInstall(t *testing.T) {

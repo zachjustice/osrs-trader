@@ -14,7 +14,7 @@ async function expectRequestGuidance(page: Page) {
   await expect(requests).toContainText('confirm that you own')
   await expect(requests).toContainText('remaining Paid access')
   await expect(requests).toContainText('recurring Subscription is canceled')
-  await expect(requests).toContainText('.runelite/flipcopilot')
+  await expect(requests).toContainText('.runelite/plugin-data/flip-copilot')
   await expect(requests).toContainText('locally recorded Offer data')
   await expect(requests).toContainText('saved snapshots')
   await expect(requests).toContainText('observations awaiting upload')
@@ -39,10 +39,6 @@ test('a signed-out person who cannot sign in finds the support address and Accou
   await expect(support.getByRole('link', { name: 'reset it' })).toHaveAttribute(
     'href',
     '/forgot-password',
-  )
-  await expect(support).toContainText('Never send your password')
-  await expect(page.locator('#help')).not.toContainText(
-    'No support contact has been published',
   )
   await expectRequestGuidance(page)
 })

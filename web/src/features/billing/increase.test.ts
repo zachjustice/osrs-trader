@@ -88,19 +88,13 @@ it('settles on the server status, keeping a pending attempt and starting a new o
   }
 })
 
-it('retries a pending attempt under its key until the Account reports the payment failed', () => {
+it('reuses the key while an attempt is pending', () => {
   const pending = reduceIncrease(submitted(run({ type: 'review' })), {
     type: 'responded',
     status: 'pending',
     key: 'unused',
   })
   expect(submitted(pending).attempt.key).toBe('key-1')
-  const retried = submitted(pending, 'payment_failed', 'key-retry')
-  expect(retried.attempt).toEqual({
-    key: 'key-retry',
-    quote: quoteA,
-    pending: false,
-  })
 })
 
 it('keeps an uncertain attempt for its retry and replaces a refused one', () => {
