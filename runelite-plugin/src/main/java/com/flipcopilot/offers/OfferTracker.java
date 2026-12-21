@@ -4,7 +4,6 @@ import com.flipcopilot.api.DetectedCharacter;
 import com.flipcopilot.auth.Scheduler;
 import com.flipcopilot.auth.SessionView;
 import java.io.IOException;
-import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
@@ -25,6 +24,7 @@ import net.runelite.api.events.GrandExchangeOfferChanged;
 import net.runelite.client.eventbus.EventBus;
 import net.runelite.client.eventbus.Subscribe;
 import net.runelite.client.game.ItemManager;
+import net.runelite.client.util.Filepath;
 
 /**
  * Records the operator's Grand Exchange offers as Offer evidence for the
@@ -102,7 +102,7 @@ public class OfferTracker
 	}
 
 	/** Names the root the partitions live under. Must precede {@link #register}. */
-	public void configureAuthenticated(Path root)
+	public void configureAuthenticated(Filepath root)
 	{
 		transition(b -> RecordingBinding.DISCONNECTED);
 		authenticatedEvidence = new PartitionedOfferEvidence(root, this::resolveItemName);
@@ -401,7 +401,7 @@ public class OfferTracker
 		return binding.get().phase() == RecordingBinding.Phase.BUSY;
 	}
 
-	Path authenticatedOutboxPath()
+	Filepath authenticatedOutboxPath()
 	{
 		return authenticatedEvidence.outboxPath();
 	}

@@ -121,9 +121,10 @@ POSIX modes or a Windows ACL at creation, checks ownership, permissions and
 links, and reads file identity for the logout cache. Keep path construction,
 channel reads, atomic moves, directory flushes and deletion on `Filepath`.
 
-Offer evidence is shared under `~/.runelite/flipcopilot/authenticated`.
-Each shared file
-has a sibling lock file that is never replaced or removed, because data files
+Offer evidence starts empty under `getPluginDirectory()/offers`. Recording
+and delivery use only checked `Filepath` operations, including directory
+flushes and atomic replacement. Leave the legacy directory untouched.
+Each Character partition uses a separate lock file that is never replaced or removed, because data files
 change by atomic rename and a lock on a renamed file excludes nothing. Test
 with `CrossProcessConnectionTest` and `CrossProcessOfferEvidenceTest`.
 

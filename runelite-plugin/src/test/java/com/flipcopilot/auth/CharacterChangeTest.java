@@ -170,7 +170,7 @@ public class CharacterChangeTest
 			}
 		};
 		tracker = new OfferTracker(client, null);
-		tracker.configureAuthenticated(root);
+		tracker.configureAuthenticated(SessionHarness.pluginPath(root));
 		tracker.setSlotReader((origin, userId, deviceId, listener) -> {
 			slotReads++;
 			asked.add("slots");

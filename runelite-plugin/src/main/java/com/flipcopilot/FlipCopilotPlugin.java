@@ -44,8 +44,6 @@ import com.flipcopilot.ui.TradeHorizonTier;
 import com.google.inject.Provides;
 import java.awt.event.KeyEvent;
 import java.io.IOException;
-import java.nio.file.Path;
-import java.nio.file.Paths;
 import java.time.Clock;
 import java.util.Collections;
 import java.util.EnumSet;
@@ -289,6 +287,7 @@ public class FlipCopilotPlugin extends Plugin
 	// (PersonalRecommendations).
 	private PluginSession pluginSession;
 	private ScheduledExecutorService sessionExecutor;
+	private Filepath evidenceRoot;
 	// Delivers each partition's Offer evidence on its own thread, so fsyncs
 	// and uploads never wait behind the session's or RuneLite's executors.
 	private EvidenceDelivery evidenceDelivery;
@@ -660,11 +659,12 @@ public class FlipCopilotPlugin extends Plugin
 	@Override
 	protected void startUp() throws IOException
 	{
-		Filepath connections = getPluginDirectory().joinSegment("connections");
+		Filepath directory = getPluginDirectory();
+		evidenceRoot = directory.joinSegment("offers");
 		sessionStartMs = System.currentTimeMillis();
 		initializeSidebar();
-		offerTracker.configureAuthenticated(authenticatedEvidenceRoot());
-		startPluginSession(connections);
+		offerTracker.configureAuthenticated(evidenceRoot);
+		startPluginSession(directory.joinSegment("connections"));
 		clientThread.invokeLater(this::readCurrentInventory);
 		// Enabled mid-game: no login transition follows, so this is the login.
 		clientThread.invokeLater(this::armCurrentGameSession);
@@ -946,14 +946,8 @@ public class FlipCopilotPlugin extends Plugin
 		}
 	}
 
-	/** Where authenticated Offer evidence is recorded, one partition per Account, Linked device and character. */
-	private static Path authenticatedEvidenceRoot()
-	{
-		return Paths.get(System.getProperty("user.home"), ".runelite", "flipcopilot", "authenticated");
-	}
-
 	/**
-	 * Delivers each partition's Offer evidence under its own Linked device:
+	 * Delivers the connected Account's Offer evidence for each Character
 	 * after each five-minute batching wait plus jitter, when an identity connects, and on
 	 * game login and logout, completion, cancellation, collection, replacement
 	 * and discovered reconciliation history (through the Offer Tracker).
@@ -970,7 +964,7 @@ public class FlipCopilotPlugin extends Plugin
 			thread.setDaemon(true);
 			return thread;
 		});
-		evidenceDelivery = new EvidenceDelivery(apiClient, pluginSession, authenticatedEvidenceRoot(),
+		evidenceDelivery = new EvidenceDelivery(apiClient, pluginSession, evidenceRoot,
 			evidenceExecutor, Scheduler.of(evidenceExecutor), SwingUtilities::invokeLater, Clock.systemUTC(),
 			EvidenceDelivery.Limits.SERVER, this::onEvidenceStatus);
 		offerTracker.setEvidenceDelivery(evidenceDelivery);
@@ -1010,7 +1004,7 @@ public class FlipCopilotPlugin extends Plugin
 		if (FlipCopilotConfig.GROUP.equals(event.getGroup())
 			&& FlipCopilotConfig.SERVER_ORIGIN_KEY.equals(event.getKey()) && pluginSession != null)
 		{
-			offerTracker.configureAuthenticated(authenticatedEvidenceRoot());
+			offerTracker.configureAuthenticated(evidenceRoot);
 			pluginSession.configure(event.getNewValue());
 			fetchTaxConfig(event.getNewValue());
 		}
