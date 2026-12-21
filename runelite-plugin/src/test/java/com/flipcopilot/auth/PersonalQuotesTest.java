@@ -954,7 +954,7 @@ public class PersonalQuotesTest
 	private static String exhaustedQuoteJson(int item)
 	{
 		return "{\"access_decision\":{\"state\":\"free_exhausted\",\"reason\":null,\"reassignment_deadline_ms\":null},"
-			+ "\"billing_notice\":null,\"allowance\":{\"uses\":10,\"limit\":10,\"window_end_ms\":1787359402000},"
+			+ "\"billing_notice\":null,\"allowance\":{\"uses\":100,\"limit\":100,\"window_end_ms\":1787359402000},"
 			+ "\"user_id\":\"u-1\",\"score_generated_at_ms\":1787273002000,\"item_id\":" + item
 			+ ",\"name\":\"Item " + item + "\",\"buy\":null,\"sell\":7,\"qty\":null,\"net_unit\":null,"
 			+ "\"e_profit\":null,\"score\":null,\"full_qty\":null,\"live_capped\":false,\"capacity_reasons\":[],\"rejected\":null,"

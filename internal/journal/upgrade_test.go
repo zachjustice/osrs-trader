@@ -1005,6 +1005,11 @@ func upgradeProblems(t *testing.T, spec schemaSpec) (problems []string) {
 		delete(oldColumns, "user_preferences")
 		oldColumns["recommendations"] = slices.DeleteFunc(oldColumns["recommendations"], func(c string) bool { return c == "preferences_version" })
 	}
+	if from == 57 {
+		for _, table := range []string{"usage_windows", "usage_ideas", "usage_uses", "usage_allocated_buys"} {
+			delete(oldColumns, table)
+		}
+	}
 	before := rowDigest(t, db, oldColumns, nil)
 	beforeSeq := autoincrementCounters(t, db, renames)
 	if err := db.Close(); err != nil {
@@ -1030,6 +1035,9 @@ func upgradeProblems(t *testing.T, spec schemaSpec) (problems []string) {
 	}
 	if afterSeq := autoincrementCounters(t, j.db.DB, nil); afterSeq != beforeSeq {
 		problems = append(problems, fmt.Sprintf("AUTOINCREMENT counters changed:\nbefore: %s\nafter:  %s", beforeSeq, afterSeq))
+	}
+	if from == 57 && countRowsIn(t, j, "usage_windows") != 0 {
+		problems = append(problems, "daily usage survived the weekly cutover")
 	}
 	if after := rowDigest(t, j.db.DB, oldColumns, renames); after != before {
 		problems = append(problems, fmt.Sprintf("rows did not survive the upgrade:\nbefore:\n%s\nafter:\n%s", before, after))

@@ -582,7 +582,8 @@ function BillingChoices({
       {confirmedFree && !grace ? (
         <section className="billing-free" aria-label="Current membership">
           <h2>Free tier</h2>
-          <p>1 Character · $0 · limited buy advice</p>
+          <p>1 character · $0 · 100 recommendations per week</p>
+          <p>Only buy offers based on a recommendation count.</p>
         </section>
       ) : null}
       {showForm ? (

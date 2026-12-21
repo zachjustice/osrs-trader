@@ -126,7 +126,9 @@ test('Home works through the compiled HTTPS deployment', async ({
   const pricing = page.locator('#pricing')
   await expect(pricing).toBeInViewport()
   await expect(
-    pricing.getByText('One Character starts at $1 a month or $10 a year.'),
+    pricing.getByText(
+      'Unlimited recommendations for one character cost $1 a month or $10 a year.',
+    ),
   ).toBeVisible()
   await expect(
     pricing.getByRole('link', { name: 'Choose membership' }),
