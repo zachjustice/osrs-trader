@@ -544,6 +544,19 @@ public class AuthenticatedPersonalTransportTest
 		assertFalse("an exhausted Quote is no buy plan", exhausted.hasQuote());
 		assertEquals(Integer.valueOf(7), exhausted.getSell());
 		assertEquals(12_000, exhausted.sellGuidance().units());
+
+		reply(200, fixture("quote-response-capped-zero.json"));
+		PersonalQuote cappedToZero = quote(555, 240, 1_000_000, 3).success;
+		assertTrue("a zero-quantity proposal is still a plan", cappedToZero.hasQuote());
+		assertTrue(cappedToZero.isLiveCapped());
+		assertEquals(Integer.valueOf(0), cappedToZero.getQty());
+		assertEquals(Integer.valueOf(20_000), cappedToZero.getFullQty());
+
+		reply(200, fixture("quote-response-full.json"));
+		PersonalQuote full = quote(557, 240, 1_000_000, 3).success;
+		assertTrue(full.hasQuote());
+		assertFalse(full.isLiveCapped());
+		assertEquals(full.getFullQty(), full.getQty());
 	}
 
 	@Test
@@ -654,22 +667,64 @@ public class AuthenticatedPersonalTransportTest
 	{
 		for (String member : new String[] {"buy", "sell", "qty", "net_unit", "e_profit", "score", "full_qty"})
 		{
-			com.google.gson.JsonObject mixed = new JsonParser().parse(fixture("quote-response.json"))
-				.getAsJsonObject().deepCopy();
-			mixed.add(member, JsonNull.INSTANCE);
-			reply(200, mixed.toString());
-			Outcome<PersonalQuote> outcome = quote(555, 240, 1_000_000, 3);
-			assertNull("accepted a plan with null " + member, outcome.success);
-			assertEquals(member, TransportException.Kind.MALFORMED_RESPONSE,
-				((TransportException) outcome.failure).kind());
+			assertMalformed("a plan with null " + member, 555, "quote-response.json", q -> q.add(member, JsonNull.INSTANCE));
 		}
-		com.google.gson.JsonObject mixed = new JsonParser().parse(fixture("quote-response-no-plan.json"))
-			.getAsJsonObject().deepCopy();
-		mixed.addProperty("buy", 4);
+		String guidance = "{\"item_id\":555,\"name\":\"Water rune\",\"units\":12000,\"active_buy_offers\":0,\"sell\":7}";
+		assertMalformed("buy without a proposal", 11212, "quote-response-no-plan.json", q -> q.addProperty("buy", 4));
+		assertMalformed("full_qty without a proposal", 11212, "quote-response-no-plan.json", q -> q.addProperty("full_qty", 20_000));
+		assertMalformed("live_capped without a proposal", 11212, "quote-response-no-plan.json", q -> q.addProperty("live_capped", true));
+		assertMalformed("sell guidance without a proposal", 11212, "quote-response-no-plan.json",
+			q -> q.add("sell_guidance", new JsonParser().parse(guidance)));
+		assertMalformed("a capped proposal not live_capped", 555, "quote-response.json", q -> q.addProperty("live_capped", false));
+		assertMalformed("a proposal with sell guidance", 555, "quote-response.json",
+			q -> q.add("sell_guidance", new JsonParser().parse(guidance)));
+		assertMalformed("a full proposal live_capped", 557, "quote-response-full.json", q -> q.addProperty("live_capped", true));
+		assertMalformed("qty above full_qty", 557, "quote-response-full.json", q -> q.addProperty("qty", 9_000));
+		assertMalformed("a negative qty", 555, "quote-response-capped-zero.json", q -> q.addProperty("qty", -1));
+		assertMalformed("zero qty with a profit", 555, "quote-response-capped-zero.json", q -> q.addProperty("e_profit", 1.5));
+		assertMalformed("zero qty with a score", 555, "quote-response-capped-zero.json", q -> q.addProperty("score", 2.5));
+		assertMalformed("sell-only with a buy price", 555, "quote-response-exhausted.json", q -> q.addProperty("buy", 4));
+		assertMalformed("sell-only with a quantity", 555, "quote-response-exhausted.json", q -> q.addProperty("qty", 0));
+		assertMalformed("sell-only live_capped", 555, "quote-response-exhausted.json", q -> q.addProperty("live_capped", true));
+		assertMalformed("sell-only with a rejection", 555, "quote-response-exhausted.json", q -> q.addProperty("rejected", "history too sparse"));
+		assertMalformed("sell-only with insta_buy", 555, "quote-response-exhausted.json", q -> q.addProperty("insta_buy", 6));
+		assertMalformed("sell-only with a capacity reason", 555, "quote-response-exhausted.json",
+			q -> q.add("capacity_reasons", new JsonParser().parse("[\"slots\"]")));
+		assertMalformed("sell-only with a buy limit", 555, "quote-response-exhausted.json", q -> q.addProperty("remaining_buy_limit", 12_000));
+		assertMalformed("sell-only priced without guidance", 555, "quote-response-exhausted.json", q -> q.add("sell_guidance", JsonNull.INSTANCE));
+		assertMalformed("sell-only guidance at another price", 555, "quote-response-exhausted.json", q -> q.addProperty("sell", 8));
+	}
+
+	@Test
+	public void quoteKeepsPricedButRejectedProposalsAndUnpricedSellOnlyQuotes() throws Exception
+	{
+		com.google.gson.JsonObject rejected = new JsonParser().parse(fixture("quote-response-full.json")).getAsJsonObject();
+		rejected.addProperty("rejected", "spread too thin");
+		reply(200, rejected.toString());
+		PersonalQuote priced = quote(557, 240, 1_000_000, 3).success;
+		assertTrue(priced.hasQuote());
+		assertEquals("spread too thin", priced.getRejected());
+
+		com.google.gson.JsonObject nothingToSell = new JsonParser().parse(fixture("quote-response-exhausted.json")).getAsJsonObject();
+		nothingToSell.add("sell", JsonNull.INSTANCE);
+		nothingToSell.add("insta_sell", JsonNull.INSTANCE);
+		nothingToSell.add("sell_guidance", JsonNull.INSTANCE);
+		reply(200, nothingToSell.toString());
+		PersonalQuote unpriced = quote(555, 240, 1_000_000, 3).success;
+		assertTrue(unpriced.isExhausted());
+		assertNull(unpriced.getSell());
+		assertNull(unpriced.sellGuidance());
+	}
+
+	private void assertMalformed(String what, int itemId, String fixture,
+		java.util.function.Consumer<com.google.gson.JsonObject> edit) throws Exception
+	{
+		com.google.gson.JsonObject mixed = new JsonParser().parse(fixture(fixture)).getAsJsonObject();
+		edit.accept(mixed);
 		reply(200, mixed.toString());
-		Outcome<PersonalQuote> outcome = quote(11212, 240, 1_000_000, 3);
-		assertNull(outcome.success);
-		assertEquals(TransportException.Kind.MALFORMED_RESPONSE, ((TransportException) outcome.failure).kind());
+		Outcome<PersonalQuote> outcome = quote(itemId, 240, 1_000_000, 3);
+		assertNull("accepted " + what, outcome.success);
+		assertEquals(what, TransportException.Kind.MALFORMED_RESPONSE, ((TransportException) outcome.failure).kind());
 	}
 
 	// -- Decisions ---------------------------------------------------------------

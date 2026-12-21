@@ -155,21 +155,38 @@ func TestBillingContextSurvivesCleanupAndSignInUntilOriginalExpiry(t *testing.T)
 	if rr := checkout(live); rr.Code != http.StatusServiceUnavailable || len(fake.Snapshot().Sessions) != 0 {
 		t.Fatalf("unverified price reached Checkout: %d %s", rr.Code, rr.Body)
 	}
-	if rr := checkout(live); rr.Code != http.StatusOK {
-		t.Fatalf("Checkout with live selection = %d %s", rr.Code, rr.Body)
+	first := checkout(live)
+	if first.Code != http.StatusOK {
+		t.Fatalf("Checkout with live selection = %d %s", first.Code, first.Body)
 	}
+	firstResponse := decode[checkoutResponse](t, first.Body.Bytes())
 	sessions := fake.Snapshot().Sessions
 	if len(sessions) != 1 || sessions[0].PriceID != "price_test_annual" || sessions[0].Quantity != 2 || billingOf(t, client).Plan != "free" {
 		t.Fatalf("expected only the selected Checkout with no grant before payment: %+v", sessions)
 	}
 	at(start + 1801)
-	if read(live).Code != http.StatusNotFound || checkout(live).Code != http.StatusNotFound {
-		t.Fatal("read or Checkout extended the context lifetime")
+	if read(live).Code != http.StatusNotFound {
+		t.Fatal("expired context remained readable")
+	}
+	replay := checkout(live)
+	if replay.Code != http.StatusOK || decode[checkoutResponse](t, replay.Body.Bytes()) != firstResponse {
+		t.Fatalf("active replay after context expiry = %d %s", replay.Code, replay.Body)
+	}
+	if rr := checkout(stale); rr.Code != http.StatusConflict || decode[errorBody](t, rr.Body.Bytes()).Code != "mutation_conflict" {
+		t.Fatalf("changed context replay = %d %s", rr.Code, rr.Body)
 	}
 	if err := fake.Pay(sessions[0].ID, stripefake.Paid); err != nil {
 		t.Fatal(err)
 	}
 	s.reconcileAllBilling(t.Context())
+	terminal := checkout(live)
+	if terminal.Code != http.StatusOK {
+		t.Fatalf("terminal replay = %d %s", terminal.Code, terminal.Body)
+	}
+	outcome := decode[checkoutResponse](t, terminal.Body.Bytes())
+	if outcome.Next != "status" || outcome.PurchaseID != firstResponse.PurchaseID {
+		t.Fatalf("terminal replay = %+v", outcome)
+	}
 	if got := billingOf(t, client); got.Plan != "paid" || got.Capacity != 3 {
 		t.Fatalf("confirmed payment after context expiry: %+v", got)
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +15,8 @@ import (
 	"github.com/zachjustice/osrs-trader/internal/auth"
 	"github.com/zachjustice/osrs-trader/internal/billing"
 )
+
+const legacyBillingContextDigest = "legacy"
 
 const billingContextExpiryIndex = `CREATE INDEX billing_contexts_expiry ON billing_contexts(expires_at_ms);`
 
@@ -56,6 +59,7 @@ CREATE TABLE billing_purchases (
  checkout_origin TEXT NOT NULL DEFAULT '',
  checkout_expires_at_ms INTEGER NOT NULL DEFAULT 0,
  target_superseded INTEGER NOT NULL DEFAULT 0,
+ context_digest TEXT NOT NULL DEFAULT '',
  FOREIGN KEY (user_id,target_character_id) REFERENCES characters(user_id,character_id),
  UNIQUE (user_id,mutation_key)
 );
@@ -109,10 +113,12 @@ type BillingPurchase struct {
 	Characters                                                         int
 	Interval                                                           billing.Interval
 	CreatedAtMs                                                        int64
-	CheckoutOrigin                                                     string
+	CheckoutOrigin, ContextDigest                                      string
 	CheckoutExpiresAtMs                                                int64
 	TargetSuperseded                                                   bool
 }
+
+func (p BillingPurchase) LegacyContext() bool { return p.ContextDigest == legacyBillingContextDigest }
 
 type BillingAccount struct {
 	CustomerID, SubscriptionID, SubscriptionStatus string
@@ -132,13 +138,33 @@ func (u *UserJournal) Billing() *BillingRepository {
 	return &BillingRepository{db: u.j.db, userID: u.userID}
 }
 
-func (b *BillingRepository) StartPurchase(ctx context.Context, key string, plan billing.Plan, target, origin string, nowMs int64) (BillingPurchase, error) {
+func (b *BillingRepository) StartPurchase(ctx context.Context, key string, plan billing.Plan, target, origin string, nowMs int64, contextHandle ...string) (BillingPurchase, error) {
+	digest := ""
+	if len(contextHandle) != 0 && contextHandle[0] != "" {
+		sum := sha256.Sum256([]byte(contextHandle[0]))
+		digest = hex.EncodeToString(sum[:])
+	}
 	var p BillingPurchase
 	err := withImmediateTx(ctx, b.db, func(ctx context.Context, conn *sql.Conn) error {
 		var superseded int
-		if err := conn.QueryRowContext(ctx, `SELECT purchase_id,mutation_key,characters,interval,coalesce(target_character_id,''),coalesce(session_id,''),coalesce(checkout_url,''),status,created_at_ms,checkout_origin,checkout_expires_at_ms,target_superseded FROM billing_purchases WHERE user_id=? AND mutation_key=?`, b.userID, key).Scan(&p.ID, &p.MutationKey, &p.Characters, &p.Interval, &p.TargetCharacterID, &p.SessionID, &p.CheckoutURL, &p.Status, &p.CreatedAtMs, &p.CheckoutOrigin, &p.CheckoutExpiresAtMs, &superseded); err == nil {
+		if err := conn.QueryRowContext(ctx, `SELECT purchase_id,mutation_key,characters,interval,coalesce(target_character_id,''),coalesce(session_id,''),coalesce(checkout_url,''),status,created_at_ms,checkout_origin,checkout_expires_at_ms,target_superseded,context_digest FROM billing_purchases WHERE user_id=? AND mutation_key=?`, b.userID, key).Scan(&p.ID, &p.MutationKey, &p.Characters, &p.Interval, &p.TargetCharacterID, &p.SessionID, &p.CheckoutURL, &p.Status, &p.CreatedAtMs, &p.CheckoutOrigin, &p.CheckoutExpiresAtMs, &superseded, &p.ContextDigest); err == nil {
 			p.TargetSuperseded = superseded != 0
 			if p.Characters != plan.Characters || p.Interval != plan.Interval || p.TargetCharacterID != target {
+				return ErrBillingMutationConflict
+			}
+			if p.LegacyContext() && digest != "" {
+				var matches bool
+				if err := conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM billing_contexts WHERE handle_digest=? AND characters=? AND interval=? AND coalesce(target_character_id,'')=? AND expires_at_ms>?)`, digestBytes(contextHandle[0]), p.Characters, p.Interval, p.TargetCharacterID, nowMs).Scan(&matches); err != nil {
+					return err
+				}
+				if !matches {
+					return ErrBillingMutationConflict
+				}
+				if _, err := conn.ExecContext(ctx, `UPDATE billing_purchases SET context_digest=? WHERE purchase_id=?`, digest, p.ID); err != nil {
+					return err
+				}
+				p.ContextDigest = digest
+			} else if !p.LegacyContext() && p.ContextDigest != digest {
 				return ErrBillingMutationConflict
 			}
 			return nil
@@ -181,8 +207,8 @@ func (b *BillingRepository) StartPurchase(ctx context.Context, key string, plan 
 		if err != nil {
 			return err
 		}
-		p = BillingPurchase{ID: id.String(), MutationKey: key, Characters: plan.Characters, Interval: plan.Interval, TargetCharacterID: target, Status: "pending", CreatedAtMs: nowMs, CheckoutOrigin: origin, CheckoutExpiresAtMs: nowMs + 40*60*1000}
-		_, err = conn.ExecContext(ctx, `INSERT INTO billing_purchases(purchase_id,user_id,mutation_key,characters,interval,target_character_id,status,created_at_ms,checkout_origin,checkout_expires_at_ms) VALUES(?,?,?,?,?,?,?,?,?,?)`, p.ID, b.userID, key, p.Characters, p.Interval, nullable(target), p.Status, nowMs, origin, p.CheckoutExpiresAtMs)
+		p = BillingPurchase{ID: id.String(), MutationKey: key, Characters: plan.Characters, Interval: plan.Interval, TargetCharacterID: target, Status: "pending", CreatedAtMs: nowMs, CheckoutOrigin: origin, ContextDigest: digest, CheckoutExpiresAtMs: nowMs + 40*60*1000}
+		_, err = conn.ExecContext(ctx, `INSERT INTO billing_purchases(purchase_id,user_id,mutation_key,characters,interval,target_character_id,status,created_at_ms,checkout_origin,checkout_expires_at_ms,context_digest) VALUES(?,?,?,?,?,?,?,?,?,?,?)`, p.ID, b.userID, key, p.Characters, p.Interval, nullable(target), p.Status, nowMs, origin, p.CheckoutExpiresAtMs, digest)
 		if err != nil {
 			return fmt.Errorf("journal: start billing purchase: %w", err)
 		}
@@ -190,6 +216,20 @@ func (b *BillingRepository) StartPurchase(ctx context.Context, key string, plan 
 		return err
 	})
 	return p, err
+}
+
+// PurchaseByMutationKey returns an Account-scoped saved purchase without creating one.
+func (b *BillingRepository) PurchaseByMutationKey(ctx context.Context, key string) (BillingPurchase, error) {
+	var p BillingPurchase
+	var superseded int
+	err := b.db.QueryRowContext(ctx, `SELECT purchase_id,mutation_key,characters,interval,coalesce(target_character_id,''),coalesce(session_id,''),coalesce(checkout_url,''),status,created_at_ms,checkout_origin,checkout_expires_at_ms,target_superseded,context_digest FROM billing_purchases WHERE user_id=? AND mutation_key=?`, b.userID, key).Scan(&p.ID, &p.MutationKey, &p.Characters, &p.Interval, &p.TargetCharacterID, &p.SessionID, &p.CheckoutURL, &p.Status, &p.CreatedAtMs, &p.CheckoutOrigin, &p.CheckoutExpiresAtMs, &superseded, &p.ContextDigest)
+	p.TargetSuperseded = superseded != 0
+	return p, err
+}
+
+func digestBytes(handle string) []byte {
+	sum := sha256.Sum256([]byte(handle))
+	return sum[:]
 }
 
 func nullable(s string) any {

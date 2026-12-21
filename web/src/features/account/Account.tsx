@@ -989,6 +989,14 @@ function Failure({ failure, attempt }: { failure: string; attempt: number }) {
   ) : null
 }
 
+// A pristine field follows the Account's current name, so a same-Account
+// refresh never leaves an old name ready to be saved back. An edit records the
+// name it started from; when a refresh changes that name, saving waits until
+// the user keeps the draft or takes the updated name.
+type NameDraft =
+  | { status: 'pristine' }
+  | { status: 'editing'; value: string; baseline: string }
+
 function DisplayNameForm({
   session,
   displayName,
@@ -996,9 +1004,11 @@ function DisplayNameForm({
   session: AccountSession
   displayName: string
 }) {
-  const [name, setName] = useState(displayName)
+  const [draft, setDraft] = useState<NameDraft>({ status: 'pristine' })
   const [success, setSuccess] = useState('')
   const { formRef, pending, failure, attempt, submit, fail } = useSubmission()
+  const name = draft.status === 'editing' ? draft.value : displayName
+  const stale = draft.status === 'editing' && draft.baseline !== displayName
   return (
     <form
       ref={formRef}
@@ -1008,25 +1018,58 @@ function DisplayNameForm({
       onSubmit={(event) => {
         event.preventDefault()
         setSuccess('')
+        if (stale) {
+          fail('Keep your draft or use the updated name before saving.')
+          return
+        }
         if (!name.trim()) {
           fail('Enter a display name.')
           return
         }
         submit(async (signal) => {
           await session.updateDisplayName(name, signal)
+          setDraft({ status: 'pristine' })
           setSuccess('Display name saved.')
         })
       }}
     >
       <Failure failure={failure} attempt={attempt} />
       {success && <Notice tone="success">{success}</Notice>}
+      {stale && (
+        <>
+          <Notice>
+            Your display name changed to “{displayName}” since you started
+            editing.
+          </Notice>
+          <div className="page-actions">
+            <Button
+              variant="secondary"
+              disabled={pending}
+              onClick={() => setDraft({ ...draft, baseline: displayName })}
+            >
+              Keep my draft
+            </Button>
+            <Button
+              variant="secondary"
+              disabled={pending}
+              onClick={() => setDraft({ status: 'pristine' })}
+            >
+              Use updated name
+            </Button>
+          </div>
+        </>
+      )}
       <Field
         label="Display name"
         name="display-name"
         autoComplete="nickname"
         value={name}
         onChange={(event) => {
-          setName(event.target.value)
+          setDraft({
+            status: 'editing',
+            value: event.target.value,
+            baseline: draft.status === 'editing' ? draft.baseline : displayName,
+          })
           setSuccess('')
         }}
         readOnly={pending}
