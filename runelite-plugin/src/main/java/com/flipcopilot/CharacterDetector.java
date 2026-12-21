@@ -8,8 +8,10 @@ import com.flipcopilot.api.TransportException;
 import com.flipcopilot.auth.PluginSession;
 import com.flipcopilot.auth.Scheduler;
 import com.flipcopilot.auth.SessionAuthorization;
+import com.flipcopilot.auth.SessionView;
 import java.io.IOException;
 import java.time.Duration;
+import java.util.Objects;
 import java.util.concurrent.Executor;
 import javax.annotation.Nullable;
 import org.slf4j.Logger;
@@ -61,7 +63,8 @@ import org.slf4j.LoggerFactory;
  *
  * <b>Threads.</b> Safe from any thread. Every {@link Listener} call is queued
  * on {@code ui} while the lock is held. A queued answer is delivered only
- * while its observation epoch and Account binding are still current.
+ * while its observation epoch and verified Account binding are still current,
+ * including an in-place renewal of that binding.
  */
 public final class CharacterDetector
 {
@@ -73,8 +76,8 @@ public final class CharacterDetector
 	/** Receives the card's Character on {@code ui}. */
 	public interface Listener
 	{
-		/** The server's answer for the logged-in Character, or null when the card should name none. */
-		void onDetection(@Nullable CharacterDetection detection);
+		/** The answer and its verified binding, or both null when the card should name none. */
+		void onDetection(@Nullable CharacterDetection detection, @Nullable String checkedBinding);
 	}
 
 	private final FlipApiClient api;
@@ -216,7 +219,7 @@ public final class CharacterDetector
 
 	private static String bindingOf(SessionAuthorization auth)
 	{
-		return auth.origin().url() + "|" + auth.identity().userId() + "|" + auth.identity().deviceId();
+		return auth.origin() + "|" + auth.identity().userId() + "|" + auth.identity().deviceId();
 	}
 
 	private void send()
@@ -285,12 +288,9 @@ public final class CharacterDetector
 				// A refresh found the link gone; nothing may stay scoped to it.
 				api.clearDetectedCharacter();
 			}
-			if (refreshSuccess != null)
-			{
-				ui.execute(refreshSuccess);
-				refreshSuccess = null;
-			}
-			show(answer);
+			Runnable refreshed = refreshSuccess;
+			refreshSuccess = null;
+			show(answer, refreshed);
 		}
 	}
 
@@ -406,24 +406,39 @@ public final class CharacterDetector
 
 	private void show(@Nullable CharacterDetection detection)
 	{
+		show(detection, null);
+	}
+
+	private void show(@Nullable CharacterDetection detection, @Nullable Runnable refreshed)
+	{
 		long epoch = observationEpoch;
 		String checkedBinding = binding;
 		ui.execute(() -> {
 			synchronized (lock)
 			{
-				if (epoch != observationEpoch || !java.util.Objects.equals(checkedBinding, binding))
+				if (epoch != observationEpoch || !Objects.equals(checkedBinding, binding))
 				{
 					return;
 				}
 				if (detection != null)
 				{
+					// A live bearer is needed for new requests, but an in-place renewal
+					// still holds the verified binding of this already received answer.
 					SessionAuthorization current = session.authorization();
-					if (current == null || !checkedBinding.equals(bindingOf(current)))
+					SessionView view = session.view();
+					String viewedBinding = view.origin() + "|" + view.accountId() + "|" + view.deviceId();
+					boolean live = view.phase() == SessionView.Phase.CONNECTED && current != null
+						&& checkedBinding.equals(bindingOf(current));
+					if ((!live && !view.renewing()) || !checkedBinding.equals(viewedBinding))
 					{
 						return;
 					}
 				}
-				listener.onDetection(detection);
+				if (refreshed != null)
+				{
+					refreshed.run();
+				}
+				listener.onDetection(detection, detection == null ? null : checkedBinding);
 			}
 		});
 	}
