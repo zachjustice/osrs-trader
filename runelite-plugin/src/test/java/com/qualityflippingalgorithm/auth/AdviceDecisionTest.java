@@ -23,6 +23,8 @@ import com.qualityflippingalgorithm.fill.GeSearchSuggestion;
 import com.qualityflippingalgorithm.fill.OfferFiller;
 import com.qualityflippingalgorithm.highlight.LastBuyPriceCache;
 import com.qualityflippingalgorithm.highlight.QuoteCache;
+import com.qualityflippingalgorithm.history.ChatboxPriceHistory;
+import com.qualityflippingalgorithm.history.OtherPriceGraphs;
 import com.qualityflippingalgorithm.offers.OfferObservation;
 import com.qualityflippingalgorithm.offers.OfferTracker;
 import com.qualityflippingalgorithm.ui.QfaPanel;
@@ -174,6 +176,9 @@ public class AdviceDecisionTest
 		set("lastBuyPriceCache", new LastBuyPriceCache());
 		set("geSearchSuggestion", new GeSearchSuggestion(client, immediate));
 		set("offerFiller", new OfferFiller(client, immediate));
+		// The fake client has no offer setup widgets, so game ticks never request Wiki history.
+		set("priceHistory", new ChatboxPriceHistory(client, config,
+			new OtherPriceGraphs(null, configManager), null, immediate));
 		// The Sidebar the plugin builds, so Skip and the picker reach its own handlers.
 		onEdt("initializeSidebar");
 		panel = (QfaPanel) get("panel");
