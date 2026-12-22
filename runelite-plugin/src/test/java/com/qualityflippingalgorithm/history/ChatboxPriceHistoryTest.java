@@ -6,6 +6,7 @@ import java.util.Arrays;
 import java.util.Deque;
 import java.util.List;
 import java.util.function.Consumer;
+import net.runelite.api.GrandExchangeOfferState;
 import org.junit.Test;
 
 import static org.junit.Assert.assertEquals;
@@ -17,7 +18,7 @@ public class ChatboxPriceHistoryTest
 {
 	private static final long NOW = 1_700_006_400L;
 
-	private final OfferSetupFixture screen = new OfferSetupFixture();
+	private final OfferScreenFixture screen = new OfferScreenFixture();
 	private final List<Request> requests = new ArrayList<>();
 	private final Deque<Runnable> clientThread = new ArrayDeque<>();
 	private PriceHistoryMode mode = PriceHistoryMode.AUTO;
@@ -85,9 +86,122 @@ public class ChatboxPriceHistoryTest
 		runClientThread();
 		ChatboxPriceHistory.Frame frame = history.frame();
 		assertSame(snapshot, frame.snapshot);
-		assertEquals("chat tab buttons stay uncovered", OfferSetupFixture.CHATBOX.height - OfferSetupScreen.CHAT_BUTTONS_HEIGHT,
+		assertEquals("chat tab buttons stay uncovered", OfferScreenFixture.CHATBOX.height - OfferScreen.CHAT_BUTTONS_HEIGHT,
 			frame.area.height);
-		assertEquals(OfferSetupFixture.CHATBOX.y, frame.area.y);
+		assertEquals(OfferScreenFixture.CHATBOX.y, frame.area.y);
+	}
+
+	@Test
+	public void inspectingBuyAndSellOffersUsesTheSelectedSlotEvenWithAStaleSetupItem()
+	{
+		screen.inspect(1, GrandExchangeOfferState.BUYING, 1603);
+		history.update();
+		assertEquals(1, requests.size());
+		assertEquals(1603, requests.get(0).itemId);
+		PriceSnapshot buy = requests.get(0).reply(110, 100);
+		runClientThread();
+		assertSame(buy, shown());
+
+		screen.inspect(8, GrandExchangeOfferState.SELLING, 11802);
+		assertNull(history.frame());
+		history.update();
+		assertEquals(11802, requests.get(1).itemId);
+		PriceSnapshot sell = requests.get(1).reply(500, 490);
+		runClientThread();
+		assertSame(sell, shown());
+	}
+
+	@Test
+	public void switchingSlotsForTheSameItemDiscardsEvenAnInFlightReply()
+	{
+		screen.inspect(1, GrandExchangeOfferState.BUYING, 4151);
+		history.update();
+		screen.inspect(2, GrandExchangeOfferState.BUYING, 4151);
+		assertNull(history.frame());
+		history.update();
+		assertEquals(2, requests.size());
+
+		requests.get(0).reply(110, 100);
+		runClientThread();
+		assertNull(shown());
+		PriceSnapshot current = requests.get(1).reply(120, 115);
+		runClientThread();
+		assertSame(current, shown());
+
+		screen.showSetup(4151);
+		history.checkSelection();
+		assertNull(history.frame());
+	}
+
+	@Test
+	public void emptyOrUnselectedSlotsCannotUseAStaleItem()
+	{
+		screen.inspect(3, GrandExchangeOfferState.EMPTY, 4151);
+		history.update();
+		assertNull(history.frame());
+
+		screen.inspect(3, GrandExchangeOfferState.SELLING, 0);
+		history.update();
+		screen.selectedSlot = 0;
+		history.update();
+		screen.selectedSlot = 9;
+		history.update();
+		assertEquals(0, requests.size());
+	}
+
+	@Test
+	public void inspectionWaitsForAutoAndRestoresTheSnapshotAfterAPrompt()
+	{
+		screen.inspect(4, GrandExchangeOfferState.SELLING, 1603);
+		mode = PriceHistoryMode.OFF;
+		history.update();
+		assertNull(history.frame());
+		mode = PriceHistoryMode.AUTO;
+		otherGraph = true;
+		history.update();
+		assertNull(history.frame());
+		assertEquals(0, requests.size());
+
+		otherGraph = false;
+		history.update();
+		Request request = requests.get(0);
+		assertEquals(NOW - 86400, request.start);
+		PriceSnapshot snapshot = request.reply(120, 110);
+		runClientThread();
+		assertSame(snapshot, shown());
+		screen.openQuantityPrompt();
+		assertNull(history.frame());
+		history.update();
+		screen.closePrompt();
+		history.update();
+		assertSame(snapshot, shown());
+		assertEquals(1, requests.size());
+	}
+
+	@Test
+	public void inspectingTheSameSlotAfterOverviewOrGeExitStartsFresh()
+	{
+		screen.inspect(3, GrandExchangeOfferState.BUYING, 1603);
+		history.update();
+		screen.showOverview();
+		history.checkSelection();
+		screen.inspect(3, GrandExchangeOfferState.BUYING, 1603);
+		history.update();
+		assertEquals(2, requests.size());
+		requests.get(0).reply(100, 90);
+		runClientThread();
+		assertNull("the reopened slot is still loading", history.frame().snapshot);
+
+		PriceSnapshot current = requests.get(1).reply(120, 110);
+		runClientThread();
+		assertSame(current, shown());
+
+		screen.leaveGe();
+		assertNull(history.frame());
+		screen.inspect(3, GrandExchangeOfferState.BUYING, 1603);
+		history.update();
+		assertEquals(3, requests.size());
+		assertNull(shown());
 	}
 
 	@Test
@@ -148,16 +262,16 @@ public class ChatboxPriceHistoryTest
 	@Test
 	public void unusableChatboxBoundsHideTheGraphAndSendNothing()
 	{
-		screen.chatboxBounds.height = OfferSetupScreen.CHAT_BUTTONS_HEIGHT + OfferSetupScreen.MIN_HEIGHT - 1;
+		screen.chatboxBounds.height = OfferScreen.CHAT_BUTTONS_HEIGHT + OfferScreen.MIN_HEIGHT - 1;
 		history.update();
 		assertEquals(0, requests.size());
 
-		screen.chatboxBounds.height = OfferSetupScreen.CHAT_BUTTONS_HEIGHT + OfferSetupScreen.MIN_HEIGHT;
-		screen.chatboxBounds.width = OfferSetupScreen.MIN_WIDTH - 1;
+		screen.chatboxBounds.height = OfferScreen.CHAT_BUTTONS_HEIGHT + OfferScreen.MIN_HEIGHT;
+		screen.chatboxBounds.width = OfferScreen.MIN_WIDTH - 1;
 		history.update();
 		assertEquals(0, requests.size());
 
-		screen.chatboxBounds.width = OfferSetupScreen.MIN_WIDTH;
+		screen.chatboxBounds.width = OfferScreen.MIN_WIDTH;
 		screen.chatboxVisible = false;
 		history.update();
 		assertEquals(0, requests.size());

@@ -17,7 +17,7 @@ public class PriceHistoryOverlayTest
 {
 	private static final long NOW = 1_700_006_400L;
 
-	private final OfferSetupFixture screen = new OfferSetupFixture();
+	private final OfferScreenFixture screen = new OfferScreenFixture();
 	private PriceSnapshot reply = PriceSnapshot.of(NOW - 86_400, NOW, 300, Arrays.asList(
 		new PricePoint(NOW - 600, 120, 100), new PricePoint(NOW - 300, null, 105), new PricePoint(NOW, 130, null)));
 	private final ChatboxPriceHistory history = new ChatboxPriceHistory(screen.client, () -> PriceHistoryMode.AUTO,

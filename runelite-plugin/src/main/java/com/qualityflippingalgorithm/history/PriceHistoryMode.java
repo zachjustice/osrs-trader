@@ -1,7 +1,7 @@
 package com.qualityflippingalgorithm.history;
 
 /**
- * Which graph may occupy the Chatbox in Offer Setup. Off never draws or
+ * Which graph may occupy the Chatbox during offer setup or inspection. Off never draws or
  * requests history. Auto draws unless another detected price graph is
  * showing there (see {@link OtherPriceGraphs}).
  */

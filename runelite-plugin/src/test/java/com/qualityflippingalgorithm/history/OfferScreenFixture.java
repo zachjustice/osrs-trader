@@ -3,16 +3,21 @@ package com.qualityflippingalgorithm.history;
 import java.awt.Rectangle;
 import java.lang.reflect.Proxy;
 import net.runelite.api.Client;
+import net.runelite.api.GrandExchangeOffer;
+import net.runelite.api.GrandExchangeOfferState;
 import net.runelite.api.Point;
 import net.runelite.api.widgets.Widget;
 
-/** A client showing the GE, its Offer Setup screen and the Chatbox, each scriptable. */
-final class OfferSetupFixture
+/** A client showing the GE, its offer screens and the Chatbox, each scriptable. */
+final class OfferScreenFixture
 {
 	static final Rectangle CHATBOX = new Rectangle(0, 338, 519, 165);
 
-	boolean inGe = true;
-	boolean setupVisible = true;
+	private enum Screen { SETUP, STATUS, OVERVIEW, CLOSED }
+
+	private Screen screen = Screen.SETUP;
+	private final GrandExchangeOffer[] offers = new GrandExchangeOffer[8];
+	int selectedSlot;
 	String offerType = "Buy offer";
 	int itemId = 4151;
 	int chatboxState;
@@ -20,24 +25,31 @@ final class OfferSetupFixture
 	Rectangle chatboxBounds = new Rectangle(CHATBOX);
 	Point mouse = new Point(-1, -1);
 
+	private final Widget details = widget(() -> "", () -> screen != Screen.STATUS, null, null);
 	private final Widget typeLabel = widget(() -> offerType, () -> false, null, null);
-	private final Widget offer = widget(() -> "", () -> !setupVisible, typeLabel, null);
+	private final Widget offer = widget(() -> "", () -> screen != Screen.SETUP, typeLabel, null);
 	private final Widget chatbox = widget(() -> "", () -> !chatboxVisible, null, this);
 
-	final Client client = (Client) Proxy.newProxyInstance(OfferSetupFixture.class.getClassLoader(),
+	final Client client = (Client) Proxy.newProxyInstance(OfferScreenFixture.class.getClassLoader(),
 		new Class<?>[] {Client.class}, (proxy, method, args) -> {
 			switch (method.getName())
 			{
 				case "getWidget":
+					if (args.length == 1 && (Integer) args[0] == (465 << 16 | 15))
+					{
+						return screen != Screen.CLOSED ? details : null;
+					}
 					if (args.length != 2)
 					{
 						return null;
 					}
 					if ((Integer) args[0] == 465 && (Integer) args[1] == 26)
 					{
-						return inGe ? offer : null;
+						return screen != Screen.CLOSED ? offer : null;
 					}
 					return (Integer) args[0] == 162 && (Integer) args[1] == 0 ? chatbox : null;
+				case "getGrandExchangeOffers": return offers;
+				case "getVarbitValue": return (Integer) args[0] == 4439 ? selectedSlot : 0;
 				case "getVarpValue": return (Integer) args[0] == 1151 ? itemId : 0;
 				case "getVarcIntValue": return (Integer) args[0] == 5 ? chatboxState : 0;
 				case "getMouseCanvasPosition": return mouse;
@@ -68,20 +80,34 @@ final class OfferSetupFixture
 	/** Back to the GE Overview: the setup container is hidden. */
 	void showOverview()
 	{
-		setupVisible = false;
+		screen = Screen.OVERVIEW;
+	}
+
+	void inspect(int slot, GrandExchangeOfferState state, int id)
+	{
+		screen = Screen.STATUS;
+		selectedSlot = slot;
+		offers[slot - 1] = (GrandExchangeOffer) Proxy.newProxyInstance(getClass().getClassLoader(),
+			new Class<?>[] {GrandExchangeOffer.class}, (proxy, method, args) -> {
+				switch (method.getName())
+				{
+					case "getItemId": return id;
+					case "getState": return state;
+					default: return defaultValue(method.getReturnType());
+				}
+			});
 	}
 
 	void showSetup(int itemId)
 	{
-		setupVisible = true;
-		inGe = true;
+		screen = Screen.SETUP;
 		this.itemId = itemId;
 		chatboxState = 0;
 	}
 
 	void leaveGe()
 	{
-		inGe = false;
+		screen = Screen.CLOSED;
 	}
 
 	private interface Text
@@ -94,9 +120,9 @@ final class OfferSetupFixture
 		boolean get();
 	}
 
-	private static Widget widget(Text text, Flag hidden, Widget typeChild, OfferSetupFixture bounds)
+	private static Widget widget(Text text, Flag hidden, Widget typeChild, OfferScreenFixture bounds)
 	{
-		return (Widget) Proxy.newProxyInstance(OfferSetupFixture.class.getClassLoader(),
+		return (Widget) Proxy.newProxyInstance(OfferScreenFixture.class.getClassLoader(),
 			new Class<?>[] {Widget.class}, (proxy, method, args) -> {
 				switch (method.getName())
 				{
