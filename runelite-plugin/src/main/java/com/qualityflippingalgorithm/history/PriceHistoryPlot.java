@@ -1,12 +1,12 @@
 package com.qualityflippingalgorithm.history;
 
+import java.awt.FontMetrics;
 import java.awt.Rectangle;
 import java.awt.geom.Point2D;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
 import javax.annotation.Nullable;
 
@@ -101,9 +101,9 @@ final class PriceHistoryPlot
 		return nearest;
 	}
 
-	List<Long> ticks()
+	List<Long> ticks(int labelHeight)
 	{
-		return Collections.unmodifiableList(axis.ticks());
+		return axis.ticks(Math.max(1, area.height / labelHeight));
 	}
 
 	String axisTime(long timestampSec, ZoneId zone)
@@ -112,12 +112,13 @@ final class PriceHistoryPlot
 			.format(Instant.ofEpochSecond(timestampSec).atZone(zone));
 	}
 
-	String intervalText(PricePoint point, ZoneId zone)
+	String intervalText(PricePoint point, ZoneId zone, FontMetrics metrics, int width)
 	{
-		String date = multiDay()
-			? DATE_TIME.format(Instant.ofEpochSecond(point.timestampSec).atZone(zone))
-			: time(point.timestampSec, zone);
-		return hoverText(point, date);
+		String date = (multiDay() ? DATE_TIME : HOUR_MINUTE)
+			.format(Instant.ofEpochSecond(point.timestampSec).atZone(zone));
+		String text = date + "   Insta-buy " + gp(point.high) + "   Insta-sell " + gp(point.low);
+		return metrics.stringWidth(text) <= width ? text
+			: date + " Buy " + price(point.high) + " Sell " + price(point.low);
 	}
 
 	private boolean multiDay()
@@ -125,23 +126,13 @@ final class PriceHistoryPlot
 		return snapshot.endSec - snapshot.startSec > PriceHistoryRange.DAY.durationSec;
 	}
 
-	static String hoverText(PricePoint point, ZoneId zone)
+	private static String gp(@Nullable Integer value)
 	{
-		return hoverText(point, time(point.timestampSec, zone));
+		return value == null ? MISSING : price(value) + " gp";
 	}
 
-	private static String hoverText(PricePoint point, String date)
+	static String price(@Nullable Number value)
 	{
-		return date + "   Insta-buy " + gp(point.high) + "   Insta-sell " + gp(point.low);
-	}
-
-	static String time(long timestampSec, ZoneId zone)
-	{
-		return HOUR_MINUTE.format(Instant.ofEpochSecond(timestampSec).atZone(zone));
-	}
-
-	static String gp(@Nullable Number value)
-	{
-		return value == null ? MISSING : String.format("%,d gp", value.longValue());
+		return value == null ? MISSING : String.format("%,d", value.longValue());
 	}
 }

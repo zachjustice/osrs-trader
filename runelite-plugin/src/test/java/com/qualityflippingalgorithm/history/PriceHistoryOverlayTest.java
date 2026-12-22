@@ -1,7 +1,9 @@
 package com.qualityflippingalgorithm.history;
 
 import java.awt.Canvas;
+import java.awt.FontMetrics;
 import java.awt.Graphics2D;
+import java.awt.Rectangle;
 import java.awt.event.MouseEvent;
 import java.awt.image.BufferedImage;
 import java.util.Arrays;
@@ -27,12 +29,13 @@ public class PriceHistoryOverlayTest
 	private final PriceHistoryOverlay overlay = new PriceHistoryOverlay(screen.client, history);
 	private final BufferedImage canvas = new BufferedImage(800, 600, BufferedImage.TYPE_INT_ARGB);
 
-	private void render()
+	private FontMetrics render()
 	{
 		Graphics2D graphics = canvas.createGraphics();
 		try
 		{
 			overlay.render(graphics);
+			return graphics.getFontMetrics();
 		}
 		finally
 		{
@@ -46,22 +49,65 @@ public class PriceHistoryOverlayTest
 	}
 
 	@Test
+	public void gpLabelsHaveRoomForOneLineAtMinimumHeight()
+	{
+		screen.chatboxBounds.setSize(OfferScreen.MIN_WIDTH, OfferScreen.MIN_HEIGHT + OfferScreen.CHAT_BUTTONS_HEIGHT);
+		reply = PriceSnapshot.of(NOW - 86400, NOW, 300, Arrays.asList(new PricePoint(NOW, 118, 102)));
+		history.update();
+		int line = render().getHeight();
+
+		// Sample grid lines in an empty column, away from the price dots and text.
+		Rectangle area = history.frame().area;
+		int previous = -line;
+		int count = 0;
+		for (int y = area.y + 40; y < area.y + area.height - line; y++)
+		{
+			if (canvas.getRGB(area.width - 30, y) != canvas.getRGB(area.width - 1, y))
+			{
+				assertTrue("GP labels only " + (y - previous) + " pixels apart", y - previous >= line);
+				previous = y;
+				count++;
+			}
+		}
+		assertTrue("the axis needs a scale", count >= 2);
+	}
+
+	@Test
 	public void longRangeHoverStaysInsideTheSmallestChatbox()
 	{
-		screen.chatboxBounds.setBounds(200, 338, OfferScreen.MIN_WIDTH, 165);
+		screen.chatboxBounds.setBounds(200, 338, OfferScreen.MIN_WIDTH, OfferScreen.MIN_HEIGHT + OfferScreen.CHAT_BUTTONS_HEIGHT);
 		range = PriceHistoryRange.YEAR;
 		reply = PriceSnapshot.of(NOW - 31536000, NOW, 86400, Arrays.asList(
 			new PricePoint(NOW - 15768000, 2147483647, 2147483640)));
 		history.update();
-		screen.mouse = new Point(400, 410);
+		Rectangle area = history.frame().area;
+		screen.mouse = new Point(400, 395);
 		render();
-		for (int x = 0; x < screen.chatboxBounds.x; x++)
+
+		// The hover text reaches past the normal legend. The only green dot is the upper price.
+		boolean hoverVisible = false;
+		boolean highVisible = false;
+		for (int y = area.y; y < area.y + area.height; y++)
 		{
-			for (int y = 338; y < 480; y++)
+			for (int x = 0; x < canvas.getWidth(); x++)
 			{
-				assertEquals("hover must not draw left of the Chatbox", 0, canvas.getRGB(x, y));
+				int pixel = canvas.getRGB(x, y);
+				if (!area.contains(x, y))
+				{
+					assertEquals("hover must stay inside the Chatbox", 0, pixel);
+				}
+				else if (y >= area.y + 40)
+				{
+					highVisible |= pixel == PriceHistoryOverlay.INSTA_BUY.getRGB();
+				}
+				else if (y >= area.y + 20 && x > area.getMaxX() - 60)
+				{
+					hoverVisible |= pixel != canvas.getRGB(area.x, y);
+				}
 			}
 		}
+		assertTrue("the interval must appear in the header", hoverVisible);
+		assertTrue("hover must leave the upper price visible", highVisible);
 	}
 
 	@Test

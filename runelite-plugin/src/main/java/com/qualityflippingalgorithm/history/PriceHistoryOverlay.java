@@ -26,9 +26,9 @@ import net.runelite.client.ui.overlay.OverlayPosition;
  * Draws the read-only Price History graph over the Chatbox's chat lines.
  * It never touches a widget, so native titles and Suggestion lines are
  * untouched; it only draws while no prompt is open. Hovering shows the
- * nearest interval's time and both prices. Mouse presses inside the graph
- * are consumed, so a click there can never reach anything that changes an
- * offer.
+ * nearest interval's time and both prices in place of the legend, keeping
+ * the full plot visible. Mouse presses inside the graph are consumed, so
+ * a click there can never reach anything that changes an offer.
  */
 @Singleton
 public class PriceHistoryOverlay extends Overlay
@@ -136,14 +136,10 @@ public class PriceHistoryOverlay extends Overlay
 				button.y + (button.height - line) / 2 + metrics.getAscent());
 		}
 		int headerY = area.y + controls.height + PAD + metrics.getAscent();
-		graphics.setColor(INSTA_BUY);
-		graphics.drawString("Insta-buy (high)", area.x + PAD, headerY);
-		graphics.setColor(INSTA_SELL);
-		graphics.drawString("Insta-sell (low)", area.x + PAD + metrics.stringWidth("Insta-buy (high)") + 2 * PAD, headerY);
-
 		PriceSnapshot snapshot = frame.snapshot;
 		if (snapshot == null || snapshot.outcome != PriceSnapshot.Outcome.TRADES)
 		{
+			drawLegend(graphics, metrics, area, headerY);
 			String message = snapshot == null ? "Loading..." :
 				snapshot.outcome == PriceSnapshot.Outcome.NO_TRADES ? NO_TRADES : UNAVAILABLE;
 			graphics.setColor(TEXT);
@@ -151,7 +147,7 @@ public class PriceHistoryOverlay extends Overlay
 				area.y + area.height / 2 + metrics.getAscent() / 2);
 			return null;
 		}
-		int labelWidth = metrics.stringWidth(PriceHistoryPlot.gp(Integer.MAX_VALUE).replace(" gp", ""));
+		int labelWidth = metrics.stringWidth(PriceHistoryPlot.price(Integer.MAX_VALUE));
 		Rectangle plotArea = new Rectangle(area.x + PAD + labelWidth + PAD, area.y + controls.height + PAD + line + PAD,
 			area.width - 3 * PAD - labelWidth - PAD, area.height - controls.height - 3 * PAD - 2 * line);
 		PriceHistoryPlot plot = PriceHistoryPlot.of(plotArea, snapshot);
@@ -160,24 +156,24 @@ public class PriceHistoryOverlay extends Overlay
 			return null;
 		}
 		drawAxes(graphics, plot, metrics);
+		drawHeaderAndGuide(graphics, plot, metrics, area, headerY);
 		Stroke stroke = graphics.getStroke();
 		graphics.setStroke(new BasicStroke(1.5f));
 		drawLine(graphics, plot.runs(PricePoint.Side.LOW), INSTA_SELL);
 		drawLine(graphics, plot.runs(PricePoint.Side.HIGH), INSTA_BUY);
 		graphics.setStroke(stroke);
-		drawHover(graphics, plot, metrics, area, headerY);
 		return null;
 	}
 
 	private static void drawAxes(Graphics2D graphics, PriceHistoryPlot plot, FontMetrics metrics)
 	{
 		Rectangle a = plot.area;
-		for (long tick : plot.ticks())
+		for (long tick : plot.ticks(metrics.getHeight()))
 		{
 			int y = (int) Math.round(plot.y(tick));
 			graphics.setColor(GRID);
 			graphics.drawLine(a.x, y, a.x + a.width, y);
-			String label = String.format("%,d", tick);
+			String label = PriceHistoryPlot.price(tick);
 			graphics.setColor(MUTED);
 			graphics.drawString(label, a.x - PAD - metrics.stringWidth(label), y + metrics.getAscent() / 2);
 		}
@@ -214,34 +210,29 @@ public class PriceHistoryOverlay extends Overlay
 		}
 	}
 
-	private void drawHover(Graphics2D graphics, PriceHistoryPlot plot, FontMetrics metrics, Rectangle area, int headerY)
+	private static void drawLegend(Graphics2D graphics, FontMetrics metrics, Rectangle area, int headerY)
+	{
+		graphics.setColor(INSTA_BUY);
+		graphics.drawString("Insta-buy (high)", area.x + PAD, headerY);
+		graphics.setColor(INSTA_SELL);
+		graphics.drawString("Insta-sell (low)", area.x + PAD + metrics.stringWidth("Insta-buy (high)") + 2 * PAD, headerY);
+	}
+
+	private void drawHeaderAndGuide(Graphics2D graphics, PriceHistoryPlot plot, FontMetrics metrics, Rectangle area, int headerY)
 	{
 		net.runelite.api.Point mouse = client.getMouseCanvasPosition();
 		PricePoint point = mouse != null ? plot.hover(mouse.getX(), mouse.getY()) : null;
 		if (point == null)
 		{
+			drawLegend(graphics, metrics, area, headerY);
 			return;
 		}
 		int x = (int) Math.round(plot.x(point.timestampSec));
 		graphics.setColor(GRID);
 		graphics.drawLine(x, plot.area.y, x, plot.area.y + plot.area.height);
-		String text = plot.intervalText(point, ZoneId.systemDefault());
-		String[] lines = metrics.stringWidth(text) <= area.width - 2 * PAD
-			? new String[] {text} : text.split("   ");
-		int width = 0;
-		for (String line : lines)
-		{
-			width = Math.max(width, metrics.stringWidth(line));
-		}
-		int left = Math.max(area.x + PAD, area.x + area.width - PAD - width);
-		graphics.setColor(BACKGROUND);
-		graphics.fillRect(left - PAD, headerY - metrics.getAscent() - PAD / 2, width + 2 * PAD, lines.length * metrics.getHeight() + PAD);
+		String text = plot.intervalText(point, ZoneId.systemDefault(), metrics, area.width - 2 * PAD);
 		graphics.setColor(TEXT);
-		for (String line : lines)
-		{
-			graphics.drawString(line, left, headerY);
-			headerY += metrics.getHeight();
-		}
+		graphics.drawString(text, area.x + PAD, headerY);
 	}
 
 	/** Geometry published together with the offer generation for AWT clicks. */
