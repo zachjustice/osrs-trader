@@ -175,19 +175,6 @@ public class QfaPlugin extends Plugin
 	// /api/recommendations request's `gold` field) reports.
 	private static final int COINS_ITEM_ID = 995;
 
-	// GE "Offer status" screen -- opens when the player clicks an
-	// already-placed offer's GE slot (InterfaceID.GeOffers.DETAILS), as
-	// opposed to GE_OFFER_CONTAINER_CHILD above (the pre-placement "Set up
-	// offer" screen, InterfaceID.GeOffers.SETUP). The two are mutually
-	// exclusive and share the same GE_GROUP.
-	private static final int GE_OFFER_DETAILS_CHILD = 15;
-	// Which of the 8 GE slots (0-7) the Offer status screen is currently
-	// showing (VarbitID.GE_SELECTEDSLOT) -- read instead of
-	// VARP_CURRENT_GE_ITEM, which tracks the item-search box and is never
-	// updated by this screen, so the item id always matches the slot's own
-	// GrandExchangeOffer instead of a stale search.
-	private static final int VARBIT_GE_SELECTED_SLOT = 4439;
-
 	// Chatbox dialog-state varc -- same as OfferFiller/SellOfferHighlighter.
 	// Any nonzero value other than the numeric-entry prompt (7, e.g. the GE
 	// item-search text prompt) means the player is typing free text into
@@ -2515,10 +2502,9 @@ public class QfaPlugin extends Plugin
 		Widget offerContainer = client.getWidget(GE_GROUP, GE_OFFER_CONTAINER_CHILD);
 		boolean setupScreenOpen = offerContainer != null && !offerContainer.isHidden();
 
-		Widget detailsContainer = client.getWidget(GE_GROUP, GE_OFFER_DETAILS_CHILD);
-		boolean detailsScreenOpen = detailsContainer != null && !detailsContainer.isHidden();
+		OfferStatus status = OfferStatus.read(client);
 
-		if (!setupScreenOpen && !detailsScreenOpen)
+		if (!setupScreenOpen && status == null)
 		{
 			offerFiller.clearSuggestion();
 			if (viewingItemId != NO_ITEM)
@@ -2530,14 +2516,14 @@ public class QfaPlugin extends Plugin
 			return;
 		}
 
-		if (detailsScreenOpen)
+		if (status != null)
 		{
 			offerFiller.clearSuggestion();
 			// Offer status screen for an already-placed offer -- show its
 			// item's recommendation in the sidebar the same way as the "Set
 			// up offer" screen below, minus the price/quantity prompt
 			// labeling (no prompt is open here).
-			int itemId = resolveDetailsScreenItemId();
+			int itemId = status.itemId;
 			if (itemId != NO_ITEM)
 			{
 				trackViewingItem(itemId);
@@ -2570,37 +2556,6 @@ public class QfaPlugin extends Plugin
 			}
 		}
 		offerFiller.clearSuggestion();
-	}
-
-	/**
-	 * The item id for the GE "Offer status" screen currently open, resolved
-	 * via the selected-slot varbit against that slot's own
-	 * GrandExchangeOffer -- NOT VARP_CURRENT_GE_ITEM (the "Set up offer"
-	 * screen path above uses that one), since the Offer status screen never
-	 * updates it. Returns NO_ITEM if the slot or its offer can't be read, or
-	 * the slot is empty: right after a collect the varbit can still name the
-	 * emptied slot, and skipping that read keeps the item on screen rather
-	 * than flickering to the recommendations view and back.
-	 *
-	 * VARBIT_GE_SELECTED_SLOT is 1-indexed (slots 1-8), while
-	 * getGrandExchangeOffers() is 0-indexed (live-verified: using the raw
-	 * value as the array index consistently pointed one slot ahead of the
-	 * screen actually open).
-	 */
-	private int resolveDetailsScreenItemId()
-	{
-		return detailsScreenItemId(client.getVarbitValue(VARBIT_GE_SELECTED_SLOT), client.getGrandExchangeOffers());
-	}
-
-	static int detailsScreenItemId(int selectedSlot, GrandExchangeOffer[] offers)
-	{
-		int slot = selectedSlot - 1;
-		if (offers == null || slot < 0 || slot >= offers.length)
-		{
-			return NO_ITEM;
-		}
-		GrandExchangeOffer offer = offers[slot];
-		return offer != null && offer.getItemId() >= 1 ? offer.getItemId() : NO_ITEM;
 	}
 
 	/**
