@@ -14,19 +14,35 @@ Each additional $1 monthly or $10 annually adds two Characters, up to seven.
 
 ## Connect
 
-Plugin Hub submission is pending. For a development build, run
-`./gradlew runClient` here with JDK 11. Set **Server address** to
+Set **Server address** to
 `https://flip.zachjustice.dev` or a trusted development server. Choose
 **Connect**, sign in through your browser and approve the device.
 
-The configured server sees your IP address. After authorization it receives
+QFA checks tax rules with the configured server even before you connect.
+The server sees your IP address. During Connect, a temporary listener on
+your computer (127.0.0.1 or ::1, random port) receives the browser's reply.
+QFA exchanges the code using PKCE and closes the listener. This authorizes
+your QFA account. Never enter Jagex credentials into QFA.
+
+After authorization the server receives
 your account hash, character name, membership, world type, gold balance,
 GE slots, offers, transactions, item lookups and trading decisions. RuneLite
 does not control this server. QFA detects your Character when you log in.
-The plugin saves the connection and queues offer evidence locally across
-restarts. Log out of the plugin to disconnect. To remove local data, close
+QFA saves a refresh credential per server and queues offer records on disk.
+After restart it can resume automatically and detect other Characters.
+Queued records can upload even at the game login screen. Log out of the
+plugin to disconnect. To remove local data, close
 all RuneLite windows and remove only `.runelite/plugin-data/flip-copilot`.
 This removes saved connections and queued offers for all users of that folder.
+
+## Place an offer
+
+Open a buy slot yourself. Click the suggested item in the native GE search
+row or search normally. Open the price or quantity prompt and click the
+suggested number or press your optional **Fill hotkey**. This only writes
+the number in the open prompt. Check the value, press Enter to accept it
+and confirm the offer yourself. For a sale, select your item and review
+the suggested sell price the same way.
 
 ## Price history
 
@@ -36,19 +52,35 @@ connection or plan. The Wiki sees your IP address and the item. Set
 **Price history** to Off to hide it and stop those requests. Auto gives way
 to Flipping Utilities while its offer chart is on.
 
-## Prepare a Plugin Hub submission
+## For reviewers
 
-Run `./gradlew clean build` and `bash verify-inputs.test.sh`. Check the
-listing properties against the descriptor in `QfaPlugin.java`. Test a free
-Character before and after the allowance runs out and a paid Character.
-Review authorization in `auth/`, reporting in `offers/`, manual suggestions
-in `fill/` and access messages in `ui/AccessGuide.java`.
+The [main repository](https://github.com/zachjustice/quality-flipping-algorithm)
+is the source of truth. Each mirror commit names its source revision.
+For a development client, check out that revision in the main repository,
+enter `runelite-plugin` and run `./gradlew clean build runClient` with JDK 11.
+The mirror contains only the source for the Hub's standard build.
 
-Prepare a plugin-only revision with this directory at the repository root.
-Include a maintainer-approved redistribution license before submission.
-Use a public HTTPS clone URL ending in `.git` and the full plugin-only commit
-in the Hub marker. Include the data disclosure above as the warning.
-Confirm the existing marker key `flip-copilot` with reviewers to match the
-storage identifier. If a different key is required, plan a separate storage
-migration before publication. Request manual review of Filepath.Unchecked
-and resolve outstanding findings in the repository's Plugin Hub review.
+1. Start with a blank server address. Check price history with Auto and Off.
+   Configure a trusted server. Cancel Connect, then approve it. Check that
+   the callback closes both times. Restart to check saved authorization.
+2. With a free Character, request advice, skip it and check the allowance.
+   Place a suggested buy. Verify one use and test the search and Fill
+   steps above. Change items and check stale suggestions cannot fill.
+3. Ask the maintainer for capped and paid test accounts. Verify continued
+   sell advice at the cap and unrestricted buys for a paid Character.
+   Billing opens in the browser. No purchase is needed with test access.
+4. Log out of QFA, restart and check that personal advice stays disconnected.
+   Review `auth/ConnectionStore` for private file handling via
+   `Filepath.Unchecked`, `auth/CallbackListener` for loopback handling and
+   `offers/` for queued uploads.
+
+## Third-party references
+
+`GeSearchSuggestion` uses widget constants and script parameters from
+Flipping Copilot's GePreviousSearch. `OfferFiller` references Flipping
+Utilities' prompt handling. `SellOfferHighlighter` references both Flipping
+Utilities and RuneLite's GrandExchangePlugin. These references came from
+inspecting installed binaries. QFA is independent of these projects.
+Keep [their notices](src/main/resources/META-INF/QFA-NOTICES.txt) with
+source and binary distributions. Price history uses the
+[OSRS Wiki real-time prices API](https://prices.runescape.wiki/osrs/).
