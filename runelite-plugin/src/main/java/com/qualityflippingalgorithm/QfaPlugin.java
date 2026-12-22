@@ -157,15 +157,6 @@ public class QfaPlugin extends Plugin
 
 	private static final String WIKI_ITEM_URL_PREFIX = "https://prices.runescape.wiki/osrs/item/";
 
-	// GE "Set up offer" screen -- same ids OfferFiller/SellOfferHighlighter
-	// already use (live-verified there) for reading the open item and
-	// buy/sell type.
-	private static final int GE_GROUP = 465;
-	private static final int GE_OFFER_CONTAINER_CHILD = 26;
-	private static final int GE_OFFER_TYPE_CHILD = 20;
-	private static final String BUY_OFFER_LABEL = "Buy offer";
-	private static final String SELL_OFFER_LABEL = "Sell offer";
-	private static final int VARP_CURRENT_GE_ITEM = 1151;
 	static final int NO_ITEM = -1;
 	private static final int GE_SLOT_COUNT = 8;
 
@@ -2499,12 +2490,11 @@ public class QfaPlugin extends Plugin
 		// Public Wiki history, independent of the session and access state above.
 		priceHistory.update();
 
-		Widget offerContainer = client.getWidget(GE_GROUP, GE_OFFER_CONTAINER_CHILD);
-		boolean setupScreenOpen = offerContainer != null && !offerContainer.isHidden();
+		Widget offerContainer = OfferSetup.visible(client);
 
 		OfferStatus status = OfferStatus.read(client);
 
-		if (!setupScreenOpen && status == null)
+		if (offerContainer == null && status == null)
 		{
 			offerFiller.clearSuggestion();
 			if (viewingItemId != NO_ITEM)
@@ -2531,11 +2521,7 @@ public class QfaPlugin extends Plugin
 			return;
 		}
 
-		Widget offerType = offerContainer.getChild(GE_OFFER_TYPE_CHILD);
-		String typeText = offerType != null ? offerType.getText() : null;
-		boolean isBuyOffer = BUY_OFFER_LABEL.equals(typeText);
-		boolean isSellOffer = SELL_OFFER_LABEL.equals(typeText);
-		if (!isBuyOffer && !isSellOffer)
+		if (!OfferSetup.hasOfferType(offerContainer))
 		{
 			offerFiller.clearSuggestion();
 			// Screen is still opening/animating and the type label hasn't
@@ -2543,7 +2529,7 @@ public class QfaPlugin extends Plugin
 			return;
 		}
 
-		trackViewingItem(client.getVarpValue(VARP_CURRENT_GE_ITEM));
+		trackViewingItem(OfferSetup.item(client));
 
 		ViewingPricing pricing = resolveViewingPricing();
 		if (pricing != null)
