@@ -58,13 +58,20 @@ public class PriceAxisTest
 	}
 
 	@Test
+	public void shortPlotsStillShowAScaleWhenOnlyOneRoundTickFits()
+	{
+		// A 100 GP step would leave only 200 inside the 110-220 GP axis.
+		assertEquals(Arrays.asList(110L, 220L), PriceAxis.fit(120, 210).ticks(2));
+	}
+
+	@Test
 	public void ticksAreReadableAndInsideTheAxis()
 	{
 		PriceAxis axis = PriceAxis.fit(100, 200);
-		List<Long> ticks = axis.ticks();
+		List<Long> ticks = axis.ticks(4);
 
 		assertEquals(Arrays.asList(100L, 150L, 200L), ticks);
-		for (long tick : PriceAxis.fit(1_234_567, 1_300_000).ticks())
+		for (long tick : PriceAxis.fit(1_234_567, 1_300_000).ticks(4))
 		{
 			assertTrue(tick >= 1_225_000 && tick <= 1_310_000);
 			assertEquals("readable multiple", 0, tick % 10_000);

@@ -14,7 +14,7 @@ import javax.annotation.Nullable;
  */
 public final class PriceAxis
 {
-	private static final int TARGET_TICKS = 4;
+	private static final int MAX_INTERVALS = 4;
 
 	public final long lower;
 	public final long upper;
@@ -59,15 +59,17 @@ public final class PriceAxis
 	}
 
 	/** GP labels at a readable step inside the axis, lowest first. */
-	List<Long> ticks()
+	List<Long> ticks(int availableIntervals)
 	{
-		long step = readableAtLeast((upper - lower + TARGET_TICKS - 1) / TARGET_TICKS);
+		int intervals = Math.min(MAX_INTERVALS, availableIntervals);
+		long step = readableAtLeast((upper - lower + intervals - 1) / intervals);
 		List<Long> ticks = new ArrayList<>();
 		for (long tick = -Math.floorDiv(-lower, step) * step; tick <= upper; tick += step)
 		{
 			ticks.add(tick);
 		}
-		return Collections.unmodifiableList(ticks);
+		// A coarse step can leave just one multiple inside a short plot.
+		return ticks.size() < 2 ? List.of(lower, upper) : Collections.unmodifiableList(ticks);
 	}
 
 	/** The largest 1, 2 or 5 times a power of ten not above the limit, at least 1. */

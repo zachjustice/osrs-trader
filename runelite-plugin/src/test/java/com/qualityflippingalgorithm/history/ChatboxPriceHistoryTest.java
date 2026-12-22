@@ -23,9 +23,11 @@ public class ChatboxPriceHistoryTest
 	private final Deque<Runnable> clientThread = new ArrayDeque<>();
 	private PriceHistoryMode mode = PriceHistoryMode.AUTO;
 	private boolean otherGraph;
+	private PriceHistoryRange savedRange = PriceHistoryRange.DAY;
 	private long now = NOW;
 	private final ChatboxPriceHistory history = new ChatboxPriceHistory(screen.client, () -> mode, () -> otherGraph,
-		(itemId, start, end, done) -> requests.add(new Request(itemId, start, end, done)), clientThread::add, () -> now);
+		(itemId, range, start, end, done) -> requests.add(new Request(itemId, start, end, done)), clientThread::add, () -> now,
+		() -> savedRange, range -> savedRange = range);
 
 	private static final class Request
 	{
@@ -63,6 +65,93 @@ public class ChatboxPriceHistoryTest
 	{
 		ChatboxPriceHistory.Frame frame = history.frame();
 		return frame != null ? frame.snapshot : null;
+	}
+
+	@Test
+	public void rangeSelectionSurvivesNewControllerAndAllWindowsUseTrailingTime()
+	{
+		history.update();
+		history.selectRange(history.frame(), PriceHistoryRange.MONTH);
+		runClientThread();
+		assertEquals(NOW - 2592000, requests.get(1).start);
+		history.selectRange(history.frame(), PriceHistoryRange.YEAR);
+		runClientThread();
+		assertEquals(NOW - 31536000, requests.get(2).start);
+
+		ChatboxPriceHistory restarted = new ChatboxPriceHistory(screen.client, () -> mode, () -> otherGraph,
+			(itemId, range, start, end, done) -> requests.add(new Request(itemId, start, end, done)),
+			clientThread::add, () -> now, () -> savedRange, range -> savedRange = range);
+		restarted.update();
+		assertEquals(PriceHistoryRange.YEAR, restarted.frame().range);
+		assertEquals(NOW - 31536000, requests.get(3).start);
+	}
+
+	@Test
+	public void emptyAndFailedRangesAreCachedUntilTheOfferIsReopened()
+	{
+		history.update();
+		Request day = requests.get(0);
+		day.done.accept(PriceSnapshot.of(day.start, day.end, 300, java.util.Collections.emptyList()));
+		runClientThread();
+		assertEquals(PriceSnapshot.Outcome.NO_TRADES, shown().outcome);
+		history.selectRange(history.frame(), PriceHistoryRange.WEEK);
+		runClientThread();
+		Request week = requests.get(1);
+		week.done.accept(PriceSnapshot.unavailable(week.start, week.end, 3600));
+		runClientThread();
+		assertEquals(PriceSnapshot.Outcome.UNAVAILABLE, shown().outcome);
+		history.selectRange(history.frame(), PriceHistoryRange.DAY);
+		runClientThread();
+		assertEquals(PriceSnapshot.Outcome.NO_TRADES, shown().outcome);
+		history.selectRange(history.frame(), PriceHistoryRange.WEEK);
+		runClientThread();
+		assertEquals(PriceSnapshot.Outcome.UNAVAILABLE, shown().outcome);
+		assertEquals(2, requests.size());
+
+		screen.showOverview();
+		history.update();
+		screen.showSetup(4151);
+		history.update();
+		assertEquals(3, requests.size());
+		assertNull(shown());
+	}
+
+	@Test
+	public void switchingRangesKeepsPendingAndCompletedSnapshotsForTheOffer()
+	{
+		history.update();
+		history.selectRange(history.frame(), PriceHistoryRange.WEEK);
+		runClientThread();
+		assertEquals(NOW - 604800, requests.get(1).start);
+		history.selectRange(history.frame(), PriceHistoryRange.DAY);
+		runClientThread();
+		assertEquals(2, requests.size());
+
+		PriceSnapshot week = requests.get(1).reply(500, 490);
+		runClientThread();
+		assertNull("a reply for an unselected range never replaces a pending selection", shown());
+		PriceSnapshot day = requests.get(0).reply(110, 100);
+		runClientThread();
+		assertSame(day, shown());
+
+		now += 3600;
+		screen.openPricePrompt();
+		history.update();
+		assertNull(history.frame());
+		screen.closePrompt();
+		history.update();
+		assertSame(day, shown());
+		history.selectRange(history.frame(), PriceHistoryRange.WEEK);
+		runClientThread();
+		assertSame(week, shown());
+		assertEquals(2, requests.size());
+		assertEquals(PriceHistoryRange.WEEK, savedRange);
+
+		screen.showSetup(11802);
+		history.update();
+		assertEquals(3, requests.size());
+		assertEquals(now - 604800, requests.get(2).start);
+		assertNull(shown());
 	}
 
 	@Test

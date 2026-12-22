@@ -1,10 +1,13 @@
 package com.qualityflippingalgorithm.history;
 
+import java.awt.Canvas;
+import java.awt.FontMetrics;
 import java.awt.Rectangle;
 import java.awt.geom.Point2D;
 import java.time.ZoneOffset;
 import java.util.Arrays;
 import java.util.List;
+import net.runelite.client.ui.FontManager;
 import org.junit.Test;
 
 import static org.junit.Assert.assertEquals;
@@ -98,15 +101,52 @@ public class PriceHistoryPlotTest
 	@Test
 	public void hoverShowsTimeAndBothPricesWithADashForAMissingValue()
 	{
-		String both = PriceHistoryPlot.hoverText(new PricePoint(1_700_006_100L, 1_234_567, 1_200_000), ZoneOffset.UTC);
+		FontMetrics metrics = new Canvas().getFontMetrics(FontManager.getRunescapeSmallFont());
+		PricePoint point = new PricePoint(1_700_006_100L, 1_234_567, 1_200_000);
+		String both = plot().intervalText(point, ZoneOffset.UTC, metrics, AREA.width);
 		assertTrue(both, both.startsWith("23:55"));
 		assertTrue(both, both.contains("1,234,567 gp"));
 		assertTrue(both, both.contains("1,200,000 gp"));
 
-		String missingHigh = PriceHistoryPlot.hoverText(B, ZoneOffset.UTC);
+		String missingHigh = plot().intervalText(B, ZoneOffset.UTC, metrics, AREA.width);
 		assertTrue(missingHigh, missingHigh.matches(".*Insta-buy " + PriceHistoryPlot.MISSING + " .*Insta-sell 150 gp"));
-		String missingLow = PriceHistoryPlot.hoverText(C, ZoneOffset.UTC);
+		String missingLow = plot().intervalText(C, ZoneOffset.UTC, metrics, AREA.width);
 		assertTrue(missingLow, missingLow.matches(".*Insta-buy 190 gp .*Insta-sell " + PriceHistoryPlot.MISSING));
+	}
+
+	@Test
+	public void weeklyDatesFitBetweenTheWindowEdgesOnNarrowPlots()
+	{
+		FontMetrics metrics = new Canvas().getFontMetrics(FontManager.getRunescapeSmallFont());
+		long end = 1_716_854_400L; // May 28, 2024 at midnight UTC.
+		PriceSnapshot week = PriceSnapshot.of(end - 604800, end, 3600, Arrays.asList(new PricePoint(end, 120, 100)));
+		Rectangle narrow = new Rectangle(82, 42, 206, 30);
+		List<PriceHistoryPlot.TimeLabel> labels = PriceHistoryPlot.of(narrow, week).timeLabels(ZoneOffset.UTC, metrics);
+
+		assertEquals("May 21", labels.get(0).text);
+		assertEquals("May 28", labels.get(labels.size() - 1).text);
+		int right = narrow.x;
+		for (PriceHistoryPlot.TimeLabel label : labels)
+		{
+			assertTrue(label.text + " overlaps the previous date", label.x >= right);
+			right = label.x + metrics.stringWidth(label.text);
+		}
+		assertTrue(right <= narrow.getMaxX());
+	}
+
+	@Test
+	public void compactHoverKeepsTheDateTimeAndExactPricesOnOneLine()
+	{
+		FontMetrics metrics = new Canvas().getFontMetrics(FontManager.getRunescapeSmallFont());
+		PricePoint point = new PricePoint(1_716_926_400L, 2_000_000_008, 2_000_000_000);
+		PriceSnapshot week = PriceSnapshot.of(point.timestampSec - 604800, point.timestampSec, 300, Arrays.asList(point));
+		int width = 288; // 300 px Chatbox with 6 px padding on each side.
+		String text = PriceHistoryPlot.of(AREA, week).intervalText(point, ZoneOffset.UTC, metrics, width);
+
+		assertTrue(text, text.startsWith("May 28 20:00"));
+		assertTrue(text, text.contains("2,000,000,008"));
+		assertTrue(text, text.contains("2,000,000,000"));
+		assertTrue(text + " needs " + metrics.stringWidth(text) + " px", metrics.stringWidth(text) <= width);
 	}
 
 	@Test

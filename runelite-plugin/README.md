@@ -46,8 +46,9 @@ the suggested sell price the same way.
 
 ## Price history
 
-After you choose an item in a buy or sell offer, the chatbox shows one day
-of OSRS Wiki insta-buy and insta-sell averages. It works without a
+After you choose an item in a buy or sell offer, the chatbox shows OSRS Wiki
+insta-buy and insta-sell averages. Choose 1d, 1wk, 1mo or 1yr above
+the graph. The last choice is remembered across items and client restarts. It works without a
 connection or plan. The Wiki sees your IP address and the item. Set
 **Price history** to Off to hide it and stop those requests. Auto gives way
 to Flipping Utilities while its offer chart is on.

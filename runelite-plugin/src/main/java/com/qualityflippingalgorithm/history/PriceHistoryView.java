@@ -1,64 +1,78 @@
 package com.qualityflippingalgorithm.history;
 
+import java.util.EnumMap;
+import java.util.Map;
 import javax.annotation.Nullable;
 
 /**
- * The Price History graph's one state value for the current offer view,
- * changed only through the pure transitions below. Every open of a new
- * view and every close takes a new generation, so a reply sent for an
- * earlier view never applies, even when the same item is reopened.
+ * The offer view and its range requests. A missing map entry is unrequested,
+ * a null value is pending, and a snapshot is a completed request, including
+ * empty and failed replies. Generations isolate replies from earlier offers.
  */
 final class PriceHistoryView
 {
-	enum Stage
-	{
-		CLOSED,
-		LOADING,
-		READY
-	}
-
-	final Stage stage;
 	final long generation;
 	final OfferScreen offer;
-	@Nullable
-	final PriceSnapshot snapshot;
+	private final Map<PriceHistoryRange, PriceSnapshot> snapshots;
 
-	private PriceHistoryView(Stage stage, long generation, OfferScreen offer, @Nullable PriceSnapshot snapshot)
+	private PriceHistoryView(long generation, OfferScreen offer, Map<PriceHistoryRange, PriceSnapshot> snapshots)
 	{
-		this.stage = stage;
 		this.generation = generation;
 		this.offer = offer;
-		this.snapshot = snapshot;
+		this.snapshots = snapshots;
 	}
 
 	static PriceHistoryView initial()
 	{
-		return new PriceHistoryView(Stage.CLOSED, 0, OfferScreen.NONE, null);
+		return new PriceHistoryView(0, OfferScreen.NONE, new EnumMap<>(PriceHistoryRange.class));
 	}
 
-	/** Starts loading a new view, unless this offer's view is already open. */
+	boolean isClosed()
+	{
+		return offer == OfferScreen.NONE;
+	}
+
 	PriceHistoryView open(OfferScreen offer)
 	{
-		if (stage != Stage.CLOSED && this.offer.sameOffer(offer))
-		{
-			return this;
-		}
-		return new PriceHistoryView(Stage.LOADING, generation + 1, offer, null);
+		return this.offer.sameOffer(offer) ? this
+			: new PriceHistoryView(generation + 1, offer, new EnumMap<>(PriceHistoryRange.class));
 	}
 
-	/** Discards the view and its snapshot. */
 	PriceHistoryView close()
 	{
-		return stage == Stage.CLOSED ? this : new PriceHistoryView(Stage.CLOSED, generation + 1, OfferScreen.NONE, null);
+		return isClosed() ? this : open(OfferScreen.NONE);
 	}
 
-	/** Applies a reply only to the loading view it was requested for. */
-	PriceHistoryView receive(long generation, PriceSnapshot snapshot)
+	boolean requested(PriceHistoryRange range)
 	{
-		if (stage != Stage.LOADING || generation != this.generation)
+		return snapshots.containsKey(range);
+	}
+
+	@Nullable
+	PriceSnapshot snapshot(PriceHistoryRange range)
+	{
+		return snapshots.get(range);
+	}
+
+	PriceHistoryView request(PriceHistoryRange range)
+	{
+		return withSnapshot(range, null);
+	}
+
+	PriceHistoryView receive(long generation, PriceHistoryRange range, PriceSnapshot snapshot)
+	{
+		if (isClosed() || generation != this.generation || !requested(range) || snapshot(range) != null)
 		{
 			return this;
 		}
-		return new PriceHistoryView(Stage.READY, generation, offer, snapshot);
+		return withSnapshot(range, snapshot);
+	}
+
+	private PriceHistoryView withSnapshot(PriceHistoryRange range, @Nullable PriceSnapshot snapshot)
+	{
+		Map<PriceHistoryRange, PriceSnapshot> updated = new EnumMap<>(PriceHistoryRange.class);
+		updated.putAll(snapshots);
+		updated.put(range, snapshot);
+		return new PriceHistoryView(generation, offer, updated);
 	}
 }

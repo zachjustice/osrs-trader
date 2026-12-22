@@ -1,12 +1,12 @@
 package com.qualityflippingalgorithm.history;
 
+import java.awt.FontMetrics;
 import java.awt.Rectangle;
 import java.awt.geom.Point2D;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
 import javax.annotation.Nullable;
 
@@ -17,6 +17,9 @@ import javax.annotation.Nullable;
  */
 final class PriceHistoryPlot
 {
+	private static final int MAX_TIME_INTERVALS = 4;
+	private static final DateTimeFormatter MONTH_DAY = DateTimeFormatter.ofPattern("MMM d");
+	private static final DateTimeFormatter DATE_TIME = DateTimeFormatter.ofPattern("MMM d HH:mm");
 	private static final DateTimeFormatter HOUR_MINUTE = DateTimeFormatter.ofPattern("HH:mm");
 	// A plain hyphen: the RuneScape small font has no en dash glyph.
 	static final String MISSING = "-";
@@ -99,23 +102,73 @@ final class PriceHistoryPlot
 		return nearest;
 	}
 
-	List<Long> ticks()
+	List<Long> ticks(int labelHeight)
 	{
-		return Collections.unmodifiableList(axis.ticks());
+		return axis.ticks(Math.max(1, area.height / labelHeight));
 	}
 
-	static String hoverText(PricePoint point, ZoneId zone)
+	static final class TimeLabel
 	{
-		return time(point.timestampSec, zone) + "   Insta-buy " + gp(point.high) + "   Insta-sell " + gp(point.low);
+		final String text;
+		final int x;
+
+		TimeLabel(String text, int x)
+		{
+			this.text = text;
+			this.x = x;
+		}
 	}
 
-	static String time(long timestampSec, ZoneId zone)
+	/** Keep both window endpoints. Halve the interval count if clamping the dates crowds their neighbours. */
+	List<TimeLabel> timeLabels(ZoneId zone, FontMetrics metrics)
 	{
-		return HOUR_MINUTE.format(Instant.ofEpochSecond(timestampSec).atZone(zone));
+		return timeLabels(zone, metrics, MAX_TIME_INTERVALS);
 	}
 
-	static String gp(@Nullable Number value)
+	private List<TimeLabel> timeLabels(ZoneId zone, FontMetrics metrics, int intervals)
 	{
-		return value == null ? MISSING : String.format("%,d gp", value.longValue());
+		DateTimeFormatter format = multiDay() ? MONTH_DAY : HOUR_MINUTE;
+		long span = snapshot.endSec - snapshot.startSec;
+		List<TimeLabel> labels = new ArrayList<>(intervals + 1);
+		int right = area.x;
+		for (int i = 0; i <= intervals; i++)
+		{
+			long t = snapshot.startSec + span * i / intervals;
+			String text = format.format(Instant.ofEpochSecond(t).atZone(zone));
+			int width = metrics.stringWidth(text);
+			int left = (int) Math.round(x(t)) - width / 2;
+			left = Math.max(area.x, Math.min(left, area.x + area.width - width));
+			if (left < right && intervals > 1)
+			{
+				return timeLabels(zone, metrics, intervals / 2);
+			}
+			labels.add(new TimeLabel(text, left));
+			right = left + width + metrics.charWidth(' ');
+		}
+		return labels;
+	}
+
+	String intervalText(PricePoint point, ZoneId zone, FontMetrics metrics, int width)
+	{
+		String date = (multiDay() ? DATE_TIME : HOUR_MINUTE)
+			.format(Instant.ofEpochSecond(point.timestampSec).atZone(zone));
+		String text = date + "   Insta-buy " + gp(point.high) + "   Insta-sell " + gp(point.low);
+		return metrics.stringWidth(text) <= width ? text
+			: date + " Buy " + price(point.high) + " Sell " + price(point.low);
+	}
+
+	private boolean multiDay()
+	{
+		return snapshot.endSec - snapshot.startSec > PriceHistoryRange.DAY.durationSec;
+	}
+
+	private static String gp(@Nullable Integer value)
+	{
+		return value == null ? MISSING : price(value) + " gp";
+	}
+
+	static String price(@Nullable Number value)
+	{
+		return value == null ? MISSING : String.format("%,d", value.longValue());
 	}
 }
