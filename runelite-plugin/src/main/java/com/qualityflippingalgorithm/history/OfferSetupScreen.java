@@ -42,7 +42,7 @@ final class OfferSetupScreen
 	static int selectedItem(Client client)
 	{
 		Widget offer = OfferSetup.visible(client);
-		if (offer == null || !OfferSetup.ready(offer))
+		if (offer == null || !OfferSetup.hasOfferType(offer))
 		{
 			return NO_ITEM;
 		}

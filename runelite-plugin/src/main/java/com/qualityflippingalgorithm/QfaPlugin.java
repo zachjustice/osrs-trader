@@ -2536,7 +2536,7 @@ public class QfaPlugin extends Plugin
 			return;
 		}
 
-		if (!OfferSetup.ready(offerContainer))
+		if (!OfferSetup.hasOfferType(offerContainer))
 		{
 			offerFiller.clearSuggestion();
 			// Screen is still opening/animating and the type label hasn't

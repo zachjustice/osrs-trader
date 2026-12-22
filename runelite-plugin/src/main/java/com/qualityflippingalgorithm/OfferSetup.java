@@ -1,5 +1,6 @@
 package com.qualityflippingalgorithm;
 
+import javax.annotation.Nullable;
 import net.runelite.api.Client;
 import net.runelite.api.widgets.Widget;
 
@@ -10,13 +11,14 @@ public final class OfferSetup
 	{
 	}
 
+	@Nullable
 	public static Widget visible(Client client)
 	{
 		Widget setup = client.getWidget(465, 26);
 		return setup == null || setup.isHidden() ? null : setup;
 	}
 
-	public static boolean ready(Widget setup)
+	public static boolean hasOfferType(Widget setup)
 	{
 		Widget type = setup.getChild(20);
 		String label = type == null ? null : type.getText();
