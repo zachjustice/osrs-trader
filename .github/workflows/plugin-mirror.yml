@@ -36,6 +36,9 @@ jobs:
           key="$RUNNER_TEMP/mirror-key"
           trap 'rm -f "$key"' EXIT
           printf '%s\n' "$DEPLOY_KEY" > "$key"
-          export GIT_SSH_COMMAND="ssh -i $key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes"
+          unset DEPLOY_KEY
+          # GitHub's Ed25519 host key from https://api.github.com/meta
+          echo 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl' > "$key.hosts"
+          export GIT_SSH_COMMAND="ssh -i $key -o UserKnownHostsFile=$key.hosts -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes"
           runelite-plugin/hub/mirror.sh "$RUNNER_TEMP/plugin" "$(git rev-parse HEAD)" \
             git@github.com:zachjustice/quality-flipping-algorithm-plugin.git

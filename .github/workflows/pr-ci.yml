@@ -406,6 +406,10 @@ jobs:
       - name: Build and test
         run: ./gradlew build
 
+      - name: Verify plugin-only export and local mirror
+        working-directory: .
+        run: runelite-plugin/hub/test.sh
+
       - name: Reject changed Gradle and client artifacts
         run: bash verify-inputs.test.sh
 
