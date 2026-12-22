@@ -1,21 +1,18 @@
 package com.qualityflippingalgorithm.history;
 
+import com.qualityflippingalgorithm.OfferStatus;
 import java.awt.Rectangle;
 import javax.annotation.Nullable;
 import net.runelite.api.Client;
 import net.runelite.api.widgets.Widget;
 
 /**
- * What the graph needs from the game in one read: the item chosen in buy
- * or sell Offer Setup, and the Chatbox area to draw in when the graph may
- * show now. Item Search, Price and Quantity Prompts and any other Chatbox
- * input leave the item set but no area, so the snapshot survives them.
- * The GE Overview, an Offer status screen and leaving the GE have no item.
+ * Identifies a history view by its item and one-based Offer status slot.
+ * Offer Setup uses slot zero, so inspecting the same item starts a new view.
  */
-final class OfferSetupScreen
+final class OfferScreen
 {
-	static final int NO_ITEM = -1;
-	static final OfferSetupScreen NONE = new OfferSetupScreen(NO_ITEM, null);
+	static final OfferScreen NONE = new OfferScreen(-1, 0);
 
 	// Widget and var ids shared with OfferFiller and QfaPlugin, live-verified there.
 	private static final int GE_GROUP = 465;
@@ -36,49 +33,55 @@ final class OfferSetupScreen
 	static final int MIN_HEIGHT = 90;
 
 	final int itemId;
-	@Nullable
-	final Rectangle area;
+	private final int slot;
 
-	OfferSetupScreen(int itemId, @Nullable Rectangle area)
+	private OfferScreen(int itemId, int slot)
 	{
 		this.itemId = itemId;
-		this.area = area;
+		this.slot = slot;
 	}
 
-	static int selectedItem(Client client)
+	boolean sameOffer(OfferScreen other)
 	{
+		return itemId == other.itemId && slot == other.slot;
+	}
+
+	static OfferScreen read(Client client)
+	{
+		OfferStatus status = OfferStatus.read(client);
+		if (status != null)
+		{
+			return status.itemId > 0 ? new OfferScreen(status.itemId, status.slot) : NONE;
+		}
 		Widget offer = client.getWidget(GE_GROUP, GE_OFFER_CONTAINER_CHILD);
 		if (offer == null || offer.isHidden())
 		{
-			return NO_ITEM;
+			return NONE;
 		}
 		Widget type = offer.getChild(GE_OFFER_TYPE_CHILD);
 		String label = type != null ? type.getText() : null;
 		int itemId = client.getVarpValue(VARP_CURRENT_GE_ITEM);
 		if (!BUY_OFFER_LABEL.equals(label) && !SELL_OFFER_LABEL.equals(label) || itemId < 1)
 		{
-			return NO_ITEM;
-		}
-		return itemId;
-	}
-
-	static OfferSetupScreen read(Client client)
-	{
-		int itemId = selectedItem(client);
-		if (itemId == NO_ITEM)
-		{
 			return NONE;
 		}
+		return new OfferScreen(itemId, 0);
+	}
+
+	/** Prompts and Item Search hide the graph without changing the offer. */
+	@Nullable
+	static Rectangle chatArea(Client client)
+	{
 		if (client.getVarcIntValue(VARC_CHATBOX_STATE_INDEX) != VARC_CHATBOX_STATE_CHAT)
 		{
-			return new OfferSetupScreen(itemId, null);
+			return null;
 		}
 		Widget chatbox = client.getWidget(CHATBOX_GROUP, CHATBOX_ROOT_CHILD);
 		Rectangle bounds = chatbox != null && !chatbox.isHidden() ? chatbox.getBounds() : null;
 		if (bounds == null || bounds.width < MIN_WIDTH || bounds.height - CHAT_BUTTONS_HEIGHT < MIN_HEIGHT)
 		{
-			return new OfferSetupScreen(itemId, null);
+			return null;
 		}
-		return new OfferSetupScreen(itemId, new Rectangle(bounds.x, bounds.y, bounds.width, bounds.height - CHAT_BUTTONS_HEIGHT));
+		return new Rectangle(bounds.x, bounds.y, bounds.width, bounds.height - CHAT_BUTTONS_HEIGHT);
 	}
 }

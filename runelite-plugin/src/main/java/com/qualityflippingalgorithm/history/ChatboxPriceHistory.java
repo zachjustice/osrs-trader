@@ -16,7 +16,7 @@ import net.runelite.client.callback.ClientThread;
  * Owns the Price History graph's offer view on the client thread. Game
  * ticks open a view and request the trailing day once when the graph
  * may show. Prompts and Item Search hide the graph but keep its snapshot.
- * Client ticks and rendered frames also discard the view on item change
+ * Client ticks and rendered frames also discard the view on item or slot change
  * or exit, so a quick reopen cannot reuse an earlier reply. Game ticks
  * close the view on Off or when yielding to another graph.
  * Replies apply on the client thread only to the requesting view.
@@ -56,14 +56,14 @@ public class ChatboxPriceHistory
 	/** Client thread, once per game tick. */
 	public void update()
 	{
-		OfferSetupScreen screen = OfferSetupScreen.read(client);
-		if (screen.itemId == OfferSetupScreen.NO_ITEM || mode.get() != PriceHistoryMode.AUTO)
+		OfferScreen screen = OfferScreen.read(client);
+		if (screen == OfferScreen.NONE || mode.get() != PriceHistoryMode.AUTO)
 		{
 			close();
 			return;
 		}
-		discardIfChanged(screen.itemId);
-		if (screen.area == null)
+		discardIfChanged(screen);
+		if (OfferScreen.chatArea(client) == null)
 		{
 			return;
 		}
@@ -72,7 +72,7 @@ public class ChatboxPriceHistory
 			close();
 			return;
 		}
-		PriceHistoryView opened = view.open(screen.itemId);
+		PriceHistoryView opened = view.open(screen);
 		if (opened != view)
 		{
 			view = opened;
@@ -85,13 +85,13 @@ public class ChatboxPriceHistory
 	{
 		if (view.stage != PriceHistoryView.Stage.CLOSED)
 		{
-			discardIfChanged(OfferSetupScreen.selectedItem(client));
+			discardIfChanged(OfferScreen.read(client));
 		}
 	}
 
-	private void discardIfChanged(int itemId)
+	private void discardIfChanged(OfferScreen screen)
 	{
-		if (view.itemId != itemId)
+		if (!view.offer.sameOffer(screen))
 		{
 			close();
 		}
@@ -107,7 +107,7 @@ public class ChatboxPriceHistory
 	{
 		long end = nowSec.getAsLong();
 		long generation = requested.generation;
-		source.fetch(requested.itemId, end - DAY_SEC, end,
+		source.fetch(requested.offer.itemId, end - DAY_SEC, end,
 			snapshot -> clientThread.execute(() -> view = view.receive(generation, snapshot)));
 	}
 
@@ -122,13 +122,14 @@ public class ChatboxPriceHistory
 		{
 			return null;
 		}
-		OfferSetupScreen screen = OfferSetupScreen.read(client);
-		discardIfChanged(screen.itemId);
-		if (view.stage == PriceHistoryView.Stage.CLOSED || screen.area == null)
+		OfferScreen screen = OfferScreen.read(client);
+		discardIfChanged(screen);
+		Rectangle area = OfferScreen.chatArea(client);
+		if (view.stage == PriceHistoryView.Stage.CLOSED || area == null)
 		{
 			return null;
 		}
-		return new Frame(screen.area, view.snapshot);
+		return new Frame(area, view.snapshot);
 	}
 
 	/** The Chatbox area and the snapshot, null while loading. */
