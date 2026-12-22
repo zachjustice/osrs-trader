@@ -17,6 +17,7 @@ import javax.annotation.Nullable;
  */
 final class PriceHistoryPlot
 {
+	private static final int MAX_TIME_INTERVALS = 4;
 	private static final DateTimeFormatter MONTH_DAY = DateTimeFormatter.ofPattern("MMM d");
 	private static final DateTimeFormatter DATE_TIME = DateTimeFormatter.ofPattern("MMM d HH:mm");
 	private static final DateTimeFormatter HOUR_MINUTE = DateTimeFormatter.ofPattern("HH:mm");
@@ -106,10 +107,45 @@ final class PriceHistoryPlot
 		return axis.ticks(Math.max(1, area.height / labelHeight));
 	}
 
-	String axisTime(long timestampSec, ZoneId zone)
+	static final class TimeLabel
 	{
-		return (multiDay() ? MONTH_DAY : HOUR_MINUTE)
-			.format(Instant.ofEpochSecond(timestampSec).atZone(zone));
+		final String text;
+		final int x;
+
+		TimeLabel(String text, int x)
+		{
+			this.text = text;
+			this.x = x;
+		}
+	}
+
+	/** Keep both window endpoints. Halve the interval count if clamping the dates crowds their neighbours. */
+	List<TimeLabel> timeLabels(ZoneId zone, FontMetrics metrics)
+	{
+		return timeLabels(zone, metrics, MAX_TIME_INTERVALS);
+	}
+
+	private List<TimeLabel> timeLabels(ZoneId zone, FontMetrics metrics, int intervals)
+	{
+		DateTimeFormatter format = multiDay() ? MONTH_DAY : HOUR_MINUTE;
+		long span = snapshot.endSec - snapshot.startSec;
+		List<TimeLabel> labels = new ArrayList<>(intervals + 1);
+		int right = area.x;
+		for (int i = 0; i <= intervals; i++)
+		{
+			long t = snapshot.startSec + span * i / intervals;
+			String text = format.format(Instant.ofEpochSecond(t).atZone(zone));
+			int width = metrics.stringWidth(text);
+			int left = (int) Math.round(x(t)) - width / 2;
+			left = Math.max(area.x, Math.min(left, area.x + area.width - width));
+			if (left < right && intervals > 1)
+			{
+				return timeLabels(zone, metrics, intervals / 2);
+			}
+			labels.add(new TimeLabel(text, left));
+			right = left + width + metrics.charWidth(' ');
+		}
+		return labels;
 	}
 
 	String intervalText(PricePoint point, ZoneId zone, FontMetrics metrics, int width)

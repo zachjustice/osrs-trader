@@ -115,6 +115,26 @@ public class PriceHistoryPlotTest
 	}
 
 	@Test
+	public void weeklyDatesFitBetweenTheWindowEdgesOnNarrowPlots()
+	{
+		FontMetrics metrics = new Canvas().getFontMetrics(FontManager.getRunescapeSmallFont());
+		long end = 1_716_854_400L; // May 28, 2024 at midnight UTC.
+		PriceSnapshot week = PriceSnapshot.of(end - 604800, end, 3600, Arrays.asList(new PricePoint(end, 120, 100)));
+		Rectangle narrow = new Rectangle(82, 42, 206, 30);
+		List<PriceHistoryPlot.TimeLabel> labels = PriceHistoryPlot.of(narrow, week).timeLabels(ZoneOffset.UTC, metrics);
+
+		assertEquals("May 21", labels.get(0).text);
+		assertEquals("May 28", labels.get(labels.size() - 1).text);
+		int right = narrow.x;
+		for (PriceHistoryPlot.TimeLabel label : labels)
+		{
+			assertTrue(label.text + " overlaps the previous date", label.x >= right);
+			right = label.x + metrics.stringWidth(label.text);
+		}
+		assertTrue(right <= narrow.getMaxX());
+	}
+
+	@Test
 	public void compactHoverKeepsTheDateTimeAndExactPricesOnOneLine()
 	{
 		FontMetrics metrics = new Canvas().getFontMetrics(FontManager.getRunescapeSmallFont());

@@ -43,7 +43,6 @@ public class PriceHistoryOverlay extends Overlay
 	static final Color INSTA_BUY = new Color(0x4C, 0xC9, 0x4C);
 	static final Color INSTA_SELL = new Color(0xE0, 0x6A, 0x4A);
 	private static final int PAD = 6;
-	private static final int TIME_LABELS = 4;
 
 	private final Client client;
 	private final ChatboxPriceHistory history;
@@ -147,15 +146,23 @@ public class PriceHistoryOverlay extends Overlay
 				area.y + area.height / 2 + metrics.getAscent() / 2);
 			return null;
 		}
-		int labelWidth = metrics.stringWidth(PriceHistoryPlot.price(Integer.MAX_VALUE));
-		Rectangle plotArea = new Rectangle(area.x + PAD + labelWidth + PAD, area.y + controls.height + PAD + line + PAD,
-			area.width - 3 * PAD - labelWidth - PAD, area.height - controls.height - 3 * PAD - 2 * line);
+		Rectangle plotArea = new Rectangle(area.x + 2 * PAD, area.y + controls.height + line + 2 * PAD,
+			area.width - 4 * PAD, area.height - controls.height - 3 * PAD - 2 * line);
 		PriceHistoryPlot plot = PriceHistoryPlot.of(plotArea, snapshot);
 		if (plot == null)
 		{
 			return null;
 		}
-		drawAxes(graphics, plot, metrics);
+		// The font is proportional, so even the maximum GP value can be narrower than a tick.
+		List<Long> ticks = plot.ticks(line);
+		int labelWidth = 0;
+		for (long tick : ticks)
+		{
+			labelWidth = Math.max(labelWidth, metrics.stringWidth(PriceHistoryPlot.price(tick)));
+		}
+		plot.area.x += labelWidth;
+		plot.area.width -= labelWidth;
+		drawAxes(graphics, plot, ticks, metrics);
 		drawHeaderAndGuide(graphics, plot, metrics, area, headerY);
 		Stroke stroke = graphics.getStroke();
 		graphics.setStroke(new BasicStroke(1.5f));
@@ -165,10 +172,10 @@ public class PriceHistoryOverlay extends Overlay
 		return null;
 	}
 
-	private static void drawAxes(Graphics2D graphics, PriceHistoryPlot plot, FontMetrics metrics)
+	private static void drawAxes(Graphics2D graphics, PriceHistoryPlot plot, List<Long> ticks, FontMetrics metrics)
 	{
 		Rectangle a = plot.area;
-		for (long tick : plot.ticks(metrics.getHeight()))
+		for (long tick : ticks)
 		{
 			int y = (int) Math.round(plot.y(tick));
 			graphics.setColor(GRID);
@@ -177,15 +184,9 @@ public class PriceHistoryOverlay extends Overlay
 			graphics.setColor(MUTED);
 			graphics.drawString(label, a.x - PAD - metrics.stringWidth(label), y + metrics.getAscent() / 2);
 		}
-		ZoneId zone = ZoneId.systemDefault();
-		long span = plot.snapshot.endSec - plot.snapshot.startSec;
-		for (int i = 0; i <= TIME_LABELS; i++)
+		for (PriceHistoryPlot.TimeLabel label : plot.timeLabels(ZoneId.systemDefault(), metrics))
 		{
-			long t = plot.snapshot.startSec + span * i / TIME_LABELS;
-			String label = plot.axisTime(t, zone);
-			int x = (int) Math.round(plot.x(t)) - metrics.stringWidth(label) / 2;
-			x = Math.max(a.x, Math.min(x, a.x + a.width - metrics.stringWidth(label)));
-			graphics.drawString(label, x, a.y + a.height + PAD + metrics.getAscent());
+			graphics.drawString(label.text, label.x, a.y + a.height + PAD + metrics.getAscent());
 		}
 	}
 

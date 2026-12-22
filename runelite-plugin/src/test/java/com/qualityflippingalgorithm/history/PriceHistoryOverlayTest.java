@@ -78,7 +78,7 @@ public class PriceHistoryOverlayTest
 		screen.chatboxBounds.setBounds(200, 338, OfferScreen.MIN_WIDTH, OfferScreen.MIN_HEIGHT + OfferScreen.CHAT_BUTTONS_HEIGHT);
 		range = PriceHistoryRange.YEAR;
 		reply = PriceSnapshot.of(NOW - 31536000, NOW, 86400, Arrays.asList(
-			new PricePoint(NOW - 15768000, 2147483647, 2147483640)));
+			new PricePoint(NOW - 15768000, 2_000_000_008, 2_000_000_000)));
 		history.update();
 		Rectangle area = history.frame().area;
 		screen.mouse = new Point(400, 395);
@@ -94,7 +94,7 @@ public class PriceHistoryOverlayTest
 				int pixel = canvas.getRGB(x, y);
 				if (!area.contains(x, y))
 				{
-					assertEquals("hover must stay inside the Chatbox", 0, pixel);
+					assertEquals("prices and hover must stay inside the Chatbox", 0, pixel);
 				}
 				else if (y >= area.y + 40)
 				{
