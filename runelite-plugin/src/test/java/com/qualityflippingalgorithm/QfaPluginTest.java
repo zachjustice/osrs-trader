@@ -597,11 +597,11 @@ public class QfaPluginTest
 			offer(GrandExchangeOfferState.BUYING, 1603),
 		};
 
-		assertEquals(1603, QfaPlugin.detailsScreenItemId(2, offers));
+		assertEquals(1603, OfferStatus.detailsScreenItemId(2, offers));
 		assertEquals("a Slot just collected names no item, so the Viewing item stays",
-			QfaPlugin.NO_ITEM, QfaPlugin.detailsScreenItemId(1, offers));
-		assertEquals("no Slot selected", QfaPlugin.NO_ITEM, QfaPlugin.detailsScreenItemId(0, offers));
-		assertEquals("offers not loaded", QfaPlugin.NO_ITEM, QfaPlugin.detailsScreenItemId(2, null));
+			QfaPlugin.NO_ITEM, OfferStatus.detailsScreenItemId(1, offers));
+		assertEquals("no Slot selected", QfaPlugin.NO_ITEM, OfferStatus.detailsScreenItemId(0, offers));
+		assertEquals("offers not loaded", QfaPlugin.NO_ITEM, OfferStatus.detailsScreenItemId(2, null));
 	}
 
 	// -- countFreeSlots: the `slots` count sent with every Recommendations
