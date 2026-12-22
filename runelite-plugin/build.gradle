@@ -37,6 +37,17 @@ dependencies {
 	testAnnotationProcessor group: 'org.projectlombok', name: 'lombok', version: '1.18.30'
 }
 
+// The Hub export already carries this resource because its standard build
+// supplies its own Gradle files. Package the same license in local builds.
+processResources {
+	if (!file('src/main/resources/META-INF/QFA-LICENSE.txt').exists()) {
+		from('LICENSE') {
+			into 'META-INF'
+			rename { 'QFA-LICENSE.txt' }
+		}
+	}
+}
+
 test {
 	useJUnit()
 	// Two forks, not one per core: the suite mostly waits on loopback servers,

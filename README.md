@@ -8,7 +8,7 @@ player interfaces; command-line tools support internal research and operations.
 
 ## Documentation
 
-- [Repository cutover](docs/rebrand.md) and [RuneLite submission](runelite-plugin/README.md).
+- [Repository cutover](docs/rebrand.md) and [RuneLite submission](runelite-plugin/hub/README.md).
 
 - [Agent guide](AGENTS.md): repository conventions, development commands, and
   verification expectations.

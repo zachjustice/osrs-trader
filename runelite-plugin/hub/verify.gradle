@@ -1,0 +1,50 @@
+
+// Appended to the disposable build. Load the descriptor from the JAR alone
+// plus compile dependencies, so loose classes/resources cannot mask omissions.
+tasks.withType(JavaCompile).configureEach {
+    options.release.set(11)
+}
+
+tasks.register('verifyHub') {
+    dependsOn jar
+    doLast {
+        assert JavaVersion.current() == JavaVersion.VERSION_11 : 'Use JDK 11'
+        def listing = new Properties()
+        file('runelite-plugin.properties').withInputStream { listing.load(it) }
+        ['displayName', 'author', 'description', 'tags', 'plugins'].each {
+            assert listing[it]?.trim() : "Missing $it"
+        }
+        assert listing.build == 'standard'
+        def artifact = jar.archiveFile.get().asFile
+        def urls = ([artifact] + configurations.compileClasspath.files).collect { it.toURI().toURL() }
+        new URLClassLoader(urls as URL[], ClassLoader.platformClassLoader).withCloseable { loader ->
+            def plugin = loader.loadClass(listing.plugins)
+            assert plugin.protectionDomain.codeSource.location == artifact.toURI().toURL()
+            assert loader.loadClass('net.runelite.client.plugins.Plugin').isAssignableFrom(plugin)
+            def descriptor = plugin.getAnnotation(loader.loadClass('net.runelite.client.plugins.PluginDescriptor'))
+            assert descriptor.internalName() == 'flip-copilot'
+            assert descriptor.name() == listing.displayName
+            assert descriptor.description() == listing.description
+            assert descriptor.tags().toList() == listing.tags.split(',').toList()
+            def icon = plugin.getResource('icon.png')
+            assert icon.bytes == file('icon.png').bytes
+            def image = javax.imageio.ImageIO.read(icon)
+            assert image.width <= 48 && image.height <= 72
+        }
+        new java.util.jar.JarFile(artifact).withCloseable { archive ->
+            if (file('LICENSE').isFile()) {
+                def license = archive.getJarEntry('META-INF/QFA-LICENSE.txt')
+                assert license != null : 'Missing QFA license'
+                assert archive.getInputStream(license).bytes == file('LICENSE').bytes
+            }
+            fileTree('src/main/resources').visit { resource ->
+                if (!resource.directory) {
+                    def entry = archive.getJarEntry(resource.path)
+                    assert entry != null : "Missing ${resource.path}"
+                    assert archive.getInputStream(entry).bytes == resource.file.bytes
+                }
+            }
+        }
+        println "Verified ${listing.plugins} on Java 11 with RuneLite $runeLiteVersion"
+    }
+}

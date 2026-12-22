@@ -1,0 +1,44 @@
+name: Plugin source mirror
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'runelite-plugin/**'
+      - '.github/workflows/plugin-mirror.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency: plugin-mirror
+
+jobs:
+  mirror:
+    if: github.repository == 'zachjustice/quality-flipping-algorithm' && github.ref == 'refs/heads/main' && vars.PLUGIN_MIRROR_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      # Queued runs and reruns should always converge on current main.
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: main
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: '11'
+      - name: Verify export
+        run: runelite-plugin/hub/preflight.sh HEAD "$RUNNER_TEMP/plugin"
+      - name: Update mirror
+        env:
+          DEPLOY_KEY: ${{ secrets.PLUGIN_MIRROR_KEY }}
+        run: |
+          umask 077
+          key="$RUNNER_TEMP/mirror-key"
+          trap 'rm -f "$key"' EXIT
+          printf '%s\n' "$DEPLOY_KEY" > "$key"
+          unset DEPLOY_KEY
+          # GitHub's Ed25519 host key from https://api.github.com/meta
+          echo 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl' > "$key.hosts"
+          export GIT_SSH_COMMAND="ssh -i $key -o UserKnownHostsFile=$key.hosts -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes"
+          runelite-plugin/hub/mirror.sh "$RUNNER_TEMP/plugin" "$(git rev-parse HEAD)" \
+            git@github.com:zachjustice/quality-flipping-algorithm-plugin.git

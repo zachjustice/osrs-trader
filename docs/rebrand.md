@@ -34,4 +34,4 @@ GitHub changes. The e2e module does not download the application.
   and the configured mail sender separately, then verify receipts and links.
 - Preserve RuneLite's `flipcopilot` config group and `flip-copilot` internal
   name for existing settings, connections and queued offers. Keep the legacy
-  offer-history reader for old exports. See the [plugin release notes](../runelite-plugin/README.md).
+  offer-history reader for old exports. See the [plugin release notes](../runelite-plugin/hub/README.md).
