@@ -91,8 +91,38 @@ public class WikiPriceHistoryTest
 	private PriceSnapshot fetch() throws Exception
 	{
 		CompletableFuture<PriceSnapshot> done = new CompletableFuture<>();
-		wiki.fetch(4151, START, END, done::complete);
+		wiki.fetch(4151, PriceHistoryRange.DAY, START, END, done::complete);
 		return done.get(10, TimeUnit.SECONDS);
+	}
+
+	@Test
+	public void eachWindowRequestsItsWikiAveragesAndTrimsBeforePlotting() throws Exception
+	{
+		PriceHistoryRange[] ranges = PriceHistoryRange.values();
+		long[] durations = {86400, 604800, 2592000, 31536000};
+		long[] steps = {300, 3600, 21600, 86400};
+		String[] timesteps = {"5m", "1h", "6h", "24h"};
+		for (int i = 0; i < ranges.length; i++)
+		{
+			long start = END - durations[i];
+			reply = "{\"data\":["
+				+ "{\"timestamp\":" + (start - 1) + ",\"avgHighPrice\":99999999},"
+				+ "{\"timestamp\":" + (start + durations[i] / 2) + ",\"avgHighPrice\":200,\"avgLowPrice\":100},"
+				+ "{\"timestamp\":" + (END + 1) + ",\"avgLowPrice\":99999999}]}";
+			CompletableFuture<PriceSnapshot> done = new CompletableFuture<>();
+			wiki.fetch(4151, ranges[i], start, END, done::complete);
+			PriceSnapshot snapshot = done.get(10, TimeUnit.SECONDS);
+			assertEquals("/api/v1/osrs/timeseries?timestep=" + timesteps[i] + "&id=4151", targets.get(i));
+			assertEquals(steps[i], snapshot.stepSec);
+			assertEquals(start, snapshot.startSec);
+			assertEquals(END, snapshot.endSec);
+			PriceHistoryPlot plot = PriceHistoryPlot.of(new java.awt.Rectangle(0, 0, 100, 120), snapshot);
+			assertEquals(0.0, plot.x(start), 0.0);
+			assertEquals(100.0, plot.x(END), 0.0);
+			assertEquals(10.0, plot.y(200), 0.0);
+			assertEquals(110.0, plot.y(100), 0.0);
+			assertEquals(Integer.valueOf(200), plot.hover(50, 60).high);
+		}
 	}
 
 	@Test

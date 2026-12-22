@@ -1,6 +1,7 @@
 package com.qualityflippingalgorithm;
 
 import com.qualityflippingalgorithm.history.PriceHistoryMode;
+import com.qualityflippingalgorithm.history.PriceHistoryRange;
 import com.qualityflippingalgorithm.ui.StatsWindow;
 import com.qualityflippingalgorithm.ui.TradeHorizonTier;
 import java.awt.event.KeyEvent;
@@ -134,11 +135,24 @@ public interface QfaConfig extends Config
 	@ConfigItem(
 		keyName = "priceHistoryMode",
 		name = "Price history",
-		description = "Auto shows one day of OSRS Wiki prices in the chatbox when setting up or inspecting a GE offer, unless Flipping Utilities shows its offer chart. Off hides it and sends no requests",
+		description = "Auto shows OSRS Wiki price history in the chatbox when setting up or inspecting a GE offer, unless Flipping Utilities shows its offer chart. Off hides it and sends no requests",
 		position = 15
 	)
 	default PriceHistoryMode priceHistoryMode()
 	{
 		return PriceHistoryMode.AUTO;
+	}
+
+	/** The last range chosen in the Chatbox, persisted across client restarts. */
+	@ConfigItem(
+		keyName = "priceHistoryRange",
+		name = "Price history range",
+		description = "Time range shown in the Chatbox price history graph",
+		hidden = true,
+		position = 16
+	)
+	default PriceHistoryRange priceHistoryRange()
+	{
+		return PriceHistoryRange.DAY;
 	}
 }

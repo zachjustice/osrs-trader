@@ -4,6 +4,7 @@ import com.qualityflippingalgorithm.QfaConfig;
 import java.awt.Rectangle;
 import java.util.concurrent.Executor;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 import javax.annotation.Nullable;
@@ -11,11 +12,12 @@ import javax.inject.Inject;
 import javax.inject.Singleton;
 import net.runelite.api.Client;
 import net.runelite.client.callback.ClientThread;
+import net.runelite.client.config.ConfigManager;
 
 /**
  * Owns the Price History graph's offer view on the client thread. Game
- * ticks open a view and request the trailing day once when the graph
- * may show. Prompts and Item Search hide the graph but keep its snapshot.
+ * ticks open a view and request each selected range once when the graph
+ * may show. Prompts and Item Search hide the graph but keep its snapshots.
  * Client ticks and rendered frames also discard the view on item or slot change
  * or exit, so a quick reopen cannot reuse an earlier reply. Game ticks
  * close the view on Off or when yielding to another graph.
@@ -24,26 +26,28 @@ import net.runelite.client.callback.ClientThread;
 @Singleton
 public class ChatboxPriceHistory
 {
-	static final long DAY_SEC = 24 * 60 * 60;
-
 	private final Client client;
 	private final Supplier<PriceHistoryMode> mode;
 	private final BooleanSupplier otherGraphShowing;
 	private final PriceHistorySource source;
 	private final Executor clientThread;
 	private final LongSupplier nowSec;
+	private final Supplier<PriceHistoryRange> selectedRange;
+	private final Consumer<PriceHistoryRange> saveRange;
 	private PriceHistoryView view = PriceHistoryView.initial();
 
 	@Inject
 	public ChatboxPriceHistory(Client client, QfaConfig config, OtherPriceGraphs otherGraphs,
-		WikiPriceHistory source, ClientThread clientThread)
+		WikiPriceHistory source, ClientThread clientThread, ConfigManager configManager)
 	{
 		this(client, config::priceHistoryMode, otherGraphs::showing, source, clientThread::invokeLater,
-			() -> System.currentTimeMillis() / 1000);
+			() -> System.currentTimeMillis() / 1000, config::priceHistoryRange,
+			range -> configManager.setConfiguration(QfaConfig.GROUP, "priceHistoryRange", range));
 	}
 
 	ChatboxPriceHistory(Client client, Supplier<PriceHistoryMode> mode, BooleanSupplier otherGraphShowing,
-		PriceHistorySource source, Executor clientThread, LongSupplier nowSec)
+		PriceHistorySource source, Executor clientThread, LongSupplier nowSec,
+		Supplier<PriceHistoryRange> selectedRange, Consumer<PriceHistoryRange> saveRange)
 	{
 		this.client = client;
 		this.mode = mode;
@@ -51,6 +55,8 @@ public class ChatboxPriceHistory
 		this.source = source;
 		this.clientThread = clientThread;
 		this.nowSec = nowSec;
+		this.selectedRange = selectedRange;
+		this.saveRange = saveRange;
 	}
 
 	/** Client thread, once per game tick. */
@@ -72,18 +78,14 @@ public class ChatboxPriceHistory
 			close();
 			return;
 		}
-		PriceHistoryView opened = view.open(screen);
-		if (opened != view)
-		{
-			view = opened;
-			request(opened);
-		}
+		view = view.open(screen);
+		request(selectedRange.get());
 	}
 
 	/** Observe exits between game ticks even when the overlay skips a frame. */
 	public void checkSelection()
 	{
-		if (view.stage != PriceHistoryView.Stage.CLOSED)
+		if (!view.isClosed())
 		{
 			discardIfChanged(OfferScreen.read(client));
 		}
@@ -103,12 +105,30 @@ public class ChatboxPriceHistory
 		view = view.close();
 	}
 
-	private void request(PriceHistoryView requested)
+	private void request(PriceHistoryRange range)
 	{
+		if (view.requested(range))
+		{
+			return;
+		}
+		view = view.request(range);
 		long end = nowSec.getAsLong();
-		long generation = requested.generation;
-		source.fetch(requested.offer.itemId, end - DAY_SEC, end,
-			snapshot -> clientThread.execute(() -> view = view.receive(generation, snapshot)));
+		long generation = view.generation;
+		source.fetch(view.offer.itemId, range, end - range.durationSec, end,
+			snapshot -> clientThread.execute(() -> view = view.receive(generation, range, snapshot)));
+	}
+
+	/** Mouse input is marshalled onto the client thread and scoped to the drawn offer. */
+	void selectRange(Frame drawn, PriceHistoryRange range)
+	{
+		clientThread.execute(() -> {
+			Frame current = frame();
+			if (current != null && current.generation == drawn.generation && !otherGraphShowing.getAsBoolean())
+			{
+				saveRange.accept(range);
+				request(range);
+			}
+		});
 	}
 
 	/**
@@ -118,30 +138,35 @@ public class ChatboxPriceHistory
 	@Nullable
 	Frame frame()
 	{
-		if (view.stage == PriceHistoryView.Stage.CLOSED || mode.get() != PriceHistoryMode.AUTO)
+		if (view.isClosed() || mode.get() != PriceHistoryMode.AUTO)
 		{
 			return null;
 		}
 		OfferScreen screen = OfferScreen.read(client);
 		discardIfChanged(screen);
 		Rectangle area = OfferScreen.chatArea(client);
-		if (view.stage == PriceHistoryView.Stage.CLOSED || area == null)
+		if (view.isClosed() || area == null)
 		{
 			return null;
 		}
-		return new Frame(area, view.snapshot);
+		PriceHistoryRange range = selectedRange.get();
+		return new Frame(area, view.generation, range, view.snapshot(range));
 	}
 
 	/** The Chatbox area and the snapshot, null while loading. */
 	static final class Frame
 	{
 		final Rectangle area;
+		final long generation;
+		final PriceHistoryRange range;
 		@Nullable
 		final PriceSnapshot snapshot;
 
-		Frame(Rectangle area, @Nullable PriceSnapshot snapshot)
+		Frame(Rectangle area, long generation, PriceHistoryRange range, @Nullable PriceSnapshot snapshot)
 		{
 			this.area = area;
+			this.generation = generation;
+			this.range = range;
 			this.snapshot = snapshot;
 		}
 	}

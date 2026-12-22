@@ -20,8 +20,10 @@ public class PriceHistoryOverlayTest
 	private final OfferScreenFixture screen = new OfferScreenFixture();
 	private PriceSnapshot reply = PriceSnapshot.of(NOW - 86_400, NOW, 300, Arrays.asList(
 		new PricePoint(NOW - 600, 120, 100), new PricePoint(NOW - 300, null, 105), new PricePoint(NOW, 130, null)));
+	private PriceHistoryRange range = PriceHistoryRange.DAY;
 	private final ChatboxPriceHistory history = new ChatboxPriceHistory(screen.client, () -> PriceHistoryMode.AUTO,
-		() -> false, (itemId, start, end, done) -> done.accept(reply), Runnable::run, () -> NOW);
+		() -> false, (itemId, selected, start, end, done) -> done.accept(reply), Runnable::run, () -> NOW,
+		() -> range, selected -> range = selected);
 	private final PriceHistoryOverlay overlay = new PriceHistoryOverlay(screen.client, history);
 	private final BufferedImage canvas = new BufferedImage(800, 600, BufferedImage.TYPE_INT_ARGB);
 
@@ -41,6 +43,38 @@ public class PriceHistoryOverlayTest
 	private static MouseEvent press(int x, int y)
 	{
 		return new MouseEvent(new Canvas(), MouseEvent.MOUSE_PRESSED, 0, 0, x, y, 1, false, MouseEvent.BUTTON1);
+	}
+
+	@Test
+	public void longRangeHoverStaysInsideTheSmallestChatbox()
+	{
+		screen.chatboxBounds.setBounds(200, 338, OfferScreen.MIN_WIDTH, 165);
+		range = PriceHistoryRange.YEAR;
+		reply = PriceSnapshot.of(NOW - 31536000, NOW, 86400, Arrays.asList(
+			new PricePoint(NOW - 15768000, 2147483647, 2147483640)));
+		history.update();
+		screen.mouse = new Point(400, 410);
+		render();
+		for (int x = 0; x < screen.chatboxBounds.x; x++)
+		{
+			for (int y = 338; y < 480; y++)
+			{
+				assertEquals("hover must not draw left of the Chatbox", 0, canvas.getRGB(x, y));
+			}
+		}
+	}
+
+	@Test
+	public void rangeButtonsConsumeClicksAndWorkWhenHistoryIsUnavailable()
+	{
+		reply = PriceSnapshot.unavailable(NOW - 86400, NOW, 300);
+		history.update();
+		render();
+		assertTrue(overlay.clickGuard().mousePressed(press(200, 345)).isConsumed());
+		assertEquals(PriceHistoryRange.WEEK, range);
+		render();
+		assertTrue(overlay.clickGuard().mousePressed(press(470, 345)).isConsumed());
+		assertEquals(PriceHistoryRange.YEAR, range);
 	}
 
 	@Test

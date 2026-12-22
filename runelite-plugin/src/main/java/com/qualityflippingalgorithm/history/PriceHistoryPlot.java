@@ -17,6 +17,8 @@ import javax.annotation.Nullable;
  */
 final class PriceHistoryPlot
 {
+	private static final DateTimeFormatter MONTH_DAY = DateTimeFormatter.ofPattern("MMM d");
+	private static final DateTimeFormatter DATE_TIME = DateTimeFormatter.ofPattern("MMM d HH:mm");
 	private static final DateTimeFormatter HOUR_MINUTE = DateTimeFormatter.ofPattern("HH:mm");
 	// A plain hyphen: the RuneScape small font has no en dash glyph.
 	static final String MISSING = "-";
@@ -104,9 +106,33 @@ final class PriceHistoryPlot
 		return Collections.unmodifiableList(axis.ticks());
 	}
 
+	String axisTime(long timestampSec, ZoneId zone)
+	{
+		return (multiDay() ? MONTH_DAY : HOUR_MINUTE)
+			.format(Instant.ofEpochSecond(timestampSec).atZone(zone));
+	}
+
+	String intervalText(PricePoint point, ZoneId zone)
+	{
+		String date = multiDay()
+			? DATE_TIME.format(Instant.ofEpochSecond(point.timestampSec).atZone(zone))
+			: time(point.timestampSec, zone);
+		return hoverText(point, date);
+	}
+
+	private boolean multiDay()
+	{
+		return snapshot.endSec - snapshot.startSec > PriceHistoryRange.DAY.durationSec;
+	}
+
 	static String hoverText(PricePoint point, ZoneId zone)
 	{
-		return time(point.timestampSec, zone) + "   Insta-buy " + gp(point.high) + "   Insta-sell " + gp(point.low);
+		return hoverText(point, time(point.timestampSec, zone));
+	}
+
+	private static String hoverText(PricePoint point, String date)
+	{
+		return date + "   Insta-buy " + gp(point.high) + "   Insta-sell " + gp(point.low);
 	}
 
 	static String time(long timestampSec, ZoneId zone)
