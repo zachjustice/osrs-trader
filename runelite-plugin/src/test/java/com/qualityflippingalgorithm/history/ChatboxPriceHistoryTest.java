@@ -215,6 +215,23 @@ public class ChatboxPriceHistoryTest
 	}
 
 	@Test
+	public void exitBetweenRenderedFramesInvalidatesTheRequestEvenForTheSameItem()
+	{
+		history.update();
+		Request first = requests.get(0);
+		screen.showOverview();
+		history.checkSelection();
+		screen.showSetup(4151);
+		history.update();
+
+		assertEquals(2, requests.size());
+		PriceSnapshot current = requests.get(1).reply(120, 115);
+		first.reply(110, 100);
+		runClientThread();
+		assertSame(current, shown());
+	}
+
+	@Test
 	public void lateReplyFromAnEarlierViewOfTheSameItemIsIgnored()
 	{
 		history.update();

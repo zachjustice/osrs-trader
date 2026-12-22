@@ -45,17 +45,27 @@ final class OfferSetupScreen
 		this.area = area;
 	}
 
-	static OfferSetupScreen read(Client client)
+	static int selectedItem(Client client)
 	{
 		Widget offer = client.getWidget(GE_GROUP, GE_OFFER_CONTAINER_CHILD);
 		if (offer == null || offer.isHidden())
 		{
-			return NONE;
+			return NO_ITEM;
 		}
 		Widget type = offer.getChild(GE_OFFER_TYPE_CHILD);
 		String label = type != null ? type.getText() : null;
 		int itemId = client.getVarpValue(VARP_CURRENT_GE_ITEM);
 		if (!BUY_OFFER_LABEL.equals(label) && !SELL_OFFER_LABEL.equals(label) || itemId < 1)
+		{
+			return NO_ITEM;
+		}
+		return itemId;
+	}
+
+	static OfferSetupScreen read(Client client)
+	{
+		int itemId = selectedItem(client);
+		if (itemId == NO_ITEM)
 		{
 			return NONE;
 		}

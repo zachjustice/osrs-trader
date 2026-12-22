@@ -643,6 +643,7 @@ public class QfaPlugin extends Plugin
 	@Subscribe
 	public void onClientTick(ClientTick event)
 	{
+		priceHistory.checkSelection();
 		typingInChat = client.getVarcIntValue(VARC_CHATBOX_STATE_INDEX) == 0 && ChatInput.hasTypedText(client);
 	}
 

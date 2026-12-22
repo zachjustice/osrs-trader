@@ -13,13 +13,13 @@ import net.runelite.api.Client;
 import net.runelite.client.callback.ClientThread;
 
 /**
- * Owns the Price History graph's offer view on the client thread. Each
- * tick it opens a view and sends one request for the trailing day when
- * the graph may show, keeps the snapshot while a prompt or Item Search
- * hides it, and discards it on item change, exit, Off or yielding to
- * another graph. There is no timer or refresh: a view loads once, and only
- * a new view sends another request. Replies hop to the client thread and
- * apply only to the view that sent them.
+ * Owns the Price History graph's offer view on the client thread. Game
+ * ticks open a view and request the trailing day once when the graph
+ * may show. Prompts and Item Search hide the graph but keep its snapshot.
+ * Client ticks and rendered frames also discard the view on item change
+ * or exit, so a quick reopen cannot reuse an earlier reply. Game ticks
+ * close the view on Off or when yielding to another graph.
+ * Replies apply on the client thread only to the requesting view.
  */
 @Singleton
 public class ChatboxPriceHistory
@@ -62,10 +62,7 @@ public class ChatboxPriceHistory
 			close();
 			return;
 		}
-		if (view.stage != PriceHistoryView.Stage.CLOSED && view.itemId != screen.itemId)
-		{
-			close();
-		}
+		discardIfChanged(screen.itemId);
 		if (screen.area == null)
 		{
 			return;
@@ -80,6 +77,23 @@ public class ChatboxPriceHistory
 		{
 			view = opened;
 			request(opened);
+		}
+	}
+
+	/** Observe exits between game ticks even when the overlay skips a frame. */
+	public void checkSelection()
+	{
+		if (view.stage != PriceHistoryView.Stage.CLOSED)
+		{
+			discardIfChanged(OfferSetupScreen.selectedItem(client));
+		}
+	}
+
+	private void discardIfChanged(int itemId)
+	{
+		if (view.itemId != itemId)
+		{
+			close();
 		}
 	}
 
@@ -109,12 +123,8 @@ public class ChatboxPriceHistory
 			return null;
 		}
 		OfferSetupScreen screen = OfferSetupScreen.read(client);
-		if (screen.itemId != view.itemId)
-		{
-			close();
-			return null;
-		}
-		if (screen.area == null)
+		discardIfChanged(screen.itemId);
+		if (view.stage == PriceHistoryView.Stage.CLOSED || screen.area == null)
 		{
 			return null;
 		}
