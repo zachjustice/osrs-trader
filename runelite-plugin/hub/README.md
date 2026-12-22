@@ -30,12 +30,11 @@ rules. Run `runelite-plugin/hub/test.sh` for a disposable local mirror test.
 
 ## Maintainer decisions on #947
 
-- Review [the proposed BSD 2-Clause terms](BSD-2-Clause.proposed), holder
-  and year. The proposal grants no license. If approved, copy it to
-  `runelite-plugin/LICENSE` and commit it with the plugin. Scope approval
-  to the plugin and icon. Leave server and web licensing unchanged.
+The [BSD 2-Clause license](../LICENSE) applies to the QFA plugin only.
+Server and web code remain outside its scope.
+
 - Check redistribution rights to the icon introduced in 29d1e8b1 and
-  the installed binaries referenced in the [provenance notes](../README.md#third-party-references).
+  the installed binaries referenced in the [provenance notes](../README.md#license-and-third-party-references).
   The exact installed revisions are unknown. Compare the retained constants
   and implementation with upstream. The bundled notices pin the upstream
   license texts reviewed, not the binaries. Preserve them in source and

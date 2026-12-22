@@ -74,7 +74,10 @@ The mirror contains only the source for the Hub's standard build.
    `Filepath.Unchecked`, `auth/CallbackListener` for loopback handling and
    `offers/` for queued uploads.
 
-## Third-party references
+## License and third-party references
+
+The QFA plugin is available under the [BSD 2-Clause license](LICENSE).
+This license covers the plugin only. The server and website are separate.
 
 `GeSearchSuggestion` uses widget constants and script parameters from
 Flipping Copilot's GePreviousSearch. `OfferFiller` references Flipping
