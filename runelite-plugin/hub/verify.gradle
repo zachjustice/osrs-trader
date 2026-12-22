@@ -32,6 +32,11 @@ tasks.register('verifyHub') {
             assert image.width <= 48 && image.height <= 72
         }
         new java.util.jar.JarFile(artifact).withCloseable { archive ->
+            if (file('LICENSE').isFile()) {
+                def license = archive.getJarEntry('META-INF/QFA-LICENSE.txt')
+                assert license != null : 'Missing QFA license'
+                assert archive.getInputStream(license).bytes == file('LICENSE').bytes
+            }
             fileTree('src/main/resources').visit { resource ->
                 if (!resource.directory) {
                     def entry = archive.getJarEntry(resource.path)

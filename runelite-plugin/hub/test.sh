@@ -22,7 +22,8 @@ git add .
 git commit -qm licensed
 echo 'dirty' > "$plugin/README.md"
 "$hub/preflight.sh" HEAD "$work/export"
-diff -r -x LICENSE "$work/unlicensed" "$work/export"
+diff -r -x LICENSE -x QFA-LICENSE.txt "$work/unlicensed" "$work/export"
+cmp "$work/export/LICENSE" "$work/export/src/main/resources/META-INF/QFA-LICENSE.txt"
 cd "$work/export"
 [[ ! -e web.go && ! -e src/main/resources/state.db && ! -e src/main/java/logs.txt ]]
 [[ ! -e gradle && ! -e build && ! -e src/test ]]

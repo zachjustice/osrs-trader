@@ -20,6 +20,7 @@ fi
 cp "$out/$icon" "$out/icon.png"
 if git cat-file -e "$revision:runelite-plugin/LICENSE" 2>/dev/null; then
     git show "$revision:runelite-plugin/LICENSE" > "$out/LICENSE"
+    cp "$out/LICENSE" "$out/src/main/resources/META-INF/QFA-LICENSE.txt"
 fi
 
 # Compile exactly the exported tree with the selected revision's verified dependencies.
