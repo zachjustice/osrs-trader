@@ -188,8 +188,11 @@ public class ChatboxPriceHistoryTest
 		screen.inspect(3, GrandExchangeOfferState.BUYING, 1603);
 		history.update();
 		assertEquals(2, requests.size());
-		PriceSnapshot current = requests.get(1).reply(120, 110);
 		requests.get(0).reply(100, 90);
+		runClientThread();
+		assertNull("the reopened slot is still loading", history.frame().snapshot);
+
+		PriceSnapshot current = requests.get(1).reply(120, 110);
 		runClientThread();
 		assertSame(current, shown());
 
