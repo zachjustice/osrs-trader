@@ -1,5 +1,6 @@
 package com.qualityflippingalgorithm.history;
 
+import java.awt.Rectangle;
 import java.util.function.Predicate;
 import javax.annotation.Nullable;
 import javax.inject.Inject;
@@ -65,6 +66,14 @@ public class OtherPriceGraphs
 			return Conflict.UNSAFE;
 		}
 		return flipping ? Conflict.FLIPPING_UTILITIES : Conflict.NONE;
+	}
+
+	static void coverFlippingUtilities(Rectangle area)
+	{
+		// The chart starts 5px down, draws up to 210px including padding,
+		// then strokes the bottom edge. Cover its price targets too.
+		int chartHeight = Math.min(area.height + OfferScreen.CHAT_BUTTONS_HEIGHT, 210);
+		area.height = Math.max(area.height, chartHeight + 6);
 	}
 
 	static boolean offerChartEnabled(boolean active, @Nullable String stored)

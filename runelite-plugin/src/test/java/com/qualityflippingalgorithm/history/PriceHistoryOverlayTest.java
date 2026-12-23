@@ -126,6 +126,44 @@ public class PriceHistoryOverlayTest
 	}
 
 	@Test
+	public void stretchedCoordinatesAreTranslatedBeforePriceClicksAreBlocked()
+	{
+		screen.stretched = true;
+		mouse.registerMouseListener(new MouseAdapter()
+		{
+			@Override
+			public MouseEvent mousePressed(MouseEvent event)
+			{
+				return press(event.getX() / 2, event.getY() / 2);
+			}
+		});
+		mouse.registerMouseListener(new MouseAdapter()
+		{
+			@Override
+			public MouseEvent mousePressed(MouseEvent event)
+			{
+				assertEquals(200, event.getY());
+				return event;
+			}
+		});
+		mode = PriceHistoryMode.OVERRIDE;
+		competitors.add(new OfferGraphChartOverlay());
+		history.update();
+		render();
+		assertTrue(mouse.processMousePressed(press(400, 690)).isConsumed());
+		assertEquals(PriceHistoryRange.WEEK, range);
+		assertFalse(mouse.processMousePressed(press(400, 400)).isConsumed());
+	}
+
+	@Test
+	public void autoExplainsUnsafeConflicts()
+	{
+		competitors.add(new ChatboxPriceGraphOverlay());
+		history.update();
+		assertEquals(1, screen.messages);
+	}
+
+	@Test
 	public void unsafeGraphAppearingBetweenTicksReleasesInputAndExplainsOnce()
 	{
 		mode = PriceHistoryMode.OVERRIDE;
