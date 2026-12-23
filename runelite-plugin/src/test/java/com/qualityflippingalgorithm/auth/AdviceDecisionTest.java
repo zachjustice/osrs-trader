@@ -178,7 +178,7 @@ public class AdviceDecisionTest
 		set("offerFiller", new OfferFiller(client));
 		// The fake client has no offer setup widgets, so game ticks never request Wiki history.
 		set("priceHistory", new ChatboxPriceHistory(client, config,
-			new OtherPriceGraphs(null, configManager), null, immediate, configManager));
+			new OtherPriceGraphs(null, configManager, null), null, immediate, configManager));
 		// The Sidebar the plugin builds, so Skip and the picker reach its own handlers.
 		onEdt("initializeSidebar");
 		panel = (QfaPanel) get("panel");

@@ -124,7 +124,7 @@ public interface QfaConfig extends Config
 	@ConfigItem(
 		keyName = "priceHistoryMode",
 		name = "Price history",
-		description = "Auto shows OSRS Wiki price history in the chatbox when setting up or inspecting a GE offer, unless Flipping Utilities shows its offer chart. Off hides it and sends no requests",
+		description = "Auto shows OSRS Wiki price history in the chatbox when setting up or inspecting a GE offer, unless another graph is active. Override covers Flipping Utilities when safe. Off hides history and sends no requests",
 		position = 15
 	)
 	default PriceHistoryMode priceHistoryMode()
