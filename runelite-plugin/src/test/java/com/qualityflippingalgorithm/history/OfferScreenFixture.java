@@ -18,6 +18,7 @@ final class OfferScreenFixture
 	private Screen screen = Screen.SETUP;
 	private final GrandExchangeOffer[] offers = new GrandExchangeOffer[8];
 	int selectedSlot;
+	int messages;
 	String offerType = "Buy offer";
 	int itemId = 4151;
 	int chatboxState;
@@ -34,6 +35,7 @@ final class OfferScreenFixture
 		new Class<?>[] {Client.class}, (proxy, method, args) -> {
 			switch (method.getName())
 			{
+				case "addChatMessage": messages++; return null;
 				case "getWidget":
 					if (args.length == 1 && (Integer) args[0] == (465 << 16 | 15))
 					{

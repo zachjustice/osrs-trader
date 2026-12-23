@@ -17,6 +17,7 @@ import javax.inject.Inject;
 import javax.inject.Singleton;
 import net.runelite.api.Client;
 import net.runelite.client.input.MouseAdapter;
+import net.runelite.client.input.MouseManager;
 import net.runelite.client.ui.FontManager;
 import net.runelite.client.ui.overlay.Overlay;
 import net.runelite.client.ui.overlay.OverlayLayer;
@@ -28,7 +29,9 @@ import net.runelite.client.ui.overlay.OverlayPosition;
  * untouched; it only draws while no prompt is open. Hovering shows the
  * nearest interval's time and both prices in place of the legend, keeping
  * the full plot visible. Mouse presses inside the graph are consumed, so
- * a click there can never reach anything that changes an offer.
+ * the Flipping Utilities chart underneath cannot set an offer price.
+ * The input guard lives only while the graph is visible. Client ticks
+ * release it even when a prompt opens between rendered frames.
  */
 @Singleton
 public class PriceHistoryOverlay extends Overlay
@@ -36,7 +39,7 @@ public class PriceHistoryOverlay extends Overlay
 	static final String NO_TRADES = "No trades";
 	static final String UNAVAILABLE = "History unavailable";
 
-	private static final Color BACKGROUND = new Color(0x2B, 0x25, 0x1C, 235);
+	private static final Color BACKGROUND = new Color(0x2B, 0x25, 0x1C);
 	private static final Color GRID = new Color(255, 255, 255, 40);
 	private static final Color TEXT = new Color(0xFF, 0x98, 0x1F);
 	private static final Color MUTED = new Color(0xC8, 0xC8, 0xC8);
@@ -48,6 +51,7 @@ public class PriceHistoryOverlay extends Overlay
 	private final ChatboxPriceHistory history;
 	// The area drawn last frame, read by the mouse listener on the AWT thread.
 	private volatile Controls drawn;
+	private MouseManager mouse;
 
 	private final MouseAdapter clickGuard = new MouseAdapter()
 	{
@@ -89,13 +93,50 @@ public class PriceHistoryOverlay extends Overlay
 		this.client = client;
 		this.history = history;
 		setPosition(OverlayPosition.DYNAMIC);
-		setLayer(OverlayLayer.ABOVE_WIDGETS);
+		setLayer(OverlayLayer.ALWAYS_ON_TOP);
 	}
 
-	/** Register with MouseManager while the overlay is added. */
-	public MouseAdapter clickGuard()
+	public void checkSelection()
 	{
-		return clickGuard;
+		if (drawn == null)
+		{
+			history.checkSelection();
+		}
+		else if (history.frame() == null)
+		{
+			show(null);
+		}
+	}
+
+	public synchronized void start(MouseManager mouse)
+	{
+		this.mouse = mouse;
+	}
+
+	public synchronized void stop()
+	{
+		show(null);
+		mouse = null;
+	}
+
+	// Stretched Mode inserts its coordinate translator at zero. Keep it ahead
+	// of the guard, which must run before ordinary listeners like Flipping Utilities.
+	private synchronized boolean show(Controls controls)
+	{
+		if (mouse == null)
+		{
+			return false;
+		}
+		if (drawn == null && controls != null)
+		{
+			mouse.registerMouseListener(client.isStretchedEnabled() ? 1 : 0, clickGuard);
+		}
+		else if (drawn != null && controls == null)
+		{
+			mouse.unregisterMouseListener(clickGuard);
+		}
+		drawn = controls;
+		return controls != null;
 	}
 
 	private static MouseEvent consumeInside(MouseEvent event, Controls controls)
@@ -113,18 +154,21 @@ public class PriceHistoryOverlay extends Overlay
 		ChatboxPriceHistory.Frame frame = history.frame();
 		if (frame == null)
 		{
-			drawn = null;
+			show(null);
 			return null;
 		}
 		Rectangle area = frame.area;
 		graphics.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
 		graphics.setFont(FontManager.getRunescapeSmallFont());
-		graphics.setColor(BACKGROUND);
-		graphics.fill(area);
 		FontMetrics metrics = graphics.getFontMetrics();
 		int line = metrics.getHeight();
 		Controls controls = new Controls(frame, line + PAD);
-		drawn = controls;
+		if (!show(controls))
+		{
+			return null;
+		}
+		graphics.setColor(BACKGROUND);
+		graphics.fill(area);
 		for (PriceHistoryRange range : PriceHistoryRange.values())
 		{
 			Rectangle button = controls.button(range);

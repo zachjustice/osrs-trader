@@ -1,35 +1,70 @@
 package com.qualityflippingalgorithm.history;
 
+import java.util.function.Predicate;
 import javax.annotation.Nullable;
 import javax.inject.Inject;
 import javax.inject.Singleton;
 import net.runelite.client.config.ConfigManager;
 import net.runelite.client.plugins.PluginManager;
+import net.runelite.client.ui.overlay.Overlay;
+import net.runelite.client.ui.overlay.OverlayLayer;
+import net.runelite.client.ui.overlay.OverlayManager;
 
 /**
  * Auto yields to a running Flipping Utilities with Offer page charts on.
  * Its FlippingConfig defaults this setting to true. Read only that key so
  * an unrelated chart or quick lookup setting cannot claim the Chatbox.
+ * Only Flipping Utilities has known listener ordering. Treat other likely
+ * offer graphs conservatively because MouseManager cannot inspect priority.
  */
 @Singleton
 public class OtherPriceGraphs
 {
+	enum Conflict { NONE, FLIPPING_UTILITIES, UNSAFE }
+
+	private final OverlayManager overlays;
 	private final PluginManager pluginManager;
 	private final ConfigManager configManager;
 
 	@Inject
-	public OtherPriceGraphs(PluginManager pluginManager, ConfigManager configManager)
+	public OtherPriceGraphs(PluginManager pluginManager, ConfigManager configManager, OverlayManager overlays)
 	{
+		this.overlays = overlays;
 		this.pluginManager = pluginManager;
 		this.configManager = configManager;
 	}
 
-	public boolean showing()
+	Conflict conflict()
 	{
 		boolean active = pluginManager.getPlugins().stream().anyMatch(plugin ->
 			plugin.getClass().getName().equals("com.flippingutilities.controller.FlippingPlugin")
 				&& pluginManager.isPluginActive(plugin));
-		return offerChartEnabled(active, configManager.getConfiguration("flipping", "offerPageChartEnabled"));
+		return detect(offerChartEnabled(active, configManager.getConfiguration("flipping", "offerPageChartEnabled")),
+			overlays::anyMatch);
+	}
+
+	interface Overlays
+	{
+		boolean anyMatch(Predicate<Overlay> predicate);
+	}
+
+	static Conflict detect(boolean flipping, Overlays overlays)
+	{
+		if (overlays.anyMatch(overlay -> {
+			Class<?> type = overlay.getClass();
+			if (type.getName().equals("com.flippingutilities.ui.widgets.OfferGraphChartOverlay"))
+			{
+				return flipping && overlay.getLayer() != OverlayLayer.ABOVE_WIDGETS;
+			}
+			String name = type.getSimpleName();
+			return !(overlay instanceof PriceHistoryOverlay)
+				&& (name.contains("Chatbox") || name.contains("Offer") || name.contains("Price"))
+				&& (name.contains("Chart") || name.contains("Graph") || name.contains("PriceHistory"));
+		}))
+		{
+			return Conflict.UNSAFE;
+		}
+		return flipping ? Conflict.FLIPPING_UTILITIES : Conflict.NONE;
 	}
 
 	static boolean offerChartEnabled(boolean active, @Nullable String stored)

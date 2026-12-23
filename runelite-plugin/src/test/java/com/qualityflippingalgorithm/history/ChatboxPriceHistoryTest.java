@@ -25,7 +25,7 @@ public class ChatboxPriceHistoryTest
 	private boolean otherGraph;
 	private PriceHistoryRange savedRange = PriceHistoryRange.DAY;
 	private long now = NOW;
-	private final ChatboxPriceHistory history = new ChatboxPriceHistory(screen.client, () -> mode, () -> otherGraph,
+	private final ChatboxPriceHistory history = new ChatboxPriceHistory(screen.client, () -> mode, () -> otherGraph ? OtherPriceGraphs.Conflict.FLIPPING_UTILITIES : OtherPriceGraphs.Conflict.NONE,
 		(itemId, range, start, end, done) -> requests.add(new Request(itemId, start, end, done)), clientThread::add, () -> now,
 		() -> savedRange, range -> savedRange = range);
 
@@ -78,7 +78,7 @@ public class ChatboxPriceHistoryTest
 		runClientThread();
 		assertEquals(NOW - 31536000, requests.get(2).start);
 
-		ChatboxPriceHistory restarted = new ChatboxPriceHistory(screen.client, () -> mode, () -> otherGraph,
+		ChatboxPriceHistory restarted = new ChatboxPriceHistory(screen.client, () -> mode, () -> otherGraph ? OtherPriceGraphs.Conflict.FLIPPING_UTILITIES : OtherPriceGraphs.Conflict.NONE,
 			(itemId, range, start, end, done) -> requests.add(new Request(itemId, start, end, done)),
 			clientThread::add, () -> now, () -> savedRange, range -> savedRange = range);
 		restarted.update();
@@ -496,5 +496,23 @@ public class ChatboxPriceHistoryTest
 		history.update();
 		assertNull(history.frame());
 		assertEquals(1, requests.size());
+	}
+
+	@Test
+	public void overrideKeepsRangeControlsUntilAutoYieldsBetweenTicks()
+	{
+		otherGraph = true;
+		mode = PriceHistoryMode.OVERRIDE;
+		history.update();
+		ChatboxPriceHistory.Frame drawn = history.frame();
+		assertNotNull(drawn);
+		history.selectRange(drawn, PriceHistoryRange.WEEK);
+		runClientThread();
+		assertEquals(PriceHistoryRange.WEEK, savedRange);
+		history.selectRange(drawn, PriceHistoryRange.YEAR);
+		mode = PriceHistoryMode.AUTO;
+		assertNull(history.frame());
+		runClientThread();
+		assertEquals(PriceHistoryRange.WEEK, savedRange);
 	}
 }

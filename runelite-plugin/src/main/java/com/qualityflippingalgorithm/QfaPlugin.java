@@ -621,7 +621,7 @@ public class QfaPlugin extends Plugin
 	@Subscribe
 	public void onClientTick(ClientTick event)
 	{
-		priceHistory.checkSelection();
+		priceHistoryOverlay.checkSelection();
 		typingInChat = client.getVarcIntValue(VARC_CHATBOX_STATE_INDEX) == 0 && ChatInput.hasTypedText(client);
 	}
 
@@ -676,8 +676,8 @@ public class QfaPlugin extends Plugin
 		buyOfferHighlighter.register(eventBus);
 		geOverviewHighlighter.register(eventBus);
 		overlayManager.add(shiftedOfferOverlay);
+		priceHistoryOverlay.start(mouseManager);
 		overlayManager.add(priceHistoryOverlay);
-		mouseManager.registerMouseListener(priceHistoryOverlay.clickGuard());
 		offerTracker.register(eventBus);
 		keyManager.registerKeyListener(hotkeyListener);
 
@@ -3220,7 +3220,7 @@ public class QfaPlugin extends Plugin
 		geOverviewHighlighter.unregister(eventBus);
 		overlayManager.remove(shiftedOfferOverlay);
 		overlayManager.remove(priceHistoryOverlay);
-		mouseManager.unregisterMouseListener(priceHistoryOverlay.clickGuard());
+		priceHistoryOverlay.stop();
 		clientThread.invokeLater(priceHistory::close);
 		offerTracker.unregister(eventBus);
 		clientToolbar.removeNavigation(navButton);
