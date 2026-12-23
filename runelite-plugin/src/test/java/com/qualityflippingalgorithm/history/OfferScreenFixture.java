@@ -19,6 +19,7 @@ final class OfferScreenFixture
 	private final GrandExchangeOffer[] offers = new GrandExchangeOffer[8];
 	int selectedSlot;
 	int messages;
+	boolean stretched;
 	String offerType = "Buy offer";
 	int itemId = 4151;
 	int chatboxState;
@@ -35,6 +36,7 @@ final class OfferScreenFixture
 		new Class<?>[] {Client.class}, (proxy, method, args) -> {
 			switch (method.getName())
 			{
+				case "isStretchedEnabled": return stretched;
 				case "addChatMessage": messages++; return null;
 				case "getWidget":
 					if (args.length == 1 && (Integer) args[0] == (465 << 16 | 15))

@@ -85,11 +85,6 @@ public class ChatboxPriceHistory
 
 	private boolean yields(OtherPriceGraphs.Conflict other)
 	{
-		if (mode.get() == PriceHistoryMode.AUTO || other == OtherPriceGraphs.Conflict.NONE)
-		{
-			warned = false;
-			return other != OtherPriceGraphs.Conflict.NONE;
-		}
 		if (other == OtherPriceGraphs.Conflict.UNSAFE)
 		{
 			if (!warned)
@@ -101,7 +96,7 @@ public class ChatboxPriceHistory
 			return true;
 		}
 		warned = false;
-		return false;
+		return other == OtherPriceGraphs.Conflict.FLIPPING_UTILITIES && mode.get() == PriceHistoryMode.AUTO;
 	}
 
 	/** Observe exits between game ticks even when the overlay skips a frame. */
@@ -178,10 +173,7 @@ public class ChatboxPriceHistory
 		}
 		if (other == OtherPriceGraphs.Conflict.FLIPPING_UTILITIES)
 		{
-			// The chart starts 5px down, draws up to 210px including padding,
-			// then strokes the bottom edge. Cover its price targets too.
-			int chartHeight = Math.min(area.height + OfferScreen.CHAT_BUTTONS_HEIGHT, 210);
-			area.height = Math.max(area.height, chartHeight + 6);
+			OtherPriceGraphs.coverFlippingUtilities(area);
 		}
 		PriceHistoryRange range = selectedRange.get();
 		return new Frame(area, view.generation, range, view.snapshot(range));

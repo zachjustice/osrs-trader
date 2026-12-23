@@ -22,10 +22,10 @@ public class ChatboxPriceHistoryTest
 	private final List<Request> requests = new ArrayList<>();
 	private final Deque<Runnable> clientThread = new ArrayDeque<>();
 	private PriceHistoryMode mode = PriceHistoryMode.AUTO;
-	private boolean otherGraph;
+	private OtherPriceGraphs.Conflict conflict = OtherPriceGraphs.Conflict.NONE;
 	private PriceHistoryRange savedRange = PriceHistoryRange.DAY;
 	private long now = NOW;
-	private final ChatboxPriceHistory history = new ChatboxPriceHistory(screen.client, () -> mode, () -> otherGraph ? OtherPriceGraphs.Conflict.FLIPPING_UTILITIES : OtherPriceGraphs.Conflict.NONE,
+	private final ChatboxPriceHistory history = new ChatboxPriceHistory(screen.client, () -> mode, () -> conflict,
 		(itemId, range, start, end, done) -> requests.add(new Request(itemId, start, end, done)), clientThread::add, () -> now,
 		() -> savedRange, range -> savedRange = range);
 
@@ -78,7 +78,7 @@ public class ChatboxPriceHistoryTest
 		runClientThread();
 		assertEquals(NOW - 31536000, requests.get(2).start);
 
-		ChatboxPriceHistory restarted = new ChatboxPriceHistory(screen.client, () -> mode, () -> otherGraph ? OtherPriceGraphs.Conflict.FLIPPING_UTILITIES : OtherPriceGraphs.Conflict.NONE,
+		ChatboxPriceHistory restarted = new ChatboxPriceHistory(screen.client, () -> mode, () -> conflict,
 			(itemId, range, start, end, done) -> requests.add(new Request(itemId, start, end, done)),
 			clientThread::add, () -> now, () -> savedRange, range -> savedRange = range);
 		restarted.update();
@@ -246,12 +246,12 @@ public class ChatboxPriceHistoryTest
 		history.update();
 		assertNull(history.frame());
 		mode = PriceHistoryMode.AUTO;
-		otherGraph = true;
+		conflict = OtherPriceGraphs.Conflict.FLIPPING_UTILITIES;
 		history.update();
 		assertNull(history.frame());
 		assertEquals(0, requests.size());
 
-		otherGraph = false;
+		conflict = OtherPriceGraphs.Conflict.NONE;
 		history.update();
 		Request request = requests.get(0);
 		assertEquals(NOW - 86400, request.start);
@@ -483,16 +483,16 @@ public class ChatboxPriceHistoryTest
 	@Test
 	public void autoYieldsToAnotherGraphWithoutRequestingAndDrawsWhenItIsGone()
 	{
-		otherGraph = true;
+		conflict = OtherPriceGraphs.Conflict.FLIPPING_UTILITIES;
 		history.update();
 		assertEquals(0, requests.size());
 		assertNull(history.frame());
 
-		otherGraph = false;
+		conflict = OtherPriceGraphs.Conflict.NONE;
 		history.update();
 		assertEquals(1, requests.size());
 
-		otherGraph = true;
+		conflict = OtherPriceGraphs.Conflict.FLIPPING_UTILITIES;
 		history.update();
 		assertNull(history.frame());
 		assertEquals(1, requests.size());
@@ -501,7 +501,7 @@ public class ChatboxPriceHistoryTest
 	@Test
 	public void overrideKeepsRangeControlsUntilAutoYieldsBetweenTicks()
 	{
-		otherGraph = true;
+		conflict = OtherPriceGraphs.Conflict.FLIPPING_UTILITIES;
 		mode = PriceHistoryMode.OVERRIDE;
 		history.update();
 		ChatboxPriceHistory.Frame drawn = history.frame();
