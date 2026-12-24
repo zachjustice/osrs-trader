@@ -232,7 +232,6 @@ public class QfaPanel extends PluginPanel
 	@Nullable
 	private AccessGuide.Remedy billingNoticeRemedy;
 
-	private final JLabel fillHint = new JLabel();
 	private final JButton skipButton;
 	private final JButton refreshButton;
 
@@ -771,13 +770,9 @@ public class QfaPanel extends PluginPanel
 		repaint();
 	}
 
-	/** Labels the Skip button and the fill caption with their configured hotkeys; pass null for an unset keybind. */
-	public void setHotkeys(@Nullable String skipKey, @Nullable String fillKey)
+	public void setSkipHotkey(@Nullable String skipKey)
 	{
 		skipButton.setText(skipKey == null ? "Skip" : "Skip  " + skipKey);
-		fillHint.setText(wrapped(fillKey == null
-			? "Click the suggestion in an open price or quantity prompt."
-			: "Click the suggestion or press " + fillKey + " in an open price or quantity prompt."));
 	}
 
 	/** Shows how old the server's shortlist is, from POST /api/recommendations' `score_generated_at_ms`. */
@@ -1228,6 +1223,8 @@ public class QfaPanel extends PluginPanel
 	/** Sidebar actions stay separate from game input. Fill is available inside an open GE prompt. */
 	private JPanel buildActions(Consumer<TradeHorizonTier> onTierChanged)
 	{
+		JLabel fillHint = new JLabel(wrapped("Click the suggestion in an open price or quantity prompt."));
+		fillHint.setToolTipText(PanelTheme.tooltip("Check the number and press Enter to accept it."));
 		fillHint.setFont(PanelTheme.SMALL);
 		fillHint.setForeground(PanelTheme.DIM);
 

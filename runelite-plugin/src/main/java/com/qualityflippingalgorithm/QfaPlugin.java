@@ -433,8 +433,7 @@ public class QfaPlugin extends Plugin
 	// what made this visible. volatile makes the client thread's writes
 	// visible to that EDT reader. Distinct from session's pin/currentItems:
 	// opening an offer screen must never move the pin, it only changes what
-	// the sidebar displays and which item's numbers the fill hotkey/prompt
-	// suggestion label use.
+	// the sidebar displays and which item's numbers the Suggestion line shows.
 	private volatile int viewingItemId = NO_ITEM;
 
 	// On-demand Quote for viewingItemId when the open offer screen's item
@@ -555,24 +554,12 @@ public class QfaPlugin extends Plugin
 				// Some other in-game text box (e.g. the Item Search
 				// screen) currently has keyboard focus -- none of our
 				// remaining hotkeys should fire while the player is just
-				// typing a name into it. The numeric price/quantity
-				// prompt is deliberately excluded from this guard:
-				// fillHotkey is specifically meant to fire while that one
-				// is open.
+				// typing a name into it.
 				return;
 			}
 			if (config.skipHotkey().matches(e))
 			{
 				skip();
-			}
-			else if (fillHotkey().matches(e))
-			{
-				int state = client.getVarcIntValue(VARC_CHATBOX_STATE_INDEX);
-				if ((state == VARC_CHATBOX_STATE_NUMERIC_PROMPT || state == VARC_CHATBOX_STATE_PRICE_PROMPT)
-					&& offerFiller.fillSuggestion())
-				{
-					e.consume();
-				}
 			}
 			else if (config.openWikiHotkey().matches(e))
 			{
@@ -608,9 +595,7 @@ public class QfaPlugin extends Plugin
 	/**
 	 * True while a public/clan/private chat line already holds typed text
 	 * (sampled each ClientTick -- see typingInChat). Varc 5 is 0 for that, so
-	 * isNonNumericPromptOpen() cannot see it. Only set when no prompt is open,
-	 * so the Price/Quantity Prompts (which fillHotkey targets) are never
-	 * affected. See ChatInput for why the first
+	 * isNonNumericPromptOpen() cannot see it. See ChatInput for why the first
 	 * keystroke of a line still gets through.
 	 */
 	private boolean isTypingInChat()
@@ -646,7 +631,7 @@ public class QfaPlugin extends Plugin
 		tradeHorizonTier = savedTier != null ? savedTier : TradeHorizonTier.M480;
 		panel = new QfaPanel(this::skip, this::refresh, this::selectStatsWindow,
 			this::selectTradeHorizonTier, this::onPanelOpened, itemManager, taxConfigCache, offerTracker::heldBuyPrice);
-		panel.setHotkeys(hotkeyLabel(config.skipHotkey()), hotkeyLabel(fillHotkey()));
+		panel.setSkipHotkey(hotkeyLabel(config.skipHotkey()));
 		panel.setStatsRange(statsWindow);
 		panel.setTier(tradeHorizonTier);
 	}
@@ -2444,8 +2429,7 @@ public class QfaPlugin extends Plugin
 	 * the "neither screen open" branch below).
 	 *
 	 * Each tick refreshes the Suggestion line for an open numeric prompt.
-	 * Clear it when the screen, prompt or pricing is unavailable. A redraw
-	 * of unchanged advice preserves an in-flight Fill keypress.
+	 * Clear it when the screen, prompt or pricing is unavailable.
 	 */
 	@Subscribe
 	public void onGameTick(GameTick event)
@@ -2534,9 +2518,8 @@ public class QfaPlugin extends Plugin
 		ViewingPricing pricing = resolveViewingPricing();
 		if (pricing != null)
 		{
-			String hotkeyLabel = hotkeyLabel(fillHotkey());
-			if (offerFiller.labelPricePrompt(pricing.buy, pricing.sell, hotkeyLabel)
-				|| offerFiller.labelQuantityPrompt(pricing.qty, hotkeyLabel))
+			if (offerFiller.labelPricePrompt(pricing.buy, pricing.sell)
+				|| offerFiller.labelQuantityPrompt(pricing.qty))
 			{
 				return;
 			}
@@ -2860,14 +2843,6 @@ public class QfaPlugin extends Plugin
 		return null;
 	}
 
-	/** Enter is reserved for accepting the native prompt. */
-	private Keybind fillHotkey()
-	{
-		Keybind keybind = config.fillHotkey();
-		return keybind.getKeyCode() == KeyEvent.VK_ENTER ? Keybind.NOT_SET : keybind;
-	}
-
-	/** The configured keybind's display text (e.g. "E"), or null if it's unset -- drops the "(...)" suffix in the prompt suggestion label. */
 	@Nullable
 	private static String hotkeyLabel(Keybind keybind)
 	{

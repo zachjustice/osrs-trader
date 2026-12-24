@@ -47,17 +47,6 @@ public interface QfaConfig extends Config
 	}
 
 	@ConfigItem(
-		keyName = "fillHotkey",
-		name = "Fill hotkey",
-		description = "Fill the suggested value in an open GE price or quantity prompt (Enter is reserved for accepting the value)",
-		position = 3
-	)
-	default Keybind fillHotkey()
-	{
-		return Keybind.NOT_SET;
-	}
-
-	@ConfigItem(
 		keyName = "openWikiHotkey",
 		name = "Open wiki hotkey",
 		description = "Open the currently displayed item's OSRS Wiki price page in your default browser",

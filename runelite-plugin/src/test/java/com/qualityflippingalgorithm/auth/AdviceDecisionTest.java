@@ -175,7 +175,7 @@ public class AdviceDecisionTest
 		set("quoteCache", new QuoteCache(config));
 		set("lastBuyPriceCache", new LastBuyPriceCache());
 		set("geSearchSuggestion", new GeSearchSuggestion(client, immediate));
-		set("offerFiller", new OfferFiller(client, immediate));
+		set("offerFiller", new OfferFiller(client));
 		// The fake client has no offer setup widgets, so game ticks never request Wiki history.
 		set("priceHistory", new ChatboxPriceHistory(client, config,
 			new OtherPriceGraphs(null, configManager), null, immediate, configManager));
