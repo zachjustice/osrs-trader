@@ -69,7 +69,7 @@ final class PortfolioPage extends JPanel
 	private final JToggleButton highest = PanelTheme.toggle("High net", "Show the largest gains first.");
 	private final JToggleButton lowest = PanelTheme.toggle("Low net", "Show the largest losses first.");
 	private final HistoryCard history;
-	private final StatsCard stats = new StatsCard();
+	private final StatsCard stats;
 	private final JPanel results = new JPanel(new BorderLayout());
 	private SidebarPage page = SidebarPage.HISTORY;
 	private HistoryCard.View view = HistoryCard.View.ITEMS;
@@ -82,11 +82,16 @@ final class PortfolioPage extends JPanel
 	private long sessionStartMs;
 	private boolean settingText;
 
-	PortfolioPage(Consumer<StatsWindow> select, BiConsumer<Integer, String> open, @Nullable ItemManager manager)
+	PortfolioPage(Consumer<StatsWindow> select, BiConsumer<Integer, String> open,
+		Runnable showHistory, @Nullable ItemManager manager)
 	{
 		super(new BorderLayout(0, 5));
 		this.select = select;
 		history = new HistoryCard(open, manager);
+		stats = new StatsCard(open, () -> {
+			choose(HistoryCard.View.TRADES, sort);
+			showHistory.run();
+		});
 		picker = new PeriodPicker(this::pick);
 		setOpaque(false);
 		JPanel controls = new JPanel(new BorderLayout(0, 4));
@@ -258,6 +263,7 @@ final class PortfolioPage extends JPanel
 	void reset()
 	{
 		previous = null;
+		stats.reset();
 		setFilter(ItemFilter.ALL);
 		showStats(StatsWindow.W1, null);
 		choose(HistoryCard.View.ITEMS, HistoryResults.Sort.RECENT);
@@ -301,7 +307,7 @@ final class PortfolioPage extends JPanel
 			HistoryResults selected = ledger.results(start, filter, sort);
 			if (page == SidebarPage.STATS)
 			{
-				stats.showStats(selected.totals);
+				stats.display(selected, start, nowMs, window);
 			}
 			else
 			{

@@ -339,6 +339,10 @@ public class PanelPreview
 			showBuy(panel, item);
 			showStats(panel, mode, stats, now);
 			panel.navigate(SidebarPage.STATS);
+			if ("stats-volume".equals(mode))
+			{
+				SidebarFixture.button(panel, "Units sold").doClick(0);
+			}
 		}
 		else if ("stale".equals(mode))
 		{
@@ -425,7 +429,8 @@ public class PanelPreview
 		switch (mode)
 		{
 			case "stats":
-				panel.showStats(StatsWindow.H1, StatsLedger.of(stats).slice(StatsWindow.H1.startMs(now, now)));
+			case "stats-volume":
+				panel.showLedger(StatsWindow.W1, HistorySample.ledger(), HistorySample.NOW, HistorySample.NOW);
 				break;
 			case "stats-loss":
 				panel.showStats(StatsWindow.H12, new StatsView(-12_400, 4, 376_000));

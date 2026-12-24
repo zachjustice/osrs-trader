@@ -302,7 +302,8 @@ public class QfaPanel extends PluginPanel
 		tradePage.add(buildActions(onTierChanged));
 		activeRows = new OfferRows(itemManager, taxConfigCache, this::openHistory);
 		tradePage.add(row(activeRows));
-		portfolio = new PortfolioPage(onWindowChanged, this::openHistory, itemManager);
+		portfolio = new PortfolioPage(onWindowChanged, this::openHistory, () -> navigate(SidebarPage.HISTORY), itemManager);
+
 
 		body.setOpaque(false);
 		body.setAlignmentX(Component.LEFT_ALIGNMENT);
