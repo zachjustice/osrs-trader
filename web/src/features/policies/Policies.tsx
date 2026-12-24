@@ -5,12 +5,20 @@ function Contact() {
   return <a href="mailto:contact@zachjustice.dev">contact@zachjustice.dev</a>
 }
 
-function Policy({ title, children }: { title: string; children: ReactNode }) {
+function Policy({
+  title,
+  revision,
+  children,
+}: {
+  title: string
+  revision: string
+  children: ReactNode
+}) {
   return (
     <article className="mx-auto max-w-prose">
       <Page wide title={title} eyebrow="Quality Flipping Algorithm">
         <p className="text-sm text-muted">
-          Version 1 · December 24, 2026 · Effective on publication
+          {revision} · Effective on publication
         </p>
         <div className="grid gap-4 [&_h2]:mt-5 [&_h2]:text-2xl [&_p]:m-0">
           {children}
@@ -22,7 +30,7 @@ function Policy({ title, children }: { title: string; children: ReactNode }) {
 
 export function Terms() {
   return (
-    <Policy title="Terms of Service">
+    <Policy revision="Version 1 · December 24, 2026" title="Terms of Service">
       <p>
         These terms cover the Quality Flipping Algorithm (QFA) website and the
         service you connect to through RuneLite. By creating an Account or using
@@ -124,7 +132,7 @@ export function Terms() {
 
 export function Privacy() {
   return (
-    <Policy title="Privacy Notice">
+    <Policy revision="Version 1 · December 24, 2026" title="Privacy Notice">
       <p>
         QFA uses your Grand Exchange activity to suggest trades, show your
         history and improve the recommendation algorithm for all players. You
@@ -211,6 +219,11 @@ export function Privacy() {
         information needed to complete pending cancellations until Stripe
         confirms. Stripe may retain transaction records under its own
         obligations.
+      </p>
+      <p>
+        Our server is configured to keep rotated access logs for up to 14 days.
+        The active log may cover a longer period. Support email and error
+        reports are held separately under the providers’ retention settings.
       </p>
       <p>
         Older backups may contain your records. Scheduled backups rotate out,

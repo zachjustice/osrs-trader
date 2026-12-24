@@ -81,6 +81,16 @@ export function createAppRouter(
     path: '/',
     component: Home,
   })
+  const terms = createRoute({
+    getParentRoute: () => root,
+    path: '/terms',
+    component: Terms,
+  })
+  const privacy = createRoute({
+    getParentRoute: () => root,
+    path: '/privacy',
+    component: Privacy,
+  })
   const login = createRoute({
     getParentRoute: () => root,
     path: '/login',
@@ -303,16 +313,8 @@ export function createAppRouter(
   return createRouter({
     routeTree: root.addChildren([
       home,
-      createRoute({
-        getParentRoute: () => root,
-        path: '/terms',
-        component: Terms,
-      }),
-      createRoute({
-        getParentRoute: () => root,
-        path: '/privacy',
-        component: Privacy,
-      }),
+      terms,
+      privacy,
       login,
       history,
       account,
