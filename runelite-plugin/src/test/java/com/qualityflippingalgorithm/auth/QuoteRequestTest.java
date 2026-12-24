@@ -28,6 +28,7 @@ public class QuoteRequestTest extends CharacterHarness
 	@Test
 	public void onlyAnUnlistedOfferRequestsAPriceAndTheHighlighterSharesIt() throws Exception
 	{
+		set("priceClock", java.time.Clock.fixed(java.time.Instant.ofEpochMilli(1787273010123L), java.time.ZoneOffset.UTC));
 		connectSidebar();
 		answerTradeAndStats();
 		OfferSetup.buy(plugin, 555);
