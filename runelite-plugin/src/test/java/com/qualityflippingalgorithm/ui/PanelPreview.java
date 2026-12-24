@@ -57,7 +57,7 @@ public class PanelPreview
 
 		QfaPanel panel = new QfaPanel(() -> {}, () -> {}, window -> {}, tier -> {}, () -> {}, null, taxConfigCache,
 			itemId -> 155L);
-		panel.setHotkeys("Tab", "E");
+		panel.setSkipHotkey("Tab");
 		String mode = args.length > 1 ? args[1] : "candidate";
 		panel.showStats(StatsWindow.H24, StatsLedger.of(stats).slice(0L));
 		if ("quote".equals(mode))

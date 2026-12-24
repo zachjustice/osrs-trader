@@ -211,14 +211,13 @@ skip pointer's candidate.
 
 **Fill (plugin action)**:
 Writing a suggested value into an open Price or Quantity Prompt by clicking
-the Suggestion line or pressing the optional Fill hotkey. The player accepts
-the value and confirms the Offer. Distinct from an order "filling" on the
-Grand Exchange.
+the Suggestion line. The player accepts the value and confirms the Offer.
+Distinct from an order "filling" on the Grand Exchange.
 _Avoid_: auto-fill
 
 **Suggestion line**:
-A clickable line alongside the prompt's native title, e.g. "Suggested price
-(E): 155". It displays the suggested value and, if configured, the Fill hotkey.
+A clickable line alongside the prompt's native title that shows the suggested
+value, e.g. "Set price: 155 (click to fill)".
 
 **Break-even price**:
 The sell price at which a sell offer nets zero profit after tax against
