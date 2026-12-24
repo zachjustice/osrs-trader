@@ -18,12 +18,12 @@ public class StatsLedgerTest
 
 	private static final long HOUR_MS = 3_600_000L;
 
-	private static StatsLedger ledger(String lotsJson)
+	static StatsLedger ledger(String lotsJson)
 	{
 		return StatsLedger.of(GSON.fromJson("{\"items\":[{\"lots\":[" + lotsJson + "]}]}", FlipStats.class));
 	}
 
-	private static String lot(long sellCompletedAtMs, long profit, long buyCost)
+	static String lot(long sellCompletedAtMs, long profit, long buyCost)
 	{
 		return "{\"sell_completed_at_ms\":" + sellCompletedAtMs
 			+ ",\"profit\":" + profit + ",\"buy_cost\":" + buyCost + "}";

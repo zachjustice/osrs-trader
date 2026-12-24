@@ -5,6 +5,7 @@ import static com.qualityflippingalgorithm.auth.SessionHarness.me;
 import static net.runelite.http.api.RuneLiteAPI.GSON;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
@@ -21,6 +22,7 @@ import com.qualityflippingalgorithm.api.ActiveOffer;
 import com.qualityflippingalgorithm.api.PluginCredential;
 import com.qualityflippingalgorithm.api.RecommendationPoll;
 import com.qualityflippingalgorithm.api.RecommendationSet;
+import com.qualityflippingalgorithm.api.TransportException;
 import com.qualityflippingalgorithm.auth.SessionHarness.Reply;
 import com.qualityflippingalgorithm.auth.SessionView.Phase;
 import com.qualityflippingalgorithm.fill.GeSearchSuggestion;
@@ -31,6 +33,8 @@ import com.qualityflippingalgorithm.PersonalRecommendations;
 import com.qualityflippingalgorithm.offers.OfferObservation;
 import com.qualityflippingalgorithm.offers.OfferTracker;
 import com.qualityflippingalgorithm.ui.QfaPanel;
+import com.qualityflippingalgorithm.ui.SidebarFixture;
+import com.qualityflippingalgorithm.ui.StatsWindow;
 import com.qualityflippingalgorithm.ui.TradeHorizonTier;
 import com.google.gson.Gson;
 import java.io.BufferedReader;
@@ -54,6 +58,7 @@ import java.util.TreeMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
@@ -123,6 +128,8 @@ public class CharacterChangeTest
 	private final List<FlipApiClient.CharacterDetectionCallback> detectionReplies = new ArrayList<>();
 	private final List<FlipApiClient.RecommendationSetCallback> pollReplies = new ArrayList<>();
 	private final List<FlipApiClient.FlipStatsCallback> flipReplies = new ArrayList<>();
+	private final LastBuyPriceCache lastBuyPrices = new LastBuyPriceCache();
+	private final List<FlipApiClient.LastBuyPriceCallback> lastBuyReplies = new ArrayList<>();
 	private int slotReads;
 	private volatile boolean holdClientChecks;
 	private final List<Runnable> clientChecks = Collections.synchronizedList(new ArrayList<>());
@@ -202,7 +209,7 @@ public class CharacterChangeTest
 		api = countingApi();
 		set("apiClient", api);
 		set("quoteCache", new QuoteCache(config));
-		set("lastBuyPriceCache", new LastBuyPriceCache());
+		set("lastBuyPriceCache", lastBuyPrices);
 		set("geSearchSuggestion", new GeSearchSuggestion(client, immediate));
 		call("startPersonalRecommendations");
 		call("startPersonalQuotes");
@@ -432,6 +439,165 @@ public class CharacterChangeTest
 		return answer;
 	}
 
+	private ConfigManager connectSidebar() throws Exception
+	{
+		ConfigManager settings = configFrom(temp.newFile("settings.properties"));
+		settings.setConfiguration(QfaConfig.GROUP, "tradeHorizonTier", TradeHorizonTier.M30);
+		initializeSidebar(settings);
+		connectWithDetection();
+		return settings;
+	}
+
+	private List<String> sidebarLabels() throws Exception
+	{
+		FutureTask<List<String>> snapshot = new FutureTask<>(() -> SidebarFixture.labels(panel.getWrappedPanel()));
+		SwingUtilities.invokeAndWait(snapshot);
+		return snapshot.get();
+	}
+
+	@Test
+	public void aPendingPortfolioCannotReportAnEmptyRangeBeforeItsFirstReply() throws Exception
+	{
+		initializeSidebar(configFrom(temp.newFile("settings.properties")));
+		connectWithDetection();
+		SwingUtilities.invokeAndWait(() -> {
+			SidebarFixture.button(panel.getWrappedPanel(), "Stats").doClick(0);
+			SidebarFixture.button(panel.getWrappedPanel(), "All").doClick(0);
+		});
+		flushEdt();
+		SwingUtilities.invokeAndWait(() -> assertFalse("the count is still unknown",
+			SidebarFixture.showsValue(panel.getWrappedPanel(), "0")));
+		flipReplies.get(0).onSuccess(new Gson().fromJson("{}", FlipStats.class));
+		flushEdt();
+		SwingUtilities.invokeAndWait(() -> assertTrue("the matched count is now known to be zero",
+			SidebarFixture.showsValue(panel.getWrappedPanel(), "0")));
+	}
+
+	@Test
+	public void aRefusedFirstFlipsReadEndsThePendingDisplayAcrossRangeChanges() throws Exception
+	{
+		connectSidebar();
+		SwingUtilities.invokeAndWait(() -> SidebarFixture.button(panel.getWrappedPanel(), "Stats").doClick(0));
+		List<String> pending = sidebarLabels();
+		lastBuyPrices.get(555);
+		lastBuyReplies.remove(0).onFailure(new IOException("offline"));
+		flushEdt();
+		assertTrue("a last-buy failure leaves the log pending", sidebarLabels().containsAll(pending));
+
+		flipReplies.remove(0).onFailure(new TransportException(TransportException.Kind.MALFORMED_RESPONSE,
+			200, -1, "unreadable answer"));
+		flushEdt();
+		List<String> unavailable = sidebarLabels();
+		assertFalse("a warning alone would leave the pending message", unavailable.containsAll(pending));
+		assertFalse("a refused log has no matched count", unavailable.contains("0"));
+
+		lastBuyPrices.set(555, 4);
+		flushEdt();
+		assertEquals("a local buy cannot clear the failed log warning", unavailable, sidebarLabels());
+		SwingUtilities.invokeAndWait(() -> SidebarFixture.button(panel.getWrappedPanel(), "All").doClick(0));
+		assertEquals("a local redraw keeps the failed state", unavailable, sidebarLabels());
+		assertTrue("a range change must not retry the read", flipReplies.isEmpty());
+	}
+
+	@Test
+	public void aRefusedFlipsRefreshMarksTheLastGoodFiguresUntilRecovery() throws Exception
+	{
+		connectSidebar();
+		FlipStats stats = new Gson().fromJson(flipsJson(), FlipStats.class);
+		flipReplies.remove(0).onSuccess(stats);
+		SwingUtilities.invokeAndWait(() -> {
+			SidebarFixture.button(panel.getWrappedPanel(), "Stats").doClick(0);
+			SidebarFixture.button(panel.getWrappedPanel(), "All").doClick(0);
+		});
+		List<String> fresh = sidebarLabels();
+		assertTrue(fresh.contains("+150 gp"));
+
+		call("fetchFlipStats");
+		flipReplies.remove(0).onFailure(new TransportException(TransportException.Kind.MALFORMED_RESPONSE,
+			200, -1, "unreadable answer"));
+		flushEdt();
+		List<String> offline = sidebarLabels();
+		assertTrue("the last good figures stay visible", offline.containsAll(fresh));
+		assertNotEquals("the failed refresh adds a warning", fresh, offline);
+
+		call("fetchFlipStats");
+		flipReplies.remove(0).onSuccess(stats);
+		flushEdt();
+		assertEquals("the next successful read retires the warning", fresh, sidebarLabels());
+	}
+
+	@Test
+	public void statsRangeChangesOnlySliceTheLedgerAndPreserveTheTrade() throws Exception
+	{
+		ConfigManager settings = connectSidebar();
+		// Answer the reads that detection already started. A second in-flight
+		// refresh would coalesce a request caused by a range selection.
+		pollReplies.remove(0).onSuccess(new Gson().fromJson(recommendationsJson(), RecommendationSet.class));
+		flipReplies.remove(0).onSuccess(new Gson().fromJson(flipsJson(), FlipStats.class));
+		flushEdt();
+		assertTrue("no requests should still be in flight", flipReplies.isEmpty() && pollReplies.isEmpty());
+		asked.clear();
+
+		SwingUtilities.invokeAndWait(() -> {
+			assertTrue(SidebarFixture.shows(panel.getWrappedPanel(), "Water rune"));
+			SidebarFixture.button(panel.getWrappedPanel(), "Stats").doClick(0);
+			SidebarFixture.button(panel.getWrappedPanel(), "All").doClick(0);
+		});
+		flushEdt();
+		SwingUtilities.invokeAndWait(() -> {
+			assertTrue(SidebarFixture.showsValue(panel.getWrappedPanel(), "+150 gp"));
+			SidebarFixture.button(panel.getWrappedPanel(), "1h").doClick(0);
+		});
+		flushEdt();
+		SwingUtilities.invokeAndWait(() -> {
+			assertTrue(SidebarFixture.showsValue(panel.getWrappedPanel(), "0"));
+			SidebarFixture.button(panel.getWrappedPanel(), "Trade").doClick(0);
+			assertTrue(SidebarFixture.shows(panel.getWrappedPanel(), "Water rune"));
+		});
+		flushEdt();
+		assertEquals(StatsWindow.H1, settings.getConfig(QfaConfig.class).statsWindow());
+		assertTrue("navigation and local ranges must not request more data or send a Decision: " + asked, asked.isEmpty());
+	}
+
+	private static CharacterDetection replacementOf(CharacterDetection answer)
+	{
+		Gson gson = new Gson();
+		return gson.fromJson(gson.toJson(answer)
+			.replace(answer.character().characterId(), CHARACTER_B.characterId()), CharacterDetection.class);
+	}
+
+	@Test
+	public void aQueuedStatsRedrawCannotShowTheRetiredCharactersLedger() throws Exception
+	{
+		initializeSidebar(configFrom(temp.newFile("settings.properties")));
+		CharacterDetection original = connectWithDetection();
+		flipReplies.remove(0).onSuccess(new Gson().fromJson(flipsJson(), FlipStats.class));
+		flushEdt();
+		SwingUtilities.invokeAndWait(() -> {
+			SidebarFixture.button(panel.getWrappedPanel(), "Stats").doClick(0);
+			SidebarFixture.button(panel.getWrappedPanel(), "All").doClick(0);
+		});
+		flushEdt();
+		holdClientChecks = true;
+		call("refreshCharacter");
+		FutureTask<Void> afterRedraw = new FutureTask<>(() -> {
+			assertTrue("replacement brings Trade back", panel.isTradeVisible());
+			SidebarFixture.button(panel.getWrappedPanel(), "Stats").doClick(0);
+			assertFalse("the old ledger must never reappear",
+				SidebarFixture.showsValue(panel.getWrappedPanel(), "+150 gp"));
+			return null;
+		});
+		SwingUtilities.invokeAndWait(() -> {
+			assertTrue(SidebarFixture.showsValue(panel.getWrappedPanel(), "+150 gp"));
+			// The replacement is ahead of the redraw in the EDT queue. Inspect
+			// that redraw before any follow-up from the new Character can run.
+			detectionReplies.get(1).onSuccess(replacementOf(original));
+			SidebarFixture.button(panel.getWrappedPanel(), "All").doClick(0);
+			SwingUtilities.invokeLater(afterRedraw);
+		});
+		afterRedraw.get(10, TimeUnit.SECONDS);
+	}
+
 	@Test
 	public void automaticRenewalAfterAPauseReopensTradeOnlyAfterFreshDetection() throws Exception
 	{
@@ -465,10 +631,7 @@ public class CharacterChangeTest
 
 		holdClientChecks = true;
 		call("refreshCharacter");
-		Gson gson = new Gson();
-		CharacterDetection replacement = gson.fromJson(gson.toJson(answer)
-			.replace(answer.character().characterId(), CHARACTER_B.characterId()), CharacterDetection.class);
-		detectionReplies.get(1).onSuccess(replacement);
+		detectionReplies.get(1).onSuccess(replacementOf(answer));
 		flushEdt();
 		asked.clear();
 		askForAdvice();
@@ -999,6 +1162,7 @@ public class CharacterChangeTest
 			public void fetchLastBuyPrice(PluginCredential credential, int itemId, LastBuyPriceCallback callback)
 			{
 				asked.add("last-buy");
+				lastBuyReplies.add(callback);
 			}
 
 			@Override

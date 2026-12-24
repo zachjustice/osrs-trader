@@ -90,10 +90,10 @@ class StatRow extends JPanel
 		value.setToolTipText(PanelTheme.tooltip(PanelTheme.escape(text)));
 	}
 
-	/** Marks a row whose data source is not connected yet. */
+	/** The first response is still pending. */
 	void setPending()
 	{
-		set("TBD", PanelTheme.TBD);
+		set("—", PanelTheme.DIM);
 	}
 
 	@Override

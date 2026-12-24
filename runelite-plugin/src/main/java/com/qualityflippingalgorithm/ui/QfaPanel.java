@@ -65,15 +65,6 @@ public class QfaPanel extends PluginPanel
 	private static final int NO_ITEM = -1;
 	private static final String PERSONAL_OFFLINE_TEXT = "SERVER OFFLINE — RETRYING";
 
-	/**
-	 * The Stats card counts flips only: one buy matched to one sell. The
-	 * server pairs them oldest buy first. A sell with no buy to match, such
-	 * as loot you cleared out, is not a flip and is not counted here.
-	 */
-	private static final String FLIPS_ONLY_HELP =
-		"This number counts finished flips only. A flip is one buy and then one sell of the same item. "
-			+ "The tool does not count a sale of an item you did not buy.";
-
 	@Nullable
 	private final ItemManager itemManager;
 	@Nullable
@@ -97,7 +88,7 @@ public class QfaPanel extends PluginPanel
 	private final ConnectionCard connectionCard = new ConnectionCard();
 	private final SidebarHeader header = new SidebarHeader(this::navigate);
 	private final JPanel tradePage = new JPanel();
-	private final JPanel statsPage;
+	private final StatsCard statsPage;
 	private SidebarPage page = SidebarPage.CONNECTION;
 	@Nullable
 	private String displayedCharacterId;
@@ -164,19 +155,6 @@ public class QfaPanel extends PluginPanel
 			+ "While you hold items from a buy, it uses your last buy price. "
 			+ "Otherwise it uses the buy price on this card.");
 
-	private final StatRow statsProfit = StatRow.of("Profit",
-		"This is the gold you made in the time range. The tool takes the sale tax off first. " + FLIPS_ONLY_HELP);
-	private final StatRow statsFlips = StatRow.of("Flips",
-		"This is how many flips finished in the time range. " + FLIPS_ONLY_HELP);
-	private final StatRow statsRoi = StatRow.of("ROI",
-		"This is the profit as a part of the gold you spent. Example: 4% means you made 4 gp for each 100 gp you spent. "
-			+ FLIPS_ONLY_HELP);
-
-	/** Explains an empty or unavailable card; hidden as soon as there are numbers. */
-	private final JLabel statsNote = new JLabel();
-
-	private final JComboBox<StatsWindow> statsPicker = new JComboBox<>(StatsWindow.values());
-
 	/**
 	 * The round trip the shortlist is asked for. It sits in the actions row
 	 * beside Refresh, not in the Stats card's header, because it changes what
@@ -185,14 +163,7 @@ public class QfaPanel extends PluginPanel
 	 */
 	private final JComboBox<TradeHorizonTier> tierPicker = new JComboBox<>(TradeHorizonTier.values());
 
-	/**
-	 * True while {@link #showStats} is setting the picker's selection, so the
-	 * plugin's own render does not bounce back through the listener as if the
-	 * operator had chosen the range.
-	 */
-	private boolean settingWindow;
-
-	/** {@link #settingWindow}'s counterpart for {@link #tierPicker}. */
+	/** Restoring a remembered tier must not fire the tier callback. */
 	private boolean settingTier;
 
 	private final JLabel messageTitle = new JLabel("", SwingConstants.CENTER);
@@ -318,7 +289,7 @@ public class QfaPanel extends PluginPanel
 		tradePage.add(row(body));
 		tradePage.add(Box.createVerticalStrut(6));
 		tradePage.add(buildActions(onTierChanged));
-		statsPage = buildStatsCard(onWindowChanged);
+		statsPage = new StatsCard(onWindowChanged);
 
 		body.setOpaque(false);
 		body.setAlignmentX(Component.LEFT_ALIGNMENT);
@@ -630,60 +601,23 @@ public class QfaPanel extends PluginPanel
 		decisionNotice.setVisible(false);
 	}
 
-	/**
-	 * Draws one time range's realized flip performance in the Stats card.
-	 *
-	 * The card is independent of the trade card above it: a shortlist poll
-	 * never touches these rows, and these rows never blank the candidate. So
-	 * this method also owns the picker's selection, which lets the plugin
-	 * restore the range after a rebuild without the operator's pick and the
-	 * plugin's render fighting each other.
-	 */
-	public void showStats(StatsWindow window, StatsView view)
+	/** Redraw the selected period without leaving Trade. Null while the first ledger is pending. */
+	public void showStats(StatsWindow window, @Nullable StatsView view)
 	{
-		setStatsRange(window);
-
-		if (view.isEmpty())
-		{
-			// Zeroes here would claim the operator flipped and made nothing.
-			// No flip closed in this range at all, which is a different fact.
-			statsProfit.set("—", PanelTheme.DIM);
-			statsFlips.set("0", PanelTheme.DIM);
-			statsRoi.set("—", PanelTheme.DIM);
-			setStatsNote("No flip finished in this range.");
-			return;
-		}
-
-		statsProfit.set(PanelTheme.compact(view.profit) + " gp", PanelTheme.signColor(view.profit));
-		statsFlips.set(PanelTheme.exact(view.flips), PanelTheme.TEXT);
-		Double roi = view.roi();
-		if (roi == null)
-		{
-			statsRoi.set("—", PanelTheme.DIM);
-		}
-		else
-		{
-			statsRoi.set(PanelTheme.percent(roi), PanelTheme.signColor(roi));
-		}
-		setStatsNote(null);
+		statsPage.showStats(window, view);
 	}
 
-	/**
-	 * Moves the picker without firing the operator's own callback, so the
-	 * plugin can restore a remembered range at startup (and keep the control
-	 * honest on every redraw) without that looking like a fresh pick.
-	 */
+	/** The first Flips read failed, so even the matched count is unknown. */
+	public void showStatsUnavailable(StatsWindow window)
+	{
+		statsPage.setStatsRange(window);
+		statsPage.setStatsUnavailable();
+	}
+
+	/** Restore the saved period without reporting a new selection. */
 	public void setStatsRange(StatsWindow window)
 	{
-		settingWindow = true;
-		try
-		{
-			statsPicker.setSelectedItem(window);
-		}
-		finally
-		{
-			settingWindow = false;
-		}
+		statsPage.setStatsRange(window);
 	}
 
 	/**
@@ -702,24 +636,6 @@ public class QfaPanel extends PluginPanel
 		finally
 		{
 			settingTier = false;
-		}
-	}
-
-	private void setStatsPending()
-	{
-		statsProfit.setPending();
-		statsFlips.setPending();
-		statsRoi.setPending();
-		setStatsNote("Reading your flip log.");
-	}
-
-	private void setStatsNote(@Nullable String text)
-	{
-		statsNote.setVisible(text != null);
-		statsNote.setToolTipText(text == null ? null : PanelTheme.tooltip(text));
-		if (text != null)
-		{
-			statsNote.setText(wrapped(text));
 		}
 	}
 
@@ -772,7 +688,7 @@ public class QfaPanel extends PluginPanel
 			clearQuoteUnreachable();
 			clearPortfolioUnreachable();
 			showIdentificationPending();
-			setStatsPending();
+			statsPage.setStatsPending();
 			navigate(SidebarPage.TRADE);
 			return;
 		}
@@ -1299,65 +1215,6 @@ public class QfaPanel extends PluginPanel
 		actions.add(row(buttonRow));
 		actions.add(row(fillHint));
 		return actions;
-	}
-
-	/**
-	 * Realized performance over the picked time range. The card owns no data:
-	 * the plugin holds the ledger of matched flips and answers the picker by
-	 * calling {@link #showStats} back, the same division of labour the Skip
-	 * button already follows.
-	 */
-	private JPanel buildStatsCard(Consumer<StatsWindow> onWindowChanged)
-	{
-		statsNote.setFont(PanelTheme.BODY);
-		statsNote.setForeground(PanelTheme.DIM);
-		setStatsPending();
-
-		stylePicker(statsPicker,
-			"Pick the time range for the numbers above. Session means since you logged in.");
-		// The plugin calls setStatsRange() with the remembered range straight
-		// after construction; this only keeps the control from opening on
-		// whichever range happens to be first in the enum before that lands.
-		statsPicker.setSelectedItem(StatsWindow.SESSION);
-		statsPicker.addActionListener(e -> {
-			if (settingWindow)
-			{
-				return;
-			}
-			Object picked = statsPicker.getSelectedItem();
-			if (picked instanceof StatsWindow)
-			{
-				onWindowChanged.accept((StatsWindow) picked);
-			}
-		});
-
-		JPanel card = new JPanel();
-		card.setLayout(new BoxLayout(card, BoxLayout.Y_AXIS));
-		card.setBackground(PanelTheme.CARD);
-		card.setBorder(PanelTheme.card());
-		card.setAlignmentX(Component.LEFT_ALIGNMENT);
-		card.add(buildStatsHeader());
-		card.add(group(statsProfit, statsFlips, statsRoi));
-		card.add(Box.createVerticalStrut(4));
-		card.add(row(statsNote));
-		return card;
-	}
-
-	/** The card's title and its range picker, on one line. */
-	private JPanel buildStatsHeader()
-	{
-		JLabel header = new JLabel("STATS");
-		header.setFont(PanelTheme.EYEBROW);
-		header.setForeground(PanelTheme.DIM);
-		header.setToolTipText(PanelTheme.tooltip(
-			"This is what your finished flips made. Pick a time range on the right. " + FLIPS_ONLY_HELP));
-
-		JPanel line = new JPanel(new BorderLayout());
-		line.setOpaque(false);
-		line.setBorder(PanelTheme.pad(0, PanelTheme.GUTTER_PX, 3, PanelTheme.GUTTER_PX));
-		line.add(header, BorderLayout.WEST);
-		line.add(statsPicker, BorderLayout.EAST);
-		return row(line);
 	}
 
 	/**

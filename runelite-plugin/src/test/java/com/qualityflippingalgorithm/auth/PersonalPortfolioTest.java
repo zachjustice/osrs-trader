@@ -8,8 +8,6 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import com.qualityflippingalgorithm.PersonalPortfolio;
-import com.qualityflippingalgorithm.QfaConfig;
-import com.qualityflippingalgorithm.QfaPlugin;
 import com.qualityflippingalgorithm.api.FlipApiClient;
 import com.qualityflippingalgorithm.api.FlipStats;
 import com.qualityflippingalgorithm.api.PluginCredential;
@@ -19,17 +17,11 @@ import com.qualityflippingalgorithm.auth.SessionHarness.Reply;
 import com.qualityflippingalgorithm.auth.SessionHarness.Seen;
 import com.qualityflippingalgorithm.auth.SessionView.Phase;
 import com.qualityflippingalgorithm.ui.StatsLedger;
-import com.qualityflippingalgorithm.ui.StatsView;
-import com.qualityflippingalgorithm.ui.StatsWindow;
-import com.qualityflippingalgorithm.ui.QfaPanel;
 import com.google.gson.Gson;
 import java.io.IOException;
-import java.lang.reflect.Field;
-import java.lang.reflect.Method;
 import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.BlockingQueue;
-import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ExecutorService;
@@ -40,7 +32,6 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
-import javax.swing.SwingUtilities;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Rule;
@@ -571,66 +562,6 @@ public class PersonalPortfolioTest
 	}
 
 	@Test
-	public void queuedStatsRedrawAfterAccountSwitchUsesTheNewLedger() throws Exception
-	{
-		h.server.script(FLIPS, new Reply(200, flipsJson()));
-		portfolio.refreshFlips();
-		awaitUi(() -> ledgers.get() == 1);
-		QfaPlugin plugin = new QfaPlugin();
-		List<Long> drawn = new CopyOnWriteArrayList<>();
-		QfaPanel panel = new QfaPanel(() -> { }, window -> { }, tier -> { })
-		{
-			@Override
-			public void showStats(StatsWindow window, StatsView view)
-			{
-				drawn.add(view.profit);
-			}
-		};
-		setPluginField(plugin, "panel", panel);
-		setPluginField(plugin, "personalPortfolio", portfolio);
-		setPluginField(plugin, "statsWindow", StatsWindow.ALL);
-		setPluginField(plugin, "config", java.lang.reflect.Proxy.newProxyInstance(getClass().getClassLoader(),
-			new Class<?>[] { QfaConfig.class },
-			(proxy, method, args) -> "serverOrigin".equals(method.getName()) ? h.origin() : null));
-		CountDownLatch blocked = new CountDownLatch(1);
-		CountDownLatch release = new CountDownLatch(1);
-		SwingUtilities.invokeLater(() -> {
-			blocked.countDown();
-			try
-			{
-				release.await(20, TimeUnit.SECONDS);
-			}
-			catch (InterruptedException e)
-			{
-				Thread.currentThread().interrupt();
-			}
-		});
-		try
-		{
-			assertEquals(true, blocked.await(5, TimeUnit.SECONDS));
-			Method render = QfaPlugin.class.getDeclaredMethod("renderStats");
-			render.setAccessible(true);
-			render.invoke(plugin);
-			h.session.logout();
-			h.until(Phase.RECONNECT_REQUIRED);
-			h.server.byDefault(OkHttpIdentityCheck.ME_PATH,
-				new Reply(200, me("u-2", "Op Beta", "active", DEVICE_B)));
-			h.connectAndApprove(Phase.DEVICE_CHANGED);
-			h.session.acceptDeviceChange();
-			h.until(view -> view.phase() == Phase.CONNECTED && "Op Beta".equals(view.accountName()));
-			h.server.script(lastBuy(999), new Reply(200, lastBuyJson(999, "null")));
-			portfolio.lastBuy(999); // binds B and drops A's ledger before the EDT redraw runs
-			assertEquals(0, portfolio.ledger().slice(0).profit);
-		}
-		finally
-		{
-			release.countDown();
-		}
-		SwingUtilities.invokeAndWait(() -> { });
-		assertEquals(java.util.Collections.singletonList(0L), drawn);
-	}
-
-	@Test
 	public void buildingAFlipsLedgerDoesNotBlockClientThreadLastBuy() throws Exception
 	{
 		AtomicReference<FlipApiClient.FlipStatsCallback> reply = new AtomicReference<>();
@@ -774,11 +705,13 @@ public class PersonalPortfolioTest
 		renewForAnotherRequest();
 		hold.countDown();
 
-		askUntil(portfolio::refreshFlips, FLIPS, 2);
+		// Polling with refreshFlips could queue a third read behind the successor.
+		assertTrue(nextFlipsCallback() instanceof TransportException);
+		assertEquals("the stale failure raised no Offline notice", 0, unavailable.get());
+		portfolio.refreshFlips();
+		h.untilRequested(FLIPS, 2);
 		assertEquals("Bearer bearer-2", h.server.requests(FLIPS).get(1).authorization);
 		awaitUi(() -> ledgers.get() == 1);
-		pumpUntilQuiet();
-		assertEquals("the stale failure raised no Offline notice", 0, unavailable.get());
 	}
 
 	// --- isolation --------------------------------------------------------------
@@ -857,13 +790,6 @@ public class PersonalPortfolioTest
 	private static String lastBuy(int item)
 	{
 		return SessionHarness.portfolio("/last-buy/" + item);
-	}
-
-	private static void setPluginField(QfaPlugin plugin, String name, Object value) throws Exception
-	{
-		Field field = QfaPlugin.class.getDeclaredField(name);
-		field.setAccessible(true);
-		field.set(plugin, value);
 	}
 
 	private static String lastBuyJson(int item, String price)

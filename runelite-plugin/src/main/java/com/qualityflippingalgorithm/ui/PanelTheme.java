@@ -5,6 +5,7 @@ import java.awt.Cursor;
 import java.awt.Font;
 import java.awt.font.TextAttribute;
 import java.util.Collections;
+import java.util.Locale;
 import javax.swing.BorderFactory;
 import javax.swing.JButton;
 import javax.swing.border.Border;
@@ -68,8 +69,6 @@ final class PanelTheme
 	static final Color TEXT = new Color(0xE7E8EB);
 	/** Labels, eyebrows, and anything the eye should skip. */
 	static final Color DIM = new Color(0xB3B3BC);
-	/** Placeholder values that are not wired to data yet. */
-	static final Color TBD = new Color(0x5E5E66);
 
 	static final Font HERO = FontManager.getRunescapeBoldFont().deriveFont(18f);
 	static final Font AMOUNT = FontManager.getRunescapeBoldFont().deriveFont(20f);
@@ -142,10 +141,10 @@ final class PanelTheme
 		return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;");
 	}
 
-	/** "1,232" -- exact, for prices the operator will type into a prompt. */
+	/** Use the same digits and separators as the English game client, independent of the JVM locale. */
 	static String exact(long value)
 	{
-		return String.format("%,d", value);
+		return String.format(Locale.ENGLISH, "%,d", value);
 	}
 
 	/** Show the sign on gains and losses. Zero is a result in its own right. */
@@ -174,7 +173,7 @@ final class PanelTheme
 	{
 		double pct = ratio * 100d;
 		String sign = pct > 0 ? "+" : "";
-		return sign + String.format(Math.abs(pct) < 10 ? "%.1f%%" : "%.0f%%", pct);
+		return sign + String.format(Locale.ENGLISH, Math.abs(pct) < 10 ? "%.1f%%" : "%.0f%%", pct);
 	}
 
 	/** Green above zero, red below, dim at exactly zero. */

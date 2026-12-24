@@ -9,11 +9,12 @@ import java.awt.Container;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.stream.Collectors;
 import javax.swing.AbstractButton;
 import javax.swing.JLabel;
 
 /** Operate on the visible component tree on the EDT. No game client or display required. */
-final class SidebarFixture
+public final class SidebarFixture
 {
 	static final String DEVICE = "6f1c1a3e-7d0b-4f0e-9a43-0c6f7a1d2b55";
 	private static final SessionView CONNECTED = SessionViews.bound(Phase.CONNECTED, "Op Alpha",
@@ -36,14 +37,24 @@ final class SidebarFixture
 		}
 	}
 
-	static boolean shows(Container root, String value)
+	public static List<String> labels(Container root)
+	{
+		return visible(root, JLabel.class).stream().map(JLabel::getText).collect(Collectors.toList());
+	}
+
+	public static boolean shows(Container root, String value)
 	{
 		return visible(root, JLabel.class).stream().anyMatch(label -> label.getText() != null
 			&& label.getText().contains(value)) || visible(root, AbstractButton.class).stream()
 			.anyMatch(button -> button.getText() != null && button.getText().contains(value));
 	}
 
-	static AbstractButton button(Container root, String name)
+	public static boolean showsValue(Container root, String amount)
+	{
+		return visible(root, JLabel.class).stream().anyMatch(label -> amount.equals(label.getText()));
+	}
+
+	public static AbstractButton button(Container root, String name)
 	{
 		return visible(root, AbstractButton.class).stream()
 			.filter(button -> name.equals(button.getText())).findFirst()

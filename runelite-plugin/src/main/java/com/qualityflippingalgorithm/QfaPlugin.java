@@ -40,7 +40,6 @@ import com.qualityflippingalgorithm.ui.AccessGuide;
 import com.qualityflippingalgorithm.ui.ConnectionCard;
 import com.qualityflippingalgorithm.ui.QfaPanel;
 import com.qualityflippingalgorithm.ui.StatsLedger;
-import com.qualityflippingalgorithm.ui.StatsView;
 import com.qualityflippingalgorithm.ui.StatsWindow;
 import com.qualityflippingalgorithm.ui.TradeHorizonTier;
 import com.google.gson.Gson;
@@ -1240,6 +1239,7 @@ public class QfaPlugin extends Plugin
 					if (panel != null)
 					{
 						panel.showPortfolioUnreachable();
+						renderStats();
 					}
 				}
 
@@ -1597,10 +1597,18 @@ public class QfaPlugin extends Plugin
 				StatsWindow window = statsWindow;
 				long startMs = window.startMs(System.currentTimeMillis(), sessionStartMs);
 				PersonalPortfolio portfolio = personalPortfolio;
-				StatsLedger ledger = portfolio != null && shownBinding != null && personalAllowed()
-					? portfolio.ledger() : StatsLedger.empty();
-				StatsView view = ledger.slice(startMs);
-				panel.showStats(window, view);
+				if (portfolio == null || shownBinding == null || !personalAllowed())
+				{
+					panel.showStats(window, null);
+					return;
+				}
+				StatsLedger ledger = portfolio.loadedLedger();
+				if (ledger == null && portfolio.flipsFailed())
+				{
+					panel.showStatsUnavailable(window);
+					return;
+				}
+				panel.showStats(window, ledger == null ? null : ledger.slice(startMs));
 			}
 		});
 	}

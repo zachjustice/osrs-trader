@@ -76,7 +76,10 @@ public class PanelPreview
 			itemId -> 155L);
 		panel.setSkipHotkey("Tab");
 		SidebarFixture.connect(panel);
-		panel.showStats(StatsWindow.H24, StatsLedger.of(stats).slice(0L));
+		if (!"stats-pending".equals(mode) && !"stats-unavailable".equals(mode))
+		{
+			panel.showStats(StatsWindow.H24, StatsLedger.of(stats).slice(0L));
+		}
 		if ("account".equals(mode) || "long-account".equals(mode))
 		{
 			if ("long-account".equals(mode))
@@ -171,11 +174,10 @@ public class PanelPreview
 			panel.showUnresolvedEvidence(2);
 			panel.showCandidate(item);
 		}
-		else if ("stats".equals(mode))
+		else if ("stats".equals(mode) || mode.startsWith("stats-"))
 		{
 			panel.showCandidate(item);
-			panel.showStats(StatsWindow.H1,
-				StatsLedger.of(stats).slice(StatsWindow.H1.startMs(now, now)));
+			showStats(panel, mode, stats, now);
 			panel.navigate(SidebarPage.STATS);
 		}
 		else if ("stale".equals(mode))
@@ -220,6 +222,42 @@ public class PanelPreview
 		finally
 		{
 			g.dispose();
+		}
+	}
+
+	private static void showStats(QfaPanel panel, String mode, FlipStats stats, long now)
+	{
+		switch (mode)
+		{
+			case "stats":
+				panel.showStats(StatsWindow.H1, StatsLedger.of(stats).slice(StatsWindow.H1.startMs(now, now)));
+				break;
+			case "stats-loss":
+				panel.showStats(StatsWindow.H12, new StatsView(-12_400, 4, 376_000));
+				break;
+			case "stats-even":
+				panel.showStats(StatsWindow.H24, new StatsView(0, 2, 10_000));
+				break;
+			case "stats-no-cost":
+				panel.showStats(StatsWindow.SESSION, new StatsView(1_250, 1, 0));
+				break;
+			case "stats-large":
+				panel.showStats(StatsWindow.ALL, new StatsView(12_345_678_901L, 121_344, 2_000_000_000_000L));
+				break;
+			case "stats-empty":
+				panel.showStats(StatsWindow.W1, StatsLedger.empty().slice(0));
+				break;
+			case "stats-unavailable":
+				panel.showStatsUnavailable(StatsWindow.SESSION);
+				panel.showPortfolioUnreachable();
+				break;
+			case "stats-offline":
+				panel.showPortfolioUnreachable();
+				break;
+			case "stats-pending":
+				break;
+			default:
+				throw new IllegalArgumentException("Unknown Stats mode " + mode);
 		}
 	}
 

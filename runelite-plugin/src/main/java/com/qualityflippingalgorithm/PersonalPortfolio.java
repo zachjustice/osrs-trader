@@ -67,8 +67,9 @@ import org.slf4j.LoggerFactory;
  * out). 503, any other 5xx, a 429 and a network failure keep the last good
  * display, ask again no sooner than {@link #FAILURE_COOLDOWN_MS} (or the
  * Retry-After) later, and call {@link Listener#onUnavailable}. Flips schedules
- * its own retry at that deadline; any other
- * refusal is not asked again for the same item until a reset.
+ * its own retry at that deadline. Other Flips refusals show the same notice
+ * until the next successful read without scheduling a retry. Other last-buy
+ * refusals wait for a reset.
  *
  * <b>Threads.</b> Every method is safe from any thread (the highlighters read
  * on the client thread, the Sidebar on the EDT); state is under one lock and
@@ -113,7 +114,8 @@ public final class PersonalPortfolio
 
 	private final Map<Integer, LastBuy> lastBuys = new HashMap<>();
 
-	private StatsLedger ledger = StatsLedger.empty();
+	@Nullable
+	private StatsLedger ledger;
 	private final FetchState flips = new FetchState();
 	private Scheduler.Cancellable flipsRetry;
 
@@ -187,9 +189,26 @@ public final class PersonalPortfolio
 	/** The ledger from the last applied Flips reply; empty until one arrives and after a reset. */
 	public StatsLedger ledger()
 	{
+		StatsLedger current = loadedLedger();
+		return current == null ? StatsLedger.empty() : current;
+	}
+
+	/** The Sidebar distinguishes an unanswered request from a verified empty log. */
+	@Nullable
+	StatsLedger loadedLedger()
+	{
 		synchronized (lock)
 		{
 			return ledger;
+		}
+	}
+
+	/** A last-buy failure alone does not make the flip log unavailable. */
+	boolean flipsFailed()
+	{
+		synchronized (lock)
+		{
+			return flips.failed();
 		}
 	}
 
@@ -384,16 +403,14 @@ public final class PersonalPortfolio
 	private void flipsRefused(SessionAuthorization auth, long sent, FetchState.Ticket ticket, IOException failure)
 	{
 		report(auth, failure);
-		boolean unreachable;
 		synchronized (lock)
 		{
-			if (!settleFlips(auth, ticket))
+			if (!settleFlips(auth, ticket) || isSessionStop(failure))
 			{
 				return;
 			}
 			long until = holdUntil(clock.millis(), failure);
-			unreachable = until != Long.MAX_VALUE;
-			if (unreachable)
+			if (until != Long.MAX_VALUE)
 			{
 				flips.fail(until);
 				if (flipsRetry != null)
@@ -413,15 +430,14 @@ public final class PersonalPortfolio
 					refreshFlips();
 				}, Duration.ofMillis(Math.max(0, until - clock.millis())));
 			}
-			if (!unreachable && !isSessionStop(failure))
+			else
 			{
+				// Mark the display stale without delaying the next event-driven refresh.
+				flips.fail(0);
 				log.warn("flips refused: {}", failure.getClass().getSimpleName());
 			}
 		}
-		if (unreachable)
-		{
-			notifyAvailability(auth, sent);
-		}
+		notifyAvailability(auth, sent);
 	}
 
 	private void notifyAvailability(SessionAuthorization auth, long sent)
@@ -574,7 +590,7 @@ public final class PersonalPortfolio
 	{
 		epoch++;
 		lastBuys.clear();
-		ledger = StatsLedger.empty();
+		ledger = null;
 		flips.reset();
 		if (flipsRetry != null)
 		{

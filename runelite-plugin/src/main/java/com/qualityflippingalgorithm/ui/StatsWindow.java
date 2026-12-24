@@ -1,8 +1,7 @@
 package com.qualityflippingalgorithm.ui;
 
 /**
- * The time ranges the Stats card can show, in the order the picker lists
- * them. Each one resolves to a lower bound on a flip's sell-completion time;
+ * The time ranges the Stats card can show. Each one resolves to a lower bound on a flip's sell-completion time;
  * there is never an upper bound, so "now" is always included.
  *
  * Swing-free on purpose, like {@link TradeView} -- the range arithmetic is
@@ -15,13 +14,13 @@ public enum StatsWindow
 	SESSION("Session", "This is every flip since you logged in. "
 		+ "The count starts again at your next login.", 0L),
 
-	H1("1hr", "This is every flip in the last hour.", 3_600_000L),
+	H1("1h", "This is every flip in the last hour.", 3_600_000L),
 
-	H12("12hr", "This is every flip in the last 12 hours.", 12L * 3_600_000L),
+	H12("12h", "This is every flip in the last 12 hours.", 12L * 3_600_000L),
 
-	H24("24hr", "This is every flip in the last 24 hours.", 24L * 3_600_000L),
+	H24("24h", "This is every flip in the last 24 hours.", 24L * 3_600_000L),
 
-	W1("1 week", "This is every flip in the last 7 days.", 7L * 24L * 3_600_000L);
+	W1("7d", "This is every flip in the last 7 days.", 7L * 24L * 3_600_000L);
 
 	private final String label;
 	private final String help;
@@ -69,8 +68,6 @@ public enum StatsWindow
 	@Override
 	public String toString()
 	{
-		// The picker renders enum values directly; this keeps "1 week" out of
-		// SCREAMING_CASE without a renderer that only exists to relabel.
 		return label;
 	}
 }
