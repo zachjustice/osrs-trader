@@ -61,14 +61,14 @@ func TestWebPluginReadsItsOwnLastBuyAndFlips(t *testing.T) {
 		}
 		return harness.GEOffer{
 			Owner: owner, UUID: uuid, ItemID: item, ItemName: name, IsBuy: buy,
-			Price: price, QtyFilled: qty, QtyTotal: qty, State: state,
+			Price: price, Spent: msPtr(price * qty), QtyFilled: qty, QtyTotal: qty, State: state,
 			CompletedAtMs: completed, PostedAtMs: posted, ImportedAtMs: imported,
 		}
 	}
 	w.SeedOffers(t, []harness.GEOffer{
 		// A: a Fire rune flip with every time known, and a Nature rune flip
 		// whose buy has no posted time (null standing_ms).
-		offer(ledgerPluginUserA, "a-fire-buy", 554, "Fire rune", true, 4, 1000, msPtr(1_787_273_100_000), msPtr(1_787_273_000_000)),
+		offer(ledgerPluginUserA, "a-fire-buy", 554, "Fire rune", true, 4, 1600, msPtr(1_787_273_100_000), msPtr(1_787_273_000_000)),
 		offer(ledgerPluginUserA, "a-fire-sell", 554, "Fire rune", false, 7, 1000, msPtr(1_787_276_600_000), nil),
 		offer(ledgerPluginUserA, "a-nat-buy", 561, "Nature rune", true, 100, 10, msPtr(1_787_276_000_000), nil),
 		offer(ledgerPluginUserA, "a-nat-sell", 561, "Nature rune", false, 110, 10, msPtr(1_787_276_700_000), nil),
@@ -137,6 +137,20 @@ func TestWebPluginReadsItsOwnLastBuyAndFlips(t *testing.T) {
 		t.Errorf("A flips profit = %s, want 3080 (net of tax) from its own two lots", got)
 	}
 	flipsB := read(pathB("/flips"), tokenB)
+	for _, tc := range []struct {
+		response  map[string]any
+		qty, cost string
+	}{{flipsA, "600", "2400"}, {flipsB, "10", "500"}} {
+		rows := tc.response["held_buys"].([]any)
+		if len(rows) != 1 {
+			t.Fatalf("held buys = %v", rows)
+		}
+		row := rows[0].(map[string]any)
+		requireShapeOfFixtures(t, "held purchase", row, flipsFixture["held_buys"].([]any)[0].(map[string]any))
+		if row["remaining"] != json.Number(tc.qty) || row["cost"] != json.Number(tc.cost) {
+			t.Errorf("unexpected held purchase %v", row)
+		}
+	}
 	if got := flipsB["totals"].(map[string]any)["lot_count"].(json.Number).String(); got != "0" || len(fixtureItems(t, flipsB)) != 0 {
 		t.Errorf("B flips = %v, want none: it never sold", flipsB)
 	}

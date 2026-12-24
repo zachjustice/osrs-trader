@@ -224,7 +224,7 @@ func TestPluginContractPersonalResponsesEncode(t *testing.T) {
 	assertSameJSON(t, "last-buy-response.json", lastBuyResponse{CharacterID: contractCharacter, ItemID: 554, LastBuyPrice: int64p(4)})
 	assertSameJSON(t, "last-buy-response-never-bought.json", lastBuyResponse{CharacterID: contractCharacter, ItemID: 561})
 	buyPosted, buyDone := int64(1_787_273_000_000), int64(1_787_273_100_000)
-	assertSameJSON(t, "flips-response.json", flipsResponse{CharacterID: contractCharacter, SummaryResult: matching.Summarize([]matching.MatchedLot{
+	assertSameJSON(t, "flips-response.json", flipsResponse{CharacterID: contractCharacter, HeldBuys: &[]heldBuy{{ItemID: 554, Name: "Fire rune", Bought: 1600, Remaining: 600, Cost: int64p(2400), BoughtAtMs: &buyDone}}, SummaryResult: matching.Summarize([]matching.MatchedLot{
 		{ItemID: 554, ItemName: "Fire rune", Qty: 1000, BuyPrice: 4, SellPrice: 7, BuyPostedAtMs: &buyPosted,
 			BuyCompletedAtMs: &buyDone, SellCompletedAtMs: 1_787_276_600_000, BuyUUID: "buy-1", SellUUID: "sell-1"},
 		{ItemID: 561, ItemName: "Nature rune", Qty: 10, BuyPrice: 100, SellPrice: 110,
@@ -387,5 +387,17 @@ func TestPluginContractQuoteRejectsMixedVariants(t *testing.T) {
 		if err := q.checkVariant(); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
+	}
+}
+
+func TestOutstandingPreservesRemainder(t *testing.T) {
+	// 11 gp for three units allocates 3 to the first sale and 8 to the remaining two.
+	spent := int64(11)
+	rows := outstanding([]journal.HeldPurchase{
+		{Buy: journal.Offer{OfferRecord: journal.OfferRecord{QtyFilled: 3, Price: 5, Spent: &spent}}, Remaining: 2},
+		{Buy: journal.Offer{OfferRecord: journal.OfferRecord{QtyFilled: 1, Price: 100}}, Remaining: 1},
+	})
+	if rows[0].Cost == nil || *rows[0].Cost != 8 || rows[1].Cost != nil {
+		t.Fatalf("outstanding costs: %v", rows)
 	}
 }

@@ -122,6 +122,11 @@ func TestHoldingsCountAPairedDuplicateUnderItsCountedOffer(t *testing.T) {
 	f.observe("on-ambiguous", "ambiguous", 0, 2000, 3, "fill_change", "")
 	// One physical Offer reached 7; the ambiguous row never counts.
 	f.want(map[int64]int64{561: 7})
+	evidence, err := portfolioOf(t, f.u).ReadHistory(context.Background(), true)
+	held := evidence.HeldPurchases(nil)
+	if err != nil || len(held) != 1 || held[0].Buy.QtyFilled != 7 || held[0].Buy.Spent != nil {
+		t.Fatalf("paired purchase: %v %v", evidence.HeldPurchases(nil), err)
+	}
 }
 
 func TestHoldingsIgnoreUnresolvedAndDepartedObservations(t *testing.T) {
@@ -185,4 +190,37 @@ func TestHoldingsOrderEvidenceByClientTime(t *testing.T) {
 	f.observeReceived("sold-behind", "sale", 0, 1500, 3000, 10, "fill_change", "")
 	f.observeReceived("bought", "buy", 0, 2000, 2100, 10, "fill_change", "")
 	f.want(map[int64]int64{561: 10})
+}
+
+func TestHeldPurchasesGroupProgressAndRetireSoldUnits(t *testing.T) {
+	f := newHoldingsFixture(t)
+	f.offers(heldOffer{uuid: "buy", isBuy: true, filled: 60, state: "BOUGHT", completedAt: 300})
+	f.observe("first", "buy", 0, 100, 30, "fill_change", "")
+	f.offers(heldOffer{uuid: "partial", filled: 20, state: "SOLD", completedAt: 200})
+	pf := portfolioOf(t, f.u)
+	got, err := pf.ReadHistory(context.Background(), true)
+	held := got.HeldPurchases(nil)
+	if err != nil || len(held) != 1 || held[0].Remaining != 40 || held[0].Buy.QtyFilled != 60 {
+		t.Fatalf("partial: %v %v", got, err)
+	}
+	f.offers(heldOffer{uuid: "rest", filled: 40, state: "SOLD", completedAt: 400})
+	if got, err = pf.ReadHistory(context.Background(), true); err != nil || len(got.HeldPurchases(nil)) != 0 {
+		t.Fatalf("final: %v %v", got, err)
+	}
+}
+
+func TestHeldPurchasesReserveMatchedLegsBeforeEarlyFills(t *testing.T) {
+	f := newHoldingsFixture(t)
+	f.offers(heldOffer{uuid: "slow", isBuy: true, filled: 2, state: "BOUGHT", completedAt: 300},
+		heldOffer{uuid: "fast", isBuy: true, filled: 1, state: "BOUGHT", completedAt: 200},
+		heldOffer{uuid: "sale", filled: 1, state: "SOLD", completedAt: 400})
+	f.observe("early", "slow", 0, 100, 1, "fill_change", "")
+	evidence, err := portfolioOf(t, f.u).ReadHistory(context.Background(), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	held := evidence.HeldPurchases(map[string]int64{"fast": 1, "sale": 1})
+	if len(held) != 1 || held[0].Buy.UUID != "slow" || held[0].Remaining != 2 {
+		t.Fatalf("held = %v", held)
+	}
 }

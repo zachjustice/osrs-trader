@@ -3,6 +3,8 @@ package journal
 import (
 	"context"
 	"fmt"
+	"maps"
+	"strings"
 
 	"slices"
 )
@@ -55,11 +57,25 @@ func (s *Offers) heldLotsOn(ctx context.Context, q rowQuerier) (map[int64][]held
 	if err != nil {
 		return nil, nil, err
 	}
-	type fill struct {
-		uuid    string
-		at, qty int64
+	evidence, err := s.holdingEvidence(ctx, q, all)
+	if err != nil {
+		return nil, nil, err
 	}
-	var fills []fill
+	return evidence.remaining(map[string]int64{}), evidence.offers, nil
+}
+
+type observedFill struct {
+	uuid    string
+	at, qty int64
+}
+
+type holdingEvidence struct {
+	fills  []observedFill
+	offers map[string]Offer
+}
+
+func (s *Offers) holdingEvidence(ctx context.Context, q rowQuerier, all []Offer) (*holdingEvidence, error) {
+	var fills []observedFill
 	// Paired observations also advance the counted parent. Read their evidence
 	// under that parent's identity; unresolved observations never contribute.
 	rows, err := q.QueryContext(ctx, `SELECT COALESCE(p.duplicate_of, p.uuid), o.observed_at_ms, o.qty_filled
@@ -68,20 +84,20 @@ func (s *Offers) heldLotsOn(ctx context.Context, q rowQuerier) (map[int64][]held
  WHERE o.user_id=? AND o.character_id=? AND o.unresolved_reason IS NULL AND o.kind<>'departed'
  AND p.pairing IN ('none','paired') ORDER BY o.observed_at_ms, o.offer_seq, o.event_id`, s.owner, s.character)
 	if err != nil {
-		return nil, nil, fmt.Errorf("offers: holding evidence: %w", err)
+		return nil, fmt.Errorf("offers: holding evidence: %w", err)
 	}
 	for rows.Next() {
-		var f fill
+		var f observedFill
 		if err = rows.Scan(&f.uuid, &f.at, &f.qty); err != nil {
 			rows.Close()
-			return nil, nil, err
+			return nil, err
 		}
 		fills = append(fills, f)
 	}
 	err = rows.Err()
 	rows.Close()
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	offers := map[string]Offer{}
 	observed := map[string]int64{}
@@ -99,10 +115,10 @@ func (s *Offers) heldLotsOn(ctx context.Context, q rowQuerier) (map[int64][]held
 			} else if o.PostedAtMs != nil {
 				at = *o.PostedAtMs
 			}
-			fills = append(fills, fill{o.UUID, at, o.QtyFilled})
+			fills = append(fills, observedFill{o.UUID, at, o.QtyFilled})
 		}
 	}
-	slices.SortStableFunc(fills, func(a, b fill) int {
+	slices.SortStableFunc(fills, func(a, b observedFill) int {
 		if a.at < b.at {
 			return -1
 		}
@@ -118,10 +134,14 @@ func (s *Offers) heldLotsOn(ctx context.Context, q rowQuerier) (map[int64][]held
 		}
 		return 0
 	})
-	progress := map[string]int64{}
+
+	return &holdingEvidence{fills, offers}, nil
+}
+
+func (e *holdingEvidence) remaining(progress map[string]int64) map[int64][]heldLot {
 	lots := map[int64][]heldLot{}
-	for _, f := range fills {
-		o, ok := offers[f.uuid]
+	for _, f := range e.fills {
+		o, ok := e.offers[f.uuid]
 		if !ok || f.qty <= progress[f.uuid] {
 			continue
 		}
@@ -133,7 +153,7 @@ func (s *Offers) heldLotsOn(ctx context.Context, q rowQuerier) (map[int64][]held
 		}
 		lots[o.ItemID] = consumeLots(lots[o.ItemID], delta)
 	}
-	return lots, offers, nil
+	return lots
 }
 
 // consumeLots sells qty units from the front of queue; a sale beyond what is
@@ -149,4 +169,41 @@ func consumeLots(queue []heldLot, qty int64) []heldLot {
 		queue = append([]heldLot{{queue[0].uuid, queue[0].qty - take}}, queue[1:]...)
 	}
 	return queue
+}
+
+// HeldPurchase groups the remaining fills of one counted buy.
+type HeldPurchase struct {
+	Buy       Offer
+	Remaining int64
+}
+
+// HeldPurchases reserves both legs of completed matches before applying
+// remaining progress. Completion order can differ from the order of early
+// partial fills. Neither a matched purchase nor its sale may be counted twice.
+func (e HistoryEvidence) HeldPurchases(matched map[string]int64) []HeldPurchase {
+	if e.holdings == nil {
+		return nil
+	}
+	progress := map[string]int64{}
+	maps.Copy(progress, matched)
+	lots := e.holdings.remaining(progress)
+	offers := e.holdings.offers
+	remaining := map[string]int64{}
+	for _, queue := range lots {
+		for _, l := range queue {
+			remaining[l.uuid] += l.qty
+		}
+	}
+	out := make([]HeldPurchase, 0, len(remaining))
+	for uuid, n := range remaining {
+		buy := offers[uuid]
+		// A paired observation may be ahead of the counted parent's spend.
+		if progress[uuid] > buy.QtyFilled {
+			buy.QtyFilled = progress[uuid]
+			buy.Spent = nil
+		}
+		out = append(out, HeldPurchase{buy, n})
+	}
+	slices.SortFunc(out, func(a, b HeldPurchase) int { return strings.Compare(a.Buy.UUID, b.Buy.UUID) })
+	return out
 }

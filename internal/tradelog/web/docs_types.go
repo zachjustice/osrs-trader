@@ -344,6 +344,7 @@ type TotalsDoc struct {
 // SummaryResultDoc mirrors matching.SummaryResult, GET /api/flips's exact
 // response, with the corrected nested MatchedLot shape.
 type SummaryResultDoc struct {
+	HeldBuys    *[]heldBuy       `json:"held_buys,omitempty"`
 	CharacterID string           `json:"character_id" binding:"required"`
 	Items       []ItemSummaryDoc `json:"items" binding:"required"`
 	Totals      TotalsDoc        `json:"totals" binding:"required"`

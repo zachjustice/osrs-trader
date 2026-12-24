@@ -25,6 +25,17 @@ public class FlipStats
 	@Nullable
 	private List<Item> items;
 
+	@SerializedName("held_buys")
+	@Nullable
+	private List<HeldBuy> heldBuys;
+
+	/** Missing evidence is different from a confirmed empty balance. */
+	@Nullable
+	public List<HeldBuy> getHeldBuys()
+	{
+		return heldBuys;
+	}
+
 	public List<Item> getItems()
 	{
 		return items != null ? items : Collections.emptyList();

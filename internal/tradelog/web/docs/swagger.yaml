@@ -967,6 +967,10 @@ definitions:
     properties:
       character_id:
         type: string
+      held_buys:
+        items:
+          $ref: '#/definitions/web.heldBuy'
+        type: array
       items:
         items:
           $ref: '#/definitions/web.ItemSummaryDoc'
@@ -1663,6 +1667,30 @@ definitions:
         type: string
       detail:
         type: string
+    type: object
+  web.heldBuy:
+    properties:
+      bought:
+        type: integer
+      bought_at_ms:
+        type: integer
+        x-nullable: true
+      cost:
+        type: integer
+        x-nullable: true
+      item_id:
+        type: integer
+      item_name:
+        type: string
+      remaining:
+        type: integer
+    required:
+    - bought
+    - bought_at_ms
+    - cost
+    - item_id
+    - item_name
+    - remaining
     type: object
   web.historyCompleteness:
     properties:
@@ -4138,30 +4166,9 @@ paths:
       - decisions
   /api/characters/{character_id}/flips:
     get:
-      description: 'Verified Browser, or a Plugin bearer token whose scope includes
-        trades:read (a missing scope is 403 insufficient_scope; a request presenting
-        both a cookie and a bearer token is 400; a bearer request needs no CSRF token).
-        The Character comes from the path and is resolved inside the caller''s Account
-        before the query, any other path record or the body is read: an unknown Character
-        and another Account''s get the same 404 not_found. The response names it as
-        character_id. Every lot is FIFO-matched from the authenticated Account''s
-        own Offers and overrides only -- over its full history, so a sell inside the
-        range keeps the cost basis of an earlier buy outside it -- and only then filtered.
-        Optional start_ms and end_ms are Unix milliseconds, each a canonical integer
-        from 0 to 9007199254740991, applied to each lot''s sell_completed_at_ms as
-        the half-open [start_ms, end_ms): an omitted bound is unbounded, start_ms
-        must not exceed end_ms, and equal bounds select nothing. Optional item selects
-        only lots whose item_name equals it exactly (no case folding, trimming, substring
-        or item-id lookup); an empty item is invalid. Any other query parameter (including
-        the retired start and end), a repeated parameter, or a request body is 422.
-        Items are ordered by profit descending; empty lists are []. Lot timestamps
-        are Unix milliseconds and always present: buy_posted_at_ms is null when the
-        buy''s posted time is unknown, standing_ms (buy posted to sell completed)
-        is null then or when it would be negative, and buy_completed_at_ms is nullable
-        -- a force_flip buy with no recorded completion reports the posted time FIFO
-        ordered it by. buy_price and sell_price are the realized per-unit fill prices
-        (spent / filled, rounded) and tax is the per-unit GE tax at sell_price times
-        qty. The response is Cache-Control: no-store.'
+      description: |-
+        Verified Browser, or a Plugin bearer token whose scope includes trades:read (a missing scope is 403 insufficient_scope; a request presenting both a cookie and a bearer token is 400; a bearer request needs no CSRF token). The Character comes from the path and is resolved inside the caller's Account before the query, any other path record or the body is read: an unknown Character and another Account's get the same 404 not_found. The response names it as character_id. Every lot is FIFO-matched from the authenticated Account's own Offers and overrides only -- over its full history, so a sell inside the range keeps the cost basis of an earlier buy outside it -- and only then filtered. Optional start_ms and end_ms are Unix milliseconds, each a canonical integer from 0 to 9007199254740991, applied to each lot's sell_completed_at_ms as the half-open [start_ms, end_ms): an omitted bound is unbounded, start_ms must not exceed end_ms, and equal bounds select nothing. Optional item selects only lots whose item_name equals it exactly (no case folding, trimming, substring or item-id lookup); an empty item is invalid. Any other query parameter (including the retired start and end), a repeated parameter, or a request body is 422. Items are ordered by profit descending; empty lists are []. Lot timestamps are Unix milliseconds and always present: buy_posted_at_ms is null when the buy's posted time is unknown, standing_ms (buy posted to sell completed) is null then or when it would be negative, and buy_completed_at_ms is nullable -- a force_flip buy with no recorded completion reports the posted time FIFO ordered it by. buy_price and sell_price are the realized per-unit fill prices (spent / filled, rounded) and tax is the per-unit GE tax at sell_price times qty. The response is Cache-Control: no-store.
+        Unfiltered Plugin reads also include held_buys, one per unsold purchase with remaining cost and buy completion (posting time if still open). Unknown cost or date is null. Held units never enter realized totals.
       parameters:
       - description: Opaque id of one of the caller's Characters
         in: path
