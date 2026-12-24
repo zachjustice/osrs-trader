@@ -806,7 +806,7 @@ public class QfaPanel extends PluginPanel
 			: help + " Press " + PanelTheme.escape(shortcut) + " to skip."));
 		// A custom key combination must leave Refresh and the horizon usable.
 		if (skipButton.getPreferredSize().width + refreshButton.getPreferredSize().width
-			+ tierPicker.getPreferredSize().width + 6 > PANEL_WIDTH)
+			+ tierPicker.getPreferredSize().width + 4 > PANEL_WIDTH - 2 * BORDER_OFFSET)
 		{
 			skipButton.setText(label);
 		}
@@ -1139,7 +1139,7 @@ public class QfaPanel extends PluginPanel
 		offlineNotice.setText("Offline · Data may be old");
 		offlineNotice.setToolTipText(PanelTheme.tooltip(
 			"QFA could not update some figures. Check the prices before you make an offer."));
-		offlineNotice.setBorder(PanelTheme.pad(6, PanelTheme.GUTTER_PX, 0, PanelTheme.GUTTER_PX));
+		offlineNotice.setBorder(PanelTheme.pad(6, PanelTheme.GUTTER_PX, 0, 0));
 		offlineNotice.setVisible(false);
 		staleBadge.setFont(PanelTheme.CONTROL);
 		staleBadge.setForeground(PanelTheme.LOSS);
@@ -1200,9 +1200,7 @@ public class QfaPanel extends PluginPanel
 		JPanel card = new JPanel();
 		card.setLayout(new BoxLayout(card, BoxLayout.Y_AXIS));
 		card.setBackground(PanelTheme.CARD);
-		card.setBorder(BorderFactory.createCompoundBorder(
-			BorderFactory.createLineBorder(PanelTheme.EDGE),
-			PanelTheme.pad(10, PanelTheme.GUTTER_PX, 10, PanelTheme.GUTTER_PX)));
+		card.setBorder(PanelTheme.card());
 		card.add(row(messageTitle));
 		card.add(row(messageBody));
 		messageOptions.setLayout(new BoxLayout(messageOptions, BoxLayout.Y_AXIS));
@@ -1254,8 +1252,11 @@ public class QfaPanel extends PluginPanel
 		JPanel buttonRow = new JPanel();
 		buttonRow.setLayout(new BoxLayout(buttonRow, BoxLayout.X_AXIS));
 		buttonRow.setOpaque(false);
+		// Keep both actions beside the horizon even with the wider Linux sans face.
+		skipButton.setBorder(PanelTheme.buttonBorder(2));
+		refreshButton.setBorder(PanelTheme.buttonBorder(2));
 		skipAction.add(skipButton);
-		skipAction.add(Box.createHorizontalStrut(6));
+		skipAction.add(Box.createHorizontalStrut(4));
 		skipAction.setVisible(false);
 		buttonRow.add(skipAction);
 		buttonRow.add(refreshButton);
