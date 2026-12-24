@@ -15,7 +15,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   const probe = `
     [[ $(id -u) == 10001 && ! -e /var/run/docker.sock ]]
     mkdir /tmp/home
-    for tool in git python3 tar go node npm; do command -v "$tool" >/dev/null; done
+    for tool in git python3 tar go node npm java javac; do command -v "$tool" >/dev/null; done
     git init -q /tmp/home/test
   `;
   const result = spawnSync("docker", [...options, image, ...command, probe], { stdio: "inherit", timeout: 60000 });
