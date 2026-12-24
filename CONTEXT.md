@@ -137,10 +137,9 @@ The Chatbox chart of an item's market prices over a selected period.
 It shows what players paid to buy immediately (insta-buy) and received
 for selling immediately (insta-sell), in GP per item.
 
-**Price History mode**:
-The player's preference for which graph occupies the Chatbox. Off keeps
-QFA's graph hidden, Auto gives another plugin's graph priority, and
-Override gives QFA's graph priority.
+**Enable page charts**:
+The player's setting for the Price History graph. It is enabled by default;
+the graph yields when another plugin's offer graph is active.
 
 **Price Prompt**:
 The Chatbox titled "Set a price for each item:", for both a buy and a sell

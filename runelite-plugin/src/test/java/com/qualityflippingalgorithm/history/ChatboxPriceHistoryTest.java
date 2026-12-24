@@ -21,11 +21,11 @@ public class ChatboxPriceHistoryTest
 	private final OfferScreenFixture screen = new OfferScreenFixture();
 	private final List<Request> requests = new ArrayList<>();
 	private final Deque<Runnable> clientThread = new ArrayDeque<>();
-	private PriceHistoryMode mode = PriceHistoryMode.AUTO;
-	private OtherPriceGraphs.Conflict conflict = OtherPriceGraphs.Conflict.NONE;
+	private boolean enabled = true;
+	private boolean conflict;
 	private PriceHistoryRange savedRange = PriceHistoryRange.DAY;
 	private long now = NOW;
-	private final ChatboxPriceHistory history = new ChatboxPriceHistory(screen.client, () -> mode, () -> conflict,
+	private final ChatboxPriceHistory history = new ChatboxPriceHistory(screen.client, () -> enabled, () -> conflict,
 		(itemId, range, start, end, done) -> requests.add(new Request(itemId, start, end, done)), clientThread::add, () -> now,
 		() -> savedRange, range -> savedRange = range);
 
@@ -78,7 +78,7 @@ public class ChatboxPriceHistoryTest
 		runClientThread();
 		assertEquals(NOW - 31536000, requests.get(2).start);
 
-		ChatboxPriceHistory restarted = new ChatboxPriceHistory(screen.client, () -> mode, () -> conflict,
+		ChatboxPriceHistory restarted = new ChatboxPriceHistory(screen.client, () -> enabled, () -> conflict,
 			(itemId, range, start, end, done) -> requests.add(new Request(itemId, start, end, done)),
 			clientThread::add, () -> now, () -> savedRange, range -> savedRange = range);
 		restarted.update();
@@ -239,19 +239,19 @@ public class ChatboxPriceHistoryTest
 	}
 
 	@Test
-	public void inspectionWaitsForAutoAndRestoresTheSnapshotAfterAPrompt()
+	public void inspectionWaitsForChartsAndRestoresTheSnapshotAfterAPrompt()
 	{
 		screen.inspect(4, GrandExchangeOfferState.SELLING, 1603);
-		mode = PriceHistoryMode.OFF;
+		enabled = false;
 		history.update();
 		assertNull(history.frame());
-		mode = PriceHistoryMode.AUTO;
-		conflict = OtherPriceGraphs.Conflict.FLIPPING_UTILITIES;
+		enabled = true;
+		conflict = true;
 		history.update();
 		assertNull(history.frame());
 		assertEquals(0, requests.size());
 
-		conflict = OtherPriceGraphs.Conflict.NONE;
+		conflict = false;
 		history.update();
 		Request request = requests.get(0);
 		assertEquals(NOW - 86400, request.start);
@@ -458,61 +458,55 @@ public class ChatboxPriceHistoryTest
 	}
 
 	@Test
-	public void offSendsNothingAndSwitchingModesStartsAFreshView()
+	public void disabledSendsNothingAndReenablingStartsAFreshView()
 	{
-		mode = PriceHistoryMode.OFF;
+		enabled = false;
 		history.update();
 		assertEquals(0, requests.size());
 		assertNull(history.frame());
 
-		mode = PriceHistoryMode.AUTO;
+		enabled = true;
 		history.update();
 		Request first = requests.get(0);
 
-		mode = PriceHistoryMode.OFF;
+		enabled = false;
 		assertNull("Off hides the graph at once", history.frame());
 		history.update();
 		first.reply(110, 100);
 		runClientThread();
-		mode = PriceHistoryMode.AUTO;
+		enabled = true;
 		history.update();
 		assertEquals(2, requests.size());
 		assertNull("the reply sent before Off is discarded", shown());
 	}
 
 	@Test
-	public void autoYieldsToAnotherGraphWithoutRequestingAndDrawsWhenItIsGone()
+	public void chartYieldsToAnotherGraphWithoutRequestingAndDrawsWhenItIsGone()
 	{
-		conflict = OtherPriceGraphs.Conflict.FLIPPING_UTILITIES;
+		conflict = true;
 		history.update();
 		assertEquals(0, requests.size());
 		assertNull(history.frame());
 
-		conflict = OtherPriceGraphs.Conflict.NONE;
+		conflict = false;
 		history.update();
 		assertEquals(1, requests.size());
 
-		conflict = OtherPriceGraphs.Conflict.FLIPPING_UTILITIES;
+		conflict = true;
 		history.update();
 		assertNull(history.frame());
 		assertEquals(1, requests.size());
 	}
 
 	@Test
-	public void overrideKeepsRangeControlsUntilAutoYieldsBetweenTicks()
+	public void pendingRangeSelectionIsDiscardedWhenAnotherGraphAppears()
 	{
-		conflict = OtherPriceGraphs.Conflict.FLIPPING_UTILITIES;
-		mode = PriceHistoryMode.OVERRIDE;
 		history.update();
-		ChatboxPriceHistory.Frame drawn = history.frame();
-		assertNotNull(drawn);
-		history.selectRange(drawn, PriceHistoryRange.WEEK);
+		history.selectRange(history.frame(), PriceHistoryRange.WEEK);
+		conflict = true;
 		runClientThread();
-		assertEquals(PriceHistoryRange.WEEK, savedRange);
-		history.selectRange(drawn, PriceHistoryRange.YEAR);
-		mode = PriceHistoryMode.AUTO;
-		assertNull(history.frame());
-		runClientThread();
-		assertEquals(PriceHistoryRange.WEEK, savedRange);
+		assertEquals(PriceHistoryRange.DAY, savedRange);
+		assertEquals(1, requests.size());
 	}
+
 }

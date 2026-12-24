@@ -1,6 +1,5 @@
 package com.qualityflippingalgorithm;
 
-import com.qualityflippingalgorithm.history.PriceHistoryMode;
 import com.qualityflippingalgorithm.history.PriceHistoryRange;
 import com.qualityflippingalgorithm.ui.StatsWindow;
 import com.qualityflippingalgorithm.ui.TradeHorizonTier;
@@ -128,19 +127,19 @@ public interface QfaConfig extends Config
 	}
 
 	/**
-	 * Read each tick, so a change applies on the next one. Off sends no
+	 * Read each tick, so a change applies on the next one. Disabling charts sends no
 	 * history requests. The graph reads the public OSRS Wiki directly,
 	 * with no server connection or QFA credential (ADR 0022).
 	 */
 	@ConfigItem(
-		keyName = "priceHistoryMode",
-		name = "Price history",
-		description = "Auto shows OSRS Wiki price history in the chatbox when setting up or inspecting a GE offer, unless another graph is active. Override covers Flipping Utilities when safe. Off hides history and sends no requests",
+		keyName = "enablePageCharts",
+		name = "Enable page charts",
+		description = "Show OSRS Wiki price history on offer pages. To use this graph with Flipping Utilities, disable Charts → Offer page charts in Flipping Utilities",
 		position = 15
 	)
-	default PriceHistoryMode priceHistoryMode()
+	default boolean enablePageCharts()
 	{
-		return PriceHistoryMode.AUTO;
+		return true;
 	}
 
 	/** The last range chosen in the Chatbox, persisted across client restarts. */

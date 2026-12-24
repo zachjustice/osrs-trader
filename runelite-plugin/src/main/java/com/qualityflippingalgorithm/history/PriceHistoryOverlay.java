@@ -34,17 +34,14 @@ import net.runelite.client.ui.overlay.OverlayPosition;
  * untouched; it only draws while no prompt is open. Hovering shows the
  * nearest interval's time and both prices in place of the legend, keeping
  * the full plot visible. Native menus and submenus keep the release
- * and click even if a selection closes the menu on press,
- * bypassing later plugin listeners when covering Flipping Utilities.
- * Other mouse presses inside the graph are consumed, so
- * the Flipping Utilities chart underneath cannot set an offer price.
+ * and click even if a selection closes the menu on press.
+ * Other mouse presses inside the graph are consumed.
  * The input guard lives only while the graph is visible. Client ticks
  * release it even when a prompt opens between rendered frames.
  */
 @Singleton
 public class PriceHistoryOverlay extends Overlay
 {
-	static final float GRAPH_PRIORITY = PRIORITY_HIGH;
 	static final String NO_TRADES = "No trades";
 	static final String UNAVAILABLE = "History unavailable";
 
@@ -97,7 +94,7 @@ public class PriceHistoryOverlay extends Overlay
 			}
 			Controls controls = drawn;
 			java.awt.Point point = event.getPoint();
-			boolean inside = controls != null && controls.frame.coverage.contains(point);
+			boolean inside = controls != null && controls.frame.area.contains(point);
 			int button = event.getButton();
 			if (owner == null)
 			{
@@ -113,7 +110,7 @@ public class PriceHistoryOverlay extends Overlay
 			}
 			if (owner == PressOwner.GAME)
 			{
-				return controls.frame.coversChart ? new NativeMenuEvent(event) : event;
+				return event;
 			}
 			event.consume();
 			if (event.getID() == MouseEvent.MOUSE_PRESSED && button == MouseEvent.BUTTON1)
@@ -131,7 +128,6 @@ public class PriceHistoryOverlay extends Overlay
 		this.history = history;
 		setPosition(OverlayPosition.DYNAMIC);
 		setLayer(OverlayLayer.ABOVE_WIDGETS);
-		setPriority(GRAPH_PRIORITY);
 	}
 
 	public void checkSelection()
@@ -157,8 +153,6 @@ public class PriceHistoryOverlay extends Overlay
 		mouse = null;
 	}
 
-	// Stretched Mode inserts its coordinate translator at zero. Keep it ahead
-	// of the guard, which must run before ordinary listeners like Flipping Utilities.
 	private synchronized boolean show(Controls controls)
 	{
 		if (mouse == null)
@@ -168,7 +162,7 @@ public class PriceHistoryOverlay extends Overlay
 		if (drawn == null && controls != null)
 		{
 			clickGuard = new ClickGuard();
-			mouse.registerMouseListener(client.isStretchedEnabled() ? 1 : 0, clickGuard);
+			mouse.registerMouseListener(clickGuard);
 		}
 		else if (drawn != null && controls == null)
 		{
@@ -188,31 +182,6 @@ public class PriceHistoryOverlay extends Overlay
 				history.selectRange(controls.frame, range);
 				break;
 			}
-		}
-	}
-
-	// RuneLite 1.13.10 MouseManager checks isConsumed once after each listener,
-	// then Hooks returns that same event to the game. Stop only the listener loop.
-	private static final class NativeMenuEvent extends MouseEvent
-	{
-		private boolean inMouseManager = true;
-
-		NativeMenuEvent(MouseEvent event)
-		{
-			super(event.getComponent(), event.getID(), event.getWhen(), event.getModifiersEx(),
-				event.getX(), event.getY(), event.getXOnScreen(), event.getYOnScreen(),
-				event.getClickCount(), event.isPopupTrigger(), event.getButton());
-		}
-
-		@Override
-		public boolean isConsumed()
-		{
-			if (inMouseManager)
-			{
-				inMouseManager = false;
-				return true;
-			}
-			return super.isConsumed();
 		}
 	}
 
@@ -255,7 +224,7 @@ public class PriceHistoryOverlay extends Overlay
 			return null;
 		}
 		graphics.setColor(BACKGROUND);
-		graphics.fill(frame.coverage);
+		graphics.fill(frame.area);
 		for (PriceHistoryRange range : PriceHistoryRange.values())
 		{
 			Rectangle button = controls.button(range);

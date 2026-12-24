@@ -3,6 +3,7 @@ package com.qualityflippingalgorithm.history;
 import com.qualityflippingalgorithm.QfaConfig;
 import java.awt.Rectangle;
 import java.util.concurrent.Executor;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
@@ -20,15 +21,15 @@ import net.runelite.client.config.ConfigManager;
  * may show. Prompts and Item Search hide the graph but keep its snapshots.
  * Client ticks and rendered frames also discard the view on item or slot change
  * or exit, so a quick reopen cannot reuse an earlier reply. Game ticks
- * close the view on Off or when yielding to another graph.
+ * close the view when disabled or yielding to another graph.
  * Replies apply on the client thread only to the requesting view.
  */
 @Singleton
 public class ChatboxPriceHistory
 {
 	private final Client client;
-	private final Supplier<PriceHistoryMode> mode;
-	private final Supplier<OtherPriceGraphs.Conflict> conflict;
+	private final BooleanSupplier enabled;
+	private final BooleanSupplier conflict;
 	private final PriceHistorySource source;
 	private final Executor clientThread;
 	private final LongSupplier nowSec;
@@ -41,17 +42,17 @@ public class ChatboxPriceHistory
 	public ChatboxPriceHistory(Client client, QfaConfig config, OtherPriceGraphs otherGraphs,
 		WikiPriceHistory source, ClientThread clientThread, ConfigManager configManager)
 	{
-		this(client, config::priceHistoryMode, otherGraphs::conflict, source, clientThread::invokeLater,
+		this(client, config::enablePageCharts, otherGraphs::conflict, source, clientThread::invokeLater,
 			() -> System.currentTimeMillis() / 1000, config::priceHistoryRange,
 			range -> configManager.setConfiguration(QfaConfig.GROUP, "priceHistoryRange", range));
 	}
 
-	ChatboxPriceHistory(Client client, Supplier<PriceHistoryMode> mode, Supplier<OtherPriceGraphs.Conflict> conflict,
+	ChatboxPriceHistory(Client client, BooleanSupplier enabled, BooleanSupplier conflict,
 		PriceHistorySource source, Executor clientThread, LongSupplier nowSec,
 		Supplier<PriceHistoryRange> selectedRange, Consumer<PriceHistoryRange> saveRange)
 	{
 		this.client = client;
-		this.mode = mode;
+		this.enabled = enabled;
 		this.conflict = conflict;
 		this.source = source;
 		this.clientThread = clientThread;
@@ -64,7 +65,7 @@ public class ChatboxPriceHistory
 	public void update()
 	{
 		OfferScreen screen = OfferScreen.read(client);
-		if (screen == OfferScreen.NONE || mode.get() == PriceHistoryMode.OFF)
+		if (screen == OfferScreen.NONE || !enabled.getAsBoolean())
 		{
 			close();
 			return;
@@ -74,7 +75,7 @@ public class ChatboxPriceHistory
 		{
 			return;
 		}
-		if (yields(conflict.get()))
+		if (yields())
 		{
 			close();
 			return;
@@ -83,20 +84,20 @@ public class ChatboxPriceHistory
 		request(selectedRange.get());
 	}
 
-	private boolean yields(OtherPriceGraphs.Conflict other)
+	private boolean yields()
 	{
-		if (other == OtherPriceGraphs.Conflict.UNSAFE)
+		if (conflict.getAsBoolean())
 		{
 			if (!warned)
 			{
 				client.addChatMessage(ChatMessageType.GAMEMESSAGE, "",
-					"Flip hid price history because another graph may cover it or receive its clicks.", null);
+					"Flip hid price history for another graph. To show Flip's graph, disable Flipping Utilities → Charts → Offer page charts.", null);
 				warned = true;
 			}
 			return true;
 		}
 		warned = false;
-		return other == OtherPriceGraphs.Conflict.FLIPPING_UTILITIES && mode.get() == PriceHistoryMode.AUTO;
+		return false;
 	}
 
 	/** Observe exits between game ticks even when the overlay skips a frame. */
@@ -155,7 +156,7 @@ public class ChatboxPriceHistory
 	@Nullable
 	Frame frame()
 	{
-		if (view.isClosed() || mode.get() == PriceHistoryMode.OFF)
+		if (view.isClosed() || !enabled.getAsBoolean())
 		{
 			return null;
 		}
@@ -166,33 +167,26 @@ public class ChatboxPriceHistory
 		{
 			return null;
 		}
-		OtherPriceGraphs.Conflict other = conflict.get();
-		if (yields(other))
+		if (yields())
 		{
 			return null;
 		}
-		boolean coversChart = other == OtherPriceGraphs.Conflict.FLIPPING_UTILITIES;
 		PriceHistoryRange range = selectedRange.get();
-		return new Frame(area, coversChart, view.generation, range, view.snapshot(range));
+		return new Frame(area, view.generation, range, view.snapshot(range));
 	}
 
-	/** Only the background and input guard extend past the chat lines to cover another chart. */
 	static final class Frame
 	{
 		final Rectangle area;
-		final Rectangle coverage;
-		final boolean coversChart;
 		final long generation;
 		final PriceHistoryRange range;
 		@Nullable
 		final PriceSnapshot snapshot;
 
-		Frame(Rectangle area, boolean coversChart, long generation, PriceHistoryRange range,
+		Frame(Rectangle area, long generation, PriceHistoryRange range,
 			@Nullable PriceSnapshot snapshot)
 		{
 			this.area = area;
-			this.coverage = coversChart ? OtherPriceGraphs.flippingUtilitiesCoverage(area) : area;
-			this.coversChart = coversChart;
 			this.generation = generation;
 			this.range = range;
 			this.snapshot = snapshot;
