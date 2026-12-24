@@ -33,10 +33,11 @@ public class PriceHistoryOverlayTest
 		new PricePoint(NOW - 600, 120, 100), new PricePoint(NOW - 300, null, 105), new PricePoint(NOW, 130, null)));
 	private PriceHistoryRange range = PriceHistoryRange.DAY;
 	private PriceHistoryMode mode = PriceHistoryMode.AUTO;
+	private boolean chartsEnabled = true;
 	private final List<Overlay> competitors = new ArrayList<>();
 	private final ChatboxPriceHistory history = new ChatboxPriceHistory(screen.client, () -> mode,
-		() -> OtherPriceGraphs.detect(competitors.stream().anyMatch(OfferGraphChartOverlay.class::isInstance),
-			competitors.stream()::anyMatch),
+		() -> OtherPriceGraphs.detect(chartsEnabled && competitors.stream().anyMatch(OfferGraphChartOverlay.class::isInstance),
+			predicate -> competitors.stream().anyMatch(predicate)),
 		(itemId, selected, start, end, done) -> {
 			if (reply != null)
 			{
@@ -57,6 +58,51 @@ public class PriceHistoryOverlayTest
 		constructor.setAccessible(true);
 		mouse = constructor.newInstance((RuneLiteConfig) null);
 		overlay.start(mouse);
+	}
+
+	@Test
+	public void disablingChartsKeepsPriceTargetsCoveredUntilTheChartDisappears()
+	{
+		mode = PriceHistoryMode.OVERRIDE;
+		OfferGraphChartOverlay chart = new OfferGraphChartOverlay();
+		competitors.add(chart);
+		chart.getBounds().setSize(509, 165);
+		history.update();
+		render();
+		chartsEnabled = false;
+		render();
+		assertTrue(mouse.processMousePressed(press(200, 495)).isConsumed());
+		chart.getBounds().setSize(0, 0);
+		render();
+		assertFalse(mouse.processMousePressed(press(200, 495)).isConsumed());
+	}
+
+	@Test
+	public void overrideYieldsWhenChartCanDrawAtTheSamePriority()
+	{
+		mode = PriceHistoryMode.OVERRIDE;
+		OfferGraphChartOverlay chart = new OfferGraphChartOverlay();
+		chart.setPriority(overlay.getPriority());
+		competitors.add(chart);
+		history.update();
+		render();
+		assertEquals(1, screen.messages);
+		assertFalse(mouse.processMousePressed(press(200, 400)).isConsumed());
+	}
+
+	@Test
+	public void nativeMenuOverRangeButtonOwnsTheClick()
+	{
+		history.update();
+		render();
+		screen.menu = new Rectangle(150, 300, 110, 60);
+		render();
+		assertFalse(mouse.processMousePressed(press(200, 345)).isConsumed());
+		assertEquals(PriceHistoryRange.DAY, range);
+		assertTrue(mouse.processMousePressed(press(200, 400)).isConsumed());
+		screen.menu = null;
+		render();
+		assertTrue(mouse.processMousePressed(press(200, 345)).isConsumed());
 	}
 
 	@Test
@@ -82,7 +128,8 @@ public class PriceHistoryOverlayTest
 		});
 		competitors.add(competitor);
 		mode = PriceHistoryMode.OVERRIDE;
-		assertTrue(overlay.getLayer().compareTo(competitor.getLayer()) > 0);
+		assertEquals(competitor.getLayer(), overlay.getLayer());
+		assertTrue(overlay.getPriority() > competitor.getPriority());
 		for (PriceSnapshot result : new PriceSnapshot[] {reply, null,
 			PriceSnapshot.of(NOW - 86400, NOW, 300, Arrays.asList(new PricePoint(NOW, null, null))),
 			PriceSnapshot.unavailable(NOW - 86400, NOW, 300)})

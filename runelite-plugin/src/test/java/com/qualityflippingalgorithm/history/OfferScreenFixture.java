@@ -5,6 +5,7 @@ import java.lang.reflect.Proxy;
 import net.runelite.api.Client;
 import net.runelite.api.GrandExchangeOffer;
 import net.runelite.api.GrandExchangeOfferState;
+import net.runelite.api.Menu;
 import net.runelite.api.Point;
 import net.runelite.api.widgets.Widget;
 
@@ -20,6 +21,7 @@ final class OfferScreenFixture
 	int selectedSlot;
 	int messages;
 	boolean stretched;
+	Rectangle menu;
 	String offerType = "Buy offer";
 	int itemId = 4151;
 	int chatboxState;
@@ -32,10 +34,24 @@ final class OfferScreenFixture
 	private final Widget offer = widget(() -> "", () -> screen != Screen.SETUP, typeLabel, null);
 	private final Widget chatbox = widget(() -> "", () -> !chatboxVisible, null, this);
 
+	private final Menu nativeMenu = (Menu) Proxy.newProxyInstance(OfferScreenFixture.class.getClassLoader(),
+		new Class<?>[] {Menu.class}, (proxy, method, args) -> {
+			switch (method.getName())
+			{
+				case "getMenuX": return menu.x;
+				case "getMenuY": return menu.y;
+				case "getMenuWidth": return menu.width;
+				case "getMenuHeight": return menu.height;
+				default: return defaultValue(method.getReturnType());
+			}
+		});
+
 	final Client client = (Client) Proxy.newProxyInstance(OfferScreenFixture.class.getClassLoader(),
 		new Class<?>[] {Client.class}, (proxy, method, args) -> {
 			switch (method.getName())
 			{
+				case "isMenuOpen": return menu != null;
+				case "getMenu": return nativeMenu;
 				case "isStretchedEnabled": return stretched;
 				case "addChatMessage": messages++; return null;
 				case "getWidget":
