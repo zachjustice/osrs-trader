@@ -24,7 +24,7 @@ final class Alternatives extends JPanel
 	{
 		setLayout(new BoxLayout(this, BoxLayout.Y_AXIS));
 		setOpaque(false);
-		JLabel heading = new JLabel("Compare one buy at a time");
+		JLabel heading = new JLabel("Trade Recommendations");
 		heading.setFont(PanelTheme.CONTROL);
 		heading.setForeground(PanelTheme.DIM);
 		heading.setToolTipText(PanelTheme.tooltip("Each buy can use all your available gold. Select one to see its quote."));
