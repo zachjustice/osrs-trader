@@ -44,6 +44,21 @@ public class PanelPreview
 		System.out.println("wrote " + args[0]);
 	}
 
+	static java.util.List<ShortlistItem> options()
+	{
+		return java.util.List.of(option(561, "Nature rune", 158, 167, 1232, 6810, 0.64),
+			option(385, "Shark", 914, 952, 507, 7490, 0.88),
+			option(892, "Rune arrow", 42, 45, 11000, 21272, 2.8),
+			option(555, "Water rune", 5, 6, 49355, 33334, 4.5));
+	}
+
+	private static ShortlistItem option(int id, String name, int buy, int sell, int qty, int profit, double hours)
+	{
+		return new Gson().fromJson("{\"item_id\":" + id + ",\"name\":\"" + name + "\",\"buy\":" + buy
+			+ ",\"sell\":" + sell + ",\"qty\":" + qty + ",\"e_profit\":" + profit
+			+ ",\"slot_hours\":" + hours + "}", ShortlistItem.class);
+	}
+
 	private static BufferedImage render(String mode) throws Exception
 	{
 		UIManager.setLookAndFeel(new RuneLiteLAF());
@@ -140,6 +155,11 @@ public class PanelPreview
 		{
 			showBuy(panel, item);
 			panel.showSession(SessionViews.renewing(SessionView.Phase.UNREACHABLE, SessionView.Outcome.NONE));
+		}
+		else if ("overview".equals(mode))
+		{
+			panel.showAlternatives(options(), 561, ignored -> { });
+			panel.setSkipTarget(item);
 		}
 		else if ("large-order".equals(mode))
 		{

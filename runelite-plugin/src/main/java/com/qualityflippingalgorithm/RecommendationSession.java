@@ -65,6 +65,30 @@ class RecommendationSession
 	/** Null while nothing is pinned. */
 	@Nullable
 	private volatile Pin pin;
+	@Nullable private Long latestSource;
+	private boolean preview;
+
+	/** Only the exact row of the latest answer may replace the pin. */
+	boolean select(ShortlistItem item, List<ShortlistItem> current)
+	{
+		if (pin == null || findItemInList(current, item.getItemId()) != item || skipIds.contains(item.getItemId()))
+		{
+			return false;
+		}
+		pin = Pin.listed(item, latestSource);
+		preview = true;
+		return true;
+	}
+
+	boolean previewing()
+	{
+		return preview;
+	}
+
+	void closePreview()
+	{
+		preview = false;
+	}
 
 	/**
 	 * Bumped whenever a response would no longer describe the card we want to
@@ -189,6 +213,7 @@ class RecommendationSession
 	void clearPin()
 	{
 		pin = null;
+		closePreview();
 	}
 
 	/**
@@ -204,6 +229,7 @@ class RecommendationSession
 	/** {@link #applyResponse(List)} for an answer that names the saved Recommendation it is, which the pin remembers for its Decision. */
 	Outcome applyResponse(List<ShortlistItem> items, @Nullable Long sourceId)
 	{
+		latestSource = sourceId;
 		if (sourceId != null && items.isEmpty())
 		{
 			clearPin();
@@ -228,6 +254,7 @@ class RecommendationSession
 		if (current.stage == Pin.Stage.LISTED)
 		{
 			pin = current.dropped();
+			preview = true;
 		}
 		return Outcome.DROPPED;
 	}

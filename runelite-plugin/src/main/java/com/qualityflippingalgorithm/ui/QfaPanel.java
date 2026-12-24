@@ -92,6 +92,22 @@ public class QfaPanel extends PluginPanel
 	private JPanel tradeCard;
 	private JPanel messageCard;
 
+	private final JButton back = PanelTheme.button("Back", "Return to the list of possible buys.");
+	private Runnable returnToList = () -> { };
+
+	public void showAlternatives(List<ShortlistItem> items, int selected, Consumer<ShortlistItem> open)
+	{
+		clearTrade();
+		fillHint.setVisible(false);
+		setBody(new Alternatives(items, selected, itemManager, open));
+	}
+
+	public void allowReturn(Runnable action)
+	{
+		returnToList = action;
+		back.setVisible(true);
+	}
+
 	private final JLabel eyebrow = new JLabel();
 	private final ItemTitle itemName = new ItemTitle();
 	private final JLabel caveat = new JLabel();
@@ -932,6 +948,7 @@ public class QfaPanel extends PluginPanel
 
 	private void setBody(JPanel card)
 	{
+		back.setVisible(false);
 		if (body.getComponentCount() == 1 && body.getComponent(0) == card)
 		{
 			return;
@@ -1038,6 +1055,9 @@ public class QfaPanel extends PluginPanel
 		JPanel eyebrowRow = new JPanel(new BorderLayout());
 		eyebrowRow.setOpaque(false);
 		eyebrowRow.add(eyebrow, BorderLayout.WEST);
+		back.setBorder(PanelTheme.pad(2, 6, 2, 6));
+		back.addActionListener(e -> returnToList.run());
+		eyebrowRow.add(back, BorderLayout.EAST);
 
 		eyebrowRow.setBorder(PanelTheme.pad(8, PanelTheme.GUTTER_PX, 0, PanelTheme.GUTTER_PX));
 		caveat.setFont(PanelTheme.BODY);

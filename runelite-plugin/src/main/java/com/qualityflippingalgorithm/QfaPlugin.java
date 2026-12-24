@@ -3324,7 +3324,37 @@ public class QfaPlugin extends Plugin
 			panel.showNotConnected();
 			return null;
 		}
+		if (display.buy != null && !currentItems.isEmpty() && session.pin() != null)
+		{
+			if (!session.previewing() && (currentItems.size() > 1 || display.buy.stage != RecommendationSession.Pin.Stage.LISTED))
+			{
+				panel.showAlternatives(currentItems, display.buy.itemId, this::previewAlternative);
+				return shortlistScoreTime;
+			}
+			Double score = display.show(panel, this::currentQuote);
+			if (currentItems.size() > 1 || display.buy.stage != RecommendationSession.Pin.Stage.LISTED)
+			{
+				panel.allowReturn(() -> {
+					session.closePreview();
+					renderCurrentCandidate(false);
+				});
+			}
+			return score;
+		}
 		return display.show(panel, this::currentQuote);
+	}
+
+	/** EDT only. A preview changes no game input and sends no Decision or request. */
+	private void previewAlternative(ShortlistItem item)
+	{
+		if (viewingItemId != NO_ITEM || !personalAllowed() || visibleShortlist().buy == null
+			|| isStale(shortlistScoreTime, System.currentTimeMillis()) || !session.select(item, currentItems))
+		{
+			return;
+		}
+		personalPinQuoteItem = NO_ITEM;
+		shortlist = shortlist.selected(session.pin(), shortlistScoreTime);
+		renderCurrentCandidate(false);
 	}
 
 	private boolean currentQuote(ItemQuote quote)
