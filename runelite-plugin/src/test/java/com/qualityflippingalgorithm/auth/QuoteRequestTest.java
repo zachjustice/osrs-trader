@@ -7,6 +7,7 @@ import com.qualityflippingalgorithm.ui.SidebarFixture;
 import java.io.IOException;
 import java.lang.reflect.Field;
 import java.time.Duration;
+import javax.swing.SwingUtilities;
 import org.junit.Test;
 
 import static org.junit.Assert.assertEquals;
@@ -61,13 +62,39 @@ public class QuoteRequestTest extends CharacterHarness
 		assertTrue(quoteReplies.isEmpty() && pollReplies.isEmpty());
 	}
 
-	@Test
-	public void anOpenOfferRetriesAfterFailureAndAnAccountLimit() throws Exception
+	private AuthorizationHarness.ManualScheduler installTimer() throws Exception
 	{
 		AuthorizationHarness.ManualScheduler timer = new AuthorizationHarness.ManualScheduler();
 		Field scheduler = PersonalQuotes.class.getDeclaredField("scheduler");
 		scheduler.setAccessible(true);
 		scheduler.set(get("personalQuotes"), timer);
+		return timer;
+	}
+
+	@Test
+	public void aQueuedRetryCannotSpendARequestAfterTheBalanceChanges() throws Exception
+	{
+		AuthorizationHarness.ManualScheduler timer = installTimer();
+		QuoteCache highlighter = openPricedNatureRune();
+		h.clock.now += PersonalQuotes.TTL_MS;
+		highlighter.get(561);
+		quoteReplies.remove(0).onFailure(new IOException("offline"));
+		flushEdt();
+		h.clock.now += 15_000;
+		SwingUtilities.invokeAndWait(() -> {
+			timer.fireLast();
+			publishCoins(30_000);
+		});
+		flushEdt();
+		assertTrue(quoteReplies.isEmpty() && pollReplies.isEmpty());
+		highlighter.get(561);
+		assertEquals(1, quoteReplies.size());
+	}
+
+	@Test
+	public void anOpenOfferRetriesAfterFailureAndAnAccountLimit() throws Exception
+	{
+		AuthorizationHarness.ManualScheduler timer = installTimer();
 		QuoteCache highlighter = openPricedNatureRune();
 		h.clock.now += PersonalQuotes.TTL_MS;
 		highlighter.get(561);

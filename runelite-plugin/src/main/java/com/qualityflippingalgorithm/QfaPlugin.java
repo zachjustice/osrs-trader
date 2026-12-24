@@ -1182,20 +1182,15 @@ public class QfaPlugin extends Plugin
 			@Nullable
 			public ItemQuote quote(int itemId, int horizonMinutes)
 			{
-				return personalQuote(itemId, horizonMinutes);
+				// Only Trade may retain a previous Quote for reference.
+				ItemQuote quote = personalQuote(itemId, horizonMinutes);
+				return quote != null && currentQuote(quote) ? quote : null;
 			}
 
 			@Override
 			public void clear()
 			{
-				synchronized (personalContextLock)
-				{
-					PersonalQuotes quotes = personalQuotes;
-					if (quotes != null)
-					{
-						quotes.reset();
-					}
-				}
+				retireQuotes();
 			}
 		});
 	}
@@ -1410,9 +1405,23 @@ public class QfaPlugin extends Plugin
 		synchronized (personalContextLock)
 		{
 			personalContextRevision.incrementAndGet();
+			retireQuotes();
+		}
+	}
+
+	/**
+	 * Retire the published Offer price together with the shared cache, pending
+	 * deliveries and retries. Even returning to the same gold cannot revive it.
+	 * The triggering event owns the next lookup. A balance change requests none.
+	 */
+	private void retireQuotes()
+	{
+		synchronized (personalContextLock)
+		{
+			closeViewingQuote();
 			if (personalQuotes != null)
 			{
-				personalQuotes.reset();
+				personalQuotes.retireContext();
 			}
 		}
 	}
@@ -1759,10 +1768,6 @@ public class QfaPlugin extends Plugin
 		if (apiClient != null)
 		{
 			apiClient.cancelPendingPersonalReads();
-		}
-		if (personalQuotes != null)
-		{
-			personalQuotes.reset();
 		}
 		if (personalPortfolio != null)
 		{
@@ -2316,10 +2321,7 @@ public class QfaPlugin extends Plugin
 			{
 				session.deactivate();
 				dropHeldAdvice();
-				if (personalQuotes != null)
-				{
-					personalQuotes.reset();
-				}
+				retireQuotes();
 			}
 		}
 		else
@@ -3135,9 +3137,9 @@ public class QfaPlugin extends Plugin
 		synchronized (personalContextLock)
 		{
 			changed = coins != currentGoldCount;
-			if (changed && personalQuotes != null)
+			if (changed)
 			{
-				personalQuotes.balanceChanged();
+				retireQuotes();
 			}
 			currentGoldCount = coins;
 		}
@@ -3481,11 +3483,8 @@ public class QfaPlugin extends Plugin
 			characterDetector.logout();
 			characterDetector = null;
 		}
-		if (personalQuotes != null)
-		{
-			personalQuotes.reset();
-			personalQuotes = null;
-		}
+		retireQuotes();
+		personalQuotes = null;
 		offerTracker.setEvidenceDelivery(null);
 		offerTracker.setSlotReader(null);
 		slotReader = null;

@@ -478,11 +478,16 @@ public abstract class CharacterHarness
 
 	void coinsChanged(int coins) throws Exception
 	{
+		publishCoins(coins);
+		flushEdt();
+	}
+
+	void publishCoins(int coins)
+	{
 		ItemContainer inventory = (ItemContainer) Proxy.newProxyInstance(getClass().getClassLoader(),
 			new Class<?>[] { ItemContainer.class }, (proxy, method, args) ->
 				"count".equals(method.getName()) ? coins : defaultFor(method.getReturnType()));
 		plugin.onItemContainerChanged(new ItemContainerChanged(InventoryID.INV, inventory));
-		flushEdt();
 	}
 
 	boolean promptInstructionsVisible() throws Exception

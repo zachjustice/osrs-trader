@@ -3,11 +3,14 @@ package com.qualityflippingalgorithm.auth;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import com.qualityflippingalgorithm.api.CharacterDetection;
 import com.qualityflippingalgorithm.api.FlipApiClient;
 import com.qualityflippingalgorithm.api.FlipStats;
+import com.qualityflippingalgorithm.api.PersonalQuote;
 import com.qualityflippingalgorithm.api.RecommendationSet;
 import com.qualityflippingalgorithm.api.TransportException;
 import com.qualityflippingalgorithm.auth.SessionView.Phase;
@@ -93,6 +96,55 @@ public class LateReplyTest extends CharacterHarness
 		assertTrue("the same answer applies at the current balance",
 			sidebarLabels().containsAll(List.of("250", "8 gp")));
 		assertEquals("entering sell-only requests the complete list", 1, pollReplies.size());
+	}
+
+	@Test
+	public void aQueuedSaleCannotChangeAccessAfterReturningToTheSameBalance() throws Exception
+	{
+		connectSidebar();
+		answerTradeAndStats();
+		QuoteCache highlighter = (QuoteCache) get("quoteCache");
+		highlighter.get(555);
+		FlipApiClient.PersonalQuoteCallback reply = quoteReplies.remove(0);
+		PersonalQuote sale = waterRuneSale();
+		SwingUtilities.invokeAndWait(() -> {
+			reply.onSuccess(sale);
+			publishCoins(75_000);
+			publishCoins(1_000_000);
+		});
+		flushEdt();
+		assertFalse(sidebarLabels().contains("8 gp"));
+		assertTrue(quoteReplies.isEmpty() && pollReplies.isEmpty());
+		assertNull(highlighter.get(555));
+		assertEquals(1, quoteReplies.size());
+	}
+
+	@Test
+	public void aPublishedOfferAndAQueuedReplacementCannotReturnWithTheOldBalance() throws Exception
+	{
+		QuoteCache highlighter = openPricedNatureRune();
+		h.clock.now += 59_999;
+		assertNotNull("a fresh Quote still serves", highlighter.get(561));
+		h.clock.now++;
+		assertNull("at one minute only Trade may retain a reference price", highlighter.get(561));
+		FlipApiClient.PersonalQuoteCallback pending = quoteReplies.remove(0);
+		PersonalQuote replacement = natureRuneQuote(7000);
+		SwingUtilities.invokeAndWait(() -> {
+			pending.onSuccess(replacement);
+			publishCoins(30_000);
+			publishCoins(1_000_000);
+		});
+		flushEdt();
+		List<String> after = sidebarLabels();
+		assertFalse(after.contains("48,000 gp"));
+		assertFalse(after.contains("28,000 gp"));
+		assertFalse(promptInstructionsVisible());
+		assertTrue(quoteReplies.isEmpty() && pollReplies.isEmpty());
+		assertNull(highlighter.get(561));
+		quoteReplies.remove(0).onSuccess(natureRuneQuote(8000));
+		flushEdt();
+		assertTrue(sidebarLabels().contains("32,000 gp"));
+		assertTrue(promptInstructionsVisible());
 	}
 
 	@Test
