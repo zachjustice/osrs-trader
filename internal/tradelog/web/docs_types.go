@@ -393,6 +393,7 @@ type TopItemDoc struct {
 // rather than into this type, so it exists only for swag to reflect on.
 // skip and holding are sets of positive item ids; a repeated id is a 422.
 type RecommendationRequestDoc struct {
+	Compare        bool          `json:"compare,omitempty"`
 	ActiveOffers   []activeOffer `json:"active_offers" binding:"required,max=8"`
 	Gold           int64         `json:"gold" binding:"required" minimum:"0" maximum:"9007199254740991"`
 	Slots          int           `json:"slots" binding:"required" minimum:"0" maximum:"8"`

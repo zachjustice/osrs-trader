@@ -129,7 +129,7 @@ func TestPluginContractRecommendationRequestDecodes(t *testing.T) {
 	if !ok {
 		t.Fatalf("strict decoder refused the plugin's body: %s", detail)
 	}
-	if req.gold != 1_000_000 || req.slots != 3 || !slices.Equal(req.skip, []int64{561}) ||
+	if !req.compare || req.gold != 1_000_000 || req.slots != 3 || !slices.Equal(req.skip, []int64{561}) ||
 		!slices.Equal(req.activeOffers, []activeOffer{{Slot: 2, ItemID: 554, IsBuy: true}}) || req.horizon == nil || *req.horizon != horizon {
 		t.Errorf("decoded %+v", req)
 	}
@@ -158,10 +158,10 @@ func TestPluginContractPersonalResponsesEncode(t *testing.T) {
 		CharacterID:    contractCharacter, UserID: user, RecommendationID: 42, ScoreGeneratedAtMs: 1_787_273_002_000, RequestedAtMs: 1_787_273_010_123,
 		HorizonMinutes: 240,
 		Items: []recommendationItem{
-			{ItemID: 555, Name: "Water rune", Buy: 4, Sell: 7, Qty: 12_000, NetUnit: 2.5, EProfit: 29_500.5, Score: 1250.75,
+			{ItemID: 555, Name: "Water rune", Buy: 4, Sell: 7, Qty: 12_000, NetUnit: 2.5, EProfit: 29_500.5, Score: 1250.75, SlotHours: float64p(2.2), ExpectedBought: float64p(11900.1), ExpectedSold: float64p(11850.2),
 				InstaBuy: int64p(6), InstaSell: int64p(4), LastBuyPrice: int64p(4), LastSellPrice: int64p(7),
 				FullQty: 20_000, RemainingBuyLimit: 12_000},
-			{ItemID: 557, Name: "Earth rune", Buy: 3, Sell: 6, Qty: 8_000, NetUnit: 2.25, EProfit: 17_000.5, Score: 900.5,
+			{ItemID: 557, Name: "Earth rune", Buy: 3, Sell: 6, Qty: 8_000, NetUnit: 2.25, EProfit: 17_000.5, Score: 900.5, SlotHours: float64p(1.5), ExpectedBought: float64p(7900.3), ExpectedSold: float64p(7820.2),
 				FullQty: 8_000, RemainingBuyLimit: 3_000_000_000},
 		},
 		SellGuidance:  []sellGuidance{},

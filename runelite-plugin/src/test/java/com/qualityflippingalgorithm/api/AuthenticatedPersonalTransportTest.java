@@ -253,7 +253,7 @@ public class AuthenticatedPersonalTransportTest
 
 		recommend(new RecommendationPoll(new RecommendationRequest(5, 0, Collections.emptySet(), Collections.emptyList(), null)));
 
-		assertSameJson("{\"gold\":5,\"slots\":0,\"membership\":\"member\",\"f2p_world\":false,\"active_offers\":[]}", seen.get(0).body);
+		assertSameJson("{\"compare\":true,\"gold\":5,\"slots\":0,\"membership\":\"member\",\"f2p_world\":false,\"active_offers\":[]}", seen.get(0).body);
 	}
 
 	@Test
@@ -264,7 +264,7 @@ public class AuthenticatedPersonalTransportTest
 
 		recommend(new RecommendationPoll(new RecommendationRequest(5, 8, unordered, List.of(new ActiveOffer(7, 7, false), new ActiveOffer(3, 3, true)), 60)));
 
-		assertSameJson("{\"gold\":5,\"slots\":8,\"membership\":\"member\",\"f2p_world\":false,\"skip\":[10,20,30],\"active_offers\":[{\"slot\":3,\"item_id\":3,\"is_buy\":true},{\"slot\":7,\"item_id\":7,\"is_buy\":false}],\"horizon_minutes\":60}",
+		assertSameJson("{\"compare\":true,\"gold\":5,\"slots\":8,\"membership\":\"member\",\"f2p_world\":false,\"skip\":[10,20,30],\"active_offers\":[{\"slot\":3,\"item_id\":3,\"is_buy\":true},{\"slot\":7,\"item_id\":7,\"is_buy\":false}],\"horizon_minutes\":60}",
 			seen.get(0).body);
 	}
 

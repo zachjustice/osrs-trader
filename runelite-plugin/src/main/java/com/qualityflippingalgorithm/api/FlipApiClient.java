@@ -900,6 +900,9 @@ public class FlipApiClient
 			requireDouble(object, "net_unit");
 			requireDouble(object, "e_profit");
 			requireDouble(object, "score");
+			requireDouble(object, "slot_hours");
+			requireDouble(object, "expected_bought");
+			requireDouble(object, "expected_sold");
 			requireNullableInt(object, "insta_buy");
 			requireNullableInt(object, "insta_sell");
 			requireNullableLong(object, "last_buy_price");

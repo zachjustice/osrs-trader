@@ -210,6 +210,38 @@ func TestWebPluginResponsesMatchThePluginDTOs(t *testing.T) {
 	}
 	recommendation := decodeRecommendation(t, http.StatusOK, raw)
 
+	// A single free Slot still offers alternatives. The comparison mode changes
+	// request identity, even when the game inputs are unchanged.
+	requestMembers["slots"] = 1
+	requestMembers["gold"] = 250000
+	compareBody, err := json.Marshal(requestMembers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	compareCall := recommendationsCall{baseURL: proc.BaseURL, path: scope + "/recommendations", body: string(compareBody), bearer: token, key: newIdempotencyKey(t)}
+	compareStatus, compareRaw, _ := compareCall.send(t)
+	options := decodeRecommendation(t, compareStatus, compareRaw)
+	var combined int64
+	for _, option := range options.Items {
+		cost := option.Buy * option.Qty
+		if cost > 250000 || option.SlotHours <= 0 || option.ExpectedBought <= 0 || option.ExpectedSold > option.ExpectedBought {
+			t.Fatalf("bad alternative %+v", option)
+		}
+		combined += cost
+	}
+	if len(options.Items) < 2 || combined <= 250000 {
+		t.Fatalf("expected independently funded alternatives: %+v", options.Items)
+	}
+	delete(requestMembers, "compare")
+	jointBody, err := json.Marshal(requestMembers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	compareCall.body = string(jointBody)
+	if code, _, _ := compareCall.send(t); code != http.StatusConflict {
+		t.Errorf("reused comparison key for joint allocation: %d", code)
+	}
+
 	// -- GET .../quote/{item_id}: with a plan, and with none --------------------
 	quotePlan := decodeContractObject(t, "quote-response.json", pluginContractBody(t, "quote-response.json"))
 	quoteNone := decodeContractObject(t, "quote-response-no-plan.json", pluginContractBody(t, "quote-response-no-plan.json"))

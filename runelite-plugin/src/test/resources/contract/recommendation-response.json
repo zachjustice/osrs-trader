@@ -7,6 +7,9 @@
   "horizon_minutes": 240,
   "items": [
     {
+      "slot_hours": 2.2,
+      "expected_bought": 11900.1,
+      "expected_sold": 11850.2,
       "item_id": 555,
       "name": "Water rune",
       "buy": 4,
@@ -23,6 +26,9 @@
       "remaining_buy_limit": 12000
     },
     {
+      "slot_hours": 1.5,
+      "expected_bought": 7900.3,
+      "expected_sold": 7820.2,
       "item_id": 557,
       "name": "Earth rune",
       "buy": 3,

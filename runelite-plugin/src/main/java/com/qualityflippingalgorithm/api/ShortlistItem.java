@@ -28,6 +28,17 @@ public class ShortlistItem
 
 	private double score;
 
+	@SerializedName("slot_hours")
+	private double slotHours;
+	@SerializedName("expected_bought")
+	private double expectedBought;
+	@SerializedName("expected_sold")
+	private double expectedSold;
+
+	public double getSlotHours() { return slotHours; }
+	public double getExpectedBought() { return expectedBought; }
+	public double getExpectedSold() { return expectedSold; }
+
 	// The wiki's own last-trade prices (not the fitted buy/sell suggestion
 	// above) -- null if the item was absent from the wiki's /latest snapshot.
 	@SerializedName("insta_buy")

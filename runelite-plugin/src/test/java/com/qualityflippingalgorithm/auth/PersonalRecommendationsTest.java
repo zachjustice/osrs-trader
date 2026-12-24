@@ -67,7 +67,7 @@ public class PersonalRecommendationsTest
 	private static final String SET_JSON = "{\"user_id\":\"u-1\",\"recommendation_id\":42,"
 		+ "\"score_generated_at_ms\":1787273002000,\"requested_at_ms\":1787273010123,\"horizon_minutes\":240,"
 		+ "\"items\":[{\"item_id\":555,\"name\":\"Water rune\",\"buy\":4,\"sell\":7,"
-		+ "\"qty\":12000,\"net_unit\":2.5,\"e_profit\":29500.5,\"score\":1250.75,\"insta_buy\":6,\"insta_sell\":4,"
+		+ "\"qty\":12000,\"net_unit\":2.5,\"e_profit\":29500.5,\"score\":1250.75,\"slot_hours\":2.2,\"expected_bought\":11200,\"expected_sold\":10300,\"insta_buy\":6,\"insta_sell\":4,"
 		+ "\"last_buy_price\":4,\"last_sell_price\":7,\"full_qty\":20000,\"remaining_buy_limit\":12000}],"
 		+ "\"remaining_gold\":904000,\"remaining_slots\":1,\"open_offers\":4}";
 	private static final String EMPTY_SET_JSON = emptySet(240);
@@ -181,7 +181,7 @@ public class PersonalRecommendationsTest
 		assertEquals("POST", seen.method);
 		assertEquals("Bearer bearer-1", seen.authorization);
 		assertNull(seen.cookie);
-		assertEquals(new JsonParser().parse("{\"gold\":1000000,\"slots\":3,\"membership\":\"member\",\"f2p_world\":false,\"skip\":[561],\"active_offers\":[{\"slot\":2,\"item_id\":554,\"is_buy\":true}],"
+		assertEquals(new JsonParser().parse("{\"compare\":true,\"gold\":1000000,\"slots\":3,\"membership\":\"member\",\"f2p_world\":false,\"skip\":[561],\"active_offers\":[{\"slot\":2,\"item_id\":554,\"is_buy\":true}],"
 			+ "\"horizon_minutes\":240}"), new JsonParser().parse(seen.body));
 		assertEquals(42, applied.get(0).getRecommendationId());
 		assertEquals("a UUID", key(seen), UUID.fromString(key(seen)).toString());
@@ -198,7 +198,7 @@ public class PersonalRecommendationsTest
 		untilApplied(1);
 
 		Seen seen = h.server.requests(RECOMMENDATIONS).get(0);
-		assertEquals(new JsonParser().parse("{\"gold\":1000000,\"slots\":2,\"membership\":\"member\",\"f2p_world\":true,"
+		assertEquals(new JsonParser().parse("{\"compare\":true,\"gold\":1000000,\"slots\":2,\"membership\":\"member\",\"f2p_world\":true,"
 			+ "\"active_offers\":[{\"slot\":1,\"item_id\":554,\"is_buy\":true}],\"horizon_minutes\":240}"),
 			new JsonParser().parse(seen.body));
 	}
@@ -228,7 +228,7 @@ public class PersonalRecommendationsTest
 		untilApplied(1);
 
 		Seen seen = h.server.requests(RECOMMENDATIONS).get(0);
-		assertEquals(new JsonParser().parse("{\"gold\":0,\"slots\":0,\"membership\":\"member\",\"f2p_world\":false,\"active_offers\":[],\"horizon_minutes\":30}"),
+		assertEquals(new JsonParser().parse("{\"compare\":true,\"gold\":0,\"slots\":0,\"membership\":\"member\",\"f2p_world\":false,\"active_offers\":[],\"horizon_minutes\":30}"),
 			new JsonParser().parse(seen.body));
 		assertTrue(applied.get(0).getItems().isEmpty());
 		assertEquals(0, applied.get(0).getRemainingSlots());

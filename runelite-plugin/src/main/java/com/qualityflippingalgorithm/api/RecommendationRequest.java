@@ -27,6 +27,8 @@ public final class RecommendationRequest
 	public static final long MAX_GOLD = 9_007_199_254_740_991L;
 	public static final int MAX_SLOTS = 8;
 
+	// Each listed alternative is sized as the only new buy.
+	private final boolean compare = true;
 	private final long gold;
 	private final int slots;
 	private final String membership;
