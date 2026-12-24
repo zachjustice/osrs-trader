@@ -436,7 +436,7 @@ public class QfaPluginTest
 			assertTrue(SidebarFixture.showsValue(root, "40"));
 			for (int viewed : new int[]{555, 999})
 			{
-				setField(plugin, "viewingItemId", viewed);
+				setField(plugin, "geContext", GeContext.status(viewed));
 				render.invoke(plugin);
 				assertTrue("an open offer keeps the sell price", SidebarFixture.showsValue(root, "7 gp"));
 				assertEquals("the wiki hotkey cannot open a hidden viewed item while exhausted", QfaPlugin.NO_ITEM,
@@ -451,7 +451,7 @@ public class QfaPluginTest
 			SidebarFixture.button(root, "Upgrade");
 			for (int viewed : new int[]{555, 999})
 			{
-				setField(plugin, "viewingItemId", viewed);
+				setField(plugin, "geContext", GeContext.status(viewed));
 				render.invoke(plugin);
 				SidebarFixture.button(root, "Upgrade");
 				assertEquals("the wiki hotkey cannot open a hidden viewed item while exhausted", QfaPlugin.NO_ITEM,
@@ -460,11 +460,11 @@ public class QfaPluginTest
 
 			exhaust.invoke(plugin, selling.restored(3L));
 			assertEquals("a newer answer shows the viewed item again", 999, displayedItem.invoke(plugin));
-			setField(plugin, "viewingItemId", 554);
+			setField(plugin, "geContext", GeContext.status(554));
 			render.invoke(plugin);
 			assertTrue(SidebarFixture.shows(root, "#554"));
 			assertFalse("the old shortlist cannot price an open offer", SidebarFixture.showsValue(root, "100 gp"));
-			setField(plugin, "viewingItemId", QfaPlugin.NO_ITEM);
+			setField(plugin, "geContext", GeContext.status(QfaPlugin.NO_ITEM));
 			apply.invoke(plugin, List.of(pinned), 44L, 1, null);
 			assertTrue("new buy advice returns with the next window", SidebarFixture.showsValue(root, "1,000 gp"));
 			return null;
@@ -483,7 +483,7 @@ public class QfaPluginTest
 		setField(plugin, "config", unsetOriginConfig());
 		setField(plugin, "sessionPhase", SessionView.Phase.CONNECTED);
 		setField(plugin, "tradeHorizonTier", TradeHorizonTier.M480);
-		setField(plugin, "viewingItemId", 999);
+		setField(plugin, "geContext", GeContext.status(999));
 		Method currentKey = QfaPlugin.class.getDeclaredMethod("currentViewingKey");
 		currentKey.setAccessible(true);
 		Method render = QfaPlugin.class.getDeclaredMethod("renderCurrentCandidate");
@@ -532,7 +532,7 @@ public class QfaPluginTest
 		assertEquals("Pricing item #999", displayed.get());
 
 		asked = (ViewingQuote.Key) currentKey.invoke(plugin);
-		setField(plugin, "viewingItemId", 1511);
+		setField(plugin, "geContext", GeContext.status(1511));
 		viewing.set(ViewingQuote.CLOSED.open(asked).publish(asked, quote, null));
 		assertNull("pricing ignores another item's Quote", pricing.invoke(plugin));
 		SwingUtilities.invokeAndWait(redraw);

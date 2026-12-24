@@ -136,7 +136,9 @@ public class GeSearchSuggestionTest
 
 		suggestion.show(fireRune());
 		query.set("fire");
-		suggestion.show(fireRune());
+		suggestion.show(waterRune());
+		assertEquals("fire", query.get());
+		assertTrue(layer.dynamicChildren.stream().allMatch(child -> child.hidden));
 		query.set("");
 		suggestion.show(waterRune());
 

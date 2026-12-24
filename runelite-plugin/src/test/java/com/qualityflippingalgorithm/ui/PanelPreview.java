@@ -56,7 +56,8 @@ public class PanelPreview
 	{
 		return new Gson().fromJson("{\"item_id\":" + id + ",\"name\":\"" + name + "\",\"buy\":" + buy
 			+ ",\"sell\":" + sell + ",\"qty\":" + qty + ",\"e_profit\":" + profit
-			+ ",\"slot_hours\":" + hours + "}", ShortlistItem.class);
+			+ ",\"net_unit\":6,\"expected_bought\":1191,\"expected_sold\":1140,\"score\":10640,"
+			+ "\"remaining_buy_limit\":15000,\"slot_hours\":" + hours + "}", ShortlistItem.class);
 	}
 
 	private static BufferedImage render(String mode) throws Exception
@@ -155,6 +156,12 @@ public class PanelPreview
 		{
 			showBuy(panel, item);
 			panel.showSession(SessionViews.renewing(SessionView.Phase.UNREACHABLE, SessionView.Outcome.NONE));
+		}
+		else if ("search".equals(mode))
+		{
+			java.util.List<ShortlistItem> choices = options();
+			panel.showSearch(choices.get(0), choices, ignored -> { });
+			panel.setSkipTarget(choices.get(0));
 		}
 		else if ("overview".equals(mode))
 		{

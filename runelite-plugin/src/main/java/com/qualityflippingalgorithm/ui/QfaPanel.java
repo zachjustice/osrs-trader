@@ -106,6 +106,28 @@ public class QfaPanel extends PluginPanel
 		setBody(new Alternatives(items, selected, itemManager, open));
 	}
 
+	/** Item Search focuses one candidate. Its price target and assumptions stay in the disclosure. */
+	public void showSearch(ShortlistItem focus, List<ShortlistItem> items, Consumer<ShortlistItem> open)
+	{
+		showCandidate(focus);
+		sellAt.setVisible(false);
+		details.showEstimate(focus, taxConfigCache == null ? null : taxConfigCache.get());
+		fillHint.setVisible(false);
+		List<ShortlistItem> others = new ArrayList<>(items);
+		others.removeIf(item -> item.getItemId() == focus.getItemId());
+		showOtherBuys(others, open);
+	}
+
+	public void showOtherBuys(List<ShortlistItem> others, Consumer<ShortlistItem> open)
+	{
+		if (!others.isEmpty())
+		{
+			body.add(new Alternatives(others, ItemTitle.NO_ITEM, itemManager, open), BorderLayout.SOUTH);
+			body.revalidate();
+			body.repaint();
+		}
+	}
+
 	public void allowReturn(Runnable action)
 	{
 		returnToList = action;
@@ -898,8 +920,10 @@ public class QfaPanel extends PluginPanel
 		buyAt.setAmount(view.buy, buyRowColor(view.netUnit));
 		quantity.setNumber(view.qty, PanelTheme.TEXT);
 		totalCost.setAmount(view.totalCost(), PanelTheme.GOLD);
+		sellAt.setVisible(true);
 		sellAt.setAmount(view.sell, PanelTheme.ASK);
 		details.display(view, breakEvenPrice(view.itemId, view.breakEvenBasis));
+		details.clearEstimate();
 		setBody(tradeCard);
 	}
 

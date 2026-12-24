@@ -66,7 +66,10 @@ class RecommendationSession
 	@Nullable
 	private volatile Pin pin;
 	@Nullable private Long latestSource;
-	private boolean preview;
+	// A temporarily missing pin can recover back to the list. A deliberate
+	// preview stays open as long as the same item remains pinned.
+	private enum Preview { LIST, SELECTED, CHECKING }
+	private Preview preview = Preview.LIST;
 
 	/** Only the exact row of the latest answer may replace the pin. */
 	boolean select(ShortlistItem item, List<ShortlistItem> current)
@@ -76,18 +79,18 @@ class RecommendationSession
 			return false;
 		}
 		pin = Pin.listed(item, latestSource);
-		preview = true;
+		preview = Preview.SELECTED;
 		return true;
 	}
 
 	boolean previewing()
 	{
-		return preview;
+		return preview != Preview.LIST;
 	}
 
 	void closePreview()
 	{
-		preview = false;
+		preview = Preview.LIST;
 	}
 
 	/**
@@ -249,12 +252,19 @@ class RecommendationSession
 		if (match != null)
 		{
 			pin = Pin.listed(match, sourceId);
+			if (preview == Preview.CHECKING)
+			{
+				closePreview();
+			}
 			return Outcome.UPDATED_IN_PLACE;
 		}
 		if (current.stage == Pin.Stage.LISTED)
 		{
 			pin = current.dropped();
-			preview = true;
+			if (preview == Preview.LIST)
+			{
+				preview = Preview.CHECKING;
+			}
 		}
 		return Outcome.DROPPED;
 	}

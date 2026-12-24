@@ -183,6 +183,7 @@ public class AdviceDecisionTest
 		set("priceHistory", new ChatboxPriceHistory(client, config,
 			new OtherPriceGraphs(null, configManager, null), null, immediate, configManager));
 		// The Sidebar the plugin builds, so Skip and the picker reach its own handlers.
+		set("priceClock", java.time.Clock.fixed(java.time.Instant.ofEpochMilli(1787273010123L), java.time.ZoneOffset.UTC));
 		onEdt("initializeSidebar");
 		panel = (QfaPanel) get("panel");
 		call("startPersonalRecommendations");
@@ -465,10 +466,36 @@ public class AdviceDecisionTest
 			item(554, "Fire rune", 5, 6, 800, 0.75)));
 		assertEquals(555, pinnedItemId());
 		SwingUtilities.invokeAndWait(() -> assertTrue(SidebarFixture.showsValue(panel.getWrappedPanel(), "Water rune")));
+		openOption("Water rune");
 		assertEquals("4 gp", shown("buyAt"));
 		assertEquals("7 gp", shown("sellAt"));
 		assertEquals("900", shown("quantity"));
 		assertTrue(decisions.isEmpty());
+	}
+
+	private void openOption(String name) throws Exception
+	{
+		SwingUtilities.invokeAndWait(() -> SidebarFixture.visible(panel.getWrappedPanel(), JButton.class).stream()
+			.filter(button -> name.equals(button.getAccessibleContext().getAccessibleName())).findFirst().orElseThrow().doClick(0));
+		flushEdt();
+	}
+
+	@Test
+	public void switchingOptionsAndReturningAreLocalAndRefreshPreservesChoice() throws Exception
+	{
+		showWaterRune();
+		int before = polls.size();
+		SwingUtilities.invokeAndWait(() -> SidebarFixture.button(panel.getWrappedPanel(), "Back").doClick(0));
+		openOption("Fire rune");
+		assertEquals("5 gp", shown("buyAt"));
+		assertEquals(before, polls.size());
+		assertTrue(decisions.isEmpty());
+		askForAdvice();
+		answer(last(), shortlist(46, 480, item(554, "Fire rune", 6, 8, 650, 1),
+			item(555, "Water rune", 5, 8, 700, 2.25)));
+		assertEquals("6 gp", shown("buyAt"));
+		clickSkip();
+		assertDecision(decisions.get(0), "skip", 46, 554, 6, 8, 650, 1);
 	}
 
 	private void feedViews() throws Exception

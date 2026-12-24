@@ -15,6 +15,33 @@ import org.junit.Test;
 public class AlternativesTest
 {
 	@Test
+	public void searchKeepsTheNextChoiceVisibleAndCollapsesWhenChangingItem() throws Exception
+	{
+		SwingUtilities.invokeAndWait(() -> {
+			QfaPanel panel = connected();
+			List<ShortlistItem> items = PanelPreview.options();
+			panel.showSearch(items.get(0), items, selected -> panel.showSearch(selected, items, ignored -> { }));
+			Container root = panel.getWrappedPanel();
+			root.setSize(242, 600);
+			layout(root);
+			JLabel next = label(root, "463,398 gp");
+			assertTrue(SwingUtilities.convertPoint(next, 0, next.getHeight(), root).y <= 600);
+			assertFalse(showsValue(root, "167 gp"));
+			assertTrue(showsValue(root, "158 gp"));
+			button(root, "More details").doClick(0);
+			assertTrue(showsValue(root, "167 gp"));
+			assertTrue(showsValue(root, "1,140"));
+			visible(root, JButton.class).stream().filter(b -> "Shark".equals(b.getAccessibleContext()
+				.getAccessibleName())).findFirst().orElseThrow().doClick(0);
+			assertFalse(showsValue(root, "952 gp"));
+			assertTrue(showsValue(root, "914 gp"));
+			assertEquals(List.of("Shark", "Nature rune", "Rune arrow", "Water rune"),
+				visible(root, ItemTitle.class).stream().map(title -> title.getAccessibleContext().getAccessibleName())
+					.collect(java.util.stream.Collectors.toList()));
+		});
+	}
+
+	@Test
 	public void fourRankedOptionsFitAndTheChosenQuoteOpensLocally() throws Exception
 	{
 		SwingUtilities.invokeAndWait(() -> {

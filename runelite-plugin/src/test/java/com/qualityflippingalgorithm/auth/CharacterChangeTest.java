@@ -1856,7 +1856,7 @@ public class CharacterChangeTest
 		call("refresh");
 		call("fetchFlipStats");
 		flushEdt();
-		set("viewingItemId", 554);
+		trackViewingItem(554);
 		call("renderCurrentCandidate");
 		((QuoteCache) get("quoteCache")).get(554);
 		((LastBuyPriceCache) get("lastBuyPriceCache")).get(554);
