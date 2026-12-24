@@ -952,16 +952,19 @@ public class QfaPlugin extends Plugin
 			&& session.isCurrent(status.authorization()))
 		{
 			panel.showUnresolvedEvidence(status.unresolved());
-			if (status.acceptedChanges())
+		}
+		// A bearer renewal can land while verified history waits on the EDT.
+		// The new bearer still shares this binding's holdings and buy limits.
+		if (status.acceptedChanges() && session != null && session.isCurrentBinding(status.authorization()))
+		{
+			invalidatePersonalContext();
+			recheckCapacity();
+			adviceRefreshPending.set(true);
+			if (panel != null)
 			{
-				// The server's holdings and buy-limit estimate may have moved.
-				invalidatePersonalContext();
-				recheckCapacity();
-				adviceRefreshPending.set(true);
 				onPersonalQuoteChanged();
 			}
 		}
-		// A bearer renewal can land while this notification waits on the EDT.
 		PersonalPortfolio portfolio = personalPortfolio;
 		if (portfolio != null && status.acceptedChanges() && status.authorization() != null)
 		{
