@@ -357,8 +357,8 @@ public final class PersonalQuotes
 		}
 	}
 
-	/** Unlike a tier change, a coin change alone must not cause another request. */
-	void balanceChanged()
+	/** The owner already schedules any needed refresh. Never request one from the retired context. */
+	void retireContext()
 	{
 		synchronized (lock)
 		{
@@ -593,10 +593,11 @@ public final class PersonalQuotes
 		}
 		long seq = ++wakeSeq;
 		wakeAtMs = atMs;
-		wake = scheduler.schedule(() -> woke(seq), Duration.ofMillis(atMs - now));
+		long generation = deliveryGeneration();
+		wake = scheduler.schedule(() -> woke(seq, generation), Duration.ofMillis(atMs - now));
 	}
 
-	private void woke(long seq)
+	private void woke(long seq, long generation)
 	{
 		synchronized (lock)
 		{
@@ -606,7 +607,12 @@ public final class PersonalQuotes
 			}
 			wake = null;
 		}
-		ui.execute(listener::onChanged);
+		ui.execute(() -> {
+			if (generation == deliveryGeneration())
+			{
+				listener.onChanged();
+			}
+		});
 	}
 
 	private void holdBack(Key key, long untilMs, Failure why)
@@ -655,6 +661,12 @@ public final class PersonalQuotes
 	private void dropCache()
 	{
 		resetGeneration++;
+		if (wake != null)
+		{
+			wakeSeq++;
+			wake.cancel();
+			wake = null;
+		}
 		liveContext = null;
 		entries.clear();
 		lastGood.clear();

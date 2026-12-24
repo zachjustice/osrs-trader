@@ -397,9 +397,9 @@ public class PersonalQuotesTest
 
 		quotes.get(555, HORIZON, live(GOLD + 1, SLOTS));
 		untilChanged(2);
-		quotes.get(555, HORIZON, live(GOLD, SLOTS - 1));
+		quotes.get(555, HORIZON, live(GOLD + 1, SLOTS - 1));
 		untilChanged(3);
-		quotes.get(555, 60, live(GOLD, SLOTS));
+		quotes.get(555, 60, live(GOLD + 1, SLOTS - 1));
 		h.untilRequested(path(555), 4);
 		untilChanged(4);
 
@@ -409,8 +409,8 @@ public class PersonalQuotesTest
 			queries.add(seen.query);
 		}
 		assertTrue(queries.toString(), queries.contains("horizon=240&gold=1000001&slots=3&active_offers=%5B%5D&membership=member&f2p_world=false"));
-		assertTrue(queries.toString(), queries.contains("horizon=240&gold=1000000&slots=2&active_offers=%5B%5D&membership=member&f2p_world=false"));
-		assertTrue(queries.toString(), queries.contains("horizon=60&gold=1000000&slots=3&active_offers=%5B%5D&membership=member&f2p_world=false"));
+		assertTrue(queries.toString(), queries.contains("horizon=240&gold=1000001&slots=2&active_offers=%5B%5D&membership=member&f2p_world=false"));
+		assertTrue(queries.toString(), queries.contains("horizon=60&gold=1000001&slots=2&active_offers=%5B%5D&membership=member&f2p_world=false"));
 	}
 
 	// --- coalescing and concurrency ----------------------------------------
