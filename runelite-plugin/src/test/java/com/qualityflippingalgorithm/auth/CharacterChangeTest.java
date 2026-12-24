@@ -525,18 +525,21 @@ public class CharacterChangeTest extends CharacterHarness
 		assertTrue(fresh.contains("Water rune") && fresh.contains("48,000 gp"));
 
 		refreshSidebar();
+		List<String> reference = sidebarLabels();
+		assertTrue(reference.containsAll(List.of("Water rune", "48,000 gp")));
+		assertFalse("a released pin is only for reference", promptInstructionsVisible());
 		OfferSetup.view(plugin, 555);
 		List<String> viewing = sidebarLabels();
 		assertNotEquals("opening the offer changes the heading", fresh, viewing);
 		OfferSetup.view(plugin, -1);
-		assertEquals("closing the offer while the poll is pending", fresh, sidebarLabels());
+		assertEquals("closing the offer while the poll is pending", reference, sidebarLabels());
 		assertFalse("Refresh hides Skip until a new answer", waterRuneSkipVisible());
 
 		pollReplies.remove(0).onFailure(new TransportException(TransportException.Kind.MALFORMED_RESPONSE,
 			200, -1, "unreadable answer"));
 		List<String> offline = sidebarLabels();
-		assertTrue("a failed read preserves the last good numbers", offline.containsAll(fresh));
-		assertNotEquals("a failed read adds a warning", fresh, offline);
+		assertTrue("a failed read preserves the last good numbers", offline.containsAll(reference));
+		assertNotEquals("a failed read adds a warning", reference, offline);
 		refreshSidebar();
 		pollReplies.remove(0).onSuccess(populated);
 		assertEquals("recovery retires the warning", fresh, sidebarLabels());
