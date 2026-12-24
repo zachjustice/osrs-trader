@@ -55,7 +55,7 @@ public class QfaPanelTest
 			assertTrue(shows(panel, "1,000 gp"));
 			assertTrue(shows(panel, "545,400 gp"));
 			assertFalse(shows(panel, "1,232 items"));
-			assertFalse(shows(panel, "378 / 1,000"));
+			assertTrue(shows(panel, "378 / 1,000"));
 			panel.showCharacter(null);
 			SidebarFixture.connect(panel);
 			assertFalse(shows(panel, "545,400 gp"));

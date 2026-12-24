@@ -79,6 +79,7 @@ public class QfaPanel extends PluginPanel
 	private final SidebarHeader header = new SidebarHeader(this::navigate);
 	private final JPanel tradePage = new JPanel();
 	private final OfferRows offerRows;
+	private final OfferRows activeRows;
 	private final JPanel offerStatus = new JPanel(new BorderLayout());
 	private final PortfolioPage portfolio;
 	private SidebarPage page = SidebarPage.CONNECTION;
@@ -277,6 +278,8 @@ public class QfaPanel extends PluginPanel
 		tradePage.add(row(body));
 		tradePage.add(Box.createVerticalStrut(6));
 		tradePage.add(buildActions(onTierChanged));
+		activeRows = new OfferRows(itemManager, taxConfigCache);
+		tradePage.add(row(activeRows));
 		portfolio = new PortfolioPage(onWindowChanged, this::openHistory, itemManager);
 
 		body.setOpaque(false);
@@ -354,7 +357,16 @@ public class QfaPanel extends PluginPanel
 
 	public void setOffers(List<CapturedOffer> offers, boolean full)
 	{
-		offerRows.display(offers, full);
+		// With capacity left, keep active Offers below the alternatives and
+		// only collection reminders above them. At capacity preserve Slot order.
+		List<CapturedOffer> first = new ArrayList<>();
+		List<CapturedOffer> active = new ArrayList<>();
+		for (CapturedOffer offer : offers)
+		{
+			(full || OfferRows.complete(offer) ? first : active).add(offer);
+		}
+		offerRows.display(first);
+		activeRows.display(active);
 		offerStatus.setVisible(offers.isEmpty());
 	}
 

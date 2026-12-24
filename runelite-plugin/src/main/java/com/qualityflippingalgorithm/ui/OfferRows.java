@@ -6,7 +6,6 @@ import com.qualityflippingalgorithm.highlight.BreakEven;
 import com.qualityflippingalgorithm.offers.CapturedOffer;
 import java.awt.BorderLayout;
 import java.util.List;
-import java.util.stream.Collectors;
 import javax.annotation.Nullable;
 import javax.swing.BorderFactory;
 import javax.swing.BoxLayout;
@@ -38,10 +37,8 @@ final class OfferRows extends JPanel
 		setLayout(new BoxLayout(this, BoxLayout.Y_AXIS));
 	}
 
-	void display(List<CapturedOffer> slots, boolean full)
+	void display(List<CapturedOffer> rows)
 	{
-		List<CapturedOffer> rows = full ? slots
-			: slots.stream().filter(OfferRows::complete).collect(Collectors.toList());
 		TaxConfig next = taxes == null ? null : taxes.get();
 		if (rows.equals(displayed) && config == next)
 		{
@@ -56,7 +53,7 @@ final class OfferRows extends JPanel
 		render();
 	}
 
-	private static boolean complete(CapturedOffer offer)
+	static boolean complete(CapturedOffer offer)
 	{
 		return offer.getState() == GrandExchangeOfferState.BOUGHT || offer.getState() == GrandExchangeOfferState.SOLD;
 	}
