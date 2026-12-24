@@ -31,11 +31,11 @@ public class QuoteRequestTest extends CharacterHarness
 	{
 		connectSidebar();
 		answerTradeAndStats();
-		OfferSetup.view(plugin, 555);
+		OfferSetup.buy(plugin, 555);
 		flushEdt();
 		assertTrue(sidebarLabels().contains("48,000 gp"));
 		assertEquals(0, count("quote"));
-		OfferSetup.view(plugin, 561);
+		OfferSetup.buy(plugin, 561);
 		assertEquals(1, count("quote"));
 		((QuoteCache) get("quoteCache")).get(561);
 		redrawAndSwitchTabs();
@@ -50,6 +50,8 @@ public class QuoteRequestTest extends CharacterHarness
 	public void expiredOrMissingPricesCannotSpendRequestsOnRedraw() throws Exception
 	{
 		openPricedNatureRune();
+		OfferSetup.buy(plugin, 561);
+		flushEdt();
 		h.clock.now += PersonalQuotes.TTL_MS;
 		OfferSetup.inspect(panel, root -> SidebarFixture.button(root, "More details").doClick(0));
 		redrawAndSwitchTabs();

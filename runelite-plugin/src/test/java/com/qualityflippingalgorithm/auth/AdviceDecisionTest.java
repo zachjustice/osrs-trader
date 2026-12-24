@@ -240,16 +240,16 @@ public class AdviceDecisionTest
 	public void skipIdentifiesTheRecommendationWhileAnotherOfferIsOpen() throws Exception
 	{
 		showWaterRune();
-		viewItem(554);
+		OfferSetup.buy(plugin, 554);
 		OfferSetup.inspect(panel, root -> assertTrue(SidebarFixture.showsValue(root, "Fire rune")));
-		viewItem(555);
+		OfferSetup.buy(plugin, 555);
 		OfferSetup.inspect(panel, root -> assertTrue(SidebarFixture.showsValue(root, "Water rune")));
 		viewItem(NO_ITEM);
 		OfferSetup.inspect(panel, root -> {
 			assertTrue(SidebarFixture.showsValue(root, "Water rune"));
 			assertTrue(SidebarFixture.skipVisibleFor(root, "Water rune"));
 		});
-		viewItem(554);
+		OfferSetup.buy(plugin, 554);
 		assertEquals("Wiki target", 554, call("displayedItemId"));
 		OfferSetup.inspect(panel, root -> {
 			assertTrue(SidebarFixture.showsValue(root, "Fire rune"));
