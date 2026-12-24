@@ -202,6 +202,38 @@ public class PersonalPortfolioTest
 	}
 
 	@Test
+	public void anEarlierReplyCannotRestoreSaleQuantityDuringEvidenceRefresh() throws Exception
+	{
+		h.server.script(FLIPS, new Reply(200, HeldHistorySample.OPEN));
+		portfolio.refreshFlips();
+		awaitUi(() -> ledgers.get() == 1);
+		assertEquals(600, portfolio.currentHeldBuys().get(0).remaining());
+		Reply early = new Reply(200, HeldHistorySample.OPEN);
+		Reply updated = new Reply(200, HeldHistorySample.PARTIAL);
+		early.hold = new CountDownLatch(1);
+		updated.hold = new CountDownLatch(1);
+		h.server.script(FLIPS, early);
+		h.server.script(FLIPS, updated);
+		try
+		{
+			portfolio.refreshFlips();
+			h.untilRequested(FLIPS, 2);
+			portfolio.evidenceAccepted(h.session.authorization());
+			assertNull(portfolio.currentHeldBuys());
+			early.hold.countDown();
+			awaitUi(() -> ledgers.get() == 2);
+			assertNull(portfolio.currentHeldBuys());
+		}
+		finally
+		{
+			early.hold.countDown();
+			updated.hold.countDown();
+		}
+		awaitUi(() -> ledgers.get() == 3);
+		assertEquals(400, portfolio.currentHeldBuys().get(0).remaining());
+	}
+
+	@Test
 	public void anImpossibleRemainderNeverReplacesTheLastLedger() throws Exception
 	{
 		h.server.script(FLIPS, new Reply(200, HeldHistorySample.OPEN));

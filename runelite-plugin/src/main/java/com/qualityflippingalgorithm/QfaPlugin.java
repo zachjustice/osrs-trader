@@ -966,6 +966,10 @@ public class QfaPlugin extends Plugin
 		if (portfolio != null && status.acceptedChanges() && status.authorization() != null)
 		{
 			portfolio.evidenceAccepted(status.authorization());
+			if (panel != null && geContext.isSale())
+			{
+				renderCurrentCandidate(false);
+			}
 		}
 	}
 
@@ -3049,12 +3053,7 @@ public class QfaPlugin extends Plugin
 		{
 			return 0;
 		}
-		PersonalPortfolio.Snapshot snapshot = portfolio.snapshot();
-		if (snapshot.state != PersonalPortfolio.Snapshot.State.CURRENT)
-		{
-			return 0;
-		}
-		Long held = Holding.remaining(snapshot.ledger.heldBuys(), id);
+		Long held = Holding.remaining(portfolio.currentHeldBuys(), id);
 		long units = held == null ? 0 : Math.min(available, held);
 		return units > 0 && units <= Integer.MAX_VALUE ? (int) units : 0;
 	}
@@ -3467,6 +3466,7 @@ public class QfaPlugin extends Plugin
 			showSuggestedSearchItem();
 		}
 		renderCurrentCandidate(false);
+		panel.revealTrade();
 	}
 
 	/** A price may be missing while the purchase evidence is already available. */
@@ -3475,7 +3475,7 @@ public class QfaPlugin extends Plugin
 	{
 		int id = screen.itemId;
 		PersonalPortfolio portfolio = personalPortfolio;
-		List<HeldBuy> held = portfolio == null || !personalAllowed() ? null : portfolio.ledger().heldBuys();
+		List<HeldBuy> held = portfolio == null || !personalAllowed() ? null : portfolio.currentHeldBuys();
 		String name = null;
 		if (held != null)
 		{

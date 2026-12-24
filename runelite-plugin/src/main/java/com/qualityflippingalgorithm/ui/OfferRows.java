@@ -121,7 +121,9 @@ final class OfferRows extends JPanel
 		amounts.setOpaque(false);
 		if (complete(offer))
 		{
-			StatRow collect = StatRow.of("Collect", "The Offer is complete. Check the amount in the Grand Exchange.");
+			// RuneLite reports cumulative progress, including any earlier collections.
+			StatRow collect = StatRow.of(buy ? "Total filled" : "Total proceeds",
+				"The Offer is complete. This total includes earlier collections. Check what remains in the game.");
 			if (buy)
 			{
 				collect.set(PanelTheme.exact(offer.getQuantitySold()) + " items", PanelTheme.GOLD);
@@ -131,6 +133,11 @@ final class OfferRows extends JPanel
 				collect.setAmount(proceeds(offer), PanelTheme.GOLD);
 			}
 			amounts.add(collect);
+			JLabel reminder = new JLabel("Collect in game");
+			reminder.setFont(PanelTheme.CONTROL);
+			reminder.setForeground(PanelTheme.GOLD);
+			reminder.setToolTipText(PanelTheme.tooltip("Check the remaining items or gold in this Slot."));
+			amounts.add(reminder);
 		}
 		else if (cancelled)
 		{

@@ -2,6 +2,7 @@ package com.qualityflippingalgorithm;
 
 import com.qualityflippingalgorithm.api.FlipApiClient;
 import com.qualityflippingalgorithm.api.FlipStats;
+import com.qualityflippingalgorithm.api.HeldBuy;
 import com.qualityflippingalgorithm.api.LastBuyPrice;
 import com.qualityflippingalgorithm.api.TransportException;
 import com.qualityflippingalgorithm.auth.PluginSession;
@@ -13,6 +14,7 @@ import java.io.IOException;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.Executor;
@@ -119,6 +121,7 @@ public final class PersonalPortfolio
 
 	@Nullable
 	private StatsLedger ledger;
+	private long ledgerRevision;
 	private final FetchState flips = new FetchState();
 	private Scheduler.Cancellable flipsRetry;
 
@@ -195,6 +198,17 @@ public final class PersonalPortfolio
 		synchronized (lock)
 		{
 			return ledger == null ? StatsLedger.empty() : ledger;
+		}
+	}
+
+	/** History can retain the last snapshot during a refresh. A sale cannot
+	 * use a quantity that predates newly accepted Offer evidence. */
+	@Nullable
+	public List<HeldBuy> currentHeldBuys()
+	{
+		synchronized (lock)
+		{
+			return ledger == null || ledgerRevision != revision || flips.failed() ? null : ledger.heldBuys();
 		}
 	}
 
@@ -382,12 +396,13 @@ public final class PersonalPortfolio
 			return;
 		}
 		long sent = epoch;
+		long asOf = revision;
 		api.fetchFlips(auth.credential(), new FlipApiClient.FlipStatsCallback()
 		{
 			@Override
 			public void onSuccess(FlipStats stats)
 			{
-				flipsReceived(auth, sent, ticket, stats);
+				flipsReceived(auth, sent, ticket, stats, asOf);
 			}
 
 			@Override
@@ -398,7 +413,7 @@ public final class PersonalPortfolio
 		});
 	}
 
-	private void flipsReceived(SessionAuthorization auth, long sent, FetchState.Ticket ticket, FlipStats stats)
+	private void flipsReceived(SessionAuthorization auth, long sent, FetchState.Ticket ticket, FlipStats stats, long asOf)
 	{
 		StatsLedger next = StatsLedger.of(stats);
 		synchronized (lock)
@@ -408,6 +423,7 @@ public final class PersonalPortfolio
 				return;
 			}
 			ledger = next;
+			ledgerRevision = asOf;
 			flips.succeed();
 			if (flipsRetry != null)
 			{

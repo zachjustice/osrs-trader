@@ -875,6 +875,15 @@ public class QfaPanel extends PluginPanel
 			taxConfigCache == null ? null : taxConfigCache.get(), prompt, itemManager, available, this::openHistory));
 	}
 
+	/** Bring a deliberately selected alternative into view without moving other pages. */
+	public void revealTrade()
+	{
+		if (isTradeVisible())
+		{
+			getScrollPane().getVerticalScrollBar().setValue(0);
+		}
+	}
+
 	public void collapseDetails()
 	{
 		details.collapse();
