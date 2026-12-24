@@ -662,8 +662,7 @@ public class QfaPluginTest
 		assertFalse(QfaPlugin.isNewLogin(GameState.LOADING, GameState.LOGGED_IN));
 	}
 
-	// -- isStale: a 'stale' mark once generated_at is more than 300 seconds
-	// old --
+	// -- Displayed score age --
 
 	@Test
 	public void freshResponseIsNotStale()
@@ -674,18 +673,18 @@ public class QfaPluginTest
 	}
 
 	@Test
-	public void responseExactlyAtTheThresholdIsNotStale()
+	public void scoreExactlyThirtyMinutesOldIsNotStale()
 	{
 		long now = 1_700_000_000_000L;
-		double generatedAt = (now / 1000d) - QfaPlugin.STALE_AFTER_SECONDS;
+		double generatedAt = (now / 1000d) - 1_800;
 		assertFalse(QfaPlugin.isStale(generatedAt, now));
 	}
 
 	@Test
-	public void responsePastTheThresholdIsStale()
+	public void scoreOneSecondPastThirtyMinutesIsStale()
 	{
 		long now = 1_700_000_000_000L;
-		double generatedAt = (now / 1000d) - QfaPlugin.STALE_AFTER_SECONDS - 1;
+		double generatedAt = (now / 1000d) - 1_800 - 1;
 		assertTrue(QfaPlugin.isStale(generatedAt, now));
 	}
 

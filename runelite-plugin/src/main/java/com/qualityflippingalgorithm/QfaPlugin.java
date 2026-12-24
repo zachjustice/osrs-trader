@@ -109,6 +109,10 @@ import net.runelite.client.util.LinkBrowser;
 import okhttp3.HttpUrl;
 import okhttp3.OkHttpClient;
 
+/**
+ * Coordinates Grand Exchange advice in RuneLite. Trade marks displayed scores
+ * older than 30 minutes as stale, allowing several idle polls to refresh prices.
+ */
 @Slf4j
 @PluginDescriptor(
 	name = "Quality Flipping Algorithm (QFA)",
@@ -130,13 +134,7 @@ public class QfaPlugin extends Plugin
 	// Character without one.
 	public static final int CHARACTER_NAME_WAIT_TICKS = 5;
 
-	// A recommendations response's numbers are marked stale once its
-	// score_generated_at_ms is older than this. Matches
-	// MarketSnapshotIntervalSeconds (internal/tradelog/web/scheduler.go) --
-	// past this age, more than one Market Snapshot refresh has been missed,
-	// so the prices on screen are guaranteed to be at least one whole
-	// refresh old.
-	static final int STALE_AFTER_SECONDS = 300;
+	private static final int STALE_AFTER_SECONDS = 30 * 60;
 
 	// Redraws the Stats card so its rolling ranges (1hr and up) keep moving
 	// as time passes. Purely local -- it re-slices the ledger already in
