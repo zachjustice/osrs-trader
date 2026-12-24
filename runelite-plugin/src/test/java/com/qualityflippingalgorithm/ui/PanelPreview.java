@@ -315,6 +315,12 @@ public class PanelPreview
 			panel.showUnresolvedEvidence(2);
 			showBuy(panel, item);
 		}
+		else if ("history-held".equals(mode))
+		{
+			panel.showLedger(StatsWindow.W1, HeldHistorySample.ledger(HeldHistorySample.PARTIAL),
+				HistorySample.NOW, HistorySample.NOW);
+			panel.openHistory(385, "Shark");
+		}
 		else if (mode.startsWith("history"))
 		{
 			panel.showLedger(StatsWindow.W1, HistorySample.ledger(), HistorySample.NOW, HistorySample.NOW);

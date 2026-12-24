@@ -1,5 +1,7 @@
 package com.qualityflippingalgorithm.ui;
 
+import com.qualityflippingalgorithm.api.HeldBuy;
+import java.util.List;
 import java.awt.BorderLayout;
 import java.awt.GridLayout;
 import java.awt.Graphics;
@@ -303,16 +305,22 @@ final class PortfolioPage extends JPanel
 			}
 			else
 			{
-				history.display(selected, view);
-				if (!selected.sales.isEmpty())
+				List<HeldBuy> held = ledger.heldSince(start, filter);
+				history.display(selected, view, held);
+				if (ledger.heldBuys() == null)
+				{
+					message("Held purchases unavailable.", false);
+				}
+				else if (!selected.sales.isEmpty() || !held.isEmpty())
 				{
 					message(null, false);
 				}
-				else if (ledger.slice(Long.MIN_VALUE).isEmpty())
+				else if (ledger.slice(Long.MIN_VALUE).isEmpty() && ledger.heldBuys().isEmpty())
 				{
 					message("No trades recorded yet.", false);
 				}
-				else if (ledger.results(Long.MIN_VALUE, filter, sort).sales.isEmpty())
+				else if (ledger.results(Long.MIN_VALUE, filter, sort).sales.isEmpty()
+					&& ledger.heldSince(Long.MIN_VALUE, filter).isEmpty())
 				{
 					message("No matching item. Clear the search to see all items.", false);
 				}

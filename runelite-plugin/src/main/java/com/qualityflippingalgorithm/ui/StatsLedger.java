@@ -88,6 +88,27 @@ public class StatsLedger
 		return new StatsLedger(lots, stats.getHeldBuys(), times, profitPrefix, costPrefix);
 	}
 
+	/** Use buy time only for the unsold remainder. Undated evidence belongs to All. */
+	List<HeldBuy> heldSince(long startMs, ItemFilter filter)
+	{
+		if (held == null)
+		{
+			return List.of();
+		}
+		List<HeldBuy> rows = new ArrayList<>();
+		for (HeldBuy buy : held)
+		{
+			Long time = buy.boughtAtMs();
+			if ((time == null ? startMs == Long.MIN_VALUE : time >= startMs)
+				&& filter.matches(buy.itemId(), buy.name()))
+			{
+				rows.add(buy);
+			}
+		}
+		rows.sort(Comparator.comparing(HeldBuy::boughtAtMs, Comparator.nullsLast(Comparator.reverseOrder())));
+		return rows;
+	}
+
 	HistoryResults results(long startMs, ItemFilter filter, HistoryResults.Sort sort)
 	{
 		return new HistoryResults(sales.subList(lowerBound(startMs), sales.size()), filter, sort);

@@ -1,6 +1,7 @@
 package com.qualityflippingalgorithm.ui;
 
 import com.qualityflippingalgorithm.api.FlipStats.Lot;
+import com.qualityflippingalgorithm.api.HeldBuy;
 import java.awt.Color;
 import java.awt.Component;
 import java.time.Instant;
@@ -45,7 +46,7 @@ final class HistoryCard extends JPanel
 		expanded = null;
 	}
 
-	void display(HistoryResults results, View view)
+	void display(HistoryResults results, View view, List<HeldBuy> held)
 	{
 		removeAll();
 		if (view == View.ITEMS)
@@ -61,17 +62,48 @@ final class HistoryCard extends JPanel
 			}
 		}
 		int count = view == View.ITEMS ? results.items.size() : results.sales.size();
-		if (count > limit)
+		for (HeldBuy buy : held.subList(0, Math.min(held.size(), limit)))
+		{
+			add(purchase(buy, view));
+			add(Box.createVerticalStrut(5));
+		}
+		if (count > limit || held.size() > limit)
 		{
 			JButton more = PanelTheme.button("Show more", "Show the next results.");
 			more.addActionListener(e -> {
 				limit += PAGE_SIZE;
-				display(results, view);
+				display(results, view, held);
 			});
 			add(more);
 		}
 		revalidate();
 		repaint();
+	}
+
+	/** Keep purchases separate from the realized ranking, even for the same item. */
+	private JPanel purchase(HeldBuy buy, View view)
+	{
+		JPanel card = card(buy.itemId(), buy.name());
+		card.add(number("Held · " + date(buy.boughtAtMs()),
+			"These units remain from this purchase. The date is the buy time on this computer.", buy.remaining()));
+		StatRow paid = StatRow.of("Paid each", "This is the average cost of one remaining unit.");
+		Long cost = buy.cost();
+		if (cost != null)
+		{
+			paid.set(cost % buy.remaining() == 0 ? PanelTheme.exact(cost / buy.remaining()) + " gp"
+				: String.format(Locale.ENGLISH, "%,.2f gp", (double) cost / buy.remaining()), PanelTheme.BID);
+		}
+		card.add(paid);
+		StatRow total = StatRow.of("Held cost", "This is the cost of the unsold units. It does not affect realized profit.");
+		total.setAmount(cost, PanelTheme.GOLD);
+		card.add(total);
+		if (view == View.ITEMS)
+		{
+			JButton trades = PanelTheme.button("Item history", "Show this item's purchases and sales.");
+			trades.addActionListener(e -> open.accept(buy.itemId(), buy.name()));
+			card.add(trades);
+		}
+		return card;
 	}
 
 	private void showItems(List<HistoryResults.Item> items)
