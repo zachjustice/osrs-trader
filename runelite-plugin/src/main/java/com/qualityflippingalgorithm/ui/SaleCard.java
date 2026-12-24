@@ -5,6 +5,7 @@ import com.qualityflippingalgorithm.api.TaxConfig;
 import com.qualityflippingalgorithm.highlight.BreakEven;
 import java.awt.Component;
 import java.util.Locale;
+import java.util.function.BiConsumer;
 import javax.annotation.Nullable;
 import javax.swing.BoxLayout;
 import javax.swing.JLabel;
@@ -15,7 +16,8 @@ import net.runelite.client.game.ItemManager;
 final class SaleCard extends JPanel
 {
 	SaleCard(int id, @Nullable String name, @Nullable Integer sell, @Nullable Holding holding,
-		@Nullable TaxConfig tax, Prompt prompt, @Nullable ItemManager manager)
+		@Nullable TaxConfig tax, Prompt prompt, @Nullable ItemManager manager,
+		BiConsumer<Integer, String> history)
 	{
 		setLayout(new BoxLayout(this, BoxLayout.Y_AXIS));
 		setBackground(PanelTheme.CARD);
@@ -75,6 +77,7 @@ final class SaleCard extends JPanel
 			note.setToolTipText(PanelTheme.tooltip(reason));
 			add(note);
 		}
+		add(HistoryLink.button(id, name, history));
 	}
 
 	private StatRow line(String label, String help)

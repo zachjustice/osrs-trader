@@ -289,7 +289,7 @@ public class QfaPanel extends PluginPanel
 		tradePage.add(row(unresolvedNotice));
 		tradePage.add(buildDecisionNotice());
 		tradePage.add(buildBillingNotice());
-		offerRows = new OfferRows(itemManager, taxConfigCache);
+		offerRows = new OfferRows(itemManager, taxConfigCache, this::openHistory);
 		offerStatus.setOpaque(false);
 		JLabel pending = new JLabel("Checking Offers");
 		pending.setForeground(PanelTheme.DIM);
@@ -300,7 +300,7 @@ public class QfaPanel extends PluginPanel
 		tradePage.add(row(body));
 		tradePage.add(Box.createVerticalStrut(6));
 		tradePage.add(buildActions(onTierChanged));
-		activeRows = new OfferRows(itemManager, taxConfigCache);
+		activeRows = new OfferRows(itemManager, taxConfigCache, this::openHistory);
 		tradePage.add(row(activeRows));
 		portfolio = new PortfolioPage(onWindowChanged, this::openHistory, itemManager);
 
@@ -603,7 +603,7 @@ public class QfaPanel extends PluginPanel
 		showAccessGuide(AccessGuide.sellOnly());
 		for (SellGuidance item : guidance)
 		{
-			messageOptions.add(new SellGuidanceRow(item, itemManager, unverified.test(item.itemId())));
+			messageOptions.add(new SellGuidanceRow(item, itemManager, unverified.test(item.itemId()), this::openHistory));
 		}
 	}
 
@@ -853,7 +853,7 @@ public class QfaPanel extends PluginPanel
 		fillHint.setVisible(false);
 		clearMessage();
 		setBody(new SaleCard(itemId, name, sell, Holding.of(buys, itemId),
-			taxConfigCache == null ? null : taxConfigCache.get(), prompt, itemManager));
+			taxConfigCache == null ? null : taxConfigCache.get(), prompt, itemManager, this::openHistory));
 	}
 
 	private TradeView view(ShortlistItem item)
@@ -881,6 +881,7 @@ public class QfaPanel extends PluginPanel
 			details.collapse();
 		}
 		itemName.setItem(view.itemId, view.name, itemManager);
+		details.setHistory(HistoryLink.button(view.itemId, view.name, this::openHistory));
 
 		eyebrow.setText(kicker);
 		eyebrow.setForeground(kickerColor);

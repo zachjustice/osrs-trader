@@ -6,6 +6,7 @@ import com.qualityflippingalgorithm.highlight.BreakEven;
 import com.qualityflippingalgorithm.offers.CapturedOffer;
 import java.awt.BorderLayout;
 import java.util.List;
+import java.util.function.BiConsumer;
 import javax.annotation.Nullable;
 import javax.swing.BorderFactory;
 import javax.swing.BoxLayout;
@@ -24,14 +25,16 @@ final class OfferRows extends JPanel
 {
 	@Nullable private final ItemManager manager;
 	@Nullable private final TaxConfigCache taxes;
+	private final BiConsumer<Integer, String> history;
 	private List<CapturedOffer> displayed = List.of();
 	@Nullable private TaxConfig config;
 	private int expandedSlot = -1;
 	private int expandedItem = -1;
 
-	OfferRows(@Nullable ItemManager manager, @Nullable TaxConfigCache taxes)
+	OfferRows(@Nullable ItemManager manager, @Nullable TaxConfigCache taxes, BiConsumer<Integer, String> history)
 	{
 		this.manager = manager;
+		this.history = history;
 		this.taxes = taxes;
 		setOpaque(false);
 		setLayout(new BoxLayout(this, BoxLayout.Y_AXIS));
@@ -148,6 +151,7 @@ final class OfferRows extends JPanel
 				earned.setAmount(proceeds(offer), PanelTheme.GOLD);
 				amounts.add(earned);
 			}
+			amounts.add(HistoryLink.button(offer.getItemId(), offer.itemName, history));
 		}
 		row.add(amounts, BorderLayout.SOUTH);
 		return row;

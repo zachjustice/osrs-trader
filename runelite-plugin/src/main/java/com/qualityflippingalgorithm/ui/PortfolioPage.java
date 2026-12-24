@@ -55,6 +55,7 @@ final class PortfolioPage extends JPanel
 			}
 		}
 	};
+	private final FilterCue cue = new FilterCue(search);
 	private final JButton clear = PanelTheme.button("Clear", "Remove the item filter.");
 	private final JButton back = PanelTheme.button("Back", "Return to your previous results.");
 	private final JButton widen = PanelTheme.button("All time", "Include all dates for this search.");
@@ -164,6 +165,7 @@ final class PortfolioPage extends JPanel
 	{
 		if (!settingText)
 		{
+			cue.cancel();
 			filter = ItemFilter.typed(search.getText());
 			choose(view, sort);
 		}
@@ -171,6 +173,7 @@ final class PortfolioPage extends JPanel
 
 	private void setFilter(ItemFilter next)
 	{
+		cue.cancel();
 		filter = next;
 		settingText = true;
 		try
@@ -186,9 +189,16 @@ final class PortfolioPage extends JPanel
 
 	void openHistory(int id, String name)
 	{
-		previous = new ReturnPoint(this);
+		if (previous == null || page == SidebarPage.HISTORY)
+		{
+			previous = new ReturnPoint(this);
+		}
 		setFilter(ItemFilter.exact(id, name));
 		choose(HistoryCard.View.TRADES, sort);
+		if (page == SidebarPage.TRADE)
+		{
+			cue.start(System.nanoTime());
+		}
 	}
 
 	private void restore()
@@ -227,6 +237,10 @@ final class PortfolioPage extends JPanel
 
 	void display(SidebarPage next)
 	{
+		if (next != SidebarPage.HISTORY)
+		{
+			cue.cancel();
+		}
 		page = next;
 		if (page != SidebarPage.HISTORY && page != SidebarPage.STATS)
 		{
