@@ -84,5 +84,8 @@ task panelPreview(type: JavaExec) {
 	group = 'application'
 	mainClass = 'com.qualityflippingalgorithm.ui.PanelPreview'
 	classpath = sourceSets.test.runtimeClasspath
-	args = [project.findProperty('out') ?: 'panel-preview.png', project.findProperty('mode') ?: 'candidate']
+	systemProperty 'java.awt.headless', 'true'
+	systemProperty 'user.timezone', 'UTC'
+	def mode = project.findProperty('mode') ?: 'candidate'
+	args = [project.findProperty('out') ?: (mode == 'all' ? 'build/panel-previews' : 'panel-preview.png'), mode]
 }
