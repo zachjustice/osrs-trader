@@ -17,11 +17,21 @@ final class OfferSetup
 
 	static void buy(QfaPlugin plugin, int itemId) throws Exception
 	{
+		setup(plugin, itemId, false, GeContext.Prompt.NONE);
+	}
+
+	static void sell(QfaPlugin plugin, int itemId, GeContext.Prompt prompt) throws Exception
+	{
+		setup(plugin, itemId, true, prompt);
+	}
+
+	private static void setup(QfaPlugin plugin, int itemId, boolean sell, GeContext.Prompt prompt) throws Exception
+	{
 		Method setup = GeContext.class.getDeclaredMethod("setup", int.class, boolean.class, GeContext.Prompt.class);
 		setup.setAccessible(true);
 		Method track = QfaPlugin.class.getDeclaredMethod("trackScreen", GeContext.class);
 		track.setAccessible(true);
-		track.invoke(plugin, setup.invoke(null, itemId, false, GeContext.Prompt.NONE));
+		track.invoke(plugin, setup.invoke(null, itemId, sell, prompt));
 	}
 
 	/** Inspect an existing Offer, or close it with NO_ITEM. */

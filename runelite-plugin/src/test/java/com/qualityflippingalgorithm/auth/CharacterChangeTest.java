@@ -10,6 +10,8 @@ import static org.junit.Assert.assertTrue;
 import com.qualityflippingalgorithm.QfaConfig;
 import com.qualityflippingalgorithm.QfaPlugin;
 import com.qualityflippingalgorithm.GameSession;
+import com.qualityflippingalgorithm.GeContext;
+import com.qualityflippingalgorithm.PersonalQuotes;
 import com.qualityflippingalgorithm.api.CharacterDetection;
 import com.qualityflippingalgorithm.api.CharacterDetectionRequest;
 import com.qualityflippingalgorithm.api.DecisionSubmission;
@@ -256,6 +258,29 @@ public class CharacterChangeTest extends CharacterHarness
 		assertTrue("the most recent sale remains visible", sidebarLabels().contains("7 gp"));
 		pressSkipHotkey();
 		assertEquals("the old buy cannot be skipped", 0, count("decision"));
+	}
+
+	@Test
+	public void openingTheSellPricePromptReplacesAnExpiredQuoteForTheSameItem() throws Exception
+	{
+		openPricedNatureRune();
+		OfferSetup.sell(plugin, 561, GeContext.Prompt.NONE);
+		flushEdt();
+		assertTrue("reuse the current Quote", quoteReplies.isEmpty());
+
+		h.clock.now += PersonalQuotes.TTL_MS;
+		callOnEdt("renderCurrentCandidate");
+		assertTrue("a redraw cannot request a Quote", quoteReplies.isEmpty());
+		OfferSetup.sell(plugin, 561, GeContext.Prompt.PRICE);
+		flushEdt();
+		assertEquals(1, quoteReplies.size());
+		Method price = plugin.getClass().getDeclaredMethod("promptValue", GeContext.class);
+		price.setAccessible(true);
+		assertEquals("hold Fill until repriced", 0, price.invoke(plugin, get("geContext")));
+
+		quoteReplies.remove(0).onSuccess(natureRuneQuote(7000));
+		flushEdt();
+		assertEquals("Fill uses the sell price", 7, price.invoke(plugin, get("geContext")));
 	}
 
 	@Test

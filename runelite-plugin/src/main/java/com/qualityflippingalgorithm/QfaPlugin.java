@@ -2722,11 +2722,10 @@ public class QfaPlugin extends Plugin
 				renderCurrentCandidate();
 			}
 		});
-		if (itemId != previous.itemId && itemId != NO_ITEM && findCandidateByItemId(itemId) == null)
+		// Sell highlighting reads the last buy price. Recheck the Quote on sell
+		// screen and prompt transitions even when the item stays the same.
+		if ((itemId != previous.itemId || next.isSale()) && itemId != NO_ITEM && findCandidateByItemId(itemId) == null)
 		{
-			// Not one of the current shortlist candidates -- fetch an
-			// on-demand quote so the sidebar/prompt suggestion can still
-			// show a price for it (see viewingQuote's field comment).
 			fetchViewingItemQuote(itemId);
 		}
 	}
