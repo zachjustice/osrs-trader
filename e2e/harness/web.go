@@ -167,6 +167,11 @@ func (w *Workdir) StartWebAloneAt(t *testing.T, addr string, env map[string]stri
 // running, untouched, and now belongs to the new server: a test sees what a
 // restarted server serves before the scorer's next cycle.
 func (p *WebProcess) Restart(t *testing.T) *WebProcess {
+	return p.RestartDuring(t, func() {})
+}
+
+// RestartDuring runs stopped after the old listener has exited and before starting its replacement.
+func (p *WebProcess) RestartDuring(t *testing.T, stopped func()) *WebProcess {
 	t.Helper()
 	if err := p.Signal(syscall.SIGTERM); err != nil {
 		t.Fatal(err)
@@ -177,6 +182,7 @@ func (p *WebProcess) Restart(t *testing.T) *WebProcess {
 		p.WebProcess.Stop()
 		t.Fatalf("flip web did not exit within %s of SIGTERM:\n%s", restartStopTimeout, p.Output())
 	}
+	stopped()
 	next := p.w.startWeb(t, p.addr, p.env, false)
 	next.Scorer, p.Scorer = p.Scorer, nil
 	return next

@@ -26,7 +26,7 @@ Personal CLI commands need `--user`; `flip web` is configured by environment onl
 go build -o bin/flip ./cmd/flip   # `go build ./...` at the root overwrites the `flip` directory
 go vet ./...
 go test ./internal/...
-cd e2e && FLIP_BIN=$PWD/../bin/flip go test ./...
+cd e2e && FLIP_BIN=$PWD/../bin/flip FLIP_CADDY_BIN=$(../deploy/validate-caddy.sh --bin) go test ./...
 ```
 
 ## Gotchas
@@ -66,10 +66,7 @@ cd e2e && FLIP_BIN=$PWD/../bin/flip go test ./...
   out before switching between mobile and desktop; the login screens usually make
   the switch take at least 30 seconds. Only the RuneLite desktop client supports
   plugins.
-- The game sets Grand Exchange Slots: free-to-play Characters have 3, and member
-  Characters have 8 including free-to-play worlds. World type restricts eligible
-  items, not a member Character's Slots. `flip` reads game state to plan advice;
-  it cannot change GE Slots.
+- Free Characters have 3 Slots. Members have 8 even on free worlds, where item restrictions apply.
 - As of Dec 10 2026, this project is a side-project with 1 user, the maintainer, and no
   production traffic. Hard cut overs, testing in prod, load tests in prod are
   currently acceptable. (UPDATE THIS BULLET AFTER LAUNCH)
