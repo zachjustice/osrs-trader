@@ -1,6 +1,7 @@
 package com.qualityflippingalgorithm.auth;
 
 import com.google.gson.Gson;
+import com.google.gson.JsonObject;
 import com.qualityflippingalgorithm.GeContext;
 import com.qualityflippingalgorithm.PersonalQuotes;
 import com.qualityflippingalgorithm.api.RecommendationSet;
@@ -28,6 +29,37 @@ public class QuoteRequestTest extends CharacterHarness
 			SidebarFixture.button(root, "Trade").doClick(0);
 		});
 		callOnEdt("renderCurrentCandidate");
+	}
+
+	@Test
+	public void skippingWaterKeepsTheOpenFireRunePriceUntilRefresh() throws Exception
+	{
+		set("priceClock", java.time.Clock.fixed(java.time.Instant.ofEpochMilli(1787273010123L), java.time.ZoneOffset.UTC));
+		connectSidebar();
+		Gson gson = new Gson();
+		JsonObject list = gson.fromJson(recommendationsJson(), JsonObject.class);
+		JsonObject fire = list.getAsJsonArray("items").get(0).getAsJsonObject().deepCopy();
+		fire.addProperty("name", "Fire rune");
+		fire.addProperty("item_id", 554);
+		fire.addProperty("buy", 5);
+		list.getAsJsonArray("items").add(fire);
+		pollReplies.remove(0).onSuccess(gson.fromJson(list, RecommendationSet.class));
+		flushEdt();
+		OfferSetup.buy(plugin, 554);
+		assertTrue(waterRuneSkipVisible());
+
+		pressSkipHotkey();
+		assertEquals(1, count("decision"));
+		Method price = plugin.getClass().getDeclaredMethod("promptValue", GeContext.class);
+		price.setAccessible(true);
+		assertEquals(5, price.invoke(plugin, get("geContext")));
+		redrawAndSwitchTabs();
+		assertTrue(promptInstructionsVisible());
+
+		pollReplies.remove(0); // Hold the Skip reply while Refresh releases the remaining prices.
+		refreshSidebar();
+		assertEquals(0, price.invoke(plugin, get("geContext")));
+		assertFalse(promptInstructionsVisible());
 	}
 
 	@Test

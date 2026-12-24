@@ -71,12 +71,6 @@ final class TradeDisplay
 		return identifying ? Card.IDENTIFYING : null;
 	}
 
-	/** Refresh retains the list for display and lookup deduplication, but releases its buy allocations. */
-	static boolean referenceOnly(GeContext screen, @Nullable RecommendationSession.Pin pin)
-	{
-		return !screen.isSale() && pin == null;
-	}
-
 	static TradeDisplay choose(@Nullable Card blocked, AdviceMode advice, GeContext screen,
 		ShortlistDisplay list, @Nullable RecommendationSession.Pin pin, boolean previewing,
 		List<ShortlistItem> items, @Nullable Double listTime, @Nullable ItemQuote quote,
@@ -118,7 +112,7 @@ final class TradeDisplay
 					id, null, matched || valid ? score : null, null);
 			}
 			Card card;
-			if (matched && referenceOnly(screen, pin))
+			if (matched && list.referenceOnly(screen))
 			{
 				card = Card.VIEW_PREVIOUS_ITEM;
 			}

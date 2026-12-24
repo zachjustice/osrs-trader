@@ -2392,6 +2392,7 @@ public class QfaPlugin extends Plugin
 		{
 			personal.reset();
 		}
+		shortlist = shortlist.releaseAllocations();
 		session.clearPin();
 		showSuggestedSearchItem();
 		renderCurrentCandidate();
@@ -2471,7 +2472,7 @@ public class QfaPlugin extends Plugin
 	{
 		if (shortlist.buy != null)
 		{
-			shortlist = ShortlistDisplay.PENDING;
+			shortlist = shortlist.retireBuy();
 			panel.setSkipTarget(null);
 			if (geContext.itemId == NO_ITEM)
 			{
@@ -3041,7 +3042,7 @@ public class QfaPlugin extends Plugin
 			return null;
 		}
 		ShortlistItem matched = findCandidateByItemId(screen.itemId);
-		if (matched != null && TradeDisplay.referenceOnly(screen, session.pin()))
+		if (matched != null && shortlist.referenceOnly(screen))
 		{
 			return null;
 		}

@@ -50,6 +50,18 @@ public class TradeDisplayTest
 	}
 
 	@Test
+	public void aReleasedBuyStaysForReferenceWhenTheLastSlotFills()
+	{
+		session.clearPin();
+		ShortlistDisplay refreshed = list.releaseAllocations().releaseAllocations();
+		ShortlistDisplay full = refreshed.retireBuy().withCapacity(0);
+		GeContext setup = GeContext.setup(554, false, GeContext.Prompt.PRICE);
+		assertEquals(Card.VIEW_PREVIOUS_ITEM, show(null, AdviceMode.initial(), setup, full).card);
+		GeContext sale = GeContext.setup(554, true, GeContext.Prompt.PRICE);
+		assertEquals(Card.SALE, show(null, AdviceMode.initial(), sale, full).card);
+	}
+
+	@Test
 	public void capacityAndEmptyAnswersHaveDifferentCards()
 	{
 		TradeDisplay full = show(null, AdviceMode.initial(), GeContext.OVERVIEW, list.withCapacity(0));
