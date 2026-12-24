@@ -1,25 +1,19 @@
 # Contributing
 
-`flip` is a research tool: it helps an operator choose manual offers, and it
-never automates play. Changes that would automate the game are out of scope.
-
-## Before you start
-
-Read the [Agent guide](AGENTS.md).
-
-[`README.md`](README.md) indexes the domain and architecture docs.
+QFA advises manual offers. Never automate play. Read [AGENTS.md](AGENTS.md)
+and the [domain index](README.md).
 
 ## Verify
 
-Run what PR CI runs, for the areas you touched.
+Review risky transitions early. Reproduce failures, recheck each fix,
+then run the affected [CI jobs](.github/workflows/pr-ci.yml) before integration.
+For [Sidebar edits](runelite-plugin/AGENTS.md#commands), follow focused tests
+with the plugin build, Hub and dependency checks. Rerun after integration
+changes. Include [Caddy-enabled e2e](e2e/README.md#running) for transport,
+contract or harness changes and Go race tests for Go changes.
 
-[`.github/workflows/pr-ci.yml`](.github/workflows/pr-ci.yml) is the source of
-truth for the checks and their versions; it path-filters test suites for
-efficiency on pull requests. A push to `main` runs every job, then deploys to
-production.
-Draft PRs skip the test suites and fail the aggregate PR check. Marking a PR
-ready for review starts its tests, and each later push runs them again. Go
-unit tests run once, under `-race` when Go sources change.
+Draft PRs skip tests and fail the aggregate check. Ready PRs run affected
+jobs on each push. Main runs all jobs before deploying.
 
 ## Change Guidelines
 

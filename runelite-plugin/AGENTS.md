@@ -1,24 +1,29 @@
 # Agent guide: RuneLite plugin
 
-QFA is the plugin half of `flip` (ADR 0019). It reports Grand Exchange
-state and Offer Observations to the server and shows the server's
-Recommendations. The server owns scoring, flip matching and access.
-
-Vocabulary: root `CONTEXT.md` (plugin UI), `docs/contexts/portfolio/CONTEXT.md`
-(Offer evidence), `docs/contexts/accounts/CONTEXT.md` (Plugin session, Linked
-device, Character).
-
-Class behavior (retries, status handling, caching, cadence) lives in each
-class's doc comment; Plugin session invariants in `auth/package-info.java`.
-Read them before a change and record new behavior there.
+QFA reports GE state and Offer Observations. The server scores, matches flips
+and controls access (ADR 0019). Read class comments and `auth/package-info.java`
+for invariants. See root and portfolio/accounts CONTEXT files for terms.
 
 ## Commands
 
+From `runelite-plugin` with JDK 11 (macOS Homebrew shown), warm once online.
+During edits, check risky transitions first using `OfferSetup`, `CharacterHarness`
+and `LateReplyTest` for held callbacks and queued Swing work.
+
 ```sh
-./gradlew build                                       # what CI runs (JDK 11)
-./gradlew runClient                                   # dev client with the plugin sideloaded
-./gradlew panelPreview -Pout=panel.png -Pmode=quote   # Sidebar to PNG; modes in ui/PanelPreview.java
+export JAVA_HOME="$(brew --prefix openjdk@11)/libexec/openjdk.jdk/Contents/Home"
+"$JAVA_HOME/bin/java" -version
+./gradlew prepareOffline
+./gradlew --offline panelPreview -Pmode=quote -Pout=build/quote.png
+./gradlew --offline test --tests '*.ui.*' --tests '*TradeDisplayTest' --tests '*LateReplyTest' --tests '*AdviceDecisionTest'
+./gradlew --offline panelPreview -Pmode=list
+./gradlew --offline panelPreview -Pmode=all -Pout=build/previews
+./gradlew runClient
 ```
+
+Inspect affected PNGs at 242 × 600, including details and scroll ends.
+Use `runClient` for manual checks. [Before integration](../CONTRIBUTING.md#verify)
+run `./gradlew build`, `hub/test.sh` and `bash verify-inputs.test.sh`.
 
 - After a client update moves a widget id or varc, open the screen in
   `runClient` and press F9 to log the GE and chatbox widget trees as `[DUMP]`.
@@ -35,12 +40,9 @@ Read them before a change and record new behavior there.
 
 ## Updating build inputs
 
-The default build uses JDK 11, the checked-in Gradle wrapper and the
-RuneLite client release pinned in `build.gradle`. `gradle.lockfile` fixes
-transitive versions and `gradle/verification-metadata.xml` checks the
-downloaded artifacts and their metadata. Use `-PuseLocalRuneLite=true`
-only for a deliberate local Maven lookup of `net.runelite`. Locks and
-verification still apply. Leave this flag off in CI and when refreshing pins.
+Use the pinned wrapper, client, lockfile and verification metadata.
+`-PuseLocalRuneLite=true` enables local Maven lookup only for `net.runelite`.
+Keep it off for CI and pin updates.
 
 1. Check the target RuneLite release and API changes against the plugin's
    widget IDs, varcs and event callbacks. Update `runeLiteVersion` once

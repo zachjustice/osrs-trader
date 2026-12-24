@@ -30,14 +30,14 @@ GE slots, offers, transactions, item lookups and trading decisions. RuneLite
 does not control this server. QFA detects your Character when you log in.
 QFA saves a refresh credential per server and queues offer records on disk.
 After restart it can resume automatically and detect other Characters.
-Queued records can upload even at the game login screen. Log out of the
-plugin to disconnect. To remove local data, close
+Queued records can upload even at the game login screen. Select your Character name → **Sign out on this device**. To remove local data, close
 all RuneLite windows and remove only `.runelite/plugin-data/flip-copilot`.
 This removes saved connections and queued offers for all users of that folder.
 
 ## Place an offer
 
-Open a buy slot yourself. Click the suggested item in the native GE search
+In **Trade**, Refresh releases the pinned buy immediately. Any price left
+visible is for reference. Open a buy slot yourself. Click the suggested item in the native GE search
 row or search normally. Open the price or quantity prompt and click the
 suggestion in the chatbox to fill in the number. Check the value, press
 Enter to accept it and confirm the offer yourself. For a sale, select
@@ -71,7 +71,7 @@ The mirror contains only the source for the Hub's standard build.
 3. Ask the maintainer for capped and paid test accounts. Verify continued
    sell advice at the cap and unrestricted buys for a paid Character.
    Billing opens in the browser. No purchase is needed with test access.
-4. Log out of QFA, restart and check that personal advice stays disconnected.
+4. Sign out, restart and check that advice stays disconnected.
    Review `auth/ConnectionStore` for private file handling via
    `Filepath.Unchecked`, `auth/CallbackListener` for loopback handling and
    `offers/` for queued uploads.

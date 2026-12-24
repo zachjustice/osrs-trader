@@ -9,9 +9,7 @@ plugin interaction language, but not an operator's portfolio or identity.
 ### Trading model & scoring
 
 **Slot**:
-One Grand Exchange trade space. A Character holds a small, fixed number of
-slots — the scarce resource the tool optimizes for, since gold is not the
-bottleneck.
+One Grand Exchange trade space. Free Characters have 3, members 8 even on free worlds.
 _Avoid_: GE slot, trade slot, position
 
 **Buy limit**:
@@ -121,7 +119,7 @@ _Avoid_: poll (for the counted unit)
 ### RuneLite plugin UI
 
 **GE Overview**:
-The game's main Grand Exchange window, showing all 8 slots.
+The game's main Grand Exchange window, showing the Character’s Slots.
 
 **Offer Setup screen**:
 The game screen (titled "Set up offer") for entering an offer's price and
@@ -159,15 +157,12 @@ It shows only while the search box is empty: once the user types, the plugin
 hides its row so it never covers a search result.
 
 **Sidebar**:
-The plugin's own panel in RuneLite's side panel area, holding the connection
-card, offline notice, trade card (or message card), and Stats card.
+RuneLite panel with Trade, History and Stats tabs. Select the Character name
+for Account controls, including **Sign out on this device**.
 _Avoid_: Plugin Panel
 
 **Connection card**:
-The Sidebar's top card: which Account, Linked device and Character this
-RuneLite feeds, and the one control that moves its Plugin
-session on (Connect, Cancel, Reconnect, a device choice, or Check again).
-With no server address set it says so and offers nothing to press.
+Connection status and recovery actions for the Account, Linked device and Character.
 _Avoid_: login panel, account card
 
 **Trade card**:
@@ -200,13 +195,12 @@ trade horizon.
 **Candidate**:
 One item from the Recommendations.
 
-**Skip pointer**:
-The Sidebar's marker for the current candidate; advanced by the Skip
-button, reset only when a new shortlist run arrives.
+**Pinned Recommendation**:
+The buy targeted by Skip. Refresh releases it immediately. A retained price
+is for reference only.
 
 **Viewing item**:
-The item ID of the Offer Setup screen currently open; may differ from the
-skip pointer's candidate.
+The open Offer Setup item. Trade and Wiki follow it even when another buy is pinned.
 
 **Fill (plugin action)**:
 Writing a suggested value into an open Price or Quantity Prompt by clicking
