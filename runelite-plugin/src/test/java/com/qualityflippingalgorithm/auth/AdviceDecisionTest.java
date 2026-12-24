@@ -241,9 +241,18 @@ public class AdviceDecisionTest
 	{
 		showWaterRune();
 		viewItem(554);
-		SwingUtilities.invokeAndWait(() -> {
-			assertTrue(SidebarFixture.showsValue(panel.getWrappedPanel(), "Fire rune"));
-			JButton skip = SidebarFixture.visible(panel.getWrappedPanel(), JButton.class).stream()
+		OfferSetup.inspect(panel, root -> assertTrue(SidebarFixture.showsValue(root, "Fire rune")));
+		viewItem(555);
+		OfferSetup.inspect(panel, root -> assertTrue(SidebarFixture.showsValue(root, "Water rune")));
+		viewItem(NO_ITEM);
+		OfferSetup.inspect(panel, root -> {
+			assertTrue(SidebarFixture.showsValue(root, "Water rune"));
+			assertTrue(SidebarFixture.skipVisibleFor(root, "Water rune"));
+		});
+		viewItem(554);
+		OfferSetup.inspect(panel, root -> {
+			assertTrue(SidebarFixture.showsValue(root, "Fire rune"));
+			JButton skip = SidebarFixture.visible(root, JButton.class).stream()
 				.filter(b -> b.getToolTipText() != null && b.getToolTipText().contains("Water rune"))
 				.findFirst().orElseThrow();
 			skip.doClick(0);
@@ -257,9 +266,7 @@ public class AdviceDecisionTest
 
 	private void viewItem(int item) throws Exception
 	{
-		Method track = QfaPlugin.class.getDeclaredMethod("trackViewingItem", int.class);
-		track.setAccessible(true);
-		track.invoke(plugin, item);
+		OfferSetup.view(plugin, item);
 		flushEdt();
 	}
 

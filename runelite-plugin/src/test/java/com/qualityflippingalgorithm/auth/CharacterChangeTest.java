@@ -887,20 +887,13 @@ public class CharacterChangeTest
 		assertTrue("with capacity the short status gains an explanation", available.size() > full.size());
 	}
 
-	private void trackViewingItem(int itemId) throws Exception
-	{
-		Method track = QfaPlugin.class.getDeclaredMethod("trackViewingItem", int.class);
-		track.setAccessible(true);
-		track.invoke(plugin, itemId);
-	}
-
 	private RecommendationSet openUnlistedItem() throws Exception
 	{
 		connectSidebar();
 		RecommendationSet populated = new Gson().fromJson(recommendationsJson(), RecommendationSet.class);
 		pollReplies.remove(0).onSuccess(populated);
 		flushEdt();
-		trackViewingItem(561);
+		OfferSetup.view(plugin, 561);
 		flushEdt();
 		return populated;
 	}
@@ -1151,10 +1144,10 @@ public class CharacterChangeTest
 		assertTrue(fresh.contains("Water rune") && fresh.contains("48,000 gp"));
 
 		refreshSidebar();
-		trackViewingItem(555);
+		OfferSetup.view(plugin, 555);
 		List<String> viewing = sidebarLabels();
 		assertNotEquals("opening the offer changes the heading", fresh, viewing);
-		trackViewingItem(-1);
+		OfferSetup.view(plugin, -1);
 		assertEquals("closing the offer while the poll is pending", fresh, sidebarLabels());
 		assertFalse("Refresh hides Skip until a new answer", waterRuneSkipVisible());
 
@@ -1856,7 +1849,7 @@ public class CharacterChangeTest
 		call("refresh");
 		call("fetchFlipStats");
 		flushEdt();
-		trackViewingItem(554);
+		OfferSetup.view(plugin, 554);
 		call("renderCurrentCandidate");
 		((QuoteCache) get("quoteCache")).get(554);
 		((LastBuyPriceCache) get("lastBuyPriceCache")).get(554);
