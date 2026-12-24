@@ -1,3 +1,4 @@
+import { PolicyLinks } from '../../ui/PolicyLinks'
 import { useQuery } from '@tanstack/react-query'
 import { useCallback, useRef, useState } from 'react'
 import { z } from 'zod'
@@ -1338,7 +1339,8 @@ export function Account({
             link from one of our emails.
           </p>
           <p className="field-help">
-            <a href="/#account-requests">How Account requests work</a>
+            <a href="/#account-requests">How Account requests work</a> ·{' '}
+            <PolicyLinks />
           </p>
         </section>
       </div>

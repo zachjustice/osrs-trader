@@ -169,6 +169,17 @@ export function Register({
           error={errors.password}
           readOnly={pending}
         />
+        <p className="field-help">
+          By creating an Account, you agree to the{' '}
+          <a href="/terms" target="_blank" rel="noopener noreferrer">
+            Terms of Service
+          </a>
+          . Read the{' '}
+          <a href="/privacy" target="_blank" rel="noopener noreferrer">
+            Privacy Notice
+          </a>{' '}
+          to learn how we use your trades to improve recommendations.
+        </p>
         <Button type="submit" pending={pending}>
           {pending ? 'Creating Account…' : 'Create Account'}
         </Button>

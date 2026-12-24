@@ -75,7 +75,7 @@ func TestPagePoliciesServeOnlyApprovedPublicShellsAndRedirectProtectedNavigation
 	s := securePageTestServer(t)
 	h := s.SecureHandler()
 
-	for _, path := range []string{"/", "/login", "/register", "/verify-email", "/change-email/confirm", "/forgot-password", "/reset-password", "/reactivate", "/billing", "/assets/shell.js"} {
+	for _, path := range []string{"/", "/terms", "/privacy", "/login", "/register", "/verify-email", "/change-email/confirm", "/forgot-password", "/reset-password", "/reactivate", "/billing", "/assets/shell.js"} {
 		rr := httptest.NewRecorder()
 		h.ServeHTTP(rr, secureRequest(http.MethodGet, path))
 		if rr.Code != http.StatusOK {
@@ -407,6 +407,8 @@ func TestEveryRegisteredRouteHasAnExplicitPolicy(t *testing.T) {
 		"GET /api/devices":                                       PolicyBrowser,
 		"DELETE /api/devices/{id}":                               PolicyBrowser,
 		"GET /login":                                             PolicyPublic,
+		"GET /terms":                                             PolicyPublic,
+		"GET /privacy":                                           PolicyPublic,
 		"GET /register":                                          PolicyPublic,
 		"GET /verify-email":                                      PolicyPublic,
 		"GET /change-email/confirm":                              PolicyPublic,

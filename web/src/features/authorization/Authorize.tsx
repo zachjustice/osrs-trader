@@ -1,3 +1,4 @@
+import { PolicyLinks } from '../../ui/PolicyLinks'
 import { useQuery } from '@tanstack/react-query'
 import type { AccountSession } from '../../infrastructure/session'
 import { safeMessage } from '../../infrastructure/api'
@@ -94,6 +95,10 @@ function Decision({
           </dd>
         </div>
       </dl>
+      <p className="field-help">
+        The Plugin can detect Characters automatically and upload queued offers
+        after game logout. Review the <PolicyLinks /> before connecting.
+      </p>
       <Notice>No access is granted until you approve.</Notice>
       <div className="page-actions">
         {(['approve', 'deny'] as const).map((decision) => (
