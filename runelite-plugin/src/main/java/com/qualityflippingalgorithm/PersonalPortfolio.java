@@ -6,6 +6,7 @@ import com.qualityflippingalgorithm.api.LastBuyPrice;
 import com.qualityflippingalgorithm.api.TransportException;
 import com.qualityflippingalgorithm.auth.PluginSession;
 import com.qualityflippingalgorithm.auth.SessionAuthorization;
+import com.qualityflippingalgorithm.auth.SessionView;
 import com.qualityflippingalgorithm.auth.Scheduler;
 import com.qualityflippingalgorithm.ui.StatsLedger;
 import java.io.IOException;
@@ -50,6 +51,8 @@ import org.slf4j.LoggerFactory;
  * StatsLedger}; a range is then a search over it, so a change of range makes
  * no request. A refresh asked for while one is in flight runs again when it
  * settles, because the answer in flight may predate the offer that caused it.
+ * The Sidebar takes the ledger and the state of both reads in one
+ * {@link #snapshot}. A failed last buy affects the Offline notice only.
  *
  * <b>Isolation.</b> {@link #reset} drops the cache, the ledger and every reply
  * in flight; so does a change of bound origin, Account or Linked device seen
@@ -189,26 +192,46 @@ public final class PersonalPortfolio
 	/** The ledger from the last applied Flips reply; empty until one arrives and after a reset. */
 	public StatsLedger ledger()
 	{
-		StatsLedger current = loadedLedger();
-		return current == null ? StatsLedger.empty() : current;
-	}
-
-	/** The Sidebar distinguishes an unanswered request from a verified empty log. */
-	@Nullable
-	StatsLedger loadedLedger()
-	{
 		synchronized (lock)
 		{
-			return ledger;
+			return ledger == null ? StatsLedger.empty() : ledger;
 		}
 	}
 
-	/** A last-buy failure alone does not make the flip log unavailable. */
-	boolean flipsFailed()
+	/** One consistent read for the Stats figures and the Portfolio warning. */
+	static final class Snapshot
+	{
+		enum State { PENDING, UNAVAILABLE, CURRENT, STALE }
+
+		final State state;
+		@Nullable final StatsLedger ledger;
+		private final boolean lastBuyFailed;
+
+		private Snapshot(@Nullable StatsLedger ledger, boolean flipsFailed, boolean lastBuyFailed)
+		{
+			this.ledger = ledger;
+			this.lastBuyFailed = lastBuyFailed;
+			if (ledger == null)
+			{
+				state = flipsFailed ? State.UNAVAILABLE : State.PENDING;
+			}
+			else
+			{
+				state = flipsFailed ? State.STALE : State.CURRENT;
+			}
+		}
+
+		boolean offline()
+		{
+			return lastBuyFailed || state == State.UNAVAILABLE || state == State.STALE;
+		}
+	}
+
+	Snapshot snapshot()
 	{
 		synchronized (lock)
 		{
-			return flips.failed();
+			return new Snapshot(ledger, flips.failed(), lastBuys.values().stream().anyMatch(LastBuy::failed));
 		}
 	}
 
@@ -238,7 +261,7 @@ public final class PersonalPortfolio
 	public void evidenceAccepted(SessionAuthorization source)
 	{
 		SessionAuthorization auth = session.authorization();
-		if (auth == null || !bindingKey(auth).equals(bindingKey(source)))
+		if (auth == null || !SessionView.displayBinding(auth).equals(SessionView.displayBinding(source)))
 		{
 			return;
 		}
@@ -450,7 +473,7 @@ public final class PersonalPortfolio
 				{
 					return;
 				}
-				unavailable = flips.failed() || lastBuys.values().stream().anyMatch(LastBuy::failed);
+				unavailable = snapshot().offline();
 			}
 			if (unavailable)
 			{
@@ -570,14 +593,9 @@ public final class PersonalPortfolio
 	}
 
 	/** A new origin, Account or Linked device drops everything held for the old one. */
-	private static String bindingKey(SessionAuthorization auth)
-	{
-		return auth.origin().url() + "|" + auth.identity().userId() + "|" + auth.identity().deviceId();
-	}
-
 	private void bind(SessionAuthorization auth)
 	{
-		String now = bindingKey(auth);
+		String now = SessionView.displayBinding(auth);
 		if (Objects.equals(now, binding))
 		{
 			return;

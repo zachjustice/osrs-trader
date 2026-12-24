@@ -25,6 +25,16 @@ public class TradeViewTest
 	}
 
 	@Test
+	public void roiNeedsAPositiveBuyPriceAndAnEstimateForOneUnit()
+	{
+		ItemQuote loss = gson.fromJson("{\"buy\":80,\"qty\":300,\"net_unit\":-2.5}", ItemQuote.class);
+		assertEquals(-0.03125, TradeView.of(loss, null).roi(), 0.0);
+		assertNull(TradeView.of(gson.fromJson("{\"buy\":0,\"net_unit\":2.5}", ItemQuote.class), null).roi());
+		assertNull(TradeView.of(gson.fromJson("{\"net_unit\":2.5}", ItemQuote.class), null).roi());
+		assertNull(TradeView.of(gson.fromJson("{\"buy\":80}", ItemQuote.class), null).roi());
+	}
+
+	@Test
 	public void quotePreservesLargeOfferPrices()
 	{
 		ItemQuote quote = gson.fromJson(

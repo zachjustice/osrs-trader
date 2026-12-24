@@ -1,12 +1,13 @@
 package com.qualityflippingalgorithm.ui;
 
 import static com.qualityflippingalgorithm.ui.SidebarFixture.button;
+import static com.qualityflippingalgorithm.ui.SidebarFixture.connected;
+import static com.qualityflippingalgorithm.ui.SidebarFixture.label;
 import static com.qualityflippingalgorithm.ui.SidebarFixture.layout;
 import static com.qualityflippingalgorithm.ui.SidebarFixture.shows;
 import static com.qualityflippingalgorithm.ui.SidebarFixture.visible;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
-import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import com.google.gson.Gson;
@@ -18,6 +19,7 @@ import com.qualityflippingalgorithm.auth.SessionViews;
 import java.awt.Container;
 import java.awt.event.ActionEvent;
 import java.awt.event.KeyEvent;
+import java.awt.image.BufferedImage;
 import java.util.ArrayList;
 import java.util.List;
 import javax.swing.AbstractButton;
@@ -25,7 +27,7 @@ import javax.swing.JComboBox;
 import javax.swing.JLabel;
 import javax.swing.KeyStroke;
 import javax.swing.SwingUtilities;
-import javax.swing.plaf.basic.BasicHTML;
+import net.runelite.client.util.AsyncBufferedImage;
 import org.junit.Test;
 
 public class TradeCardTest
@@ -41,14 +43,12 @@ public class TradeCardTest
 			panel.showCandidate(GSON.fromJson("{\"item_id\":1,\"name\":\"" + name + "\","
 				+ "\"buy\":2130001,\"sell\":2200000,\"qty\":12347,\"full_qty\":16000,"
 				+ "\"net_unit\":25999,\"e_profit\":24321876,\"score\":9123}", ShortlistItem.class));
-			panel.setShortlistAge(100d);
+			panel.setScoreTime(100d);
 			Container root = panel.getWrappedPanel();
 			root.setSize(242, 600);
 			layout(root);
 
-			JLabel title = label(root, name);
-			assertNull("a name is never markup", title.getClientProperty(BasicHTML.propertyKey));
-			assertTrue(title.getToolTipText().contains("Ancient &amp; ornate dragon armour set (lg)"));
+			SidebarFixture.checkTitle(root, name, "&lt;html&gt;Ancient &amp; ornate dragon armour set (lg)");
 			int right = -1;
 			for (String text : List.of("+24,321,876 gp", "2,130,001 gp", "12,347", "26,299,122,347 gp", "2,200,000 gp"))
 			{
@@ -66,6 +66,28 @@ public class TradeCardTest
 			assertEquals(PanelTheme.BID, label(root, "2,130,001 gp").getForeground());
 			assertEquals(PanelTheme.ASK, label(root, "2,200,000 gp").getForeground());
 			assertEquals(PanelTheme.GOLD, label(root, "26,299,122,347 gp").getForeground());
+		});
+	}
+
+	@Test
+	public void loadingASpriteLeavesRoomForTheItemsSuffix() throws Exception
+	{
+		SwingUtilities.invokeAndWait(() -> {
+			ItemTitle title = new ItemTitle();
+			AsyncBufferedImage image = new AsyncBufferedImage(null, 36, 32, BufferedImage.TYPE_INT_ARGB);
+			String name = "Staff of light (or) (uncharged)";
+			title.setTitle(name, image);
+			Container card = new javax.swing.JPanel(new java.awt.BorderLayout());
+			card.add(title);
+			card.setSize(198, title.getPreferredSize().height);
+			layout(card);
+			image.loaded();
+			SidebarFixture.checkTitle(card, name, name);
+			JLabel sprite = visible(card, JLabel.class).stream()
+				.filter(label -> label.getIcon() != null).findFirst().orElseThrow();
+			assertTrue(sprite.getWidth() >= image.getWidth());
+			title.setTitle("Shark", null);
+			assertTrue(visible(card, JLabel.class).stream().noneMatch(label -> label.getIcon() != null));
 		});
 	}
 
@@ -97,6 +119,7 @@ public class TradeCardTest
 			panel.showViewingQuote(quote(561, 377));
 			String shortcut = "Ctrl+Alt+Shift+Page Down";
 			panel.setSkipHotkey(shortcut);
+			panel.setSkipTarget(GSON.fromJson("{\"item_id\":555,\"name\":\"Water rune\"}", ShortlistItem.class));
 			Container root = panel.getWrappedPanel();
 			root.setSize(242, 600);
 			layout(root);
@@ -122,9 +145,11 @@ public class TradeCardTest
 				null, null, itemId -> null);
 			SidebarFixture.connect(panel);
 			Container root = panel.getWrappedPanel();
-			panel.showCandidate(GSON.fromJson("{\"item_id\":561,\"name\":\"Nature rune\",\"buy\":158,"
+			ShortlistItem buy = GSON.fromJson("{\"item_id\":561,\"name\":\"Nature rune\",\"buy\":158,"
 				+ "\"sell\":167,\"qty\":1232,\"net_unit\":6,\"e_profit\":6854,\"score\":21400,"
-				+ "\"insta_buy\":169,\"last_sell_price\":170,\"remaining_buy_limit\":16768}", ShortlistItem.class));
+				+ "\"insta_buy\":169,\"last_sell_price\":170,\"remaining_buy_limit\":16768}", ShortlistItem.class);
+			panel.showCandidate(buy);
+			panel.setSkipTarget(buy);
 			AbstractButton toggle = button(root, "More details");
 			for (String value : List.of("21,400", "169", "170", "16,768"))
 			{
@@ -240,6 +265,8 @@ public class TradeCardTest
 			assertFalse(visible(root, SpreadRail.class).isEmpty());
 			panel.showViewingQuote(GSON.fromJson("{\"item_id\":2,\"name\":\"Cabbage seed\","
 				+ "\"rejected\":\"coverage\",\"insta_buy\":432,\"remaining_buy_limit\":9000}", ItemQuote.class));
+			layout(root);
+			SidebarFixture.checkTitle(root, "Cabbage seed", "Cabbage seed");
 			assertTrue(shows(root, "coverage"));
 			assertTrue(shows(root, "432"));
 			assertTrue(shows(root, "9,000"));
@@ -250,22 +277,9 @@ public class TradeCardTest
 		});
 	}
 
-	private static QfaPanel connected()
-	{
-		QfaPanel panel = new QfaPanel(() -> {}, window -> {}, tier -> {});
-		SidebarFixture.connect(panel);
-		return panel;
-	}
-
 	private static ItemQuote quote(int id, int price)
 	{
 		return GSON.fromJson("{\"item_id\":" + id + ",\"name\":\"Seed\",\"buy\":301,\"sell\":334,"
 			+ "\"qty\":123,\"last_buy_price\":" + price + "}", ItemQuote.class);
-	}
-
-	private static JLabel label(Container root, String value)
-	{
-		return visible(root, JLabel.class).stream().filter(label -> value.equals(label.getText())).findFirst()
-			.orElseThrow(() -> new AssertionError("Missing figure " + value));
 	}
 }

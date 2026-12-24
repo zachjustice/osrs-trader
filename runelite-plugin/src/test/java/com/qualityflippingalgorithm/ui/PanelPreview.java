@@ -2,6 +2,7 @@ package com.qualityflippingalgorithm.ui;
 
 import static com.qualityflippingalgorithm.ui.SidebarFixture.DEVICE;
 
+import com.qualityflippingalgorithm.PersonalQuotes;
 import com.qualityflippingalgorithm.api.CharacterDetection;
 import com.qualityflippingalgorithm.api.FlipStats;
 import com.qualityflippingalgorithm.api.ItemQuote;
@@ -106,6 +107,20 @@ public class PanelPreview
 			}
 			panel.navigate(SidebarPage.ACCOUNT);
 		}
+		else if ("character-offline".equals(mode))
+		{
+			panel.showCharacter(null);
+			panel.showGameContext(ConnectionCard.Context.CHECK_FAILED);
+		}
+		else if ("check-offline".equals(mode) || "account-offline".equals(mode))
+		{
+			showBuy(panel, item);
+			panel.showGameContext(ConnectionCard.Context.CHECK_FAILED);
+			if ("account-offline".equals(mode))
+			{
+				panel.navigate(SidebarPage.ACCOUNT);
+			}
+		}
 		else if ("confirm".equals(mode))
 		{
 			panel.showCharacter(ConnectionCardTest.detection("character-detection-response-confirmation.json"));
@@ -117,12 +132,12 @@ public class PanelPreview
 		}
 		else if ("renew".equals(mode))
 		{
-			panel.showCandidate(item);
+			showBuy(panel, item);
 			panel.showSession(SessionViews.renewing(SessionView.Phase.UNREACHABLE, SessionView.Outcome.NONE));
 		}
 		else if ("large-order".equals(mode))
 		{
-			panel.showCandidate(gson.fromJson("{\"item_id\":22296,\"name\":\"Staff of light (or) (uncharged)\","
+			showBuy(panel, gson.fromJson("{\"item_id\":22296,\"name\":\"Staff of light (or) (uncharged)\","
 				+ "\"buy\":123456789,\"sell\":130000000,\"qty\":48,\"net_unit\":3943211,"
 				+ "\"e_profit\":189274128,\"score\":123456789,\"insta_buy\":130000000,\"insta_sell\":123456789,"
 				+ "\"last_buy_price\":122986588,\"last_sell_price\":131456789,"
@@ -143,6 +158,10 @@ public class PanelPreview
 				panel.showViewingQuote(ItemQuote.of(gson.fromJson(json, PersonalQuote.class)));
 			}
 		}
+		else if ("quote-previous".equals(mode))
+		{
+			panel.showPreviousViewingQuote(quote, PersonalQuotes.Failure.UNREACHABLE);
+		}
 		else if ("quote".equals(mode))
 		{
 			panel.showViewingQuote(quote);
@@ -151,9 +170,10 @@ public class PanelPreview
 		{
 			panel.showViewingQuote(unpricedQuote);
 		}
-		else if ("empty".equals(mode))
+		else if ("empty".equals(mode) || "stale-empty".equals(mode))
 		{
 			panel.showNoCandidates();
+			panel.setStale("stale-empty".equals(mode));
 			// Nothing to trade and nothing traded: the card's own empty state,
 			// which must read as "no flip closed", not as "you made 0 gp".
 			panel.showStats(StatsWindow.SESSION, StatsLedger.empty().slice(0L));
@@ -162,29 +182,62 @@ public class PanelPreview
 		{
 			panel.showAllSlotsFilled();
 		}
-		else if ("offline".equals(mode))
+		else if ("recommendations-pending".equals(mode) || "offline".equals(mode))
 		{
+			panel.showRecommendationsPending();
+			if ("offline".equals(mode))
+			{
+				panel.showPersonalUnreachable();
+			}
+		}
+		else if ("offline-session".equals(mode) || "offline-stale".equals(mode))
+		{
+			showBuy(panel, item);
+			panel.setStale("offline-stale".equals(mode));
 			panel.showPersonalUnreachable();
 		}
-		else if ("offline-session".equals(mode))
+		else if ("quote-loading".equals(mode))
 		{
-			// A Plugin session's Offline notice over the last good card.
-			panel.showCandidate(item);
-			panel.showPersonalUnreachable();
+			panel.showViewingQuoteLoading(3);
+		}
+		else if ("quote-offline".equals(mode))
+		{
+			panel.showViewingQuoteUnavailable(3, PersonalQuotes.Failure.UNREACHABLE);
+			panel.showQuoteUnreachable();
+		}
+		else if ("quote-refused".equals(mode) || "quote-not-askable".equals(mode))
+		{
+			panel.showViewingQuoteUnavailable(3, "quote-refused".equals(mode)
+				? PersonalQuotes.Failure.REFUSED : PersonalQuotes.Failure.NOT_ASKABLE);
 		}
 		else if ("not-connected".equals(mode))
 		{
 			panel.showSession(sessionView("reconnect"));
 			panel.showNotConnected();
 		}
-		else if ("exhausted-sell".equals(mode))
+		else if ("exhausted-sell-long".equals(mode))
+		{
+			panel.showSellGuidance(java.util.List.of(
+				gson.fromJson("{\"item_id\":22296,\"name\":\"Staff of light (or) (uncharged)\","
+					+ "\"units\":48,\"active_buy_offers\":2,\"sell\":130000000}", SellGuidance.class),
+				gson.fromJson("{\"item_id\":561,\"name\":\"Nature rune\",\"units\":123456789,"
+					+ "\"active_buy_offers\":0,\"sell\":null}", SellGuidance.class)));
+		}
+		else if ("exhausted-sell".equals(mode) || "sell-offline".equals(mode)
+			|| "stale-sell".equals(mode) || "sell-previous".equals(mode))
 		{
 			// The Free allowance is spent and counted buys still need a sell.
+			boolean previous = "sell-previous".equals(mode);
 			panel.showSellGuidance(java.util.List.of(
 				gson.fromJson("{\"item_id\":555,\"name\":\"Water rune\",\"units\":12000,\"active_buy_offers\":0,\"sell\":7}",
 					SellGuidance.class),
 				gson.fromJson("{\"item_id\":561,\"name\":\"Nature rune\",\"units\":0,\"active_buy_offers\":1,\"sell\":null}",
-					SellGuidance.class)));
+					SellGuidance.class)), id -> previous && id == 555);
+			panel.setStale("stale-sell".equals(mode));
+			if ("sell-offline".equals(mode))
+			{
+				panel.showPersonalUnreachable();
+			}
 		}
 		else if ("exhausted-upgrade".equals(mode))
 		{
@@ -201,50 +254,64 @@ public class PanelPreview
 			// A failed renewal keeps paid advice until its deadline.
 			panel.showBillingNotice(AccessGuide.notice(ConnectionCardTest.access("paid", null, null,
 				ConnectionCardTest.notice("renewal_grace", now + 6L * 24 * 60 * 60 * 1000), 3)));
-			panel.showCandidate(item);
+			showBuy(panel, item);
 		}
 		else if ("decision-refused".equals(mode))
 		{
-			panel.showCandidate(item);
+			showBuy(panel, item);
 			panel.showDecisionNotice("The server refused this choice.");
 		}
 		else if ("unresolved".equals(mode))
 		{
 			// Acknowledged evidence the server kept without counting it.
 			panel.showUnresolvedEvidence(2);
-			panel.showCandidate(item);
+			showBuy(panel, item);
 		}
 		else if ("stats".equals(mode) || mode.startsWith("stats-"))
 		{
-			panel.showCandidate(item);
+			showBuy(panel, item);
 			showStats(panel, mode, stats, now);
 			panel.navigate(SidebarPage.STATS);
 		}
 		else if ("stale".equals(mode))
 		{
-			// The "STALE" badge next to the eyebrow, shown once the last
-			// response's generated_at is more than
-			// QfaPlugin.STALE_AFTER_SECONDS old -- the numbers
-			// themselves are untouched.
-			panel.showCandidate(item);
+			showBuy(panel, item);
 			panel.setStale(true);
 		}
 		else if (mode.startsWith("session-"))
 		{
-			panel.showCandidate(item);
+			showBuy(panel, item);
 			panel.showSession(sessionView(mode.substring("session-".length())));
 		}
-		else if ("candidate-dropped".equals(mode))
+		else if ("requote-pending".equals(mode))
+		{
+			panel.showPreviousQuote(quote, null);
+			panel.setSkipTarget(gson.fromJson("{\"item_id\":1965,\"name\":\"Cabbage\"}", ShortlistItem.class));
+		}
+		else if ("dropped-pending".equals(mode) || "dropped-refused".equals(mode))
+		{
+			panel.showDroppedCandidate(item, "dropped-refused".equals(mode) ? PersonalQuotes.Failure.REFUSED : null);
+			panel.setSkipTarget(item);
+		}
+		else if ("candidate-dropped".equals(mode) || "stale-dropped".equals(mode))
 		{
 			// The pinned candidate has dropped out of the live
 			// response (a filter it now fails) -- the card stays up, priced
 			// from an on-demand quote instead, with the rejection reason
 			// shown as the caveat.
 			panel.showCandidateFromQuote(quote);
+			panel.setSkipTarget(gson.fromJson("{\"item_id\":1965,\"name\":\"Cabbage\"}", ShortlistItem.class));
+			panel.setStale("stale-dropped".equals(mode));
 		}
 		else
 		{
-			panel.showCandidate(item);
+			showBuy(panel, item);
+		}
+
+		// The open offer can differ from the buy that Skip still targets.
+		if (mode.startsWith("quote"))
+		{
+			panel.setSkipTarget(item);
 		}
 
 		// Lay out the same scroll pane and pinned header RuneLite mounts, even in headless CI.
@@ -273,6 +340,12 @@ public class PanelPreview
 		{
 			g.dispose();
 		}
+	}
+
+	private static void showBuy(QfaPanel panel, ShortlistItem item)
+	{
+		panel.showCandidate(item);
+		panel.setSkipTarget(item);
 	}
 
 	private static void showStats(QfaPanel panel, String mode, FlipStats stats, long now)

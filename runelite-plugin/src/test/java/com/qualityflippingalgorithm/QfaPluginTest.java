@@ -19,14 +19,17 @@ import com.qualityflippingalgorithm.auth.SessionViews;
 import com.qualityflippingalgorithm.api.SellGuidance;
 import com.qualityflippingalgorithm.api.ShortlistItem;
 import com.qualityflippingalgorithm.ui.QfaPanel;
+import com.qualityflippingalgorithm.ui.SidebarFixture;
 import com.qualityflippingalgorithm.ui.TradeHorizonTier;
 import com.google.gson.Gson;
+import java.awt.Container;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.Collections;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -270,19 +273,19 @@ public class QfaPluginTest
 		return login;
 	}
 
-	// -- bindingOf: what the Sidebar's recommendations belong to. A different
+	// -- displayBinding: what the Sidebar's recommendations belong to. A different
 	// value drops the showing session, so one Account's numbers never stay on
 	// screen under another. --
 
 	@Test
 	public void bindingNamesTheAccountAndDeviceAndOrigin()
 	{
-		String alpha = QfaPlugin.bindingOf(SessionViews.bound(SessionView.Phase.CONNECTED, "Op",
-			PluginIdentity.AccountStatus.ACTIVE, "device-a", null));
-		String sameAccountOtherDevice = QfaPlugin.bindingOf(SessionViews.bound(SessionView.Phase.CONNECTED,
-			"Op", PluginIdentity.AccountStatus.ACTIVE, "device-b", null));
-		String paused = QfaPlugin.bindingOf(SessionViews.bound(SessionView.Phase.PAUSED, "Op",
-			PluginIdentity.AccountStatus.ACTIVE, "device-a", null));
+		String alpha = SessionViews.bound(SessionView.Phase.CONNECTED, "Op",
+			PluginIdentity.AccountStatus.ACTIVE, "device-a", null).displayBinding();
+		String sameAccountOtherDevice = SessionViews.bound(SessionView.Phase.CONNECTED,
+			"Op", PluginIdentity.AccountStatus.ACTIVE, "device-b", null).displayBinding();
+		String paused = SessionViews.bound(SessionView.Phase.PAUSED, "Op",
+			PluginIdentity.AccountStatus.ACTIVE, "device-a", null).displayBinding();
 
 		assertNotNull(alpha);
 		assertFalse(alpha.equals(sameAccountOtherDevice));
@@ -292,26 +295,26 @@ public class QfaPluginTest
 	@Test
 	public void anInPlaceRenewalKeepsTheBindingAndAStartupResumeHasNone()
 	{
-		String connected = QfaPlugin.bindingOf(SessionViews.bound(SessionView.Phase.CONNECTED, "Op",
-			PluginIdentity.AccountStatus.ACTIVE, "6f1c1a3e-7d0b-4f0e-9a43-0c6f7a1d2b55", null));
+		String connected = SessionViews.bound(SessionView.Phase.CONNECTED, "Op",
+			PluginIdentity.AccountStatus.ACTIVE, "6f1c1a3e-7d0b-4f0e-9a43-0c6f7a1d2b55", null).displayBinding();
 		for (SessionView.Phase phase : new SessionView.Phase[]{SessionView.Phase.RESUMING, SessionView.Phase.UNREACHABLE})
 		{
 			assertEquals("a renewal keeps the Account's numbers on screen", connected,
-				QfaPlugin.bindingOf(SessionViews.renewing(phase, SessionView.Outcome.NONE)));
+				SessionViews.renewing(phase, SessionView.Outcome.NONE).displayBinding());
 			assertNull("a startup resume binds nothing yet",
-				QfaPlugin.bindingOf(SessionViews.of(phase, SessionView.Outcome.NONE)));
+				SessionViews.of(phase, SessionView.Outcome.NONE).displayBinding());
 		}
 	}
 
 	@Test
 	public void bindingIsNullWhenNoAccountIsBound()
 	{
-		assertNull(QfaPlugin.bindingOf(SessionViews.of(SessionView.Phase.RECONNECT_REQUIRED,
-			SessionView.Outcome.SIGNED_OUT)));
-		assertNull(QfaPlugin.bindingOf(SessionViews.of(SessionView.Phase.DISCONNECTED,
-			SessionView.Outcome.NONE)));
-		assertNull("an unaccepted device binds nothing", QfaPlugin.bindingOf(SessionViews.bound(
-			SessionView.Phase.DEVICE_CHANGED, "Op", PluginIdentity.AccountStatus.ACTIVE, "device-b", "device-a")));
+		assertNull(SessionViews.of(SessionView.Phase.RECONNECT_REQUIRED,
+			SessionView.Outcome.SIGNED_OUT).displayBinding());
+		assertNull(SessionViews.of(SessionView.Phase.DISCONNECTED,
+			SessionView.Outcome.NONE).displayBinding());
+		assertNull("an unaccepted device binds nothing", SessionViews.bound(
+			SessionView.Phase.DEVICE_CHANGED, "Op", PluginIdentity.AccountStatus.ACTIVE, "device-b", "device-a").displayBinding());
 	}
 
 	@Test
@@ -393,75 +396,82 @@ public class QfaPluginTest
 	@Test
 	public void exhaustionDropsBuyAdviceAndShowsSellActionsOrTheUpgradeCard() throws Exception
 	{
-		QfaPlugin plugin = new QfaPlugin();
-		QfaPanel panel = new QfaPanel(() -> { }, window -> { }, tier -> { });
-		setField(plugin, "panel", panel);
-		setField(plugin, "config", unsetOriginConfig());
-		setField(plugin, "sessionPhase", SessionView.Phase.CONNECTED);
-		RecommendationSession session = (RecommendationSession) getField(plugin, "session");
-		ShortlistItem pinned = new com.google.gson.Gson().fromJson(
-			"{\"item_id\":554,\"name\":\"Fire rune\",\"buy\":100,\"sell\":110,\"qty\":10,\"net_unit\":8}",
-			ShortlistItem.class);
-		session.skip();
-		session.applyResponse(Collections.singletonList(pinned), 42L);
-		setField(plugin, "currentItems", Collections.singletonList(pinned));
-		long asked = session.generation();
-		Method exhaust = QfaPlugin.class.getDeclaredMethod("applyAdviceMode", boolean.class, List.class,
-			Long.class, long.class);
-		exhaust.setAccessible(true);
-		Method render = QfaPlugin.class.getDeclaredMethod("renderCurrentCandidate");
-		render.setAccessible(true);
-		List<SellGuidance> guidance = List.of(new com.google.gson.Gson().fromJson(
-			"{\"item_id\":555,\"name\":\"Water rune\",\"units\":40,\"active_buy_offers\":1,\"sell\":7}", SellGuidance.class));
+		FutureTask<Void> transition = new FutureTask<>(() -> {
+			QfaPlugin plugin = new QfaPlugin();
+			QfaPanel panel = new QfaPanel(() -> { }, window -> { }, tier -> { });
+			setField(plugin, "panel", panel);
+			setField(plugin, "config", unsetOriginConfig());
+			setField(plugin, "sessionPhase", SessionView.Phase.CONNECTED);
+			RecommendationSession session = (RecommendationSession) getField(plugin, "session");
+			ShortlistItem pinned = new Gson().fromJson(
+				"{\"item_id\":554,\"name\":\"Fire rune\",\"buy\":100,\"sell\":110,\"qty\":10,\"net_unit\":8}",
+				ShortlistItem.class);
+			List<SellGuidance> guidance = List.of(new Gson().fromJson(
+				"{\"item_id\":555,\"name\":\"Water rune\",\"units\":40,\"active_buy_offers\":1,\"sell\":7}", SellGuidance.class));
 
-		SwingUtilities.invokeAndWait(() -> {
-			invoke(exhaust, plugin, true, guidance, 1_787_359_402_000L, 1L);
-			invoke(render, plugin);
+			Method apply = QfaPlugin.class.getDeclaredMethod("applyShortlist", List.class, Long.class, int.class, Double.class);
+			apply.setAccessible(true);
+			Method exhaust = QfaPlugin.class.getDeclaredMethod("applyAdviceMode", AdviceMode.class);
+			exhaust.setAccessible(true);
+			Method render = QfaPlugin.class.getDeclaredMethod("renderCurrentCandidate");
+			render.setAccessible(true);
+			Method displayedItem = QfaPlugin.class.getDeclaredMethod("displayedItemId");
+			displayedItem.setAccessible(true);
+
+			SidebarFixture.connect(panel);
+			Container root = panel.getWrappedPanel();
+			apply.invoke(plugin, List.of(pinned), 42L, 1, null);
+			assertTrue(SidebarFixture.showsValue(root, "Fire rune"));
+			assertTrue(SidebarFixture.showsValue(root, "100 gp"));
+			assertTrue(SidebarFixture.showsValue(root, "1,000 gp"));
+			long asked = session.generation();
+
+			AdviceMode selling = AdviceMode.initial().exhausted(1L, guidance, 1_787_359_402_000L);
+			exhaust.invoke(plugin, selling);
+			render.invoke(plugin);
+			assertEquals(RecommendationSession.NO_ITEM, session.pinnedItemId());
+			assertTrue("a reply asked before exhaustion is dropped on arrival", session.generation() != asked);
+			assertFalse(SidebarFixture.shows(root, "Fire rune"));
+			assertFalse(SidebarFixture.showsValue(root, "100 gp"));
+			assertTrue(SidebarFixture.showsValue(root, "Water rune"));
+			assertTrue(SidebarFixture.showsValue(root, "40"));
+			for (int viewed : new int[]{555, 999})
+			{
+				setField(plugin, "viewingItemId", viewed);
+				render.invoke(plugin);
+				assertTrue("an open offer keeps the sell price", SidebarFixture.showsValue(root, "7 gp"));
+				assertEquals("the wiki hotkey cannot open a hidden viewed item while exhausted", QfaPlugin.NO_ITEM,
+					displayedItem.invoke(plugin));
+			}
+
+			long exhaustedGeneration = session.generation();
+			exhaust.invoke(plugin, selling.exhausted(2L, Collections.emptyList(), 1_787_359_402_000L));
+			render.invoke(plugin);
+			assertEquals("a later exhausted answer is not a new session", exhaustedGeneration, session.generation());
+			assertFalse(SidebarFixture.shows(root, "Water rune"));
+			SidebarFixture.button(root, "Upgrade");
+			for (int viewed : new int[]{555, 999})
+			{
+				setField(plugin, "viewingItemId", viewed);
+				render.invoke(plugin);
+				SidebarFixture.button(root, "Upgrade");
+				assertEquals("the wiki hotkey cannot open a hidden viewed item while exhausted", QfaPlugin.NO_ITEM,
+					displayedItem.invoke(plugin));
+			}
+
+			exhaust.invoke(plugin, selling.restored(3L));
+			assertEquals("a newer answer shows the viewed item again", 999, displayedItem.invoke(plugin));
+			setField(plugin, "viewingItemId", 554);
+			render.invoke(plugin);
+			assertTrue(SidebarFixture.shows(root, "#554"));
+			assertFalse("the old shortlist cannot price an open offer", SidebarFixture.showsValue(root, "100 gp"));
+			setField(plugin, "viewingItemId", QfaPlugin.NO_ITEM);
+			apply.invoke(plugin, List.of(pinned), 44L, 1, null);
+			assertTrue("new buy advice returns with the next window", SidebarFixture.showsValue(root, "1,000 gp"));
+			return null;
 		});
-
-		assertEquals(RecommendationSession.NO_ITEM, session.pinnedItemId());
-		assertTrue(((List<?>) getField(plugin, "currentItems")).isEmpty());
-		assertTrue("a reply asked before exhaustion is dropped on arrival", session.generation() != asked);
-		assertEquals("Finish your trades", ((JLabel) getField(panel, "messageTitle")).getText());
-		String body = ((JLabel) getField(panel, "messageBody")).getText();
-		assertTrue(body, body.contains("Sell 40 Water rune at 7 gp") && body.contains("Sell Water rune when its buy offer fills"));
-		assertFalse(body, body.contains("Buy"));
-		Method displayedItem = QfaPlugin.class.getDeclaredMethod("displayedItemId");
-		displayedItem.setAccessible(true);
-		for (int viewed : new int[]{555, 999})
-		{
-			setField(plugin, "viewingItemId", viewed);
-			SwingUtilities.invokeAndWait(() -> invoke(render, plugin));
-			assertEquals("allocated or unrelated viewed item keeps sell actions", "Finish your trades",
-				((JLabel) getField(panel, "messageTitle")).getText());
-			assertTrue(((JLabel) getField(panel, "messageBody")).getText().contains("Sell 40 Water rune at 7 gp"));
-			assertEquals("the wiki hotkey cannot open a hidden viewed item while exhausted", QfaPlugin.NO_ITEM,
-				displayedItem.invoke(plugin));
-		}
-
-		long exhaustedGeneration = session.generation();
-		SwingUtilities.invokeAndWait(() -> {
-			invoke(exhaust, plugin, true, Collections.emptyList(), 1_787_359_402_000L, 2L);
-			invoke(render, plugin);
-		});
-		assertEquals("a later exhausted answer is not a new session", exhaustedGeneration, session.generation());
-		assertEquals("Upgrade to see more", ((JLabel) getField(panel, "messageTitle")).getText());
-		assertTrue(((javax.swing.JButton[]) getField(panel, "remedyButtons"))[0].isVisible());
-		for (int viewed : new int[]{555, 999})
-		{
-			setField(plugin, "viewingItemId", viewed);
-			SwingUtilities.invokeAndWait(() -> invoke(render, plugin));
-			assertEquals("allocated or unrelated viewed item keeps upgrade", "Upgrade to see more",
-				((JLabel) getField(panel, "messageTitle")).getText());
-			assertTrue(((javax.swing.JButton[]) getField(panel, "remedyButtons"))[0].isVisible());
-			assertEquals("the wiki hotkey cannot open a hidden viewed item while exhausted", QfaPlugin.NO_ITEM,
-				displayedItem.invoke(plugin));
-		}
-
-		SwingUtilities.invokeAndWait(() -> invoke(exhaust, plugin, false, null, null, 3L));
-		assertEquals("a newer answer shows the viewed item again", 999, displayedItem.invoke(plugin));
-		session.applyResponse(Collections.singletonList(pinned), 44L);
-		assertEquals("buy advice returns with the next window", 554, session.pinnedItemId());
+		SwingUtilities.invokeAndWait(transition);
+		transition.get();
 	}
 
 	@Test

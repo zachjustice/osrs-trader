@@ -14,7 +14,7 @@ import com.qualityflippingalgorithm.LiveContext;
 import com.qualityflippingalgorithm.PersonalQuotes;
 import com.qualityflippingalgorithm.TradingLog;
 import com.qualityflippingalgorithm.api.ActiveOffer;
-import com.qualityflippingalgorithm.api.CharacterAccess;
+import com.qualityflippingalgorithm.api.PersonalQuote;
 import com.qualityflippingalgorithm.api.CharacterDetection;
 import com.qualityflippingalgorithm.api.ItemQuote;
 import com.qualityflippingalgorithm.api.RecommendationRequest;
@@ -104,17 +104,17 @@ public class PersonalQuotesTest
 				}
 
 				@Override
-				public void onAnswer(CharacterAccess access, boolean exhaustedAnswer, Long resetAtMs, long revision)
+				public void onAnswer(PersonalQuote quote, long revision)
 				{
 					if (!mode.accepts(revision))
 					{
 						return;
 					}
 					AdviceMode before = mode;
-					mode = exhaustedAnswer ? before.exhausted(revision, null, resetAtMs) : before.restored(revision);
+					mode = before.quoted(revision, quote);
 					if (mode.kind() == AdviceMode.Kind.SELL_ONLY && before.kind() != AdviceMode.Kind.SELL_ONLY)
 					{
-						resetAt = resetAtMs;
+						resetAt = mode.resetAtMs();
 						exhausted.incrementAndGet();
 					}
 				}
@@ -202,6 +202,22 @@ public class PersonalQuotesTest
 		h.server.script(path(555), new Reply(200, exhaustedQuoteJson(555)));
 		quotes.get(555, HORIZON, live(GOLD, SLOTS));
 		awaitUi(() -> mode.kind() == AdviceMode.Kind.SELL_ONLY);
+	}
+
+	@Test
+	public void aNewGoldBalanceRetiresAQueuedQuoteWithoutAnExplicitReset() throws Exception
+	{
+		h.server.script(path(555), new Reply(200, exhaustedQuoteJson(555)));
+		quotes.get(555, HORIZON, live(GOLD, SLOTS));
+		Runnable answer = h.ui.queue.poll(20, TimeUnit.SECONDS);
+		assertNotNull("the old Quote has reached the Sidebar queue", answer);
+
+		h.server.script(path(556), new Reply(200, exhaustedQuoteJson(556)));
+		quotes.get(556, HORIZON, live(300L, SLOTS));
+		answer.run();
+		assertEquals("the earlier balance cannot change the visible plan", AdviceMode.Kind.BUY, mode.kind());
+		awaitUi(() -> mode.kind() == AdviceMode.Kind.SELL_ONLY);
+		assertEquals("only the current sale belongs on screen", 1, mode.guidance().size());
 	}
 
 	@Test
@@ -560,6 +576,32 @@ public class PersonalQuotesTest
 	}
 
 	@Test
+	public void aLateRateLimitStillHoldsTheRenewedAccountsQuote() throws Exception
+	{
+		Reply limit = reply(555, 429).header("Retry-After", "60");
+		limit.hold = new CountDownLatch(1);
+		h.server.script(path(555), limit);
+		script(555, 200);
+		quotes.get(555, HORIZON, live(GOLD, SLOTS));
+		h.untilRequested(path(555), 1);
+		h.session.reportUnauthorized(h.session.authorization());
+		awaitUi(() -> h.refreshes.get() == 1 && h.last().phase() == Phase.CONNECTED);
+		limit.hold.countDown();
+		untilChanged(1);
+
+		int timers = h.scheduler.tasks.size();
+		quotes.get(555, HORIZON, live(GOLD, SLOTS));
+		assertEquals("the renewed Account must observe the deadline", timers + 1, h.scheduler.tasks.size());
+		assertEquals(Duration.ofSeconds(60), h.scheduler.delays.get(timers));
+		h.clock.now += 60_000;
+		h.scheduler.fireLast();
+		untilChanged(2);
+		quotes.get(555, HORIZON, live(GOLD, SLOTS));
+		h.untilRequested(path(555), 2);
+		assertEquals("Bearer bearer-2", h.server.requests(path(555)).get(1).authorization);
+	}
+
+	@Test
 	public void a429SuppressesEveryItemForRetryAfter() throws Exception
 	{
 		h.server.script(path(555), reply(555, 429).header("Retry-After", "30"));
@@ -654,6 +696,42 @@ public class PersonalQuotesTest
 	}
 
 	@Test
+	public void aLateLimitStaysWithTheIssuingAccount() throws Exception
+	{
+		Reply limit = reply(555, 429).header("Retry-After", "300");
+		limit.hold = new CountDownLatch(1);
+		h.server.script(path(555), limit);
+		quotes.get(555, HORIZON, live(GOLD, SLOTS));
+		h.untilRequested(path(555), 1);
+
+		switchAccount("u-2", "Op Beta", DEVICE_B);
+		script(556, 200);
+		fetch(556, 1);
+		// The other Account has already used its own quota when A's 429 lands.
+		limit.hold.countDown();
+		awaitUi(() -> h.http.dispatcher().runningCallsCount() == 0);
+		script(557, 200);
+		fetch(557, 2);
+
+		switchAccount("u-1", "Op", SessionHarness.DEVICE_A);
+		int timers = h.scheduler.tasks.size();
+		quotes.get(558, HORIZON, live(GOLD, SLOTS));
+		assertEquals(timers + 1, h.scheduler.tasks.size());
+		assertEquals(Duration.ofSeconds(300), h.scheduler.delays.get(timers));
+		assertEquals(0, h.server.requests(path(558)).size());
+	}
+
+	private void switchAccount(String user, String label, String device) throws Exception
+	{
+		h.session.logout();
+		h.until(Phase.RECONNECT_REQUIRED);
+		h.server.byDefault(OkHttpIdentityCheck.ME_PATH, new Reply(200, me(user, label, "active", device)));
+		h.connectAndApprove(Phase.DEVICE_CHANGED);
+		h.session.acceptDeviceChange();
+		h.until(Phase.CONNECTED);
+	}
+
+	@Test
 	public void returningToAnAccountDoesNotRefillItsBucket() throws Exception
 	{
 		for (int i = 0; i < PersonalQuotes.BURST; i++)
@@ -664,21 +742,11 @@ public class PersonalQuotesTest
 		}
 		h.untilRequested(path(555), PersonalQuotes.BURST);
 		untilChanged(PersonalQuotes.BURST);
-		h.session.logout();
-		h.until(Phase.RECONNECT_REQUIRED);
-		h.server.byDefault(OkHttpIdentityCheck.ME_PATH, new Reply(200, me("u-2", "Op Beta", "active", DEVICE_B)));
-		h.connectAndApprove(Phase.DEVICE_CHANGED);
-		h.session.acceptDeviceChange();
-		h.until(Phase.CONNECTED);
+		switchAccount("u-2", "Op Beta", DEVICE_B);
 		script(556, 200);
 		quotes.get(556, HORIZON, live(GOLD, SLOTS));
 		h.untilRequested(path(556), 1);
-		h.server.byDefault(OkHttpIdentityCheck.ME_PATH, new Reply(200, me("u-1", "Op", "active", SessionHarness.DEVICE_A)));
-		h.session.logout();
-		h.until(Phase.RECONNECT_REQUIRED);
-		h.connectAndApprove(Phase.DEVICE_CHANGED);
-		h.session.acceptDeviceChange();
-		h.until(Phase.CONNECTED);
+		switchAccount("u-1", "Op", SessionHarness.DEVICE_A);
 		script(557, 200);
 		quotes.get(557, HORIZON, live(GOLD, SLOTS));
 		h.settle();

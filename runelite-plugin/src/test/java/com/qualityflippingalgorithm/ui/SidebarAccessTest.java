@@ -1,164 +1,243 @@
 package com.qualityflippingalgorithm.ui;
 
+import static com.qualityflippingalgorithm.ui.AccessGuide.Remedy.FIX_PAYMENT;
+import static com.qualityflippingalgorithm.ui.AccessGuide.Remedy.MANAGE;
+import static com.qualityflippingalgorithm.ui.AccessGuide.Remedy.UPGRADE;
 import static com.qualityflippingalgorithm.ui.ConnectionCardTest.access;
 import static com.qualityflippingalgorithm.ui.ConnectionCardTest.notice;
+import static com.qualityflippingalgorithm.ui.SidebarFixture.button;
+import static com.qualityflippingalgorithm.ui.SidebarFixture.connected;
+import static com.qualityflippingalgorithm.ui.SidebarFixture.label;
+import static com.qualityflippingalgorithm.ui.SidebarFixture.shows;
+import static com.qualityflippingalgorithm.ui.SidebarFixture.showsValue;
+import static com.qualityflippingalgorithm.ui.SidebarFixture.visible;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
+import com.google.gson.Gson;
 import com.qualityflippingalgorithm.api.CharacterAccess;
-import java.lang.reflect.Field;
-import java.time.Instant;
+import com.qualityflippingalgorithm.api.ItemQuote;
+import com.qualityflippingalgorithm.api.SellGuidance;
+import com.qualityflippingalgorithm.auth.SessionView;
+import com.qualityflippingalgorithm.auth.SessionViews;
+import com.qualityflippingalgorithm.ui.AccessGuide.Remedy;
+import java.awt.Container;
+import java.time.LocalDate;
+import java.time.LocalTime;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
+import java.time.format.FormatStyle;
 import java.util.ArrayList;
 import java.util.List;
-import javax.swing.JButton;
+import javax.swing.AbstractButton;
 import javax.swing.JLabel;
-import javax.swing.JPanel;
 import javax.swing.SwingUtilities;
 import org.junit.Test;
 
-/**
- * The Sidebar's message card and billing notice for every access and billing
- * state: each shows its own title and message, and each remedy button opens
- * the remedy it names. Upgrading is never the only way out, a pending payment
- * never offers a second one, and grace keeps advice beside its deadline.
- */
+/** Access changes can replace Trade, leave advice beside a notice or limit it to sales. */
 public class SidebarAccessTest
 {
-	private static final long DEADLINE = 1_802_592_000_000L;
+	private static final LocalTime MORNING = LocalTime.of(10, 37);
+	private static final LocalTime EVENING = LocalTime.of(20, 49);
 
-	@Test
-	public void everyInactiveStateShowsItsMessageAndRemedies() throws Exception
+	private static long localDeadline(int day, LocalTime time)
 	{
-		String date = AccessGuide.DATE.format(Instant.ofEpochMilli(DEADLINE));
-		String time = AccessGuide.TIME.format(Instant.ofEpochMilli(DEADLINE));
-		Object[][] cases = {
-			{access("inactive", "no_capacity", null, null, 3), "Upgrade to use this character",
-				"All 3 character slots are in use.", List.of("Upgrade", "Manage characters")},
-			{access("inactive", "no_capacity", DEADLINE, null, 5), "Upgrade to use this character",
-				"All 5 character slots are in use. A slot can be reassigned on " + date, List.of("Upgrade", "Manage characters")},
-			{access("inactive", "cooldown", DEADLINE, null, 3), "Slot in cooldown",
-				"This slot can be reassigned on " + date, List.of("Upgrade", "Manage characters")},
-			{access("inactive", "unassigned", null, null, 3), "Assign this character",
-				"A character slot is open. Assign this character to it on the website. Making it your Primary character does not assign it.",
-				List.of("Manage characters")},
-			{access("inactive", "no_capacity", null, notice("payment_pending", null), 3), "Character slot unavailable",
-				"All 3 character slots are in use. Stripe is confirming an Account payment.", List.of("Manage characters")},
-			{access("inactive", "no_capacity", null, notice("payment_failed", null), 3), "Upgrade to use this character",
-				"All 3 character slots are in use. Your last Account payment did not go through.", List.of("Fix payment", "Manage characters")},
-			{access("inactive", "cooldown", DEADLINE, notice("renewal_grace", DEADLINE), 3), "Slot in cooldown",
-				"This slot can be reassigned on " + date + ". Fix your payment by " + time, List.of("Fix payment", "Manage characters")},
-			{access("inactive", "no_capacity", null, null, 7), "Manage this character",
-				"All 7 character slots are in use.", List.of("Manage characters")},
-			{access("inactive", "cooldown", DEADLINE, null, 7), "Slot in cooldown",
-				"This slot can be reassigned on " + date, List.of("Manage characters")},
-		};
-		for (Object[] c : cases)
-		{
-			CharacterAccess access = (CharacterAccess) c[0];
-			QfaPanel panel = panel();
-			List<AccessGuide.Remedy> pressed = new ArrayList<>();
-			panel.setRemedyAction(pressed::add);
-			SwingUtilities.invokeAndWait(() -> panel.showAccessGuide(AccessGuide.inactive(access)));
-			String label = access.reason() + "/" + access.notice();
-			assertEquals(label, c[1], text(panel, "messageTitle"));
-			assertTrue(label + ": " + text(panel, "messageBody"), text(panel, "messageBody").contains((String) c[2]));
-			assertEquals(label, c[3], remedyLabels(panel));
-			for (JButton button : visibleRemedies(panel))
-			{
-				SwingUtilities.invokeAndWait(button::doClick);
-			}
-			List<String> names = new ArrayList<>();
-			pressed.forEach(remedy -> names.add(remedy.label));
-			assertEquals(label + ": each button opens the remedy it names", c[3], names);
-		}
+		return LocalDate.of(2031, 6, day).atTime(time).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli();
 	}
 
 	@Test
-	public void spentAllowanceOffersUpgradeUnlessAPaymentIsPendingOrFailed() throws Exception
+	public void inactiveRemediesFollowAssignmentCapacityAndPaymentChanges() throws Exception
 	{
-		long reset = 1_787_359_402_000L;
-		Object[][] cases = {
-			{null, "Upgrade to see more", List.of("Upgrade")},
-			{CharacterAccess.PAYMENT_PENDING, "Payment pending", List.of()},
-			{CharacterAccess.PAYMENT_FAILED, "Upgrade to see more", List.of("Fix payment")},
-		};
-		for (Object[] c : cases)
-		{
-			QfaPanel panel = panel();
-			SwingUtilities.invokeAndWait(() -> panel.showAccessGuide(AccessGuide.exhausted(reset, (String) c[0])));
-			assertEquals(c[1], text(panel, "messageTitle"));
-			assertTrue(text(panel, "messageBody"),
-				text(panel, "messageBody").contains(AccessGuide.RESET_TIME.format(Instant.ofEpochMilli(reset))));
-			assertEquals(c[2], remedyLabels(panel));
-		}
-	}
-
-	@Test
-	public void aBillingNoticeSitsBesideAdviceWithItsRemedy() throws Exception
-	{
-		QfaPanel panel = panel();
-		List<AccessGuide.Remedy> pressed = new ArrayList<>();
-		panel.setRemedyAction(pressed::add);
-		JPanel notice = (JPanel) field(panel, "billingNotice");
-		JButton button = (JButton) field(panel, "billingNoticeButton");
-
 		SwingUtilities.invokeAndWait(() -> {
-			panel.showBillingNotice(AccessGuide.notice(access("paid", null, null, notice("renewal_grace", DEADLINE), 3)));
-			panel.showNoCandidates();
-		});
-		assertTrue("the notice stays beside the advice card", notice.isVisible());
-		assertTrue(text(panel, "billingNoticeText"),
-			text(panel, "billingNoticeText").contains(AccessGuide.TIME.format(Instant.ofEpochMilli(DEADLINE))));
-		assertEquals("Fix payment", button.getText());
-		SwingUtilities.invokeAndWait(button::doClick);
-		assertEquals(List.of(AccessGuide.Remedy.FIX_PAYMENT), pressed);
-
-		SwingUtilities.invokeAndWait(() ->
-			panel.showBillingNotice(AccessGuide.notice(access("paid", null, null, notice("payment_pending", null), 3))));
-		assertTrue(notice.isVisible());
-		assertFalse("a pending payment offers nothing to pay twice", button.isVisible());
-
-		SwingUtilities.invokeAndWait(() -> panel.showBillingNotice(AccessGuide.notice(access("paid", null, null, null, 3))));
-		assertFalse("no notice without billing state", notice.isVisible());
-	}
-
-	private static QfaPanel panel() throws Exception
-	{
-		QfaPanel[] out = new QfaPanel[1];
-		SwingUtilities.invokeAndWait(() -> out[0] = new QfaPanel(() -> { }, window -> { }, tier -> { }));
-		return out[0];
-	}
-
-	private static List<JButton> visibleRemedies(QfaPanel panel) throws Exception
-	{
-		List<JButton> out = new ArrayList<>();
-		for (JButton button : (JButton[]) field(panel, "remedyButtons"))
-		{
-			if (button.isVisible())
+			QfaPanel panel = connected();
+			Container root = panel.getWrappedPanel();
+			for (String reason : List.of("no_capacity", "cooldown"))
 			{
-				out.add(button);
+				panel.showAccessGuide(AccessGuide.inactive(access("inactive", reason, localDeadline(17, MORNING), null, 3)));
+				assertTrue(shows(root, "17"));
+				checkRemedies(panel, UPGRADE, MANAGE);
+
+				panel.showAccessGuide(AccessGuide.inactive(access("inactive", reason, localDeadline(23, MORNING), null, 7)));
+				assertTrue(shows(root, "23"));
+				assertFalse(shows(root, "17"));
+				checkRemedies(panel, MANAGE);
+			}
+			panel.showAccessGuide(AccessGuide.inactive(access("inactive", "unassigned", null, null, 3)));
+			assertFalse(shows(root, "23"));
+			checkRemedies(panel, MANAGE);
+
+			panel.showAccessGuide(AccessGuide.inactive(access("inactive", "no_capacity", null,
+				notice("payment_pending", null), 3)));
+			checkRemedies(panel, MANAGE);
+			panel.showAccessGuide(AccessGuide.inactive(access("inactive", "no_capacity", null,
+				notice("payment_failed", null), 3)));
+			checkRemedies(panel, FIX_PAYMENT, MANAGE);
+			panel.showAccessGuide(AccessGuide.inactive(access("inactive", "cooldown", localDeadline(17, MORNING),
+				notice("renewal_grace", localDeadline(23, EVENING)), 3)));
+			assertTrue("reassignment day", shows(root, "17"));
+			assertTrue("payment day", shows(root, "23"));
+			assertTrue(shows(root, EVENING.format(DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT))));
+			checkRemedies(panel, FIX_PAYMENT, MANAGE);
+		});
+	}
+
+	@Test
+	public void aFailedPortfolioReadCannotReplaceTheAllowanceResetOrItsAction() throws Exception
+	{
+		SwingUtilities.invokeAndWait(() -> {
+			QfaPanel panel = connected();
+			Container root = panel.getWrappedPanel();
+			panel.showAccessGuide(AccessGuide.exhausted(localDeadline(23, MORNING), null));
+			panel.showPortfolioUnreachable();
+			assertTrue("reset day", shows(root, "23"));
+			assertTrue(shows(root, "10:37"));
+			checkRemedies(panel, UPGRADE);
+			panel.clearPortfolioUnreachable();
+			assertTrue(shows(root, "10:37"));
+			checkRemedies(panel, UPGRADE);
+
+			panel.showAccessGuide(AccessGuide.exhausted(localDeadline(23, EVENING), CharacterAccess.PAYMENT_PENDING));
+			assertTrue(shows(root, "20:49"));
+			assertFalse(shows(root, "10:37"));
+			checkRemedies(panel);
+			panel.showAccessGuide(AccessGuide.exhausted(localDeadline(23, EVENING), CharacterAccess.PAYMENT_FAILED));
+			assertTrue(shows(root, "20:49"));
+			checkRemedies(panel, FIX_PAYMENT);
+		});
+	}
+
+	@Test
+	public void billingGraceKeepsAdviceAndARemedyUntilThePaymentIsPending() throws Exception
+	{
+		SwingUtilities.invokeAndWait(() -> {
+			QfaPanel panel = connected();
+			Container root = panel.getWrappedPanel();
+			DateTimeFormatter clock = DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT);
+			panel.showBillingNotice(AccessGuide.notice(access("paid", null, null,
+				notice("renewal_grace", localDeadline(23, MORNING)), 3)));
+			panel.showViewingQuote(new Gson().fromJson("{\"item_id\":555,\"name\":\"Water rune\","
+				+ "\"buy\":4,\"qty\":12500,\"sell\":7}", ItemQuote.class));
+			assertTrue("payment day", shows(root, "23"));
+			assertTrue(shows(root, MORNING.format(clock)));
+			assertTrue(showsValue(root, "7 gp"));
+			checkRemedies(panel, FIX_PAYMENT);
+
+			panel.showBillingNotice(AccessGuide.notice(access("paid", null, null,
+				notice("renewal_grace", localDeadline(23, EVENING)), 3)));
+			assertTrue(shows(root, EVENING.format(clock)));
+			assertFalse(shows(root, MORNING.format(clock)));
+
+			panel.showBillingNotice(AccessGuide.notice(access("paid", null, null, notice("payment_pending", null), 3)));
+			assertFalse(shows(root, EVENING.format(clock)));
+			checkRemedies(panel);
+			List<JLabel> pending = visible(root, JLabel.class);
+			panel.showBillingNotice(null);
+			assertTrue("payment confirmation clears the notice", pending.size() > visible(root, JLabel.class).size());
+			assertTrue(showsValue(root, "12,500"));
+		});
+	}
+
+	@Test
+	public void sellGuidanceSeparatesReadyUnitsFromBuysStillFillingAndUnknownPrices() throws Exception
+	{
+		SwingUtilities.invokeAndWait(() -> {
+			QfaPanel panel = connected();
+			Container root = panel.getWrappedPanel();
+			String name = "<html>Ancient & ornate dragon armour set (lg)";
+			panel.showSellGuidance(List.of(sale(name, 12347, 2, 2130001), sale("Nature rune", 0, 3, 167),
+				sale("Cabbage seed", 854, 0, null)));
+			root.setSize(242, 600);
+			SidebarFixture.layout(root);
+			List<SellGuidanceRow> rows = visible(root, SellGuidanceRow.class);
+			Container held = rows.get(0);
+			Container waiting = rows.get(1);
+			Container unpriced = rows.get(2);
+			SidebarFixture.checkTitle(held, name, "&lt;html&gt;Ancient &amp; ornate dragon armour set (lg)");
+			JLabel price = label(held, "2,130,001 gp");
+			assertEquals(PanelTheme.ASK, price.getForeground());
+			assertTrue(price.getPreferredSize().width <= price.getWidth());
+			assertTrue(showsValue(held, "12,347"));
+			assertTrue(showsValue(waiting, "Nature rune"));
+			assertTrue("three buys are still filling", shows(waiting, "3"));
+			assertTrue(showsValue(waiting, "167 gp"));
+			assertFalse("a pending buy has no quantity to sell", showsValue(waiting, "0"));
+			assertTrue(showsValue(unpriced, "854"));
+			assertTrue(showsValue(unpriced, "—"));
+			assertFalse("an unknown price is not free", showsValue(unpriced, "0 gp"));
+
+			panel.showSellGuidance(List.of(sale("Nature rune", 150, 0, 169)));
+			assertTrue(showsValue(root, "169 gp"));
+			assertFalse(showsValue(root, "2,130,001 gp"));
+			assertFalse(showsValue(root, "854"));
+		});
+	}
+
+	@Test
+	public void losingAdviceAccessRetiresDetailsEvenIfTheSameItemReturns() throws Exception
+	{
+		SwingUtilities.invokeAndWait(() -> {
+			QfaPanel panel = connected();
+			Container root = panel.getWrappedPanel();
+			ItemQuote quote = new Gson().fromJson("{\"item_id\":385,\"name\":\"Shark\",\"buy\":940,"
+				+ "\"sell\":990,\"qty\":145,\"last_buy_price\":953}", ItemQuote.class);
+			panel.showViewingQuote(quote);
+			button(root, "More details").doClick(0);
+			assertTrue(showsValue(root, "953"));
+			panel.showAccessGuide(AccessGuide.inactive(access("inactive", "unassigned", null, null, 3)));
+			assertFalse(shows(root, "Shark"));
+			panel.showViewingQuote(quote);
+			assertFalse("access starts with details closed", showsValue(root, "953"));
+			assertTrue(showsValue(root, "940 gp"));
+		});
+	}
+
+	@Test
+	public void leavingTheAccountRetiresHiddenSellGuidanceAndItsOutage() throws Exception
+	{
+		SwingUtilities.invokeAndWait(() -> {
+			QfaPanel panel = connected();
+			Container root = panel.getWrappedPanel();
+			panel.showSellGuidance(List.of(sale("Water rune", 256, 0, 9)));
+			List<JLabel> healthy = visible(root, JLabel.class);
+			panel.showPersonalUnreachable();
+			JLabel warning = visible(root, JLabel.class).stream().filter(label -> !healthy.contains(label))
+				.findFirst().orElseThrow();
+			assertTrue(showsValue(root, "9 gp"));
+			button(root, "Stats").doClick(0);
+			assertTrue(visible(root, JLabel.class).contains(warning));
+
+			panel.showSession(SessionViews.of(SessionView.Phase.RECONNECT_REQUIRED, SessionView.Outcome.LOGGED_OUT));
+			SidebarFixture.connect(panel);
+			button(root, "Trade").doClick(0);
+			assertFalse(shows(root, "Water rune"));
+			assertFalse(visible(root, JLabel.class).contains(warning));
+		});
+	}
+
+	private static void checkRemedies(QfaPanel panel, Remedy... expected)
+	{
+		List<Remedy> shown = new ArrayList<>();
+		List<Remedy> pressed = new ArrayList<>();
+		panel.setRemedyAction(pressed::add);
+		for (AbstractButton button : visible(panel.getWrappedPanel(), AbstractButton.class))
+		{
+			for (Remedy remedy : Remedy.values())
+			{
+				if (remedy.label.equals(button.getText()))
+				{
+					shown.add(remedy);
+					button.doClick(0);
+				}
 			}
 		}
-		return out;
+		assertEquals(List.of(expected), shown);
+		assertEquals("each action must match its label", shown, pressed);
 	}
 
-	private static List<String> remedyLabels(QfaPanel panel) throws Exception
+	private static SellGuidance sale(String name, long units, int activeBuys, Integer price)
 	{
-		List<String> out = new ArrayList<>();
-		visibleRemedies(panel).forEach(button -> out.add(button.getText()));
-		return out;
-	}
-
-	private static String text(QfaPanel panel, String name) throws Exception
-	{
-		return ((JLabel) field(panel, name)).getText().replaceAll("<[^>]*>", "");
-	}
-
-	private static Object field(Object target, String name) throws Exception
-	{
-		Field field = target.getClass().getDeclaredField(name);
-		field.setAccessible(true);
-		return field.get(target);
+		return new Gson().fromJson("{\"name\":\"" + name + "\",\"units\":" + units
+			+ ",\"active_buy_offers\":" + activeBuys + ",\"sell\":" + price + "}", SellGuidance.class);
 	}
 }

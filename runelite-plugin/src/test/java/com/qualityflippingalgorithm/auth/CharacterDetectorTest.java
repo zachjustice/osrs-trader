@@ -57,6 +57,7 @@ public class CharacterDetectorTest
 	/** What the card was told, in order; a null entry clears it. */
 	private final List<CharacterDetection> shown = new CopyOnWriteArrayList<>();
 	private int fed;
+	private int unavailable;
 
 	@Before
 	public void setUp() throws Exception
@@ -64,8 +65,8 @@ public class CharacterDetectorTest
 		h = new SessionHarness(temp.getRoot().toPath().resolve("runelite.properties"));
 		h.start();
 		api = new FlipApiClient(h.http, new Gson());
-		detector = new CharacterDetector(api, h.session, h.ui, h.scheduler,
-			(detection, checkedBinding) -> shown.add(detection == null ? NONE : detection));
+		detector = new CharacterDetector(api, h.session, h.ui, h.scheduler, () -> 0,
+			(detection, checkedBinding, revision) -> shown.add(detection == null ? NONE : detection));
 		h.server.byDefault(DETECT, new Reply(200, fixture("character-detection-response.json")));
 	}
 
@@ -203,6 +204,35 @@ public class CharacterDetectorTest
 	}
 
 	@Test
+	public void aManualCheckWaitsOutTheFinalRateLimit() throws Exception
+	{
+		for (int i = 0; i < 3; i++)
+		{
+			h.server.script(DETECT, new Reply(429, "{\"detail\":\"slow\",\"code\":\"rate_limited\"}")
+				.header("Retry-After", "7"));
+		}
+		connect();
+		int first = h.scheduler.tasks.size();
+		detector.observe(new CharacterDetectionRequest(HASH, "Zezima", CharacterDetectionRequest.MEMBER));
+		for (int i = 0; i < 3; i++)
+		{
+			int timer = first + i;
+			await(() -> h.scheduler.tasks.size() > timer, "missing rate limit for attempt " + (i + 1));
+			if (i < 2)
+			{
+				h.scheduler.forceFire(timer);
+			}
+		}
+
+		AtomicBoolean refreshed = new AtomicBoolean();
+		detector.refresh(() -> refreshed.set(true));
+		assertFalse("the manual request waits for the third deadline", h.scheduler.cancelled.get(first + 2));
+		h.scheduler.forceFire(first + 2);
+		await(refreshed::get, "the queued check never completed");
+		assertEquals("only one check after the deadline", 4, h.server.requests(DETECT).size());
+	}
+
+	@Test
 	public void aRenewalDuringBackoffWaitsForTheDeadlineAndTheOldTimerSettlesNothing() throws Exception
 	{
 		h.server.script(DETECT, new Reply(429, "{\"detail\":\"slow\",\"code\":\"rate_limited\"}")
@@ -269,6 +299,22 @@ public class CharacterDetectorTest
 	}
 
 	@Test
+	public void aQueuedFailureCannotMarkTheNextLoginOffline() throws Exception
+	{
+		SessionHarness.QueueExecutor detectionUi = separateDetectionUi();
+		connect();
+		detectionUi.runAll();
+		h.server.script(DETECT, new Reply(503, ""));
+		detector.observe(new CharacterDetectionRequest(HASH, "Zezima", CharacterDetectionRequest.MEMBER));
+		await(() -> detectionUi.queue.size() == 2, "the failed check was not queued after the initial clear");
+
+		detector.logout();
+		detector.observe(new CharacterDetectionRequest(2002, "Alt", CharacterDetectionRequest.UNKNOWN));
+		detectionUi.runAll();
+		assertEquals("the previous login cannot signal an outage", 0, unavailable);
+	}
+
+	@Test
 	public void aQueuedAnswerIsRetiredWhenTheGameLoginEnds() throws Exception
 	{
 		SessionHarness.QueueExecutor detectionUi = separateDetectionUi();
@@ -302,6 +348,55 @@ public class CharacterDetectorTest
 		assertTrue("the previous Character and access never return: " + shown,
 			shown.stream().allMatch(c -> c == NONE || CharacterDetection.CONFIRMATION_NEEDED.equals(c.outcome())));
 		assertNull(api.detectedCharacter());
+	}
+
+	@Test
+	public void anObsoleteRateLimitRetainsTheDelayWithoutReportingAnOutage() throws Exception
+	{
+		SessionHarness.QueueExecutor ui = separateDetectionUi();
+		int retry = answerAfterRenewal(ui, new Reply(429, "{\"detail\":\"slow\",\"code\":\"rate_limited\"}")
+			.header("Retry-After", "7"));
+		await(() -> h.scheduler.tasks.size() > retry, "the renewed check lost Retry-After");
+		ui.runAll();
+		assertEquals("the superseded request cannot mark the successor offline", 0, unavailable);
+		assertEquals(Duration.ofSeconds(7), h.scheduler.delays.get(retry));
+		assertEquals("wait for the requested deadline", 2, h.server.requests(DETECT).size());
+		h.scheduler.forceFire(retry);
+		h.untilRequested(DETECT, 3);
+		assertNotEquals("the next check uses the renewed session",
+			h.server.requests(DETECT).get(1).authorization, h.server.requests(DETECT).get(2).authorization);
+	}
+
+	@Test
+	public void anObsoleteRefusalCannotSettleTheRenewedCheck() throws Exception
+	{
+		SessionHarness.QueueExecutor ui = separateDetectionUi();
+		answerAfterRenewal(ui, new Reply(422, "{\"detail\":\"no\",\"code\":\"unsupported_profile_type\"}"));
+		await(() -> !ui.queue.isEmpty(), "the current check never answered");
+		ui.runAll();
+		assertEquals("no outage from the superseded refusal", 0, unavailable);
+		assertEquals("a current answer replaced the old one", 2, shown.stream().filter(c -> c != NONE).count());
+	}
+
+	private int answerAfterRenewal(SessionHarness.QueueExecutor ui, Reply late) throws Exception
+	{
+		connect();
+		ui.runAll();
+		detector.observe(new CharacterDetectionRequest(HASH, "Zezima", CharacterDetectionRequest.MEMBER));
+		await(() -> ui.queue.size() == 2, "the original Character was not resolved");
+		ui.runAll();
+
+		CountDownLatch release = new CountDownLatch(1);
+		late.hold = release;
+		h.server.script(DETECT, late);
+		detector.refresh();
+		h.untilRequested(DETECT, 2);
+		h.session.reportUnauthorized(h.session.authorization());
+		h.until(view -> view.phase() == Phase.CONNECTED && h.refreshes.get() == 1);
+		views();
+		int scheduled = h.scheduler.tasks.size();
+		release.countDown();
+		return scheduled;
 	}
 
 	@Test
@@ -615,8 +710,21 @@ public class CharacterDetectorTest
 	private SessionHarness.QueueExecutor separateDetectionUi()
 	{
 		SessionHarness.QueueExecutor detectionUi = new SessionHarness.QueueExecutor();
-		detector = new CharacterDetector(api, h.session, detectionUi, h.scheduler,
-			(detection, checkedBinding) -> shown.add(detection == null ? NONE : detection));
+		detector = new CharacterDetector(api, h.session, detectionUi, h.scheduler, () -> 0,
+			new CharacterDetector.Listener()
+			{
+				@Override
+				public void onUnavailable()
+				{
+					unavailable++;
+				}
+
+				@Override
+				public void onDetection(CharacterDetection detection, String checkedBinding, long revision)
+				{
+					shown.add(detection == null ? NONE : detection);
+				}
+			});
 		return detectionUi;
 	}
 

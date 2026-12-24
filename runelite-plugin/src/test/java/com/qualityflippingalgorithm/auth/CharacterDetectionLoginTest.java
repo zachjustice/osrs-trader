@@ -99,6 +99,7 @@ public class CharacterDetectionLoginTest
 	private final AtomicReference<GameState> gameState = new AtomicReference<>(GameState.LOGIN_SCREEN);
 	private final AtomicReference<EnumSet<WorldType>> worldTypes = new AtomicReference<>(EnumSet.of(WorldType.MEMBERS));
 	private final AtomicReference<String> name = new AtomicReference<>("Zezima");
+	private final AtomicInteger polls = new AtomicInteger();
 	private final AtomicInteger membershipDays = new AtomicInteger(14);
 
 	@Before
@@ -205,7 +206,7 @@ public class CharacterDetectionLoginTest
 		set("currentGoldCount", 1_000_000L);
 		tick();
 		h.untilRequested(DETECT, 1);
-		awaitCard(() -> card().contains("Zezima"));
+		awaitCard(() -> card().contains("Zezima") && polls.get() > 0);
 
 		JsonObject body = new JsonParser().parse(h.server.requests(DETECT).get(0).body).getAsJsonObject();
 		assertEquals(String.valueOf(HASH), body.get("account_hash").getAsString());
@@ -215,7 +216,6 @@ public class CharacterDetectionLoginTest
 		List<String> card = card();
 		assertTrue(card.toString(), card.containsAll(List.of("Op Alpha", SessionHarness.DEVICE_A.substring(0, 8),
 			"Character", "Zezima")));
-		assertEquals("Nothing worth a slot", sidebarTitle());
 
 		tick();
 		hop();
@@ -628,10 +628,11 @@ public class CharacterDetectionLoginTest
 			.anyMatch(text -> text.contains("Making it your Primary character does not assign it.")));
 
 		// Assigned the free slot on the website: advice returns on the next return.
+		int previousPolls = polls.get();
 		h.server.byDefault(DETECT, new Reply(200, assignedAlt()));
 		focus(true);
 		h.untilRequested(DETECT, 6);
-		awaitCard(() -> !buttons().contains("Check character") && "Nothing worth a slot".equals(sidebarTitle()));
+		awaitCard(() -> !buttons().contains("Check character") && polls.get() > previousPolls);
 		assertTrue(tracker.isRecording());
 
 		focus(false);
@@ -1006,6 +1007,7 @@ public class CharacterDetectionLoginTest
 			public void fetchRecommendations(PluginCredential credential, RecommendationPoll poll,
 				RecommendationSetCallback callback)
 			{
+				polls.incrementAndGet();
 			}
 
 			@Override

@@ -2,7 +2,6 @@ package com.qualityflippingalgorithm.ui;
 
 import com.qualityflippingalgorithm.auth.SessionView;
 import java.awt.BorderLayout;
-import java.awt.Cursor;
 import java.awt.GridLayout;
 import java.util.function.Consumer;
 import javax.swing.BorderFactory;
@@ -11,7 +10,6 @@ import javax.swing.JLabel;
 import javax.swing.JPanel;
 import javax.swing.JToggleButton;
 import javax.swing.SwingConstants;
-import javax.swing.plaf.basic.BasicButtonUI;
 
 /** The Character and page controls sit outside RuneLite's scrolling content. */
 final class SidebarHeader extends JPanel
@@ -92,14 +90,8 @@ final class SidebarHeader extends JPanel
 
 	private static JToggleButton control(String title, String help)
 	{
-		JToggleButton button = new JToggleButton(title);
-		button.setUI(new BasicButtonUI());
+		JToggleButton button = PanelTheme.toggle(title, help);
 		button.setContentAreaFilled(false);
-		button.setFont(PanelTheme.CONTROL);
-		button.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
-		button.setToolTipText(PanelTheme.tooltip(help));
-		button.setRolloverEnabled(true);
-		button.setForeground(PanelTheme.TEXT);
 		button.getModel().addChangeListener(e -> button.setForeground(button.isSelected()
 			|| button.getModel().isRollover() ? PanelTheme.GOLD : PanelTheme.TEXT));
 		return button;

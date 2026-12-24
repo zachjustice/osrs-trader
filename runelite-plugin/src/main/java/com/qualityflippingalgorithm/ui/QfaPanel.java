@@ -19,10 +19,12 @@ import java.awt.Dimension;
 import java.awt.Graphics;
 import java.awt.Rectangle;
 import java.util.ArrayList;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.function.Consumer;
 import java.util.function.IntFunction;
+import java.util.function.IntPredicate;
 import javax.annotation.Nullable;
 import javax.swing.BorderFactory;
 import javax.swing.Box;
@@ -33,17 +35,15 @@ import javax.swing.JComboBox;
 import javax.swing.JLabel;
 import javax.swing.JList;
 import javax.swing.JPanel;
-import javax.swing.SwingConstants;
 import javax.swing.Timer;
 import javax.swing.plaf.basic.BasicArrowButton;
 import javax.swing.plaf.basic.BasicComboBoxUI;
 import net.runelite.client.game.ItemManager;
 import net.runelite.client.ui.PluginPanel;
-import net.runelite.client.util.AsyncBufferedImage;
 
 /**
  * The Sidebar. RuneLite scrolls just the current page, leaving the Character,
- * navigation and offline warning in reach. Without a resolved Character the
+ * navigation and warnings in reach. Without a resolved Character the
  * only page is the setup or recovery card. Switching pages is local and never
  * changes the game's selection, asks for Recommendations or submits a Decision.
  *
@@ -53,18 +53,6 @@ import net.runelite.client.util.AsyncBufferedImage;
  */
 public class QfaPanel extends PluginPanel
 {
-	/**
-	 * Wrap width for the panel's two multi-line strings, in px. Swing's HTML
-	 * renderer will not wrap a JLabel without one, and PluginPanel's own
-	 * width minus the scroll bar, the panel border, and a card's border and
-	 * padding is what is actually left to write in.
-	 */
-	private static final int TEXT_WRAP_PX = 162;
-
-	/** {@link #shownItemId} before the card has ever drawn an item. */
-	private static final int NO_ITEM = -1;
-	private static final String PERSONAL_OFFLINE_TEXT = "SERVER OFFLINE — RETRYING";
-
 	@Nullable
 	private final ItemManager itemManager;
 	@Nullable
@@ -72,15 +60,14 @@ public class QfaPanel extends PluginPanel
 	/** See the constructor's `heldBuyPrice` parameter. */
 	private final IntFunction<Long> heldBuyPrice;
 
-	/**
-	 * Only ever visible when the server is unreachable. A healthy connection
-	 * is the normal case and gets no badge -- the panel's own numbers are the
-	 * evidence it is working.
-	 */
+	/** Each read recovers independently. Its failure never changes the Trade body. */
+	private enum ReadSource
+	{
+		RECOMMENDATIONS, QUOTE, PORTFOLIO
+	}
+
+	private final EnumSet<ReadSource> outages = EnumSet.noneOf(ReadSource.class);
 	private final JLabel offlineNotice = new JLabel();
-	private boolean recommendationsUnreachable;
-	private boolean quoteUnreachable;
-	private boolean portfolioUnreachable;
 	private final JLabel decisionNotice = new JLabel();
 	/** Acknowledged evidence the server keeps but does not count; never part of a Flip or an Offer here. */
 	private final JLabel unresolvedNotice = new JLabel();
@@ -104,23 +91,15 @@ public class QfaPanel extends PluginPanel
 	private JPanel messageCard;
 
 	private final JLabel eyebrow = new JLabel();
-	private final JLabel itemName = new JLabel();
+	private final ItemTitle itemName = new ItemTitle();
 	private final JLabel caveat = new JLabel();
 	private final TradeDetails details = new TradeDetails();
 	@Nullable
 	private Double generatedAt;
 
-	/**
-	 * Shown next to the eyebrow once the last POST /api/recommendations
-	 * response's `score_generated_at_ms` is older than {@code
-	 * QfaPlugin.STALE_AFTER_SECONDS} -- a display fact only: it never
-	 * dims or hides the numbers themselves, it just tells the operator the
-	 * score run behind them is old. {@link #setStale} toggles it; the plugin
-	 * recomputes the age on a timer (see QfaPlugin.renderStaleness)
-	 * so the badge can appear even between responses, not only when a fresh
-	 * one lands.
-	 */
+	// Only Trade figures have a score time. Stats and Account never inherit this badge.
 	private final JLabel staleBadge = new JLabel("STALE");
+	private final JPanel tradeWarning = new JPanel(new BorderLayout());
 
 	private final StatRow expectedProfit = new StatRow("Est. net",
 		"This is the estimated profit after sale tax. The estimate allows for offers that fill only in part.",
@@ -146,8 +125,9 @@ public class QfaPanel extends PluginPanel
 	/** Restoring a remembered tier must not fire the tier callback. */
 	private boolean settingTier;
 
-	private final JLabel messageTitle = new JLabel("", SwingConstants.CENTER);
-	private final JLabel messageBody = new JLabel("", SwingConstants.CENTER);
+	private final JLabel messageTitle = new JLabel();
+	private final JLabel messageBody = new JLabel();
+	private final JPanel messageOptions = new JPanel();
 	/**
 	 * The message card's access remedies ({@link AccessGuide}), at most two.
 	 * Like the connection card's buttons they only open the website; they
@@ -164,18 +144,18 @@ public class QfaPanel extends PluginPanel
 	 * The billing notice beside advice the Character keeps (a pending or
 	 * failed payment, or renewal grace), with its one remedy.
 	 */
-	private final JPanel billingNotice = new JPanel(new BorderLayout(0, 4));
+	private final JPanel billingNotice = new JPanel(new BorderLayout());
 	private final JLabel billingNoticeText = new JLabel();
 	private final JButton billingNoticeButton = PanelTheme.button("", "Open billing on the website.");
 	@Nullable
 	private AccessGuide.Remedy billingNoticeRemedy;
 
-	private static final String SKIP_HELP = "Skip this item for this session. The tool shows the next item.";
+	private final Box skipAction = Box.createHorizontalBox();
+	@Nullable
+	private String shortcut;
 	private final JButton skipButton;
 	private final JButton refreshButton;
-
-	/** Item id currently drawn in the trade card, so a repaint of the same item does not reload its sprite. */
-	private int shownItemId = NO_ITEM;
+	private final JLabel fillHint = new JLabel(PanelTheme.wrapped("Click the suggestion in an open price or quantity prompt."));
 
 	private final Runnable onPanelOpened;
 
@@ -245,10 +225,10 @@ public class QfaPanel extends PluginPanel
 		JPanel pinned = new JPanel(new BorderLayout());
 		pinned.setBackground(PanelTheme.INK);
 		pinned.add(header, BorderLayout.NORTH);
-		pinned.add(buildOfflineNotice(), BorderLayout.SOUTH);
+		pinned.add(buildWarnings(), BorderLayout.SOUTH);
 		getWrappedPanel().add(pinned, BorderLayout.NORTH);
 
-		skipButton = PanelTheme.button("Skip", SKIP_HELP);
+		skipButton = PanelTheme.button("Skip", "Skip the recommended buy for this session.");
 		skipButton.addActionListener(e -> onSkip.run());
 
 		refreshButton = PanelTheme.button("Refresh",
@@ -257,7 +237,8 @@ public class QfaPanel extends PluginPanel
 
 		tradePage.setLayout(new BoxLayout(tradePage, BoxLayout.Y_AXIS));
 		tradePage.setOpaque(false);
-		unresolvedNotice.setFont(PanelTheme.EYEBROW);
+		unresolvedNotice.setFont(PanelTheme.BODY);
+		unresolvedNotice.setBorder(PanelTheme.pad(0, PanelTheme.GUTTER_PX, 6, PanelTheme.GUTTER_PX));
 		unresolvedNotice.setForeground(PanelTheme.DIM);
 		unresolvedNotice.setToolTipText(PanelTheme.tooltip("This is the number of Offer observations "
 			+ "that the server keeps but does not count. They are not in your Flips. They do not change your "
@@ -278,7 +259,6 @@ public class QfaPanel extends PluginPanel
 
 		add(connectionCard, BorderLayout.NORTH);
 
-		setConnected(true);
 		showMessage("Not connected", "Connect this RuneLite to your Account to see recommendations.");
 	}
 
@@ -301,9 +281,16 @@ public class QfaPanel extends PluginPanel
 	/** The item currently pinned to the trade card (see QfaPlugin's RecommendationSession). */
 	public void showCandidate(ShortlistItem item)
 	{
-		setConnected(true);
 		renderTrade(view(item), "Recommended buy", PanelTheme.BID,
-			"The tool ranks this item first of the ones you have not skipped. Open a buy offer for it.");
+			"QFA recommends this item. Open a buy offer for it.", null);
+	}
+
+	/** Keep the pin's prices for reference while its on-demand Quote has no answer. */
+	public void showDroppedCandidate(ShortlistItem item, @Nullable PersonalQuotes.Failure failure)
+	{
+		renderTrade(view(item), "Previous prices", PanelTheme.EVEN,
+			"These are the last prices for this buy. Wait for an update.",
+			failure == null ? "Checking for current prices." : quoteFailure(failure));
 	}
 
 	/**
@@ -317,22 +304,30 @@ public class QfaPanel extends PluginPanel
 	 */
 	public void showCandidateFromQuote(ItemQuote quote)
 	{
-		setConnected(true);
 		renderTrade(view(quote), "Updated quote", PanelTheme.GOLD,
-			"This item is no longer on the shortlist. The tool checked its prices again.");
+			"This quote is for a buy that left the shortlist.", null);
+	}
+
+	public void showPreviousQuote(ItemQuote quote, @Nullable PersonalQuotes.Failure failure)
+	{
+		renderTrade(view(quote), "Previous quote", PanelTheme.EVEN,
+			"QFA has no new price for this buy.", previousQuoteReason(failure));
+	}
+
+	/** No Recommendation has arrived for this context yet. */
+	public void showRecommendationsPending()
+	{
+		showStatus("Checking for buys", "QFA is waiting for the first list of buys.");
 	}
 
 	public void showNoCandidates()
 	{
-		setConnected(true);
-		showMessage("Nothing worth a slot", "The latest shortlist came back empty. It refreshes every few minutes.");
+		showMessage("Nothing worth a slot", "No buys qualify in this list. QFA checks again automatically.");
 	}
 
-	/** Shown instead of {@link #showNoCandidates} when every GE slot already holds an open offer, so gold left over is not the blocker. */
 	public void showAllSlotsFilled()
 	{
-		setConnected(true);
-		showMessage("All slots filled", "Every Grand Exchange slot has an open offer. Wait for one to finish or cancel one to free a slot.");
+		showStatus("All slots filled", "QFA can suggest a new buy when a Grand Exchange slot is free.");
 	}
 
 	/**
@@ -345,9 +340,8 @@ public class QfaPanel extends PluginPanel
 	 */
 	public void showViewingCandidate(ShortlistItem item)
 	{
-		setConnected(true);
 		renderTrade(view(item), "Open offer", PanelTheme.GOLD,
-			"You have an offer screen open for this item. The panel shows this item, not the ranked one.");
+			"You have an offer screen open for this item. The panel shows prices for that item.", null);
 	}
 
 	/**
@@ -369,93 +363,94 @@ public class QfaPanel extends PluginPanel
 	 */
 	public void showViewingQuote(ItemQuote quote)
 	{
-		setConnected(true);
 		renderTrade(view(quote), "Open offer", PanelTheme.GOLD,
-			"You have an offer screen open for this item. The item is not in the shortlist, so the tool priced it on demand.");
+			"QFA checked the prices for the item in your open offer.", null);
+	}
+
+	public void showPreviousViewingQuote(ItemQuote quote, @Nullable PersonalQuotes.Failure failure)
+	{
+		renderTrade(view(quote), "Open offer · Previous quote", PanelTheme.GOLD,
+			"These are the last prices for the item in your open offer.",
+			previousQuoteReason(failure));
 	}
 
 	/** Shown for {@link #showViewingQuote}'s item while its GET /api/quote/{item_id} fetch is still in flight. */
 	public void showViewingQuoteLoading(int itemId)
 	{
 		clearDifferentItem(itemId);
-		showMessage("Pricing item #" + itemId, "Fetching a suggested price.");
+		showStatus("Pricing item #" + itemId, "QFA is checking prices for the item in your open offer.");
 	}
 
 	/** Shown for {@link #showViewingQuote}'s item when no Quote can be shown for it, saying why. */
 	public void showViewingQuoteUnavailable(int itemId, PersonalQuotes.Failure why)
 	{
 		clearDifferentItem(itemId);
-		String detail;
+		showMessage("No price for item #" + itemId, quoteFailure(why));
+	}
+
+	private static String previousQuoteReason(@Nullable PersonalQuotes.Failure failure)
+	{
+		return failure == null ? "Checking for a new quote." : quoteFailure(failure);
+	}
+
+	private static String quoteFailure(PersonalQuotes.Failure why)
+	{
 		switch (why)
 		{
 			case NOT_ASKABLE:
-				detail = "It cannot be priced with your current coins and free slots.";
-				break;
+				return "QFA cannot price this item with the current coins, slots or trade time.";
 			case REFUSED:
-				detail = "The server has no price for this item.";
-				break;
+				return "The server has no price for this item.";
 			default:
-				detail = "The server did not return a quote. Check that the server is reachable.";
-				break;
+				return "The price check failed. QFA retries automatically.";
 		}
-		showMessage("No price for item #" + itemId, detail);
 	}
 
-	/**
-	 * Shows the offline notice and leaves the card alone -- the numbers on
-	 * screen are the last good ones and stay readable while the server is
-	 * down. Only a panel that never had a candidate falls back to the message
-	 * state.
-	 */
 	public void showPersonalUnreachable()
 	{
-		recommendationsUnreachable = true;
-		showPersonalOfflineNotice();
+		fail(ReadSource.RECOMMENDATIONS);
 	}
 
-	/** A failed Quote keeps the shared notice visible until a Quote succeeds. */
-	public void showQuoteUnreachable()
-	{
-		quoteUnreachable = true;
-		showPersonalOfflineNotice();
-	}
-
-	/** A failed last-buy or Flips read keeps the shared notice visible until one succeeds. */
-	public void showPortfolioUnreachable()
-	{
-		portfolioUnreachable = true;
-		showPersonalOfflineNotice();
-	}
-
-	public void clearPortfolioUnreachable()
-	{
-		portfolioUnreachable = false;
-		setConnected(true);
-	}
-
-	private void showPersonalOfflineNotice()
-	{
-		offlineNotice.setText(PERSONAL_OFFLINE_TEXT);
-		offlineNotice.setToolTipText(PanelTheme.tooltip(
-			"The Account server did not answer. The plugin will retry. The numbers below get old."));
-		setConnected(false);
-		if (shownItemId == NO_ITEM)
-		{
-			showMessage("Server unreachable", "The server did not answer. This panel fills in on its own.");
-		}
-	}
-
-	/** A current recommendation or a session reset ends the Recommendations outage. */
 	public void clearPersonalUnreachable()
 	{
-		recommendationsUnreachable = false;
-		setConnected(true);
+		recover(ReadSource.RECOMMENDATIONS);
+	}
+
+	public void showQuoteUnreachable()
+	{
+		fail(ReadSource.QUOTE);
 	}
 
 	public void clearQuoteUnreachable()
 	{
-		quoteUnreachable = false;
-		setConnected(true);
+		recover(ReadSource.QUOTE);
+	}
+
+	public void showPortfolioUnreachable()
+	{
+		fail(ReadSource.PORTFOLIO);
+	}
+
+	public void clearPortfolioUnreachable()
+	{
+		recover(ReadSource.PORTFOLIO);
+	}
+
+	private void fail(ReadSource read)
+	{
+		outages.add(read);
+		offlineNotice.setVisible(true);
+	}
+
+	private void recover(ReadSource read)
+	{
+		outages.remove(read);
+		updateOfflineNotice();
+	}
+
+	private void updateOfflineNotice()
+	{
+		offlineNotice.setVisible(!outages.isEmpty() || connectionCard.checkFailed());
 	}
 
 	/**
@@ -463,7 +458,6 @@ public class QfaPanel extends PluginPanel
 	 */
 	public void showNotConnected()
 	{
-		setConnected(true);
 		showMessage("Not connected", "Connect this RuneLite to your Account to see recommendations.");
 	}
 
@@ -484,7 +478,7 @@ public class QfaPanel extends PluginPanel
 
 	public void showInactiveCharacter()
 	{
-		showMessage("Character access inactive", "Manage this Character's slot on the website. Select the character name to check its status.");
+		showAccessGuide(AccessGuide.inactive());
 	}
 
 	/**
@@ -493,17 +487,18 @@ public class QfaPanel extends PluginPanel
 	 */
 	public void showAccessGuide(AccessGuide guide)
 	{
-		showMessage(guide.title, PanelTheme.escape(guide.body));
-		for (int i = 0; i < remedyButtons.length; i++)
+		clearTrade();
+		showMessage(guide.title, guide.body);
+		for (int i = 0; i < guide.remedies.size(); i++)
 		{
-			AccessGuide.Remedy remedy = i < guide.remedies.size() ? guide.remedies.get(i) : null;
+			AccessGuide.Remedy remedy = guide.remedies.get(i);
 			shownRemedies[i] = remedy;
-			remedyButtons[i].setVisible(remedy != null);
-			if (remedy != null)
-			{
-				remedyButtons[i].setText(remedy.label);
-				remedyButtons[i].setToolTipText(PanelTheme.tooltip(remedy.help));
-			}
+			JButton button = remedyButtons[i];
+			button.setText(remedy.label);
+			button.setToolTipText(PanelTheme.tooltip(remedy.help));
+			button.setVisible(true);
+			messageOptions.add(Box.createVerticalStrut(6));
+			messageOptions.add(button);
 		}
 	}
 
@@ -512,11 +507,8 @@ public class QfaPanel extends PluginPanel
 	{
 		billingNotice.setVisible(notice != null);
 		billingNoticeRemedy = notice == null || notice.remedies.isEmpty() ? null : notice.remedies.get(0);
-		if (notice != null)
-		{
-			billingNoticeText.setText(wrapped(PanelTheme.escape(notice.body)));
-			billingNoticeText.setToolTipText(PanelTheme.tooltip(notice.body));
-		}
+		billingNoticeText.setText(notice == null ? "" : PanelTheme.wrapped(notice.body));
+		billingNoticeText.setToolTipText(notice == null ? null : PanelTheme.tooltip(PanelTheme.escape(notice.body)));
 		billingNoticeButton.setVisible(billingNoticeRemedy != null);
 		if (billingNoticeRemedy != null)
 		{
@@ -531,41 +523,20 @@ public class QfaPanel extends PluginPanel
 		remedyAction = action;
 	}
 
-	/**
-	 * The Free allowance is spent and buys counted against it still need a
-	 * sell: one line per item, with no buy price or quantity, so the card can
-	 * finish those trades but never start another.
-	 */
+	/** Only the server's allocated units and sell prices remain after exhaustion. */
 	public void showSellGuidance(List<SellGuidance> guidance)
 	{
-		StringBuilder lines = new StringBuilder();
-		for (SellGuidance g : guidance)
-		{
-			if (lines.length() > 0)
-			{
-				lines.append("<br>");
-			}
-			String name = PanelTheme.escape(g.name());
-			if (g.units() > 0)
-			{
-				lines.append("Sell ").append(PanelTheme.exact(g.units())).append(" ").append(name);
-				if (g.sell() != null)
-				{
-					lines.append(" at ").append(PanelTheme.exact(g.sell())).append(" gp");
-				}
-			}
-			if (g.activeBuyOffers() > 0)
-			{
-				if (g.units() > 0)
-				{
-					lines.append("<br>");
-				}
-				lines.append("Sell ").append(name).append(" when its buy offer fills");
-			}
-		}
-		showMessage("Finish your trades", lines.toString());
+		showSellGuidance(guidance, itemId -> false);
 	}
 
+	public void showSellGuidance(List<SellGuidance> guidance, IntPredicate unverified)
+	{
+		showAccessGuide(AccessGuide.sellOnly());
+		for (SellGuidance item : guidance)
+		{
+			messageOptions.add(new SellGuidanceRow(item, itemManager, unverified.test(item.itemId())));
+		}
+	}
 
 	/**
 	 * Says the server refused to save a Decision. {@code reason} is one plain
@@ -573,7 +544,7 @@ public class QfaPanel extends PluginPanel
 	 */
 	public void showDecisionNotice(String reason)
 	{
-		decisionNotice.setToolTipText(PanelTheme.tooltip(reason
+		decisionNotice.setToolTipText(PanelTheme.tooltip(PanelTheme.escape(reason)
 			+ " The recommendation you acted on is not affected. The notice goes away on the next recommendation."));
 		decisionNotice.setVisible(true);
 	}
@@ -581,6 +552,7 @@ public class QfaPanel extends PluginPanel
 	public void clearDecisionNotice()
 	{
 		decisionNotice.setVisible(false);
+		decisionNotice.setToolTipText(null);
 	}
 
 	/** Redraw the selected period without leaving Trade. Null while the first ledger is pending. */
@@ -655,6 +627,7 @@ public class QfaPanel extends PluginPanel
 
 	private void updateCharacter()
 	{
+		updateOfflineNotice();
 		CharacterDetection.Character character = connectionCard.character();
 		String id = character == null ? null : character.characterId();
 		if (!Objects.equals(id, displayedCharacterId))
@@ -662,7 +635,7 @@ public class QfaPanel extends PluginPanel
 			displayedCharacterId = id;
 			clearTrade();
 			setStale(false);
-			setShortlistAge(null);
+			setScoreTime(null);
 			clearDecisionNotice();
 			showUnresolvedEvidence(0);
 			showBillingNotice(null);
@@ -695,6 +668,7 @@ public class QfaPanel extends PluginPanel
 		if (page != next)
 		{
 			page = next;
+			tradeWarning.setVisible(page == SidebarPage.TRADE);
 			removeAll();
 			add(page == SidebarPage.TRADE ? tradePage : page == SidebarPage.STATS ? statsPage : connectionCard,
 				BorderLayout.NORTH);
@@ -712,19 +686,35 @@ public class QfaPanel extends PluginPanel
 
 	public void setSkipHotkey(@Nullable String skipKey)
 	{
-		skipButton.setText(skipKey == null ? "Skip" : "Skip  " + skipKey);
-		skipButton.setToolTipText(PanelTheme.tooltip(skipKey == null ? SKIP_HELP
-			: SKIP_HELP + " Press " + PanelTheme.escape(skipKey) + " to skip."));
+		shortcut = skipKey;
+	}
+
+	/** Skip always acts on the Recommendation, including during a different open offer. */
+	public void setSkipTarget(@Nullable ShortlistItem target)
+	{
+		skipAction.setVisible(target != null);
+		if (target == null)
+		{
+			skipButton.setToolTipText(null);
+			return;
+		}
+		String name = target.getName() == null || target.getName().isBlank()
+			? "item #" + target.getItemId() : target.getName();
+		String help = "Skip " + PanelTheme.escape(name) + " for this session.";
+		String label = itemName.itemId() == target.getItemId() ? "Skip" : "Skip buy";
+		skipButton.setText(shortcut == null ? label : label + "  " + shortcut);
+		skipButton.setToolTipText(PanelTheme.tooltip(shortcut == null ? help
+			: help + " Press " + PanelTheme.escape(shortcut) + " to skip."));
 		// A custom key combination must leave Refresh and the horizon usable.
 		if (skipButton.getPreferredSize().width + refreshButton.getPreferredSize().width
 			+ tierPicker.getPreferredSize().width + 6 > PANEL_WIDTH)
 		{
-			skipButton.setText("Skip");
+			skipButton.setText(label);
 		}
 	}
 
-	/** Shows how old the server's shortlist is, from POST /api/recommendations' `score_generated_at_ms`. */
-	public void setShortlistAge(@Nullable Double generatedAtEpochSeconds)
+	/** Score time of the visible numbers, in Unix seconds. */
+	public void setScoreTime(@Nullable Double generatedAtEpochSeconds)
 	{
 		generatedAt = generatedAtEpochSeconds;
 		updateItemHelp();
@@ -732,22 +722,10 @@ public class QfaPanel extends PluginPanel
 
 	private void updateItemHelp()
 	{
-		if (itemName.getText().isEmpty())
-		{
-			itemName.setToolTipText(null);
-			return;
-		}
-		String age = generatedAt == null ? "The server has not made a shortlist yet."
-			: "The server made this shortlist " + PanelTheme.age(generatedAt) + ".";
-		itemName.setToolTipText(PanelTheme.tooltip(PanelTheme.escape(itemName.getText()) + ". " + age));
+		itemName.describe(generatedAt == null ? "" : " These prices are from " + PanelTheme.age(generatedAt) + ".");
 	}
 
-	/**
-	 * Toggles the "STALE" badge next to the eyebrow -- see
-	 * {@link #staleBadge}'s field comment. Purely a display fact: it never
-	 * touches the numbers or removes the card, only marks them as coming
-	 * from an old score run.
-	 */
+	/** Keep the warning visible even at the bottom of a long disclosure. */
 	public void setStale(boolean stale)
 	{
 		staleBadge.setVisible(stale);
@@ -797,23 +775,27 @@ public class QfaPanel extends PluginPanel
 	 *                    screen (the tool ranked it, or an offer is open).
 	 * @param kickerColor blue for a recommendation, gold for a quote or open offer.
 	 * @param kickerHelp  the eyebrow's tooltip, in Simplified Technical English.
+	 * @param previousPriceReason why these are previous prices only, if applicable.
 	 */
-	private void renderTrade(TradeView view, String kicker, Color kickerColor, String kickerHelp)
+	private void renderTrade(TradeView view, String kicker, Color kickerColor, String kickerHelp,
+		@Nullable String previousPriceReason)
 	{
-		if (view.itemId != shownItemId)
+		if (view.itemId != itemName.itemId())
 		{
 			details.collapse();
-			shownItemId = view.itemId;
-			setIcon(view.itemId);
 		}
+		itemName.setItem(view.itemId, view.name, itemManager);
 
 		eyebrow.setText(kicker);
 		eyebrow.setForeground(kickerColor);
 		eyebrow.setToolTipText(PanelTheme.tooltip(kickerHelp));
-		itemName.setText(view.name == null || view.name.isBlank() ? "Item #" + view.itemId : view.name);
 		updateItemHelp();
 
 		List<String> notices = new ArrayList<>();
+		if (previousPriceReason != null)
+		{
+			notices.add(previousPriceReason);
+		}
 		if (!view.hasSummary())
 		{
 			notices.add("No price plan is available.");
@@ -831,17 +813,18 @@ public class QfaPanel extends PluginPanel
 			notices.add(reason.notice());
 		}
 		caveat.setVisible(!notices.isEmpty());
-		String warning = PanelTheme.escape(String.join(" ", notices));
-		caveat.setText(notices.isEmpty() ? "" : wrapped(warning));
-		caveat.setToolTipText(notices.isEmpty() ? null : PanelTheme.tooltip(warning));
+		String warning = String.join(" ", notices);
+		caveat.setText(notices.isEmpty() ? "" : PanelTheme.wrapped(warning));
+		caveat.setToolTipText(notices.isEmpty() ? null : PanelTheme.tooltip(PanelTheme.escape(warning)));
 
+		fillHint.setVisible(previousPriceReason == null && view.buy != null && view.sell != null
+			&& view.qty != null && view.qty > 0);
 		summary.setVisible(view.hasSummary());
 		expectedProfit.setEstimate(view.eProfit);
-		setAmount(buyAt, view.buy, buyRowColor(view.netUnit));
-		quantity.set(view.qty == null ? "—" : PanelTheme.exact(view.qty),
-			view.qty == null ? PanelTheme.DIM : PanelTheme.TEXT);
-		setAmount(totalCost, view.totalCost(), PanelTheme.GOLD);
-		setAmount(sellAt, view.sell, PanelTheme.ASK);
+		buyAt.setAmount(view.buy, buyRowColor(view.netUnit));
+		quantity.setNumber(view.qty, PanelTheme.TEXT);
+		totalCost.setAmount(view.totalCost(), PanelTheme.GOLD);
+		sellAt.setAmount(view.sell, PanelTheme.ASK);
 		details.display(view, breakEvenPrice(view.itemId, view.breakEvenBasis));
 		setBody(tradeCard);
 	}
@@ -849,7 +832,7 @@ public class QfaPanel extends PluginPanel
 	/** The game can change items before a new Quote is ready to render. */
 	private void clearDifferentItem(int itemId)
 	{
-		if (shownItemId != NO_ITEM && shownItemId != itemId)
+		if (itemName.itemId() != ItemTitle.NO_ITEM && itemName.itemId() != itemId)
 		{
 			clearTrade();
 		}
@@ -857,10 +840,8 @@ public class QfaPanel extends PluginPanel
 
 	private void clearTrade()
 	{
-		shownItemId = NO_ITEM;
-		itemName.setText("");
-		itemName.setToolTipText(null);
-		itemName.setIcon(null);
+		itemName.clear();
+		setSkipTarget(null);
 		caveat.setText("");
 		caveat.setToolTipText(null);
 		for (StatRow row : new StatRow[]{expectedProfit, buyAt, quantity, totalCost, sellAt})
@@ -893,23 +874,37 @@ public class QfaPanel extends PluginPanel
 		return rounded < 0 ? PanelTheme.LOSS : PanelTheme.EVEN;
 	}
 
-	/** A known price in its side's colour; an unknown one as a dim dash. */
-	private static void setAmount(StatRow row, @Nullable Number price, Color known)
-	{
-		row.set(price == null ? "—" : PanelTheme.exact(price.longValue()) + " gp", price == null ? PanelTheme.DIM : known);
-	}
-
 	private void showMessage(String title, String direction)
 	{
+		showStatus(title, direction);
+		messageBody.setText(PanelTheme.wrapped(direction));
+		messageBody.setToolTipText(messageTitle.getToolTipText());
+		messageBody.setVisible(true);
+	}
+
+	/** A one-line state needs no empty body, inactive remedies or old sell instructions. */
+	private void showStatus(String title, String help)
+	{
+		clearMessage();
+		messageTitle.setText(title);
+		messageTitle.setToolTipText(PanelTheme.tooltip(PanelTheme.escape(help)));
+		fillHint.setVisible(false);
+		setBody(messageCard);
+	}
+
+	private void clearMessage()
+	{
+		messageOptions.removeAll();
 		for (int i = 0; i < remedyButtons.length; i++)
 		{
 			remedyButtons[i].setVisible(false);
 			shownRemedies[i] = null;
 		}
-		messageTitle.setText(title);
-		messageBody.setText("<html><div style='text-align:center;width:" + TEXT_WRAP_PX + "px'>"
-			+ direction + "</div></html>");
-		setBody(messageCard);
+		messageTitle.setText("");
+		messageTitle.setToolTipText(null);
+		messageBody.setText("");
+		messageBody.setToolTipText(null);
+		messageBody.setVisible(false);
 	}
 
 	/**
@@ -918,7 +913,8 @@ public class QfaPanel extends PluginPanel
 	 */
 	public void showUnresolvedEvidence(int count)
 	{
-		unresolvedNotice.setText(count + " RETAINED, NOT COUNTED");
+		unresolvedNotice.setText(PanelTheme.wrapped(PanelTheme.exact(count)
+			+ (count == 1 ? " observation not counted" : " observations not counted")));
 		unresolvedNotice.setVisible(count > 0);
 	}
 
@@ -928,29 +924,14 @@ public class QfaPanel extends PluginPanel
 		{
 			return;
 		}
+		if (card == tradeCard)
+		{
+			clearMessage();
+		}
 		body.removeAll();
 		body.add(card, BorderLayout.CENTER);
 		body.revalidate();
 		body.repaint();
-	}
-
-	private void setConnected(boolean connected)
-	{
-		offlineNotice.setVisible(recommendationsUnreachable || quoteUnreachable || portfolioUnreachable || !connected);
-	}
-
-	private void setIcon(int itemId)
-	{
-		itemName.setIcon(null);
-		if (itemManager == null)
-		{
-			return;
-		}
-		AsyncBufferedImage image = itemManager.getImage(itemId);
-		if (image != null)
-		{
-			image.addTo(itemName);
-		}
 	}
 
 	/**
@@ -979,17 +960,17 @@ public class QfaPanel extends PluginPanel
 
 	private JPanel buildDecisionNotice()
 	{
-		decisionNotice.setFont(PanelTheme.EYEBROW);
+		decisionNotice.setFont(PanelTheme.CONTROL);
 		decisionNotice.setForeground(PanelTheme.LOSS);
-		decisionNotice.setText("DECISION NOT SAVED");
-		decisionNotice.setBorder(PanelTheme.pad(0, 2, 6, 2));
+		decisionNotice.setText("Decision not saved");
+		decisionNotice.setBorder(PanelTheme.pad(0, PanelTheme.GUTTER_PX, 6, PanelTheme.GUTTER_PX));
 		decisionNotice.setVisible(false);
 		return row(decisionNotice);
 	}
 
 	private JPanel buildBillingNotice()
 	{
-		billingNoticeText.setFont(PanelTheme.SMALL);
+		billingNoticeText.setFont(PanelTheme.BODY);
 		billingNoticeText.setForeground(PanelTheme.TEXT);
 		billingNoticeButton.addActionListener(e -> {
 			if (billingNoticeRemedy != null)
@@ -997,51 +978,54 @@ public class QfaPanel extends PluginPanel
 				remedyAction.accept(billingNoticeRemedy);
 			}
 		});
-		JPanel action = new JPanel(new BorderLayout());
-		action.setOpaque(false);
-		action.add(billingNoticeButton, BorderLayout.WEST);
-		billingNotice.setBackground(PanelTheme.CARD);
-		billingNotice.setBorder(BorderFactory.createCompoundBorder(
-			BorderFactory.createLineBorder(PanelTheme.EDGE), PanelTheme.pad(6, 6, 6, 6)));
-		billingNotice.add(billingNoticeText, BorderLayout.CENTER);
-		billingNotice.add(action, BorderLayout.SOUTH);
+		JPanel card = new JPanel(new BorderLayout(0, 6));
+		card.setBackground(PanelTheme.CARD);
+		card.setBorder(BorderFactory.createCompoundBorder(
+			BorderFactory.createMatteBorder(0, 2, 0, 0, PanelTheme.GOLD),
+			PanelTheme.pad(8, PanelTheme.GUTTER_PX - 1, 8, PanelTheme.GUTTER_PX)));
+		card.add(billingNoticeText, BorderLayout.CENTER);
+		card.add(billingNoticeButton, BorderLayout.SOUTH);
+		billingNotice.setOpaque(false);
+		billingNotice.setBorder(PanelTheme.pad(0, 0, 6, 0));
+		billingNotice.add(card, BorderLayout.CENTER);
 		billingNotice.setVisible(false);
-		JPanel holder = row(billingNotice);
-		holder.setBorder(PanelTheme.pad(0, 0, 6, 0));
-		return holder;
+		return row(billingNotice);
 	}
 
-	private JPanel buildOfflineNotice()
+	private JPanel buildWarnings()
 	{
-		offlineNotice.setFont(PanelTheme.EYEBROW);
+		offlineNotice.setName("offlineNotice");
+		offlineNotice.setFont(PanelTheme.CONTROL);
 		offlineNotice.setForeground(PanelTheme.LOSS);
-		offlineNotice.setText(PERSONAL_OFFLINE_TEXT);
+		offlineNotice.setText("Offline · Data may be old");
 		offlineNotice.setToolTipText(PanelTheme.tooltip(
-			"The Account server did not answer. The plugin will retry. The numbers below get old."));
-		offlineNotice.setBorder(PanelTheme.pad(0, 2, 6, 2));
+			"QFA could not update some figures. Check the prices before you make an offer."));
+		offlineNotice.setBorder(PanelTheme.pad(6, PanelTheme.GUTTER_PX, 0, PanelTheme.GUTTER_PX));
 		offlineNotice.setVisible(false);
-		return row(offlineNotice);
+		staleBadge.setFont(PanelTheme.CONTROL);
+		staleBadge.setForeground(PanelTheme.LOSS);
+		staleBadge.setToolTipText(PanelTheme.tooltip(
+			"The server prices are older than usual. Check the prices before you make an offer."));
+		staleBadge.setBorder(PanelTheme.pad(6, 0, 0, PanelTheme.GUTTER_PX));
+		staleBadge.setVisible(false);
+		tradeWarning.setOpaque(false);
+		tradeWarning.setVisible(false);
+		tradeWarning.add(staleBadge, BorderLayout.EAST);
+		JPanel warnings = new JPanel(new BorderLayout());
+		warnings.setOpaque(false);
+		warnings.add(offlineNotice, BorderLayout.CENTER);
+		warnings.add(tradeWarning, BorderLayout.EAST);
+		return warnings;
 	}
 
 	private JPanel buildTradeCard()
 	{
 		eyebrow.setFont(PanelTheme.CONTROL);
-		itemName.putClientProperty("html.disable", Boolean.TRUE);
-		itemName.setFont(PanelTheme.HERO);
-		itemName.setForeground(PanelTheme.TEXT);
-		itemName.setIconTextGap(6);
 		itemName.setBorder(PanelTheme.pad(8, PanelTheme.GUTTER_PX, 4, PanelTheme.GUTTER_PX));
-
-		staleBadge.setFont(PanelTheme.EYEBROW);
-		staleBadge.setForeground(PanelTheme.LOSS);
-		staleBadge.setToolTipText(PanelTheme.tooltip(
-			"The server has not made a new shortlist in a while. These prices are older than usual."));
-		staleBadge.setVisible(false);
 
 		JPanel eyebrowRow = new JPanel(new BorderLayout());
 		eyebrowRow.setOpaque(false);
 		eyebrowRow.add(eyebrow, BorderLayout.WEST);
-		eyebrowRow.add(staleBadge, BorderLayout.EAST);
 
 		eyebrowRow.setBorder(PanelTheme.pad(8, PanelTheme.GUTTER_PX, 0, PanelTheme.GUTTER_PX));
 		caveat.setFont(PanelTheme.BODY);
@@ -1065,35 +1049,34 @@ public class QfaPanel extends PluginPanel
 
 	private JPanel buildMessageCard()
 	{
-		messageTitle.setFont(PanelTheme.VALUE_BOLD);
+		messageTitle.setFont(PanelTheme.CONTROL);
 		messageTitle.setForeground(PanelTheme.TEXT);
-		messageBody.setFont(PanelTheme.SMALL);
+		messageBody.setFont(PanelTheme.BODY);
 		messageBody.setForeground(PanelTheme.DIM);
+		messageBody.setBorder(PanelTheme.pad(5, 0, 0, 0));
 
 		JPanel card = new JPanel();
 		card.setLayout(new BoxLayout(card, BoxLayout.Y_AXIS));
 		card.setBackground(PanelTheme.CARD);
 		card.setBorder(BorderFactory.createCompoundBorder(
 			BorderFactory.createLineBorder(PanelTheme.EDGE),
-			PanelTheme.pad(20, 8, 20, 8)));
-		messageTitle.setAlignmentX(Component.CENTER_ALIGNMENT);
-		messageBody.setAlignmentX(Component.CENTER_ALIGNMENT);
-		card.add(messageTitle);
-		card.add(Box.createVerticalStrut(6));
-		card.add(messageBody);
+			PanelTheme.pad(10, PanelTheme.GUTTER_PX, 10, PanelTheme.GUTTER_PX)));
+		card.add(row(messageTitle));
+		card.add(row(messageBody));
+		messageOptions.setLayout(new BoxLayout(messageOptions, BoxLayout.Y_AXIS));
+		messageOptions.setOpaque(false);
+		messageOptions.setAlignmentX(Component.LEFT_ALIGNMENT);
+		card.add(messageOptions);
 		for (int i = 0; i < remedyButtons.length; i++)
 		{
 			int index = i;
-			remedyButtons[i].setAlignmentX(Component.CENTER_ALIGNMENT);
+			remedyButtons[i].setAlignmentX(Component.LEFT_ALIGNMENT);
 			remedyButtons[i].addActionListener(e -> {
 				if (shownRemedies[index] != null)
 				{
 					remedyAction.accept(shownRemedies[index]);
 				}
 			});
-			remedyButtons[i].setVisible(false);
-			card.add(Box.createVerticalStrut(8));
-			card.add(remedyButtons[i]);
 		}
 
 		card.setAlignmentX(Component.LEFT_ALIGNMENT);
@@ -1103,7 +1086,7 @@ public class QfaPanel extends PluginPanel
 	/** Sidebar actions stay separate from game input. Fill is available inside an open GE prompt. */
 	private JPanel buildActions(Consumer<TradeHorizonTier> onTierChanged)
 	{
-		JLabel fillHint = new JLabel(wrapped("Click the suggestion in an open price or quantity prompt."));
+		fillHint.setName("gePromptHint");
 		fillHint.setToolTipText(PanelTheme.tooltip("Check the number and press Enter to accept it."));
 		fillHint.setFont(PanelTheme.BODY);
 		fillHint.setBorder(PanelTheme.pad(6, PanelTheme.GUTTER_PX, 0, PanelTheme.GUTTER_PX));
@@ -1129,8 +1112,10 @@ public class QfaPanel extends PluginPanel
 		JPanel buttonRow = new JPanel();
 		buttonRow.setLayout(new BoxLayout(buttonRow, BoxLayout.X_AXIS));
 		buttonRow.setOpaque(false);
-		buttonRow.add(skipButton);
-		buttonRow.add(Box.createHorizontalStrut(6));
+		skipAction.add(skipButton);
+		skipAction.add(Box.createHorizontalStrut(6));
+		skipAction.setVisible(false);
+		buttonRow.add(skipAction);
 		buttonRow.add(refreshButton);
 		buttonRow.add(Box.createHorizontalGlue());
 		buttonRow.add(tierPicker);
@@ -1231,12 +1216,6 @@ public class QfaPanel extends PluginPanel
 			group.add(row);
 		}
 		return group;
-	}
-
-	/** Swing will not wrap a JLabel without an explicit width; this supplies one. */
-	private static String wrapped(String text)
-	{
-		return "<html><div style='width:" + TEXT_WRAP_PX + "px'>" + text + "</div></html>";
 	}
 
 	/**

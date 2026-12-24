@@ -200,6 +200,23 @@ public final class SessionView
 		return phase == Phase.CONNECTED || renewing();
 	}
 
+	/** The Account and Linked device allowed to keep a personal display, or null. */
+	public String displayBinding()
+	{
+		return canRetainDisplay() && identity != null ? displayBinding(origin, identity) : null;
+	}
+
+	/** A request and its cached figures share the same canonical origin, Account and device. */
+	public static String displayBinding(SessionAuthorization auth)
+	{
+		return displayBinding(auth.origin().toString(), auth.identity());
+	}
+
+	private static String displayBinding(String origin, PluginIdentity identity)
+	{
+		return origin + "|" + identity.userId() + "|" + identity.deviceId();
+	}
+
 	/** This installation's remembered Linked device ID, on {@link Phase#DEVICE_CHANGED} only. */
 	public String previousDeviceId()
 	{

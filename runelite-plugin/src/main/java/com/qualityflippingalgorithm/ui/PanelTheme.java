@@ -3,14 +3,15 @@ package com.qualityflippingalgorithm.ui;
 import java.awt.Color;
 import java.awt.Cursor;
 import java.awt.Font;
-import java.awt.font.TextAttribute;
-import java.util.Collections;
 import java.util.Locale;
+import javax.swing.AbstractButton;
 import javax.swing.BorderFactory;
 import javax.swing.JButton;
+import javax.swing.JToggleButton;
 import javax.swing.border.Border;
 import javax.swing.plaf.basic.BasicButtonUI;
 import net.runelite.client.ui.FontManager;
+import net.runelite.client.ui.PluginPanel;
 
 /**
  * The Sidebar's shared palette, fonts, and number formatting.
@@ -41,6 +42,11 @@ final class PanelTheme
 {
 	/** Inset of the shared label and amount columns from the edge of a section. */
 	static final int GUTTER_PX = 10;
+	// Leave room for both gutters, the card border and RuneLite's viewport padding.
+	static final int CONTENT_WIDTH = PluginPanel.PANEL_WIDTH - 2 * (GUTTER_PX + PluginPanel.BORDER_OFFSET + 1);
+
+	/** Swing HTML needs an explicit width inside both gutters and RuneLite's scrollbar. */
+	private static final int TEXT_WRAP_PX = 162;
 
 	/** Panel ground, behind the cards. Darker than the cards so they lift. */
 	static final Color INK = new Color(0x141416);
@@ -77,7 +83,6 @@ final class PanelTheme
 	static final Font VALUE_BOLD = FontManager.getRunescapeBoldFont();
 	static final Font SMALL = FontManager.getRunescapeSmallFont();
 	static final Font LABEL = BODY;
-	static final Font EYEBROW = tracked(FontManager.getDefaultFont().deriveFont(Font.BOLD, 10f), 0.07f);
 
 	private PanelTheme()
 	{
@@ -97,30 +102,36 @@ final class PanelTheme
 	}
 
 	/** The native button fill can hide the theme, especially with the macOS look and feel. */
-	static JButton button(String text, String help)
+	private static void styleControl(AbstractButton button, String help)
 	{
-		JButton button = new JButton(text);
 		button.setUI(new BasicButtonUI());
 		button.setFont(CONTROL);
 		button.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
-		button.setBackground(RAISED);
+		button.setToolTipText(tooltip(help));
 		button.setForeground(TEXT);
+		button.setRolloverEnabled(true);
+	}
+
+	static JToggleButton toggle(String text, String help)
+	{
+		JToggleButton button = new JToggleButton(text);
+		styleControl(button, help);
+		return button;
+	}
+
+	static JButton button(String text, String help)
+	{
+		JButton button = new JButton(text);
+		styleControl(button, help);
+		button.setBackground(RAISED);
 		button.setBorder(BorderFactory.createCompoundBorder(
 			BorderFactory.createLineBorder(EDGE), pad(6, 6, 6, 6)));
-		button.setRolloverEnabled(true);
 		button.getModel().addChangeListener(e -> {
 			boolean active = button.getModel().isRollover() || button.getModel().isPressed();
 			button.setBackground(active ? EDGE : RAISED);
 			button.setForeground(active ? GOLD : TEXT);
 		});
-		button.setToolTipText(tooltip(help));
 		return button;
-	}
-
-	@SuppressWarnings("unchecked")
-	private static Font tracked(Font font, float tracking)
-	{
-		return font.deriveFont(Collections.singletonMap(TextAttribute.TRACKING, tracking));
 	}
 
 	/**
@@ -132,6 +143,12 @@ final class PanelTheme
 	static String tooltip(String help)
 	{
 		return "<html>" + help.trim().replace(". ", ".<br>") + "</html>";
+	}
+
+	/** Wrap plain text at the available Sidebar width. */
+	static String wrapped(String text)
+	{
+		return "<html><div style='width:" + TEXT_WRAP_PX + "px'>" + escape(text) + "</div></html>";
 	}
 
 	/** Escape dynamic text before including it in Swing HTML. */

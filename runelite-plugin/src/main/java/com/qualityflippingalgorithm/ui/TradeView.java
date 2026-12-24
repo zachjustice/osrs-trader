@@ -99,6 +99,12 @@ class TradeView
 		return buy == null || qty == null ? null : (long) buy * qty;
 	}
 
+	@Nullable
+	Double roi()
+	{
+		return netUnit == null || buy == null || buy <= 0 ? null : netUnit / buy;
+	}
+
 	boolean hasSummary()
 	{
 		return buy != null || sell != null || qty != null || eProfit != null;

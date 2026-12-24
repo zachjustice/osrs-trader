@@ -8,7 +8,6 @@ import java.awt.Font;
 import javax.annotation.Nullable;
 import javax.swing.JLabel;
 import javax.swing.JPanel;
-import net.runelite.client.ui.PluginPanel;
 
 /**
  * One label-and-value line: label left in the small sans face, value right
@@ -18,9 +17,6 @@ import net.runelite.client.ui.PluginPanel;
  */
 class StatRow extends JPanel
 {
-	// Account for the section gutter, border and the client’s viewport padding.
-	private static final int INLINE_WIDTH = PluginPanel.PANEL_WIDTH - 2 * (PanelTheme.GUTTER_PX + PluginPanel.BORDER_OFFSET + 1);
-
 	private final JLabel name;
 	private final JLabel value;
 	private final Font valueFont;
@@ -66,11 +62,11 @@ class StatRow extends JPanel
 		value.setForeground(color);
 		value.setFont(valueFont);
 		// Never ellipsize an amount or let a large order cover its label.
-		if (value.getPreferredSize().width > INLINE_WIDTH)
+		if (value.getPreferredSize().width > PanelTheme.CONTENT_WIDTH)
 		{
 			value.setFont(PanelTheme.VALUE);
 		}
-		boolean stack = name.getPreferredSize().width + 4 + value.getPreferredSize().width > INLINE_WIDTH;
+		boolean stack = name.getPreferredSize().width + 4 + value.getPreferredSize().width > PanelTheme.CONTENT_WIDTH;
 		String placement = stack ? BorderLayout.NORTH : BorderLayout.WEST;
 		if (!placement.equals(((BorderLayout) getLayout()).getConstraints(name)))
 		{
@@ -81,6 +77,26 @@ class StatRow extends JPanel
 	void set(String text)
 	{
 		set(text, PanelTheme.TEXT);
+	}
+
+	void setAmount(@Nullable Number price, Color known)
+	{
+		setExact(price, known, " gp");
+	}
+
+	void setNumber(@Nullable Number number, Color known)
+	{
+		setExact(number, known, "");
+	}
+
+	private void setExact(@Nullable Number value, Color known, String unit)
+	{
+		set(value == null ? "—" : PanelTheme.exact(value.longValue()) + unit, value == null ? PanelTheme.DIM : known);
+	}
+
+	void setPercent(@Nullable Double ratio)
+	{
+		set(ratio == null ? "—" : PanelTheme.percent(ratio), ratio == null ? PanelTheme.DIM : PanelTheme.signColor(ratio));
 	}
 
 	void setEstimate(@Nullable Double value)

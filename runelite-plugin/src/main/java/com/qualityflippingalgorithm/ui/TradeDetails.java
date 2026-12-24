@@ -1,9 +1,7 @@
 package com.qualityflippingalgorithm.ui;
 
 import java.awt.BorderLayout;
-import java.awt.Color;
 import java.awt.Component;
-import java.awt.Cursor;
 import java.awt.event.FocusAdapter;
 import java.awt.event.FocusEvent;
 import javax.annotation.Nullable;
@@ -13,7 +11,6 @@ import javax.swing.JLabel;
 import javax.swing.JPanel;
 import javax.swing.JToggleButton;
 import javax.swing.SwingConstants;
-import javax.swing.plaf.basic.BasicButtonUI;
 
 /**
  * Local disclosure for the current Trade. Refresh replaces the figures even
@@ -21,7 +18,8 @@ import javax.swing.plaf.basic.BasicButtonUI;
  */
 final class TradeDetails extends JPanel
 {
-	private final JToggleButton toggle = new JToggleButton("More details");
+	private final JToggleButton toggle = PanelTheme.toggle("More details",
+		"Show or hide the estimates, market prices and your last trades.");
 	private final JPanel figures = new JPanel();
 	private final StatRow limit = detail("Buy limit left",
 		"This is how many units you can still buy in the four-hour window.");
@@ -50,16 +48,11 @@ final class TradeDetails extends JPanel
 		super(new BorderLayout());
 		setOpaque(false);
 		setBorder(BorderFactory.createMatteBorder(1, 0, 0, 0, PanelTheme.EDGE));
-		toggle.setUI(new BasicButtonUI());
 		toggle.setContentAreaFilled(false);
-		toggle.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
 		toggle.setHorizontalAlignment(SwingConstants.LEFT);
 		toggle.setHorizontalTextPosition(SwingConstants.LEFT);
 		toggle.setIcon(new DisclosureCaret());
 		toggle.setForeground(PanelTheme.GOLD);
-		toggle.setFont(PanelTheme.CONTROL);
-		toggle.setToolTipText(PanelTheme.tooltip("Show or hide the estimates, market prices and your last trades."));
-		toggle.setRolloverEnabled(true);
 		toggle.getModel().addChangeListener(e -> toggle.setForeground(toggle.getModel().isRollover()
 			? PanelTheme.TEXT : PanelTheme.GOLD));
 		toggle.addFocusListener(new FocusAdapter()
@@ -140,15 +133,8 @@ final class TradeDetails extends JPanel
 		roi.setVisible(profitEach.isVisible());
 		slotRate.setVisible(view.hasSummary() || view.score != null);
 		profitEach.setEstimate(view.netUnit);
-		if (view.netUnit != null && view.buy != null && view.buy > 0)
-		{
-			roi.set(PanelTheme.percent(view.netUnit / view.buy), PanelTheme.signColor(view.netUnit));
-		}
-		else
-		{
-			roi.set("—", PanelTheme.DIM);
-		}
-		setPrice(slotRate, view.score == null ? null : Math.round(view.score), PanelTheme.TEXT);
+		roi.setPercent(view.roi());
+		slotRate.setNumber(view.score == null ? null : Math.round(view.score), PanelTheme.TEXT);
 		if (view.buy != null && view.sell != null)
 		{
 			spread.setSpread(view.buy, view.sell, view.instaBuy, view.instaSell, breakEvenPrice);
@@ -157,17 +143,12 @@ final class TradeDetails extends JPanel
 		{
 			spread.clear();
 		}
-		setPrice(instaBuy, view.instaBuy, PanelTheme.ASK);
-		setPrice(instaSell, view.instaSell, PanelTheme.BID);
-		setPrice(lastBuy, view.lastBuyPrice, PanelTheme.BID);
-		setPrice(lastSell, view.lastSellPrice, PanelTheme.ASK);
+		instaBuy.setNumber(view.instaBuy, PanelTheme.ASK);
+		instaSell.setNumber(view.instaSell, PanelTheme.BID);
+		lastBuy.setNumber(view.lastBuyPrice, PanelTheme.BID);
+		lastSell.setNumber(view.lastSellPrice, PanelTheme.ASK);
 		// A known basis with tax rules still loading shows a dash.
 		breakEven.setVisible(view.breakEvenBasis != null);
-		setPrice(breakEven, breakEvenPrice, PanelTheme.EVEN);
-	}
-
-	private static void setPrice(StatRow row, @Nullable Number price, Color known)
-	{
-		row.set(price == null ? "—" : PanelTheme.exact(price.longValue()), price == null ? PanelTheme.DIM : known);
+		breakEven.setNumber(breakEvenPrice, PanelTheme.EVEN);
 	}
 }

@@ -8,6 +8,7 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import com.qualityflippingalgorithm.AdviceMode;
+import com.qualityflippingalgorithm.PersonalQuotes;
 import com.qualityflippingalgorithm.QfaConfig;
 import com.qualityflippingalgorithm.QfaPlugin;
 import com.qualityflippingalgorithm.GameSession;
@@ -25,6 +26,7 @@ import com.qualityflippingalgorithm.highlight.QuoteCache;
 import com.qualityflippingalgorithm.offers.OfferObservation;
 import com.qualityflippingalgorithm.offers.OfferTracker;
 import com.qualityflippingalgorithm.ui.QfaPanel;
+import com.qualityflippingalgorithm.ui.SidebarFixture;
 import com.qualityflippingalgorithm.ui.TradeHorizonTier;
 import com.google.gson.Gson;
 import com.google.gson.JsonObject;
@@ -44,6 +46,7 @@ import java.util.EnumSet;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.atomic.AtomicReference;
 import javax.swing.JButton;
@@ -345,6 +348,366 @@ public class AccessStatesTest
 		await(() -> h.server.requests(recommendations(MAIN)).size() >= 3 && w.shortlistFirstItem() == 557);
 
 		assertTrue(w.billingNoticeText(), w.billingNoticeText().contains("did not go through"));
+	}
+
+	@Test
+	public void aQuoteCanShowSellGuidanceWhileTheFullListIsPending() throws Exception
+	{
+		h.server.byDefault(recommendations(MAIN), new Reply(200, served("free", "null")));
+		Window w = window(7364519283746501928L, "Zezima");
+		connect();
+		w.logIn();
+		await(() -> w.pinnedItem() == 555);
+
+		Reply list = new Reply(200, exhaustedRecommendation());
+		list.hold = new CountDownLatch(1);
+		h.server.script(recommendations(MAIN), list);
+		try
+		{
+			h.server.script(quote(MAIN, 555), new Reply(200, saleQuote(555, "Water rune", 321, 7)));
+			w.personalQuote(555);
+			await(() -> h.server.requests(recommendations(MAIN)).size() >= 2 && w.pinnedItem() == -1);
+			List<String> shown = w.labels();
+			assertTrue(shown.toString(), shown.containsAll(List.of("Water rune", "321", "7 gp")));
+			assertFalse("no buy survives exhaustion", shown.contains("48,000 gp"));
+		}
+		finally
+		{
+			list.hold.countDown();
+		}
+		await(() -> w.labels().contains("Nature rune"));
+		assertTrue(w.labels().contains("12,000"));
+		assertFalse(w.labels().contains("321"));
+
+		h.server.script(quote(MAIN, 557), new Reply(200, saleQuote(557, "Earth rune", 600, 6)));
+		long revision = w.adviceRevision();
+		w.personalQuote(557);
+		await(() -> w.adviceRevision() > revision);
+		assertTrue("one Quote cannot replace unrelated guidance",
+			w.labels().containsAll(List.of("Earth rune", "Nature rune", "Water rune")));
+	}
+
+	@Test
+	public void aDroppedPinKeepsPreviousFiguresWhileCheckingAndAfterRefusal() throws Exception
+	{
+		long current = 4_102_444_800_000L;
+		String buys = served("free", "null");
+		h.server.byDefault(recommendations(MAIN), scored(buys, current));
+		Window w = window(7364519283746501928L, "Zezima");
+		connect();
+		w.logIn();
+		await(() -> w.pinnedItem() == 555);
+		List<String> listed = w.labels();
+		List<String> checking;
+		Reply refusal = new Reply(404, "{}");
+		refusal.hold = new CountDownLatch(1);
+		h.server.script(quote(MAIN, 555), refusal);
+		try
+		{
+			h.server.script(recommendations(MAIN), scored(servedWithoutFirstItem("null"), current));
+			w.poll();
+			await(() -> !h.server.requests(quote(MAIN, 555)).isEmpty());
+			checking = w.labels();
+			assertFalse("a pending price must not look like the listed buy", checking.equals(listed));
+			assertTrue(checking.containsAll(List.of("Water rune", "48,000 gp")));
+		}
+		finally
+		{
+			refusal.hold.countDown();
+		}
+		await(() -> !w.labels().equals(checking));
+		List<String> refused = w.labels();
+		assertFalse("a refused price must not look like a current buy", refused.equals(listed));
+		assertTrue(refused.containsAll(List.of("Water rune", "48,000 gp")));
+		SwingUtilities.invokeAndWait(() -> assertTrue("the retained buy can still be skipped",
+			SidebarFixture.skipVisibleFor(w.panel.getWrappedPanel(), "Water rune")));
+
+		w.poll();
+		await(() -> w.labels().equals(listed));
+	}
+
+	@Test
+	public void aNewGoldBalanceRequiresRepricingEvenAfterThePinHasBeenQuoted() throws Exception
+	{
+		long current = 4_102_444_800_000L;
+		h.server.byDefault(recommendations(MAIN), scored(served("free", "null"), current));
+		Window w = window(7364519283746501928L, "Zezima");
+		connect();
+		w.logIn();
+		await(() -> w.pinnedItem() == 555);
+
+		h.server.script(quote(MAIN, 555), scored(freeQuote(555), current));
+		h.server.byDefault(recommendations(MAIN), scored(servedWithoutFirstItem("null"), current));
+		long initial = w.adviceRevision();
+		w.poll();
+		await(() -> w.adviceRevision() >= initial + 2 && w.labels().contains("48,000 gp"));
+		List<String> priced = w.labels();
+
+		Reply replacement = new Reply(404, "{}");
+		replacement.hold = new CountDownLatch(1);
+		h.server.script(quote(MAIN, 555), replacement);
+		try
+		{
+			w.set("currentGoldCount", 30_000L);
+			w.poll();
+			await(() -> h.server.requests(quote(MAIN, 555)).size() == 2);
+			List<String> pending = w.labels();
+			assertTrue("the previous numbers stay available", pending.contains("48,000 gp"));
+			assertFalse("the earlier quote is no longer funded", priced.equals(pending));
+		}
+		finally
+		{
+			replacement.hold.countDown();
+		}
+	}
+
+	@Test
+	public void aSellPriceStaysUnverifiedUntilItsOwnQuoteOrAFullListArrives() throws Exception
+	{
+		long current = 4_102_444_800_000L;
+		h.server.byDefault(recommendations(MAIN), scored(exhaustedRecommendation(), current));
+		Window w = window(7364519283746501928L, "Zezima");
+		w.useQuoteClock();
+		connect();
+		w.logIn();
+		await(() -> w.labels().contains("Nature rune"));
+		List<String> original = w.labels();
+
+		h.server.script(quote(MAIN, 555), scored(saleQuote(555, "Water rune", 250, 8), current));
+		w.personalQuote(555);
+		await(() -> w.labels().contains("8 gp"));
+		h.server.byDefault(quote(MAIN, 561), scored(saleQuote(561, "Nature rune", 400, 212), current));
+		w.personalQuote(561);
+		await(() -> w.labels().contains("212 gp"));
+		List<String> fresh = w.labels();
+
+		h.clock.now += PersonalQuotes.TTL_MS;
+		h.server.script(quote(MAIN, 555), new Reply(503, "{}"));
+		w.personalQuote(555);
+		await(() -> !w.labels().equals(fresh));
+		long before = w.adviceRevision();
+		w.personalQuote(561);
+		await(() -> w.adviceRevision() > before);
+		List<String> fallback = w.labels();
+		assertTrue("the Water price is still useful", fallback.contains("8 gp"));
+		assertFalse("the Nature price cannot verify it", fallback.equals(fresh));
+		w.poll();
+		await(() -> w.labels().equals(original));
+	}
+
+	@Test
+	public void aRateLimitedSaleKeepsItsFiguresUntilACompleteListVerifiesThem() throws Exception
+	{
+		long current = 4_102_444_800_000L;
+		h.server.byDefault(recommendations(MAIN), scored(exhaustedRecommendation(), current));
+		Window w = window(7364519283746501928L, "Zezima");
+		connect();
+		w.logIn();
+		await(() -> w.labels().contains("12,000"));
+		List<String> fresh = w.labels();
+
+		h.server.script(quote(MAIN, 555), new Reply(429, "{}").header("Retry-After", "180"));
+		w.personalQuote(555);
+		await(() -> !w.labels().equals(fresh));
+		assertTrue("keep all server-supplied sales", w.labels().containsAll(fresh));
+		w.poll();
+		await(() -> w.labels().equals(fresh));
+		assertEquals("the new list verified the price during the Quote hold", 1,
+			h.server.requests(quote(MAIN, 555)).size());
+	}
+
+	private Window withQuotedWaterRune(long current) throws Exception
+	{
+		h.server.byDefault(recommendations(MAIN), scored(served("free", "null"), current));
+		Window w = window(7364519283746501928L, "Zezima");
+		w.useQuoteClock();
+		connect();
+		w.logIn();
+		await(() -> w.labels().contains("Water rune"));
+		h.server.byDefault(quote(MAIN, 555), scored(freeQuote(555), current));
+		h.server.script(recommendations(MAIN), scored(servedWithoutFirstItem("null"), current));
+		long before = w.adviceRevision();
+		w.poll();
+		await(() -> w.adviceRevision() >= before + 2 && w.labels().contains("48,000 gp"));
+		return w;
+	}
+
+	@Test
+	public void aRateLimitKeepsAnExpiredPriceForReferenceUntilItIsChecked() throws Exception
+	{
+		Window w = withQuotedWaterRune(4_102_444_800_000L);
+		List<String> fresh = w.labels();
+		w.assertSidebarPromptHintVisible(true);
+
+		h.clock.now += PersonalQuotes.TTL_MS;
+		Reply reprice = new Reply(429, "{}").header("Retry-After", "180");
+		reprice.hold = new CountDownLatch(1);
+		h.server.script(quote(MAIN, 555), reprice);
+		try
+		{
+			w.viewOffer(555);
+			await(() -> h.server.requests(quote(MAIN, 555)).size() == 2);
+			w.assertSidebarPromptHintVisible(false);
+			w.viewOffer(-1);
+			assertTrue("keep the previous pin while checking", w.labels().contains("48,000 gp"));
+			w.assertSidebarPromptHintVisible(false);
+		}
+		finally
+		{
+			reprice.hold.countDown();
+		}
+		Duration delay = Duration.ofSeconds(180);
+		await(() -> h.scheduler.delays.contains(delay));
+		List<String> previous = w.labels();
+		assertTrue(previous.contains("48,000 gp"));
+		assertFalse("a held price cannot look updated", fresh.equals(previous));
+		w.assertSidebarPromptHintVisible(false);
+
+		w.viewOffer(555);
+		assertTrue("the open offer can show the same figures", w.labels().contains("48,000 gp"));
+		w.assertSidebarPromptHintVisible(false);
+		assertEquals("changing views cannot spend another request", 2, h.server.requests(quote(MAIN, 555)).size());
+
+		long held = w.adviceRevision();
+		h.clock.now += delay.toMillis();
+		h.scheduler.forceFire(h.scheduler.delays.indexOf(delay));
+		await(() -> w.adviceRevision() > held);
+		w.assertSidebarPromptHintVisible(true);
+		w.viewOffer(-1);
+		assertEquals("its own successful retry verifies the pin again", fresh, w.labels());
+	}
+
+	@Test
+	public void anotherItemsRecoveryDoesNotVerifyAnOldQuote() throws Exception
+	{
+		long current = 4_102_444_800_000L;
+		Window w = withQuotedWaterRune(current);
+		List<String> fresh = w.labels();
+
+		h.clock.now += PersonalQuotes.TTL_MS;
+		h.server.script(quote(MAIN, 555), new Reply(503, "{}"));
+		w.personalQuote(555);
+		// The previous-price warning appears before the failure. Only the
+		// Offline notice proves the failed request has entered its cooldown.
+		await(w::offlineNoticeVisible);
+		h.server.script(quote(MAIN, 557), scored(freeQuote(557), current));
+		w.personalQuote(557);
+		await(() -> !w.offlineNoticeVisible());
+		List<String> fallback = w.labels();
+		assertTrue("keep the last good quote", fallback.contains("48,000 gp"));
+		assertFalse("the other price cannot clear this item's warning", fresh.equals(fallback));
+
+		h.clock.now += PersonalQuotes.FAILURE_COOLDOWN_MS;
+		w.personalQuote(555);
+		await(() -> w.labels().equals(fresh));
+	}
+
+	@Test
+	public void onlyTheDisplayedPricesCanClearTheAgeWarning() throws Exception
+	{
+		// Two score runs, well outside and inside the freshness cutoff.
+		long old = 1_000L;
+		long current = 4_102_444_800_000L;
+		String buys = served("free", "null");
+		h.server.byDefault(recommendations(MAIN), scored(buys, current));
+		Window w = window(7364519283746501928L, "Zezima");
+		connect();
+		w.logIn();
+		await(() -> w.pinnedItem() == 555);
+		List<String> fresh = w.labels();
+		assertTrue(fresh.contains("48,000 gp"));
+		long revision = w.adviceRevision();
+		h.server.script(recommendations(MAIN), scored(buys, old));
+		w.poll();
+		await(() -> w.adviceRevision() > revision);
+		String warning = w.ageWarningSince(fresh);
+
+		Reply replacement = scored(freeQuote(555), current);
+		replacement.hold = new CountDownLatch(1);
+		try
+		{
+			h.server.script(quote(MAIN, 555), replacement);
+			h.server.script(recommendations(MAIN), scored(servedWithoutFirstItem("null"), current));
+			w.poll();
+			await(() -> !h.server.requests(quote(MAIN, 555)).isEmpty());
+			assertTrue("new Earth rune prices cannot freshen the old Water rune buy",
+				w.labels().containsAll(List.of("Water rune", warning)));
+		}
+		finally
+		{
+			replacement.hold.countDown();
+		}
+		await(() -> !w.labels().contains(warning));
+		assertTrue(w.labels().contains("Water rune"));
+
+		h.server.script(recommendations(MAIN), scored(exhaustedRecommendation(), old));
+		w.poll();
+		await(() -> w.labels().contains("Nature rune"));
+		assertTrue("old sell prices need the same warning", w.labels().contains(warning));
+	}
+
+	@Test
+	public void aSellWarningTracksOnlyItemsStillShowingAnOldPrice() throws Exception
+	{
+		long current = 4_102_444_800_000L;
+		String list = exhaustedRecommendation();
+		h.server.byDefault(recommendations(MAIN), scored(list, current));
+		Window w = window(7364519283746501928L, "Zezima");
+		connect();
+		w.logIn();
+		await(() -> w.labels().contains("Nature rune"));
+		List<String> fresh = w.labels();
+
+		long first = w.adviceRevision();
+		h.server.script(recommendations(MAIN), scored(list, 1_000L));
+		w.poll();
+		await(() -> w.adviceRevision() > first);
+		String warning = w.ageWarningSince(fresh);
+
+		// The second request settles first. Its access answer cannot speak for Water rune.
+		Reply water = scored(saleQuote(555, "Water rune", 250, 8), current);
+		water.hold = new CountDownLatch(1);
+		h.server.script(quote(MAIN, 555), water);
+		try
+		{
+			w.personalQuote(555);
+			await(() -> !h.server.requests(quote(MAIN, 555)).isEmpty());
+			h.server.script(quote(MAIN, 561), scored(saleQuote(561, "Nature rune", 400, 212), current));
+			w.personalQuote(561);
+			await(() -> w.labels().contains("212 gp"));
+			assertTrue("the other sale is still old", w.labels().contains(warning));
+		}
+		finally
+		{
+			water.hold.countDown();
+		}
+		await(() -> w.labels().contains("8 gp"));
+		assertTrue(w.labels().containsAll(List.of("8 gp", "250", "400")));
+		assertFalse("both displayed sales have current scores", w.labels().contains(warning));
+	}
+
+	private static String saleQuote(int id, String name, int units, int price) throws IOException
+	{
+		JsonObject body = new JsonParser().parse(exhaustedQuote(id)).getAsJsonObject();
+		body.addProperty("name", name);
+		body.addProperty("sell", price);
+		JsonObject guidance = body.getAsJsonObject("sell_guidance");
+		guidance.addProperty("item_id", id);
+		guidance.addProperty("name", name);
+		guidance.addProperty("units", units);
+		guidance.addProperty("sell", price);
+		return body.toString();
+	}
+
+	private static Reply scored(String answer, long scoreTime)
+	{
+		JsonObject body = new JsonParser().parse(answer).getAsJsonObject();
+		body.addProperty("score_generated_at_ms", scoreTime);
+		if (body.has("requested_at_ms"))
+		{
+			body.addProperty("requested_at_ms", scoreTime + 1_000);
+		}
+		return new Reply(200, body.toString());
 	}
 
 	@Test
@@ -884,6 +1247,40 @@ public class AccessStatesTest
 			onEdt("fetchRecommendations");
 		}
 
+		void viewOffer(int itemId) throws Exception
+		{
+			Method track = QfaPlugin.class.getDeclaredMethod("trackViewingItem", int.class);
+			track.setAccessible(true);
+			track.invoke(plugin, itemId);
+			flushEdt();
+		}
+
+		boolean offlineNoticeVisible() throws Exception
+		{
+			FutureTask<Boolean> check = new FutureTask<>(() ->
+				SidebarFixture.visible(panel.getWrappedPanel(), JLabel.class).stream()
+					.anyMatch(label -> "offlineNotice".equals(label.getName()) && !label.getText().isBlank()));
+			SwingUtilities.invokeAndWait(check);
+			return check.get();
+		}
+
+		void assertSidebarPromptHintVisible(boolean expected) throws Exception
+		{
+			SwingUtilities.invokeAndWait(() ->
+				assertEquals(expected, SidebarFixture.promptInstructionsVisible(panel.getWrappedPanel())));
+		}
+
+		/** Simulate a cached Quote expiring without waiting for real time to pass. */
+		void useQuoteClock() throws Exception
+		{
+			Field clock = PersonalQuotes.class.getDeclaredField("clock");
+			clock.setAccessible(true);
+			clock.set(getFrom(plugin, "personalQuotes"), h.clock);
+			Field scheduler = PersonalQuotes.class.getDeclaredField("scheduler");
+			scheduler.setAccessible(true);
+			scheduler.set(getFrom(plugin, "personalQuotes"), h.scheduler);
+		}
+
 		Object personalQuote(int itemId) throws Exception
 		{
 			Method m = QfaPlugin.class.getDeclaredMethod("personalQuote", int.class, int.class);
@@ -900,6 +1297,21 @@ public class AccessStatesTest
 				}
 			});
 			return out[0];
+		}
+
+		List<String> labels() throws Exception
+		{
+			List<String> result = new ArrayList<>();
+			SwingUtilities.invokeAndWait(() -> result.addAll(SidebarFixture.labels(panel.getWrappedPanel())));
+			return result;
+		}
+
+		String ageWarningSince(List<String> fresh) throws Exception
+		{
+			List<String> additions = labels();
+			additions.removeAll(fresh);
+			assertEquals("the same prices from an old score need a warning", 1, additions.size());
+			return additions.get(0);
 		}
 
 		int pinnedItem() throws Exception

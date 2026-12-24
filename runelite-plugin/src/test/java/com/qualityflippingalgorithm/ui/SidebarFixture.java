@@ -12,6 +12,11 @@ import java.util.List;
 import java.util.stream.Collectors;
 import javax.swing.AbstractButton;
 import javax.swing.JLabel;
+import javax.swing.plaf.basic.BasicHTML;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
 
 /** Operate on the visible component tree on the EDT. No game client or display required. */
 public final class SidebarFixture
@@ -24,7 +29,14 @@ public final class SidebarFixture
 	{
 	}
 
-	static void connect(QfaPanel panel)
+	static QfaPanel connected()
+	{
+		QfaPanel panel = new QfaPanel(() -> { }, window -> { }, tier -> { });
+		connect(panel);
+		return panel;
+	}
+
+	public static void connect(QfaPanel panel)
 	{
 		panel.showSession(CONNECTED);
 		try
@@ -35,6 +47,39 @@ public final class SidebarFixture
 		{
 			throw new AssertionError(e);
 		}
+	}
+
+	static void checkTitle(Container root, String name, String tooltipText)
+	{
+		ItemTitle title = visible(root, ItemTitle.class).get(0);
+		List<JLabel> lines = visible(title, JLabel.class);
+		assertEquals(name, lines.stream().map(JLabel::getText)
+			.filter(text -> !text.isEmpty()).collect(Collectors.joining(" ")));
+		for (JLabel line : lines)
+		{
+			assertNull("an item name is never markup",
+				line.getClientProperty(BasicHTML.propertyKey));
+			assertTrue(line.getText(), line.getPreferredSize().width <= line.getWidth());
+			assertTrue(line.getToolTipText().contains(tooltipText));
+		}
+	}
+
+	static JLabel label(Container root, String value)
+	{
+		return visible(root, JLabel.class).stream().filter(label -> value.equals(label.getText())).findFirst()
+			.orElseThrow(() -> new AssertionError("Missing " + value));
+	}
+
+	public static boolean skipVisibleFor(Container root, String item)
+	{
+		return visible(root, AbstractButton.class).stream()
+			.anyMatch(b -> b.getToolTipText() != null && b.getToolTipText().contains(item));
+	}
+
+	public static boolean promptInstructionsVisible(Container root)
+	{
+		return visible(root, JLabel.class).stream()
+			.anyMatch(label -> "gePromptHint".equals(label.getName()) && !label.getText().isBlank());
 	}
 
 	public static List<String> labels(Container root)
@@ -61,7 +106,7 @@ public final class SidebarFixture
 			.orElseThrow(() -> new AssertionError("No accessible control for " + name));
 	}
 
-	static <T> List<T> visible(Container root, Class<T> type)
+	public static <T> List<T> visible(Container root, Class<T> type)
 	{
 		List<T> matches = new ArrayList<>();
 		for (Component child : root.getComponents())

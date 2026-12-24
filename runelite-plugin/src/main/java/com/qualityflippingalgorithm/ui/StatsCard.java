@@ -1,7 +1,6 @@
 package com.qualityflippingalgorithm.ui;
 
 import java.awt.BorderLayout;
-import java.awt.Cursor;
 import java.awt.GridBagConstraints;
 import java.awt.GridBagLayout;
 import java.util.EnumMap;
@@ -13,7 +12,6 @@ import javax.swing.ButtonGroup;
 import javax.swing.JLabel;
 import javax.swing.JPanel;
 import javax.swing.JToggleButton;
-import javax.swing.plaf.basic.BasicButtonUI;
 
 /**
  * The Stats tab renders one slice of the current Character's ledger. Only a
@@ -98,16 +96,8 @@ final class StatsCard extends JPanel
 		profit.set(PanelTheme.signedGp(view.profit), PanelTheme.signColor(view.profit));
 		matched.set(PanelTheme.exact(view.flips));
 		Double rate = view.roi();
-		if (rate == null)
-		{
-			roi.set("—", PanelTheme.DIM);
-			setNote("No buy cost to calculate ROI.");
-		}
-		else
-		{
-			roi.set(PanelTheme.percent(rate), PanelTheme.signColor(rate));
-			setNote(null);
-		}
+		roi.setPercent(rate);
+		setNote(rate == null ? "No buy cost to calculate ROI." : null);
 	}
 
 	private void setNote(@Nullable String text)
@@ -128,17 +118,11 @@ final class StatsCard extends JPanel
 		for (StatsWindow window : List.of(StatsWindow.SESSION, StatsWindow.H1, StatsWindow.H12,
 			StatsWindow.H24, StatsWindow.W1, StatsWindow.ALL))
 		{
-			JToggleButton button = new JToggleButton(window.label());
+			JToggleButton button = PanelTheme.toggle(window.label(), window.help());
 			periods.put(window, button);
-			button.setUI(new BasicButtonUI());
 			button.setBorder(PanelTheme.pad(7, 0, 7, 0));
-			button.setFont(PanelTheme.CONTROL);
-			button.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
-			button.setToolTipText(PanelTheme.tooltip(window.help()));
-			button.setForeground(PanelTheme.TEXT);
 			button.setBackground(PanelTheme.RAISED);
 			button.setOpaque(true);
-			button.setRolloverEnabled(true);
 			button.getModel().addChangeListener(e -> {
 				boolean selected = button.isSelected();
 				button.setForeground(selected ? PanelTheme.INK : PanelTheme.TEXT);

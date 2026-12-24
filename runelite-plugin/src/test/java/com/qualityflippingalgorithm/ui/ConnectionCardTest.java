@@ -24,7 +24,6 @@ import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.List;
 import javax.swing.JLabel;
-import javax.swing.JPanel;
 import javax.swing.SwingUtilities;
 import org.junit.Test;
 
@@ -193,36 +192,50 @@ public class ConnectionCardTest
 	}
 
 	@Test
-	public void everyDisplayedBodyHasATooltipOnTheRenderedLabel()
+	public void recoveryGuidanceAndItsTooltipClearTogetherWhenResolved() throws Exception
 	{
-		ConnectionCard card = new ConnectionCard();
-		JLabel body = (JLabel) ((JPanel) card.getComponent(1)).getComponent(0);
-		for (Phase phase : Phase.values())
-		{
-			for (Outcome outcome : Outcome.values())
+		CharacterDetection assigned = detection("character-detection-response.json");
+		SwingUtilities.invokeAndWait(() -> {
+			ConnectionCard card = new ConnectionCard();
+			String error = "Check <server> & port. Try again.";
+			SessionView invalid = SessionViews.invalid(error);
+			card.show(invalid);
+			JLabel body = SidebarFixture.visible(card, JLabel.class).stream()
+				.filter(label -> error.equals(label.getAccessibleContext().getAccessibleName()))
+				.findFirst().orElseThrow(() -> new AssertionError("the address error is literal text"));
+			List<SessionView> snapshots = List.of(
+				invalid, SessionViews.noOrigin(),
+				SessionViews.awaiting(null), SessionViews.awaiting("https://flip.example/approve"),
+				SessionViews.of(Phase.FINISHING, Outcome.NONE), SessionViews.of(Phase.RESUMING, Outcome.NONE),
+				SessionViews.of(Phase.UNREACHABLE, Outcome.NONE),
+				SessionViews.of(Phase.UNREACHABLE, Outcome.PROTOCOL_FAILED),
+				SessionViews.of(Phase.UNREACHABLE, Outcome.INCOMPATIBLE_SERVER),
+				SessionViews.of(Phase.UNREACHABLE, Outcome.AUTHENTICATION_FAILED),
+				SessionViews.storageFailed(Phase.UNREACHABLE, "Read denied <home> & private directory"),
+				SessionViews.storageFailed(Phase.CONNECTED, "Write denied"),
+				SessionViews.bound(Phase.CONNECTED, "Op", AccountStatus.ACTIVE, DEVICE, null),
+				SessionViews.bound(Phase.DEVICE_CHANGED, "Op", AccountStatus.ACTIVE, DEVICE, OLD_DEVICE),
+				SessionViews.bound(Phase.PAUSED, "Op", AccountStatus.PENDING, DEVICE, null),
+				SessionViews.bound(Phase.PAUSED, "Op", AccountStatus.DISABLED, DEVICE, null),
+				SessionViews.of(Phase.STOPPED, Outcome.NONE),
+				SessionViews.of(Phase.DISCONNECTED, Outcome.LOGOUT_UNCONFIRMED),
+				SessionViews.of(Phase.RECONNECT_REQUIRED, Outcome.SIGNED_OUT));
+			for (SessionView view : snapshots)
 			{
-				SessionView view = phase == Phase.INVALID_ORIGIN
-					? SessionViews.invalid("Use an https:// server address.")
-					: SessionViews.bound(phase, "Op", AccountStatus.ACTIVE, DEVICE, OLD_DEVICE);
-				if (phase == Phase.DISCONNECTED || phase == Phase.RECONNECT_REQUIRED)
-				{
-					view = SessionViews.of(phase, outcome);
-				}
-				Content content = ConnectionCard.describe(view);
 				card.show(view);
-				if (content.visible && content.body != null)
-				{
-					assertTrue(phase + "/" + outcome, body.isVisible());
-					assertEquals(phase + "/" + outcome,
-						PanelTheme.tooltip(PanelTheme.escape(content.body)), body.getToolTipText());
-				}
-				else if (content.visible)
-				{
-					assertFalse(phase + "/" + outcome, body.isVisible());
-					assertNull(phase + "/" + outcome, body.getToolTipText());
-				}
+				assertTrue(view.toString(), SidebarFixture.visible(card, JLabel.class).contains(body));
+				String explanation = body.getAccessibleContext().getAccessibleName();
+				assertFalse(view.toString(), explanation.isBlank());
+				JLabel tip = new JLabel(body.getToolTipText());
+				assertEquals(view.toString(), explanation, tip.getAccessibleContext().getAccessibleName());
 			}
-		}
+
+			card.show(SessionViews.bound(Phase.CONNECTED, "Op", AccountStatus.ACTIVE, DEVICE, null));
+			card.showCharacter(assigned);
+			card.showAccess(access("paid", null, null, null, 3));
+			assertFalse("no remaining account notice", body.isVisible());
+			assertNull("no previous explanation on hover", body.getToolTipText());
+		});
 	}
 
 	@Test

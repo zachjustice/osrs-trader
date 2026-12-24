@@ -11,7 +11,6 @@ import java.awt.Toolkit;
 import java.awt.datatransfer.StringSelection;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Objects;
 import javax.annotation.Nullable;
 import javax.swing.BorderFactory;
 import javax.swing.Box;
@@ -42,8 +41,6 @@ import javax.swing.JTextField;
  */
 public final class ConnectionCard extends JPanel
 {
-	private static final int TEXT_WRAP_PX = 162;
-
 	/** What the card's buttons ask of the session. Called on the EDT; each must hand off at once. */
 	public interface Actions
 	{
@@ -84,7 +81,7 @@ public final class ConnectionCard extends JPanel
 		CONFIRM_CHARACTER("Confirm on website",
 			"Open your Browser to confirm this character on the website. Then return to RuneLite."),
 		CHECK_CHARACTER("Check character",
-			"Ask the server again for the link and access of this character. Use it after you change the character on the website."),
+			"Check this character after a website change or failed check. If the server asks QFA to wait, the check starts after the delay."),
 		UPGRADE(AccessGuide.Remedy.UPGRADE),
 		FIX_PAYMENT(AccessGuide.Remedy.FIX_PAYMENT),
 		MANAGE_CHARACTERS(AccessGuide.Remedy.MANAGE);
@@ -120,6 +117,7 @@ public final class ConnectionCard extends JPanel
 	public enum Context
 	{
 		IDENTIFICATION_PENDING,
+		CHECK_FAILED,
 		UNSUPPORTED_MODE,
 		RESOLVED
 	}
@@ -191,7 +189,17 @@ public final class ConnectionCard extends JPanel
 		{
 			return content;
 		}
-		if (context != Context.RESOLVED || detection == null)
+		if (context == Context.CHECK_FAILED && detection == null)
+		{
+			String note = "QFA could not identify this Character. Check again.";
+			List<Action> actions = new ArrayList<>();
+			actions.add(Action.CHECK_CHARACTER);
+			actions.addAll(content.actions);
+			return new Content(content.visible, "Character check failed",
+				content.body == null ? note : note + " " + content.body,
+				content.account, content.device, null, content.copyableUrl, actions);
+		}
+		if (context == Context.UNSUPPORTED_MODE || context == Context.IDENTIFICATION_PENDING || detection == null)
 		{
 			String note = context == Context.UNSUPPORTED_MODE
 				? "This game mode has a separate economy. Log in on an ordinary world to see advice."
@@ -227,6 +235,10 @@ public final class ConnectionCard extends JPanel
 			{
 				remedies.add(Action.CHECK_CHARACTER);
 			}
+		}
+		if (context == Context.CHECK_FAILED && !remedies.contains(Action.CHECK_CHARACTER))
+		{
+			remedies.add(Action.CHECK_CHARACTER);
 		}
 		String body = note == null ? content.body : content.body == null ? note : content.body + " " + note;
 		List<Action> actions = content.actions;
@@ -455,12 +467,15 @@ public final class ConnectionCard extends JPanel
 	{
 		// Only an in-place renewal retains access to the current Character.
 		// Account names are display text and do not identify this binding.
-		if (!view.canRetainDisplay() || (this.view != null && (!Objects.equals(this.view.origin(), view.origin())
-			|| !Objects.equals(this.view.accountId(), view.accountId())
-			|| !Objects.equals(this.view.deviceId(), view.deviceId()))))
+		String binding = view.displayBinding();
+		if (binding == null || (this.view != null && !binding.equals(this.view.displayBinding())))
 		{
 			detection = null;
 			access = null;
+			if (checkFailed())
+			{
+				context = Context.RESOLVED;
+			}
 		}
 		this.view = view;
 		render();
@@ -487,7 +502,7 @@ public final class ConnectionCard extends JPanel
 		this.detection = detection;
 		CharacterDetection.Character character = detection == null ? null : detection.character();
 		this.access = character == null ? null : character.currentAccess();
-		if (detection != null)
+		if (detection != null || checkFailed())
 		{
 			context = Context.RESOLVED;
 		}
@@ -507,10 +522,15 @@ public final class ConnectionCard extends JPanel
 		}
 	}
 
+	boolean checkFailed()
+	{
+		return context == Context.CHECK_FAILED;
+	}
+
 	public void showGameContext(Context context)
 	{
 		this.context = context;
-		if (context != Context.RESOLVED)
+		if (context == Context.IDENTIFICATION_PENDING || context == Context.UNSUPPORTED_MODE)
 		{
 			detection = null;
 			access = null;
@@ -529,8 +549,8 @@ public final class ConnectionCard extends JPanel
 		{
 			return;
 		}
-		title.setText(wrapped(content.title));
-		body.setText(content.body == null ? "" : wrapped(content.body));
+		title.setText(PanelTheme.wrapped(content.title));
+		body.setText(content.body == null ? "" : PanelTheme.wrapped(content.body));
 		body.setToolTipText(content.body == null ? null : PanelTheme.tooltip(PanelTheme.escape(content.body)));
 		body.setVisible(content.body != null);
 		account.setVisible(content.account != null);
@@ -614,11 +634,6 @@ public final class ConnectionCard extends JPanel
 	private static String html(String text)
 	{
 		return "<html>" + PanelTheme.escape(text) + "</html>";
-	}
-
-	private static String wrapped(String text)
-	{
-		return "<html><div style='width:" + TEXT_WRAP_PX + "px'>" + PanelTheme.escape(text) + "</div></html>";
 	}
 
 	private static JPanel holder(Component child)
