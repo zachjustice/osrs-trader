@@ -17,6 +17,7 @@ import com.qualityflippingalgorithm.api.TransportException;
 import com.qualityflippingalgorithm.auth.SessionView.Phase;
 import com.qualityflippingalgorithm.highlight.QuoteCache;
 import com.qualityflippingalgorithm.PersonalQuotes;
+import com.qualityflippingalgorithm.offers.EvidenceDelivery;
 import com.qualityflippingalgorithm.ui.SidebarFixture;
 import com.google.gson.Gson;
 import com.google.gson.JsonObject;
@@ -52,6 +53,32 @@ public class LateReplyTest extends CharacterHarness
 		pollReplies.remove(0).onFailure(new IOException("offline"));
 		flushEdt();
 		assertEquals("a failed list cannot duplicate the Quote", 1, quoteReplies.size());
+	}
+
+	@Test
+	public void acceptedHistoryQueuedBeforeRenewalRetiresTheOpenQuote() throws Exception
+	{
+		QuoteCache highlighter = openPricedNatureRune();
+		SessionAuthorization issued = h.session.authorization();
+		var constructor = EvidenceDelivery.Status.class.getDeclaredConstructor(
+			EvidenceDelivery.Outcome.class, SessionAuthorization.class, int.class, int.class, boolean.class);
+		constructor.setAccessible(true);
+		EvidenceDelivery.Status status = constructor.newInstance(EvidenceDelivery.Outcome.DELIVERED, issued, 0, 0, true);
+		Method receive = plugin.getClass().getDeclaredMethod("onEvidenceStatus", EvidenceDelivery.Status.class);
+		receive.setAccessible(true);
+		FutureTask<Object> accepted = new FutureTask<>(() -> receive.invoke(plugin, status));
+		FutureTask<Void> renew = new FutureTask<>(() -> {
+			SwingUtilities.invokeLater(accepted);
+			h.session.reportUnauthorized(issued);
+			h.until(v -> v.phase() == Phase.CONNECTED && h.refreshes.get() == 1);
+			assertNotNull("renewal keeps the price until history changes", highlighter.get(561));
+			return null;
+		});
+		SwingUtilities.invokeLater(renew);
+		renew.get(10, TimeUnit.SECONDS);
+		accepted.get(10, TimeUnit.SECONDS);
+		assertNull("the allocation predates accepted history", highlighter.get(561));
+		assertEquals(1, quoteReplies.size());
 	}
 
 	@Test

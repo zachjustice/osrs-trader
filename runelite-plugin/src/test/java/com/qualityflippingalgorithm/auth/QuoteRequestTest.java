@@ -1,11 +1,15 @@
 package com.qualityflippingalgorithm.auth;
 
+import com.google.gson.Gson;
+import com.qualityflippingalgorithm.GeContext;
 import com.qualityflippingalgorithm.PersonalQuotes;
+import com.qualityflippingalgorithm.api.RecommendationSet;
 import com.qualityflippingalgorithm.api.TransportException;
 import com.qualityflippingalgorithm.highlight.QuoteCache;
 import com.qualityflippingalgorithm.ui.SidebarFixture;
 import java.io.IOException;
 import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.time.Duration;
 import javax.swing.SwingUtilities;
 import org.junit.Test;
@@ -24,6 +28,38 @@ public class QuoteRequestTest extends CharacterHarness
 			SidebarFixture.button(root, "Trade").doClick(0);
 		});
 		callOnEdt("renderCurrentCandidate");
+	}
+
+	@Test
+	public void aReleasedAllocationCannotFillTheOpenBuyWhileRefreshIsPendingOrFailed() throws Exception
+	{
+		set("priceClock", java.time.Clock.fixed(java.time.Instant.ofEpochMilli(1787273010123L), java.time.ZoneOffset.UTC));
+		connectSidebar();
+		answerTradeAndStats();
+		OfferSetup.buy(plugin, 555);
+		Method price = plugin.getClass().getDeclaredMethod("promptValue", GeContext.class);
+		price.setAccessible(true);
+		assertEquals(4, price.invoke(plugin, get("geContext")));
+
+		refreshSidebar();
+		assertEquals(0, price.invoke(plugin, get("geContext")));
+		assertFalse(waterRuneSkipVisible());
+		assertTrue(sidebarLabels().contains("48,000 gp"));
+		assertFalse(promptInstructionsVisible());
+		OfferSetup.view(plugin, -1);
+		assertTrue(sidebarLabels().contains("48,000 gp"));
+		OfferSetup.buy(plugin, 555);
+		pollReplies.remove(0).onFailure(new TransportException(TransportException.Kind.MALFORMED_RESPONSE,
+			200, -1, "unreadable answer"));
+		flushEdt();
+		assertEquals(0, price.invoke(plugin, get("geContext")));
+		assertTrue(quoteReplies.isEmpty());
+
+		refreshSidebar();
+		pollReplies.remove(0).onSuccess(new Gson().fromJson(recommendationsJson(), RecommendationSet.class));
+		flushEdt();
+		assertEquals(4, price.invoke(plugin, get("geContext")));
+		assertTrue(waterRuneSkipVisible());
 	}
 
 	@Test

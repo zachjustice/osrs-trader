@@ -952,16 +952,19 @@ public class QfaPlugin extends Plugin
 			&& session.isCurrent(status.authorization()))
 		{
 			panel.showUnresolvedEvidence(status.unresolved());
-			if (status.acceptedChanges())
+		}
+		// A bearer renewal can land while verified history waits on the EDT.
+		// The new bearer still shares this binding's holdings and buy limits.
+		if (status.acceptedChanges() && session != null && session.isCurrentBinding(status.authorization()))
+		{
+			invalidatePersonalContext();
+			recheckCapacity();
+			adviceRefreshPending.set(true);
+			if (panel != null)
 			{
-				// The server's holdings and buy-limit estimate may have moved.
-				invalidatePersonalContext();
-				recheckCapacity();
-				adviceRefreshPending.set(true);
 				onPersonalQuoteChanged();
 			}
 		}
-		// A bearer renewal can land while this notification waits on the EDT.
 		PersonalPortfolio portfolio = personalPortfolio;
 		if (portfolio != null && status.acceptedChanges() && status.authorization() != null)
 		{
@@ -3034,6 +3037,10 @@ public class QfaPlugin extends Plugin
 			return null;
 		}
 		ShortlistItem matched = findCandidateByItemId(screen.itemId);
+		if (matched != null && TradeDisplay.referenceOnly(screen, session.pin()))
+		{
+			return null;
+		}
 		if (matched != null && !isStale(shortlistScoreTime, priceClock.millis()))
 		{
 			return new ViewingPricing(matched.getBuy(), matched.getSell(),
@@ -3346,6 +3353,7 @@ public class QfaPlugin extends Plugin
 			case LOADING: panel.showViewingQuoteLoading(screen.itemId); return;
 			case UNAVAILABLE: panel.showViewingQuoteUnavailable(screen.itemId, failure); return;
 			case VIEW_ITEM: panel.showViewingCandidate(matched); return;
+			case VIEW_PREVIOUS_ITEM: panel.showDroppedCandidate(matched, null); return;
 			case VIEW_QUOTE: panel.showViewingQuote(quote); return;
 			case VIEW_PREVIOUS: panel.showPreviousViewingQuote(quote, lastQuoteFailure(screen.itemId)); return;
 			case PENDING: panel.showRecommendationsPending(); return;

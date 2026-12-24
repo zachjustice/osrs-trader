@@ -22,7 +22,7 @@ final class TradeDisplay
 	{
 		DISCONNECTED, UNSUPPORTED, CONFIRM, INACTIVE, IDENTIFYING,
 		EXHAUSTED, GUIDANCE, SALE, SALE_PENDING, ALLOCATED_SALE,
-		LOADING, UNAVAILABLE, VIEW_ITEM, VIEW_QUOTE, VIEW_PREVIOUS,
+		LOADING, UNAVAILABLE, VIEW_ITEM, VIEW_PREVIOUS_ITEM, VIEW_QUOTE, VIEW_PREVIOUS,
 		PENDING, FULL, EMPTY, SEARCH, ALTERNATIVES, BUY, PREVIOUS, QUOTE, PREVIOUS_QUOTE
 	}
 
@@ -71,6 +71,12 @@ final class TradeDisplay
 		return identifying ? Card.IDENTIFYING : null;
 	}
 
+	/** Refresh retains the list for display and lookup deduplication, but releases its buy allocations. */
+	static boolean referenceOnly(GeContext screen, @Nullable RecommendationSession.Pin pin)
+	{
+		return !screen.isSale() && pin == null;
+	}
+
 	static TradeDisplay choose(@Nullable Card blocked, AdviceMode advice, GeContext screen,
 		ShortlistDisplay list, @Nullable RecommendationSession.Pin pin, boolean previewing,
 		List<ShortlistItem> items, @Nullable Double listTime, @Nullable ItemQuote quote,
@@ -112,7 +118,11 @@ final class TradeDisplay
 					id, null, matched || valid ? score : null, null);
 			}
 			Card card;
-			if (!matched && !quoted)
+			if (matched && referenceOnly(screen, pin))
+			{
+				card = Card.VIEW_PREVIOUS_ITEM;
+			}
+			else if (!matched && !quoted)
 			{
 				card = failure == null ? Card.LOADING : Card.UNAVAILABLE;
 			}
