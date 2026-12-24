@@ -27,16 +27,12 @@ import com.qualityflippingalgorithm.ui.TradeHorizonTier;
 import com.google.gson.Gson;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
-import java.io.BufferedReader;
 import java.io.File;
 import java.lang.reflect.Constructor;
 import java.io.IOException;
-import java.io.InputStreamReader;
 import java.lang.reflect.Method;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
@@ -899,40 +895,32 @@ public class CharacterChangeTest extends CharacterHarness
 			lock = files.filter(path -> path.getFileName().toString().equals("account-character-binding.lock"))
 				.findFirst().orElseThrow(AssertionError::new);
 		}
-		Path java = Paths.get(System.getProperty("java.home"), "bin", "java");
-		Process holder = new ProcessBuilder(java.toString(), "-cp", System.getProperty("java.class.path"),
-			AccountBindingLockHolder.class.getName(), lock.toString()).redirectErrorStream(true).start();
 		ExecutorService client = Executors.newSingleThreadExecutor();
 		try
 		{
-			BufferedReader output = new BufferedReader(new InputStreamReader(holder.getInputStream(), StandardCharsets.UTF_8));
-			assertEquals("LOCKED", output.readLine());
-			// B has no partition here yet, so opening it takes the lock.
-			api.setDetectedCharacter(CHARACTER_B);
-			Future<?> login = client.submit(() -> {
-				try
-				{
-					logIn(CHARACTER_B_HASH);
-				}
-				catch (Exception e)
-				{
-					throw new AssertionError(e);
-				}
-			});
-			login.get(2, TimeUnit.SECONDS);
-			assertFalse("the gate stays closed during contention", tracker.characterVerified());
-			assertEquals(0, count("recommendations"));
-			holdClientChecks = true;
-			holder.getOutputStream().close();
-			assertTrue(holder.waitFor(5, TimeUnit.SECONDS));
-			long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-			while (clientChecks.isEmpty() && System.nanoTime() < deadline)
+			try (HeldLock ignored = HeldLock.start(AccountBindingLockHolder.class, lock.toString()))
 			{
-				Thread.sleep(20);
+				// B has no partition here yet, so opening it takes the lock.
+				api.setDetectedCharacter(CHARACTER_B);
+				Future<?> login = client.submit(() -> {
+					try
+					{
+						logIn(CHARACTER_B_HASH);
+					}
+					catch (Exception e)
+					{
+						throw new AssertionError(e);
+					}
+				});
+				login.get(2, TimeUnit.SECONDS);
+				assertFalse("the gate stays closed during contention", tracker.characterVerified());
+				assertEquals(0, count("recommendations"));
+				holdClientChecks = true;
 			}
-			assertFalse("retry returns through the client-thread callback", clientChecks.isEmpty());
+			Runnable oldRetry = clientChecks.pollFirst(5, TimeUnit.SECONDS);
+			assertTrue("retry returns through the client-thread callback", oldRetry != null);
 			assertFalse("recording waits for that callback", tracker.isRecording());
-			Runnable oldRetry = clientChecks.get(0);
+			clientChecks.addFirst(oldRetry);
 			holdClientChecks = false;
 			runClientChecks();
 			assertTrue("recording resumes without another login", tracker.isRecording());
@@ -946,7 +934,6 @@ public class CharacterChangeTest extends CharacterHarness
 		}
 		finally
 		{
-			holder.destroyForcibly();
 			client.shutdownNow();
 		}
 	}

@@ -51,6 +51,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
+import java.util.concurrent.LinkedBlockingDeque;
 import java.util.concurrent.Executors;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.ScheduledExecutorService;
@@ -133,7 +134,7 @@ public abstract class CharacterHarness
 	final List<FlipApiClient.LastBuyPriceCallback> lastBuyReplies = new ArrayList<>();
 	int slotReads;
 	volatile boolean holdClientChecks;
-	final List<Runnable> clientChecks = Collections.synchronizedList(new ArrayList<>());
+	final LinkedBlockingDeque<Runnable> clientChecks = new LinkedBlockingDeque<>();
 
 	@Before
 	public void setUp() throws Exception
@@ -646,12 +647,8 @@ public abstract class CharacterHarness
 
 	void runClientChecks()
 	{
-		List<Runnable> ready;
-		synchronized (clientChecks)
-		{
-			ready = new ArrayList<>(clientChecks);
-			clientChecks.clear();
-		}
+		List<Runnable> ready = new ArrayList<>();
+		clientChecks.drainTo(ready);
 		for (Runnable task : ready) task.run();
 	}
 
