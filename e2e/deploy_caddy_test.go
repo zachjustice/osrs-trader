@@ -753,12 +753,14 @@ func TestCaddyCarriesRequestsAcrossAFlipWebRestart(t *testing.T) {
 		resp.Body.Close()
 		return resp.StatusCode, string(body), err
 	}
+	probe := px.newClient(false)
+	defer probe.CloseIdleConnections()
 	// The whole mix answers 200 before the restart, once the first
 	// generation is in.
 	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(100 * time.Millisecond) {
 		ready := true
 		for _, c := range append(reads, recommend) {
-			if status, body, err := send(ctx, px.client, c); err != nil || status != http.StatusOK {
+			if status, body, err := send(ctx, probe, c); err != nil || status != http.StatusOK {
 				ready = false
 				if time.Now().After(deadline) {
 					t.Fatalf("%s %s before the restart = %d, %v; want 200: %s", c.method, c.path, status, err, body)
@@ -816,14 +818,14 @@ func TestCaddyCarriesRequestsAcrossAFlipWebRestart(t *testing.T) {
 	for n := 1; n <= 2; n++ {
 		// Caddy acknowledges the headers when it starts buffering the body.
 		// A client-side write alone would not prove the proxy received it.
-		received := make(chan struct{}, 1)
+		received := make(chan struct{})
 		result := make(chan error, 1)
 		web = web.RestartDuring(t, func() {
-			trace := &httptrace.ClientTrace{Got100Continue: func() { received <- struct{}{} }}
+			trace := &httptrace.ClientTrace{Got100Continue: sync.OnceFunc(func() { close(received) })}
 			clients.Add(1)
 			go func() {
 				defer clients.Done()
-				status, body, err := send(httptrace.WithClientTrace(ctx, trace), px.client, recommend)
+				status, body, err := send(httptrace.WithClientTrace(ctx, trace), probe, recommend)
 				if err == nil && status != http.StatusOK {
 					err = fmt.Errorf("POST recommendations = %d: %s", status, body)
 				}
