@@ -119,7 +119,7 @@ import okhttp3.OkHttpClient;
 @Slf4j
 @PluginDescriptor(
 	name = "Quality Flipping Algorithm (QFA)",
-	internalName = "flip-copilot",
+	internalName = "quality-flipping-algorithm",
 	description = "Grand Exchange advice for manual offers. $1 a month or 100 free recommendations a week for one character. Only suggested buys you place count. Extra characters require a paid plan.",
 	tags = {"grand exchange", "flipping", "trading"}
 )

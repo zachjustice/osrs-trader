@@ -437,7 +437,7 @@ and spends real Wiki fetches, so run it deliberately:
 ```sh
 cd e2e
 export FLIP_LOAD_ADMIN_EMAIL=you@example.com FLIP_LOAD_ADMIN_PASSWORD='…'
-go run ./tools/load -url https://flip.zachjustice.dev -ssh root@HOST -out load-production.md
+go run ./tools/load -url https://qfaplugin.online -ssh root@HOST -out load-production.md
 ```
 
 - `-ssh` (root, key-based) provisions the Test Accounts on the host and takes
@@ -474,7 +474,7 @@ through an ssh alias in your own `~/.ssh/config` (default `flipprod`):
 
 ```
 Host flipprod
-  HostName flip.zachjustice.dev
+  HostName flip.zachjustice.dev  # pinned SSH destination stays separate from the public URL
   User root
   BatchMode yes
   ControlMaster auto
@@ -548,7 +548,7 @@ Last, clean up and check that the host is back as it was:
 
 ```sh
 ssh flipprod 'tmux kill-session -t flipload; rm -rf /root/flip-load'
-ssh flipprod 'systemctl is-active flip-web flip-scorer flip-backup.timer; curl -s -o /dev/null -w "%{http_code}\n" https://flip.zachjustice.dev/health'
+ssh flipprod 'systemctl is-active flip-web flip-scorer flip-backup.timer; curl -s -o /dev/null -w "%{http_code}\n" https://qfaplugin.online/health'
 ssh flipprod 'ps -eo pid,etime,args | grep -E "[f]lip-load|[l]oad-production" || echo clean'
 ssh -O exit flipprod
 ```

@@ -14,9 +14,19 @@ Each additional $1 monthly or $10 annually adds two Characters, up to seven.
 
 ## Connect
 
-Set **Server address** to
-`https://flip.zachjustice.dev` or a trusted development server. Choose
+The server starts blank. Set **Server address** to
+`https://qfaplugin.online` or a trusted development server. Choose
 **Connect**, sign in through your browser and approve the device.
+
+Changing servers or upgrading from a development build that used
+`.runelite/plugin-data/flip-copilot`? Before upgrading, let all
+queued offers upload and confirm their receipt in History. If any are
+missing, keep the connection and queue intact until resolved. Then log out
+of QFA in the sidebar, install the new build if needed, change **Server address** as above and choose
+**Connect**. Sign in again and approve the same account. Never copy saved
+credentials or move queued offers between servers. The new build leaves
+the previous folder untouched. If uploads remain there, use the previous
+build and original server to finish syncing before continuing.
 
 QFA checks tax rules with the configured server even before you connect.
 The server sees your IP address. During Connect, a temporary listener on
@@ -32,7 +42,7 @@ QFA saves a refresh credential per server and queues offer records on disk.
 After restart it can resume automatically and detect other Characters.
 Queued records can upload even at the game login screen. Log out of the
 plugin to disconnect. To remove local data, close
-all RuneLite windows and remove only `.runelite/plugin-data/flip-copilot`.
+all RuneLite windows and remove only `.runelite/plugin-data/quality-flipping-algorithm`.
 This removes saved connections and queued offers for all users of that folder.
 
 ## Place an offer

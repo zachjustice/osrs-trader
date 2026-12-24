@@ -58,7 +58,7 @@ cd e2e && FLIP_BIN=$PWD/../bin/flip go test ./...
 - **Merging to `main` deploys to production** (live Stripe, real Accounts)
   once CI passes, including unattended `ticket-afk.sh` merges
   ([pushed deploys](docs/deployment.md#pushed-deploys)).
-- **Production** is https://flip.zachjustice.dev. The maintainer is its only
+- **Production** is https://qfaplugin.online. The maintainer is its only
   user: run authorized load tests on demand unless told a time. For manual QA,
   `cd e2e && go run ./tools/qa` starts a disposable local deployment with the
   production configuration (`flip web` has no test mode).

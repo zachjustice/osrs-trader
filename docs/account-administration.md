@@ -171,7 +171,7 @@ Run these commands after success or a rolled-back action:
 ```sh
 systemctl start flip-web
 curl --fail --silent --show-error --retry 10 --retry-delay 1 \
-  --max-time 5 -o /dev/null https://flip.zachjustice.dev/login
+  --max-time 5 -o /dev/null https://qfaplugin.online/login
 ```
 
 If `curl` fails, inspect the unit; keep secret values out of shared notes:

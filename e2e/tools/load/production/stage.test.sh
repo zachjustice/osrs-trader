@@ -23,7 +23,7 @@ STUB
 # /health answers HEALTH_CODE (default 200), as curl's -w '%{http_code}' prints it.
 cat > "$WORK/bin/curl" <<'STUB'
 #!/usr/bin/env bash
-[[ " $* " == *" https://flip.zachjustice.dev/health "* ]] || exit 99
+[[ " $* " == *" https://qfaplugin.online/health "* ]] || exit 99
 printf '%s' "${HEALTH_CODE:-200}"
 STUB
 # Only the release link is stubbed; anything else is the real readlink.

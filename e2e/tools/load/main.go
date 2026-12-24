@@ -10,7 +10,7 @@
 //	go run ./tools/load                    # the full rehearsal (about 45 minutes)
 //	go run ./tools/load -smoke             # a few minutes, proving the harness works
 //	go run ./tools/load -out report.md     # also write the report to a file
-//	go run ./tools/load -url https://flip.zachjustice.dev -ssh root@HOST
+//	go run ./tools/load -url https://qfaplugin.online -ssh root@HOST
 //
 // It is an operator-run rehearsal, not part of the automated suite: its
 // numbers mean something only on the declared hardware (docs/deployment.md).
@@ -40,7 +40,7 @@ func main() {
 	flag.DurationVar(&opts.Warmup, "warmup", opts.Warmup, "representative warm-up before the soak")
 	flag.DurationVar(&opts.Soak, "soak", opts.Soak, "representative soak after warm-up (must be positive)")
 	flag.IntVar(&opts.TickSeconds, "tick-seconds", opts.TickSeconds, "scheduler interval (FLIP_MARKET_TICK_SECONDS); with -url, must match the host's")
-	flag.StringVar(&opts.RemoteURL, "url", "", "load this running host instead of a local deployment, e.g. https://flip.zachjustice.dev")
+	flag.StringVar(&opts.RemoteURL, "url", "", "load this running host instead of a local deployment, e.g. https://qfaplugin.online")
 	flag.StringVar(&opts.SSH, "ssh", "", "with -url: root SSH destination for host-side measures and Test Account provisioning")
 	flag.StringVar(&opts.AccountsFile, "accounts-file", "", "with -url: flip accounts create-test output to sign in with, instead of provisioning over -ssh")
 	flag.StringVar(&opts.WikiCorpus, "wiki", "", "local run: serve this Wiki corpus (testdata/wiki's layout) instead of the e2e one")
