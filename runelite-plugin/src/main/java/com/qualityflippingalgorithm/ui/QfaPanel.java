@@ -109,9 +109,7 @@ public class QfaPanel extends PluginPanel
 	/** Item Search focuses one candidate. Its price target and assumptions stay in the disclosure. */
 	public void showSearch(ShortlistItem focus, List<ShortlistItem> items, Consumer<ShortlistItem> open)
 	{
-		showCandidate(focus);
-		sellAt.setVisible(false);
-		details.showEstimate(focus, taxConfigCache == null ? null : taxConfigCache.get());
+		showCandidate(focus, true);
 		fillHint.setVisible(false);
 		List<ShortlistItem> others = new ArrayList<>(items);
 		others.removeIf(item -> item.getItemId() == focus.getItemId());
@@ -334,8 +332,18 @@ public class QfaPanel extends PluginPanel
 	/** The item currently pinned to the trade card (see QfaPlugin's RecommendationSession). */
 	public void showCandidate(ShortlistItem item)
 	{
+		showCandidate(item, false);
+	}
+
+	private void showCandidate(ShortlistItem item, boolean compact)
+	{
 		renderTrade(view(item), "Recommended buy", PanelTheme.BID,
 			"QFA recommends this item. Open a buy offer for it.", null);
+		sellAt.setVisible(!compact);
+		if (compact || item.getSlotHours() > 0)
+		{
+			details.showEstimate(item, taxConfigCache == null ? null : taxConfigCache.get(), compact);
+		}
 	}
 
 	/** Keep the pin's prices for reference while its on-demand Quote has no answer. */
@@ -412,6 +420,10 @@ public class QfaPanel extends PluginPanel
 	{
 		renderTrade(view(item), "Open offer", PanelTheme.GOLD,
 			"You have an offer screen open for this item. The panel shows prices for that item.", null);
+		if (item.getSlotHours() > 0)
+		{
+			details.showEstimate(item, taxConfigCache == null ? null : taxConfigCache.get(), false);
+		}
 	}
 
 	/**

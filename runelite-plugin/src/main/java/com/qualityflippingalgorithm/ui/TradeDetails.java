@@ -145,8 +145,9 @@ final class TradeDetails extends JPanel
 		return heading;
 	}
 
-	void showEstimate(ShortlistItem item, @Nullable TaxConfig config)
+	void showEstimate(ShortlistItem item, @Nullable TaxConfig config, boolean includeTarget)
 	{
+		target.setVisible(includeTarget);
 		target.setAmount(item.getSell(), PanelTheme.ASK);
 		bought.setNumber(Math.round(item.getExpectedBought()), PanelTheme.TEXT);
 		sold.setNumber(Math.round(item.getExpectedSold()), PanelTheme.TEXT);
