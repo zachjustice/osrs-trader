@@ -57,8 +57,34 @@ public class PriceHistoryOverlayTest
 		java.lang.reflect.Constructor<MouseManager> constructor =
 			MouseManager.class.getDeclaredConstructor(RuneLiteConfig.class);
 		constructor.setAccessible(true);
-		mouse = constructor.newInstance((RuneLiteConfig) null);
+		mouse = constructor.newInstance(new RuneLiteConfig() {});
 		overlay.start(mouse);
+	}
+
+	@Test
+	public void overrideKeepsTimeLabelsInsideTheFixedCanvas()
+	{
+		mode = PriceHistoryMode.OVERRIDE;
+		competitors.add(new OfferGraphChartOverlay());
+		history.update();
+		int line = render().getHeight();
+
+		// The oversized image exposes pixels that the 503px fixed canvas would clip.
+		int chatBottom = screen.chatboxBounds.y + screen.chatboxBounds.height - OfferScreen.CHAT_BUTTONS_HEIGHT;
+		int lastInk = -1;
+		for (int y = chatBottom - line; y < canvas.getHeight(); y++)
+		{
+			for (int x = 1; x < screen.chatboxBounds.width; x++)
+			{
+				if (canvas.getRGB(x, y) != canvas.getRGB(0, y))
+				{
+					lastInk = y;
+					break;
+				}
+			}
+		}
+		assertTrue("missing time labels", lastInk >= 0);
+		assertTrue("time labels extend to y=" + lastInk, lastInk < 503);
 	}
 
 	@Test
@@ -107,7 +133,27 @@ public class PriceHistoryOverlayTest
 	}
 
 	@Test
-	public void nativeMenuEventsBypassUnderlyingPriceListener()
+	public void nativeMenuPreservesRuneLiteBlockingExtraButtons()
+	{
+		mode = PriceHistoryMode.OVERRIDE;
+		competitors.add(new OfferGraphChartOverlay());
+		history.update();
+		screen.menu = menu(new Rectangle(150, 360, 110, 60));
+		render();
+		// Headless AWT does not allow constructing events with button numbers above 3.
+		MouseEvent sideButton = new MouseEvent(new Canvas(), MouseEvent.MOUSE_PRESSED, 0, 0, 200, 400, 1, false)
+		{
+			@Override
+			public int getButton()
+			{
+				return 4;
+			}
+		};
+		assertTrue(mouse.processMousePressed(sideButton).isConsumed());
+	}
+
+	@Test
+	public void nativeMenuEventsBypassUnderlyingPriceListenerEvenAfterSelectionClosesMenu()
 	{
 		mode = PriceHistoryMode.OVERRIDE;
 		competitors.add(new OfferGraphChartOverlay());
@@ -147,10 +193,17 @@ public class PriceHistoryOverlayTest
 		assertFalse(nativePress.isConsumed());
 		assertEquals(new java.awt.Point(200, 400), nativePress.getPoint());
 		assertEquals(MouseEvent.BUTTON1, nativePress.getButton());
+		screen.menu = null;
+		render();
+		// A second button can be pressed on the graph before the menu button lifts.
+		assertTrue(mouse.processMousePressed(new MouseEvent(new Canvas(), MouseEvent.MOUSE_PRESSED,
+			0, 0, 200, 400, 1, false, MouseEvent.BUTTON3)).isConsumed());
 		assertFalse(mouse.processMouseReleased(new MouseEvent(new Canvas(), MouseEvent.MOUSE_RELEASED,
 			0, 0, 200, 400, 1, false, MouseEvent.BUTTON1)).isConsumed());
 		assertFalse(mouse.processMouseClicked(new MouseEvent(new Canvas(), MouseEvent.MOUSE_CLICKED,
 			0, 0, 200, 400, 1, false, MouseEvent.BUTTON1)).isConsumed());
+		assertTrue(received.isEmpty());
+		assertTrue(mouse.processMousePressed(press(200, 400)).isConsumed());
 		assertTrue(received.isEmpty());
 	}
 
@@ -206,6 +259,7 @@ public class PriceHistoryOverlayTest
 			graphics.dispose();
 			render();
 			assertEquals(cleanPixel, canvas.getRGB(200, 400));
+			assertEquals("cover the chart below the plot", canvas.getRGB(0, 495), canvas.getRGB(200, 495));
 			assertTrue(mouse.processMousePressed(press(200, 495)).isConsumed());
 			mouse.processMousePressed(press(200, 400));
 			mouse.processMouseClicked(new MouseEvent(new Canvas(), MouseEvent.MOUSE_CLICKED,
@@ -408,7 +462,8 @@ public class PriceHistoryOverlayTest
 		render();
 
 		assertTrue(mouse.processMousePressed(press(200, 400)).isConsumed());
-		assertTrue(mouse.processMouseReleased(press(200, 400)).isConsumed());
+		assertTrue(mouse.processMouseReleased(new MouseEvent(new Canvas(), MouseEvent.MOUSE_RELEASED,
+			0, 0, 200, 400, 1, false, MouseEvent.BUTTON1)).isConsumed());
 		assertFalse("the chat tab buttons stay clickable", mouse.processMousePressed(press(200, 495)).isConsumed());
 		assertFalse("the GE interface above stays clickable", mouse.processMousePressed(press(200, 300)).isConsumed());
 	}

@@ -80,12 +80,12 @@ public class OtherPriceGraphs
 		return claimed ? Conflict.FLIPPING_UTILITIES : Conflict.NONE;
 	}
 
-	static void coverFlippingUtilities(Rectangle area)
+	static Rectangle flippingUtilitiesCoverage(Rectangle area)
 	{
 		// The chart starts 5px down, draws up to 210px including padding,
 		// then strokes the bottom edge. Cover its price targets too.
 		int chartHeight = Math.min(area.height + OfferScreen.CHAT_BUTTONS_HEIGHT, 210);
-		area.height = Math.max(area.height, chartHeight + 6);
+		return new Rectangle(area.x, area.y, area.width, Math.max(area.height, chartHeight + 6));
 	}
 
 	static boolean offerChartEnabled(boolean active, @Nullable String stored)

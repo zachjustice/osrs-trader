@@ -172,18 +172,15 @@ public class ChatboxPriceHistory
 			return null;
 		}
 		boolean coversChart = other == OtherPriceGraphs.Conflict.FLIPPING_UTILITIES;
-		if (coversChart)
-		{
-			OtherPriceGraphs.coverFlippingUtilities(area);
-		}
 		PriceHistoryRange range = selectedRange.get();
 		return new Frame(area, coversChart, view.generation, range, view.snapshot(range));
 	}
 
-	/** The Chatbox area and the snapshot, null while loading. */
+	/** Only the background and input guard extend past the chat lines to cover another chart. */
 	static final class Frame
 	{
 		final Rectangle area;
+		final Rectangle coverage;
 		final boolean coversChart;
 		final long generation;
 		final PriceHistoryRange range;
@@ -194,6 +191,7 @@ public class ChatboxPriceHistory
 			@Nullable PriceSnapshot snapshot)
 		{
 			this.area = area;
+			this.coverage = coversChart ? OtherPriceGraphs.flippingUtilitiesCoverage(area) : area;
 			this.coversChart = coversChart;
 			this.generation = generation;
 			this.range = range;

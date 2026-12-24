@@ -13,7 +13,9 @@ import java.awt.geom.Path2D;
 import java.awt.geom.Point2D;
 import java.time.ZoneId;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import javax.inject.Inject;
 import javax.inject.Singleton;
 import net.runelite.api.Client;
@@ -31,7 +33,8 @@ import net.runelite.client.ui.overlay.OverlayPosition;
  * It never touches a widget, so native titles and Suggestion lines are
  * untouched; it only draws while no prompt is open. Hovering shows the
  * nearest interval's time and both prices in place of the legend, keeping
- * the full plot visible. Native menus and submenus keep their clicks,
+ * the full plot visible. Native menus and submenus keep the release
+ * and click even if a selection closes the menu on press,
  * bypassing later plugin listeners when covering Flipping Utilities.
  * Other mouse presses inside the graph are consumed, so
  * the Flipping Utilities chart underneath cannot set an offer price.
@@ -58,27 +61,68 @@ public class PriceHistoryOverlay extends Overlay
 	// The area drawn last frame, read by the mouse listener on the AWT thread.
 	private volatile Controls drawn;
 	private MouseManager mouse;
+	private MouseAdapter clickGuard;
 
-	private final MouseAdapter clickGuard = new MouseAdapter()
+	private enum PressOwner { GAME, GRAPH }
+
+	private final class ClickGuard extends MouseAdapter
 	{
+		// AWT only. A drag can omit the click, so each press replaces the previous owner.
+		private final Map<Integer, PressOwner> presses = new HashMap<>();
+
 		@Override
 		public MouseEvent mousePressed(MouseEvent event)
 		{
-			return route(event);
+			return route(event, null);
 		}
 
 		@Override
 		public MouseEvent mouseReleased(MouseEvent event)
 		{
-			return route(event);
+			return route(event, presses.get(event.getButton()));
 		}
 
 		@Override
 		public MouseEvent mouseClicked(MouseEvent event)
 		{
-			return route(event);
+			return route(event, presses.remove(event.getButton()));
 		}
-	};
+
+		private MouseEvent route(MouseEvent event, PressOwner owner)
+		{
+			// MouseManager still calls its first listener for blocked extra buttons.
+			if (event.isConsumed())
+			{
+				return event;
+			}
+			Controls controls = drawn;
+			java.awt.Point point = event.getPoint();
+			boolean inside = controls != null && controls.frame.coverage.contains(point);
+			int button = event.getButton();
+			if (owner == null)
+			{
+				owner = inside && !controls.onMenu(point) ? PressOwner.GRAPH : PressOwner.GAME;
+			}
+			if (event.getID() == MouseEvent.MOUSE_PRESSED)
+			{
+				presses.put(button, owner);
+			}
+			if (!inside)
+			{
+				return event;
+			}
+			if (owner == PressOwner.GAME)
+			{
+				return controls.frame.coversChart ? new NativeMenuEvent(event) : event;
+			}
+			event.consume();
+			if (event.getID() == MouseEvent.MOUSE_PRESSED && button == MouseEvent.BUTTON1)
+			{
+				selectRange(controls, point);
+			}
+			return event;
+		}
+	}
 
 	@Inject
 	public PriceHistoryOverlay(Client client, ChatboxPriceHistory history)
@@ -123,44 +167,28 @@ public class PriceHistoryOverlay extends Overlay
 		}
 		if (drawn == null && controls != null)
 		{
+			clickGuard = new ClickGuard();
 			mouse.registerMouseListener(client.isStretchedEnabled() ? 1 : 0, clickGuard);
 		}
 		else if (drawn != null && controls == null)
 		{
 			mouse.unregisterMouseListener(clickGuard);
+			clickGuard = null;
 		}
 		drawn = controls;
 		return controls != null;
 	}
 
-	private MouseEvent route(MouseEvent event)
+	private void selectRange(Controls controls, java.awt.Point point)
 	{
-		Controls controls = drawn;
-		java.awt.Point point = event.getPoint();
-		if (controls == null || !controls.frame.area.contains(point))
+		for (PriceHistoryRange range : PriceHistoryRange.values())
 		{
-			return event;
-		}
-		for (Rectangle menu : controls.menus)
-		{
-			if (menu.contains(point))
+			if (controls.button(range).contains(point))
 			{
-				return controls.frame.coversChart ? new NativeMenuEvent(event) : event;
+				history.selectRange(controls.frame, range);
+				break;
 			}
 		}
-		event.consume();
-		if (event.getID() == MouseEvent.MOUSE_PRESSED && event.getButton() == MouseEvent.BUTTON1)
-		{
-			for (PriceHistoryRange range : PriceHistoryRange.values())
-			{
-				if (controls.button(range).contains(point))
-				{
-					history.selectRange(controls.frame, range);
-					break;
-				}
-			}
-		}
-		return event;
 	}
 
 	// RuneLite 1.13.10 MouseManager checks isConsumed once after each listener,
@@ -227,7 +255,7 @@ public class PriceHistoryOverlay extends Overlay
 			return null;
 		}
 		graphics.setColor(BACKGROUND);
-		graphics.fill(area);
+		graphics.fill(frame.coverage);
 		for (PriceHistoryRange range : PriceHistoryRange.values())
 		{
 			Rectangle button = controls.button(range);
@@ -351,6 +379,11 @@ public class PriceHistoryOverlay extends Overlay
 			this.frame = frame;
 			this.height = height;
 			this.menus = menus;
+		}
+
+		boolean onMenu(java.awt.Point point)
+		{
+			return menus.stream().anyMatch(menu -> menu.contains(point));
 		}
 
 		Rectangle button(PriceHistoryRange range)
