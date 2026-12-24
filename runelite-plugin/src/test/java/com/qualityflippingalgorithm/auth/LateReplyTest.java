@@ -34,6 +34,23 @@ import org.junit.Test;
 public class LateReplyTest extends CharacterHarness
 {
 	@Test
+	public void aPollReplyQueuedBehindRefreshCannotRestoreSkip() throws Exception
+	{
+		connectSidebar();
+		FlipApiClient.RecommendationSetCallback previous = pollReplies.remove(0);
+		RecommendationSet buy = new Gson().fromJson(recommendationsJson(), RecommendationSet.class);
+		SwingUtilities.invokeAndWait(() -> {
+			// Queue the old response after the click but before any work the click schedules.
+			SwingUtilities.invokeLater(() -> SidebarFixture.button(panel.getWrappedPanel(), "Refresh").doClick(0));
+			previous.onSuccess(buy);
+		});
+		assertFalse("the earlier poll cannot pin its buy", waterRuneSkipVisible());
+		flushEdt();
+		pollReplies.remove(0).onSuccess(buy);
+		assertTrue("the new poll can pin the same buy", waterRuneSkipVisible());
+	}
+
+	@Test
 	public void aQuoteThatStartsRenewalCanRecoverBeforeTheNewListArrives() throws Exception
 	{
 		openUnlistedItem();

@@ -2387,6 +2387,11 @@ public class QfaPlugin extends Plugin
 	/** Release the Decision pin in the button's EDT turn. Keep the price for reference until the poll returns. */
 	private void refresh()
 	{
+		// A reply queued behind this click could repin the buy before the next poll starts.
+		if (personal != null)
+		{
+			personal.reset();
+		}
 		session.clearPin();
 		showSuggestedSearchItem();
 		renderCurrentCandidate();
