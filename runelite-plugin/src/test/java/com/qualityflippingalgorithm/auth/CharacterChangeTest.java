@@ -1,8 +1,6 @@
 package com.qualityflippingalgorithm.auth;
 
 import static com.qualityflippingalgorithm.auth.SessionHarness.DEVICE_B;
-import static com.qualityflippingalgorithm.auth.SessionHarness.me;
-import static net.runelite.http.api.RuneLiteAPI.GSON;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
@@ -15,232 +13,50 @@ import com.qualityflippingalgorithm.GameSession;
 import com.qualityflippingalgorithm.api.CharacterDetection;
 import com.qualityflippingalgorithm.api.CharacterDetectionRequest;
 import com.qualityflippingalgorithm.api.DecisionSubmission;
-import com.qualityflippingalgorithm.api.DetectedCharacter;
 import com.qualityflippingalgorithm.api.FlipApiClient;
 import com.qualityflippingalgorithm.api.FlipStats;
-import com.qualityflippingalgorithm.api.ActiveOffer;
-import com.qualityflippingalgorithm.api.PersonalQuote;
-import com.qualityflippingalgorithm.api.PluginCredential;
-import com.qualityflippingalgorithm.api.RecommendationPoll;
 import com.qualityflippingalgorithm.api.RecommendationSet;
 import com.qualityflippingalgorithm.api.TransportException;
-import com.qualityflippingalgorithm.auth.SessionHarness.Reply;
 import com.qualityflippingalgorithm.auth.SessionView.Phase;
-import com.qualityflippingalgorithm.fill.GeSearchSuggestion;
 import com.qualityflippingalgorithm.highlight.LastBuyPriceCache;
 import com.qualityflippingalgorithm.highlight.QuoteCache;
-import com.qualityflippingalgorithm.PersonalPortfolio;
-import com.qualityflippingalgorithm.PersonalQuotes;
 import com.qualityflippingalgorithm.PersonalRecommendations;
-import com.qualityflippingalgorithm.offers.OfferObservation;
-import com.qualityflippingalgorithm.offers.OfferTracker;
-import com.qualityflippingalgorithm.ui.QfaPanel;
 import com.qualityflippingalgorithm.ui.SidebarFixture;
 import com.qualityflippingalgorithm.ui.StatsWindow;
 import com.qualityflippingalgorithm.ui.TradeHorizonTier;
 import com.google.gson.Gson;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
-import java.awt.event.KeyEvent;
 import java.io.BufferedReader;
 import java.io.File;
 import java.lang.reflect.Constructor;
 import java.io.IOException;
 import java.io.InputStreamReader;
-import java.lang.reflect.Field;
 import java.lang.reflect.Method;
-import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Collection;
-import java.util.Collections;
 import java.util.List;
 import java.util.Map;
-import java.util.TreeMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
-import java.util.concurrent.FutureTask;
-import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicLong;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import javax.swing.JComboBox;
 import javax.swing.SwingUtilities;
-import net.runelite.api.Client;
 import net.runelite.api.GameState;
-import net.runelite.api.GrandExchangeOffer;
 import net.runelite.api.GrandExchangeOfferState;
-import net.runelite.api.ItemContainer;
-import net.runelite.api.events.GameStateChanged;
-import net.runelite.api.events.GrandExchangeOfferChanged;
-import net.runelite.api.events.ItemContainerChanged;
-import net.runelite.api.gameval.InventoryID;
-import net.runelite.client.callback.ClientThread;
-import net.runelite.client.account.SessionManager;
-import net.runelite.client.config.ConfigClient;
 import net.runelite.client.config.ConfigManager;
-import net.runelite.client.config.Keybind;
-import net.runelite.client.config.ProfileManager;
-import net.runelite.client.eventbus.EventBus;
-import net.runelite.client.input.KeyListener;
 import org.junit.After;
-import org.junit.Before;
-import org.junit.Rule;
 import org.junit.Test;
-import org.junit.rules.TemporaryFolder;
 
-/**
- * Changing Character, Account or login under one installation, end to end
- * through the real {@link QfaPlugin} wiring: the real Plugin session
- * ({@link SessionHarness}), Offer Tracker, Sidebar and personal consumers, with
- * only the server transport replaced by one that counts what the plugin asks
- * and keeps its callbacks, so a reply can land late. Detection is not under
- * test: the transport names the detected Character directly. Nothing sleeps.
- *
- * <p>The scenarios start in the game as {@link SessionHarness#CHARACTER}
- * (account hash 1001); {@link #CHARACTER_B} (2002) is another Character of
- * the same Account.
- */
-public class CharacterChangeTest
+public class CharacterChangeTest extends CharacterHarness
 {
-	private static final long CHARACTER_A_HASH = 1001;
-	private static final long CHARACTER_B_HASH = 2002;
-	private static final DetectedCharacter CHARACTER_B = new DetectedCharacter("character-b", "account:2002");
-	private static final int NO_ITEM = -1;
-
-	@Rule
-	public final TemporaryFolder temp = new TemporaryFolder();
-
-	private SessionHarness h;
-	private QfaPlugin plugin;
-	private QfaPanel panel;
-	private OfferTracker tracker;
-	private FlipApiClient api;
-	private Path root;
-	private ScheduledExecutorService sessionExecutor;
-	private ScheduledExecutorService evidenceExecutor;
-	private int fed;
-	private Integer requestedHorizon;
-	private int requestedSlots;
-	private boolean membersWorld = true;
-	private TradeHorizonTier clientHorizon = TradeHorizonTier.M30;
-
-	private int membershipDays = 14;
-	private final AtomicLong accountHash = new AtomicLong(CHARACTER_A_HASH);
-	private final AtomicReference<GameState> gameState = new AtomicReference<>(GameState.LOGGED_IN);
-	private final GrandExchangeOffer[] slots = new GrandExchangeOffer[8];
-	/** What the plugin asked the server, by kind, in order. */
-	private final List<String> asked = Collections.synchronizedList(new ArrayList<>());
-	private final List<CharacterDetectionRequest> detections = new ArrayList<>();
-	private final List<FlipApiClient.CharacterDetectionCallback> detectionReplies = new ArrayList<>();
-	private final List<FlipApiClient.RecommendationSetCallback> pollReplies = new ArrayList<>();
-	private final List<FlipApiClient.PersonalQuoteCallback> quoteReplies = new ArrayList<>();
-	private final List<FlipApiClient.FlipStatsCallback> flipReplies = new ArrayList<>();
-	private final LastBuyPriceCache lastBuyPrices = new LastBuyPriceCache();
-	private final List<FlipApiClient.LastBuyPriceCallback> lastBuyReplies = new ArrayList<>();
-	private int slotReads;
-	private volatile boolean holdClientChecks;
-	private final List<Runnable> clientChecks = Collections.synchronizedList(new ArrayList<>());
-
-	@Before
-	public void setUp() throws Exception
-	{
-		for (int slot = 0; slot < slots.length; slot++)
-		{
-			slots[slot] = geOffer(GrandExchangeOfferState.EMPTY, 0);
-		}
-		h = new SessionHarness(temp.getRoot().toPath().resolve("runelite.properties"));
-		h.start();
-		root = temp.getRoot().toPath().resolve("authenticated");
-		sessionExecutor = Executors.newSingleThreadScheduledExecutor();
-		evidenceExecutor = Executors.newSingleThreadScheduledExecutor();
-
-		Client client = (Client) Proxy.newProxyInstance(getClass().getClassLoader(), new Class<?>[] { Client.class },
-			(proxy, method, args) -> {
-				switch (method.getName())
-				{
-					case "getGameState": return gameState.get();
-					case "getAccountHash": return accountHash.get();
-					case "getUsername": return "";
-					case "getGrandExchangeOffers": return slots;
-					case "getWorldType": return membersWorld ? java.util.EnumSet.of(net.runelite.api.WorldType.MEMBERS)
-						: java.util.EnumSet.noneOf(net.runelite.api.WorldType.class);
-					case "getVarpValue": return membershipDays;
-					default: return defaultFor(method.getReturnType());
-				}
-			});
-		QfaConfig config = (QfaConfig) Proxy.newProxyInstance(getClass().getClassLoader(),
-			new Class<?>[] { QfaConfig.class }, (proxy, method, args) -> {
-				switch (method.getName())
-				{
-					case "serverOrigin": return h.origin();
-					case "tradeHorizonTier": return clientHorizon;
-					default: return defaultFor(method.getReturnType());
-				}
-			});
-		ClientThread immediate = new ClientThread()
-		{
-			@Override
-			public void invokeLater(Runnable runnable)
-			{
-				if (holdClientChecks) clientChecks.add(runnable);
-				else runnable.run();
-			}
-		};
-		tracker = new OfferTracker(client, null, GSON);
-		tracker.configureAuthenticated(SessionHarness.pluginPath(root));
-		tracker.setSlotReader((origin, userId, deviceId, listener) -> {
-			slotReads++;
-			asked.add("slots");
-			OfferObservation.SlotsResponse view = new OfferObservation.SlotsResponse();
-			view.slots = new ArrayList<>();
-			for (int slot = 0; slot < 8; slot++)
-			{
-				OfferObservation.SlotOccupancy occupancy = new OfferObservation.SlotOccupancy();
-				occupancy.slot = slot;
-				occupancy.offers = new ArrayList<>();
-				view.slots.add(occupancy);
-			}
-			listener.onSlots(view);
-			return () -> { };
-		});
-
-		panel = new QfaPanel(() -> { }, window -> { }, tier -> { });
-		plugin = new QfaPlugin();
-		set("panel", panel);
-		set("config", config);
-		set("client", client);
-		set("clientThread", immediate);
-		set("offerTracker", tracker);
-		set("pluginSession", h.session);
-		set("sessionExecutor", sessionExecutor);
-		set("evidenceExecutor", evidenceExecutor);
-		api = countingApi();
-		set("apiClient", api);
-		set("quoteCache", new QuoteCache(config));
-		set("lastBuyPriceCache", lastBuyPrices);
-		set("geSearchSuggestion", new GeSearchSuggestion(client, immediate));
-		call("startPersonalRecommendations");
-		call("startPersonalQuotes");
-		call("startPersonalPortfolio");
-		call("settleMembershipSignal");
-		flushEdt();
-	}
-
-	@After
-	public void tearDown()
-	{
-		sessionExecutor.shutdownNow();
-		evidenceExecutor.shutdownNow();
-		h.close();
-	}
-
 	@Test
 	public void pageChartsRespectAnExistingOptOutUntilExplicitlyEnabled() throws Exception
 	{
@@ -273,64 +89,6 @@ public class CharacterChangeTest
 		initializeSidebar(configFrom(settings));
 		assertEquals(TradeHorizonTier.M240, picker().getSelectedItem());
 	}
-
-	private void initializeSidebar(ConfigManager manager) throws Exception
-	{
-		set("configManager", manager);
-		set("config", manager.getConfig(QfaConfig.class));
-		Method initialize = QfaPlugin.class.getDeclaredMethod("initializeSidebar");
-		initialize.setAccessible(true);
-		SwingUtilities.invokeAndWait(() -> {
-			try
-			{
-				initialize.invoke(plugin);
-			}
-			catch (ReflectiveOperationException e)
-			{
-				throw new AssertionError(e);
-			}
-		});
-		panel = (QfaPanel) get("panel");
-	}
-
-	private JComboBox<?> picker() throws Exception
-	{
-		Field field = QfaPanel.class.getDeclaredField("tierPicker");
-		field.setAccessible(true);
-		return (JComboBox<?>) field.get(panel);
-	}
-
-	// Use RuneLite's real config proxy and file format with a disposable
-	// profile, without starting the client or touching its active profile.
-	private ConfigManager configFrom(File file) throws Exception
-	{
-		Constructor<ConfigManager> manager = ConfigManager.class.getDeclaredConstructor(String.class,
-			ScheduledExecutorService.class, EventBus.class, Client.class, Gson.class, ConfigClient.class,
-			ProfileManager.class, SessionManager.class);
-		manager.setAccessible(true);
-		ConfigManager config = manager.newInstance(null, sessionExecutor, new EventBus(), null,
-			new Gson(), null, null, null);
-		Field profile = ConfigManager.class.getDeclaredField("configProfile");
-		profile.setAccessible(true);
-		Constructor<?> data = profile.getType().getDeclaredConstructor(File.class);
-		data.setAccessible(true);
-		profile.set(config, data.newInstance(file));
-		return config;
-	}
-
-	private static void flushConfigFile(ConfigManager config) throws Exception
-	{
-		Field profile = ConfigManager.class.getDeclaredField("configProfile");
-		profile.setAccessible(true);
-		Object data = profile.get(config);
-		Method pending = data.getClass().getDeclaredMethod("swapChanges");
-		pending.setAccessible(true);
-		Method patch = data.getClass().getDeclaredMethod("patch", Map.class);
-		patch.setAccessible(true);
-		patch.invoke(data, pending.invoke(data));
-	}
-
-	// --- the first check, a genuine login, a world hop, a game logout ----------
 
 	@Test
 	public void restoredConnectionWaitsForItsCharacterCheckBeforeSending() throws Exception
@@ -428,61 +186,6 @@ public class CharacterChangeTest
 		assertTrue(tracker.characterVerified());
 	}
 
-	private CharacterDetection linkedCharacter() throws IOException
-	{
-		try (InputStreamReader fixture = new InputStreamReader(
-			getClass().getResourceAsStream("/contract/character-detection-response.json"), StandardCharsets.UTF_8))
-		{
-			return new Gson().fromJson(fixture, CharacterDetection.class);
-		}
-	}
-
-	private void beginDetection() throws Exception
-	{
-		api.clearDetectedCharacter();
-		call("startCharacterDetector");
-		callOnEdt("installSessionActions");
-		connectAccount(1, "Op Alpha", SessionHarness.DEVICE_A);
-		for (int tick = 0; tick < QfaPlugin.CHARACTER_NAME_WAIT_TICKS; tick++)
-		{
-			call("detectCharacterIfPending");
-		}
-	}
-
-	private CharacterDetection connectWithDetection() throws Exception
-	{
-		beginDetection();
-		CharacterDetection answer = linkedCharacter();
-		detectionReplies.get(0).onSuccess(answer);
-		flushEdt();
-		flushEdt(); // The partition check queues the resume after the detection callback.
-		SwingUtilities.invokeAndWait(() -> assertTrue(panel.isTradeVisible()));
-		return answer;
-	}
-
-	private ConfigManager connectSidebar() throws Exception
-	{
-		ConfigManager settings = configFrom(temp.newFile("settings.properties"));
-		settings.setConfiguration(QfaConfig.GROUP, "tradeHorizonTier", TradeHorizonTier.M30);
-		initializeSidebar(settings);
-		connectWithDetection();
-		return settings;
-	}
-
-	private void answerTradeAndStats() throws Exception
-	{
-		pollReplies.remove(0).onSuccess(new Gson().fromJson(recommendationsJson(), RecommendationSet.class));
-		flipReplies.remove(0).onSuccess(new Gson().fromJson(flipsJson(), FlipStats.class));
-		flushEdt();
-	}
-
-	private void refreshSidebar() throws Exception
-	{
-		SwingUtilities.invokeAndWait(() -> SidebarFixture.button(panel.getWrappedPanel(), "Refresh").doClick(0));
-		flushEdt();
-		assertEquals(1, pollReplies.size());
-	}
-
 	@Test
 	public void anUnansweredFirstCheckCanBeRetriedFromTheConnectionCard() throws Exception
 	{
@@ -545,43 +248,6 @@ public class CharacterChangeTest
 		assertEquals("successful recheck clears only its warning", fresh, sidebarLabels());
 	}
 
-	private CharacterDetection exhaustedDetection() throws IOException
-	{
-		Gson gson = new Gson();
-		JsonObject answer = gson.toJsonTree(linkedCharacter()).getAsJsonObject();
-		JsonObject character = answer.getAsJsonObject("character");
-		character.getAsJsonObject("access_decision").addProperty("state", "free_exhausted");
-		character.getAsJsonObject("allowance").addProperty("uses", 100);
-		character.getAsJsonObject("allowance").addProperty("window_end_ms", 4_102_444_800_000L);
-		return gson.fromJson(answer, CharacterDetection.class);
-	}
-
-	private RecommendationSet exhaustedList() throws IOException
-	{
-		Gson gson = new Gson();
-		try (InputStreamReader f = new InputStreamReader(
-			getClass().getResourceAsStream("/contract/recommendation-response-exhausted.json"), StandardCharsets.UTF_8))
-		{
-			JsonObject sale = gson.fromJson(f, JsonObject.class);
-			sale.addProperty("horizon_minutes", 30);
-			sale.addProperty("user_id", "u-1");
-			sale.getAsJsonObject("allowance").addProperty("uses", 100);
-			sale.getAsJsonObject("allowance").addProperty("window_end_ms", 4_102_444_800_000L);
-			return gson.fromJson(sale, RecommendationSet.class);
-		}
-	}
-
-	private void sellGuidanceOvertakesDetection() throws Exception
-	{
-		connectSidebar();
-		pollReplies.remove(0).onSuccess(new Gson().fromJson(recommendationsJson(), RecommendationSet.class));
-		flushEdt();
-		callOnEdt("refreshCharacter");
-		askForAdvice();
-		pollReplies.remove(0).onSuccess(exhaustedList());
-		assertTrue(sidebarLabels().contains("7 gp"));
-	}
-
 	@Test
 	public void aDelayedDetectionCannotEraseNewerSellGuidance() throws Exception
 	{
@@ -594,20 +260,6 @@ public class CharacterChangeTest
 		assertTrue("the most recent sale remains visible", sidebarLabels().contains("7 gp"));
 		pressSkipHotkey();
 		assertEquals("the old buy cannot be skipped", 0, count("decision"));
-	}
-
-	private PersonalQuote waterRuneSale() throws IOException
-	{
-		Gson gson = new Gson();
-		try (InputStreamReader f = new InputStreamReader(
-			getClass().getResourceAsStream("/contract/quote-response-exhausted.json"), StandardCharsets.UTF_8))
-		{
-			JsonObject price = gson.fromJson(f, JsonObject.class);
-			price.addProperty("sell", 8);
-			price.getAsJsonObject("sell_guidance").addProperty("sell", 8);
-			price.getAsJsonObject("sell_guidance").addProperty("units", 250);
-			return gson.fromJson(price, PersonalQuote.class);
-		}
 	}
 
 	@Test
@@ -707,35 +359,6 @@ public class CharacterChangeTest
 		checkFullControls();
 	}
 
-	private void pressSkipHotkey() throws Exception
-	{
-		((ConfigManager) get("configManager")).setConfiguration(QfaConfig.GROUP, "skipHotkey",
-			new Keybind(KeyEvent.VK_J, 0));
-		KeyListener listener = (KeyListener) get("hotkeyListener");
-		SwingUtilities.invokeAndWait(() -> listener.keyPressed(
-			new KeyEvent(panel, KeyEvent.KEY_PRESSED, 0, 0, KeyEvent.VK_J, 'j')
-			{
-				@Override public int getExtendedKeyCode() { return VK_J; }
-			}));
-		flushEdt();
-	}
-
-	private boolean waterRuneSkipVisible() throws Exception
-	{
-		FutureTask<Boolean> check = new FutureTask<>(() ->
-			SidebarFixture.skipVisibleFor(panel.getWrappedPanel(), "Water rune"));
-		SwingUtilities.invokeAndWait(check);
-		return check.get();
-	}
-
-	private void checkFullControls() throws Exception
-	{
-		assertFalse("no control for the hidden buy", waterRuneSkipVisible());
-		SwingUtilities.invokeAndWait(() -> SidebarFixture.button(panel.getWrappedPanel(), "Refresh"));
-		pressSkipHotkey();
-		assertEquals("the hotkey cannot skip a hidden buy", 0, count("decision"));
-	}
-
 	@Test
 	public void aCompleteReadAfterAnUnknownSlotCanAlreadyBeFull() throws Exception
 	{
@@ -809,26 +432,6 @@ public class CharacterChangeTest
 		assertTrue("the updated buy can be used", promptInstructionsVisible());
 	}
 
-	private void changeToFreeMembership() throws Exception
-	{
-		membershipDays = 0;
-		for (int tick = 0; tick < 5; tick++)
-		{
-			call("settleMembershipSignal");
-			call("refreshClientGeState");
-		}
-		for (int tick = 0; tick < QfaPlugin.CHARACTER_NAME_WAIT_TICKS; tick++)
-		{
-			call("detectCharacterIfPending");
-		}
-		Gson gson = new Gson();
-		JsonObject free = gson.toJsonTree(linkedCharacter()).getAsJsonObject();
-		free.getAsJsonObject("character").addProperty("membership", CharacterDetectionRequest.F2P);
-		detectionReplies.get(1).onSuccess(gson.fromJson(free, CharacterDetection.class));
-		flushEdt();
-		flushEdt();
-	}
-
 	@Test
 	public void anExhaustedDetectionRetiresBuysBeforeTheReplacementPoll() throws Exception
 	{
@@ -885,228 +488,6 @@ public class CharacterChangeTest
 		pollReplies.remove(0).onSuccess(gson.fromJson(empty, RecommendationSet.class));
 		List<String> available = sidebarLabels();
 		assertTrue("with capacity the short status gains an explanation", available.size() > full.size());
-	}
-
-	private RecommendationSet openUnlistedItem() throws Exception
-	{
-		connectSidebar();
-		RecommendationSet populated = new Gson().fromJson(recommendationsJson(), RecommendationSet.class);
-		pollReplies.remove(0).onSuccess(populated);
-		flushEdt();
-		OfferSetup.view(plugin, 561);
-		flushEdt();
-		return populated;
-	}
-
-	@Test
-	public void aQuoteThatStartsRenewalCanRecoverBeforeTheNewListArrives() throws Exception
-	{
-		openUnlistedItem();
-		h.storage.held = true;
-		quoteReplies.remove(0).onFailure(new TransportException(TransportException.Kind.AUTHENTICATION,
-			401, -1, "renew"));
-		h.until(Phase.RESUMING);
-		feedViews();
-		flushEdt();
-		assertTrue("no request before renewal", quoteReplies.isEmpty());
-
-		h.storage.held = false;
-		h.until(v -> v.phase() == Phase.CONNECTED && h.refreshes.get() == 1);
-		feedViews();
-		flushEdt();
-		assertEquals("reconnection unblocks the open offer", 1, quoteReplies.size());
-		pollReplies.remove(0).onFailure(new IOException("offline"));
-		flushEdt();
-		assertEquals("a failed list cannot duplicate the Quote", 1, quoteReplies.size());
-	}
-
-	@Test
-	public void aQuoteFromBeforeRenewalCannotLeaveTheSameOpenOfferWaiting() throws Exception
-	{
-		RecommendationSet populated = openUnlistedItem();
-		List<String> waiting = sidebarLabels();
-		FlipApiClient.PersonalQuoteCallback previous = quoteReplies.remove(0);
-
-		h.session.reportUnauthorized(h.session.authorization());
-		h.until(v -> v.phase() == Phase.CONNECTED && h.refreshes.get() == 1);
-		feedViews();
-		pollReplies.remove(0).onSuccess(populated);
-		flushEdt();
-		assertTrue("one request for the open item at a time", quoteReplies.isEmpty());
-		previous.onFailure(new IOException("obsolete request"));
-		assertEquals("an expired request cannot mark this session offline", waiting, sidebarLabels());
-		assertEquals("the open offer needs a current request", 1, quoteReplies.size());
-		quoteReplies.remove(0).onSuccess(natureRuneQuote(12_000));
-		assertTrue("the current Quote reaches the open Offer", sidebarLabels().contains("Nature rune"));
-	}
-
-	private PersonalQuote natureRuneQuote(int quantity) throws IOException
-	{
-		try (InputStreamReader fixture = new InputStreamReader(
-			getClass().getResourceAsStream("/contract/quote-response.json"), StandardCharsets.UTF_8))
-		{
-			Gson gson = new Gson();
-			JsonObject quote = gson.fromJson(fixture, JsonObject.class);
-			quote.addProperty("item_id", 561);
-			quote.addProperty("name", "Nature rune");
-			quote.addProperty("qty", quantity);
-			quote.addProperty("score_generated_at_ms", 4_102_444_800_000L);
-			return gson.fromJson(quote, PersonalQuote.class);
-		}
-	}
-
-	private QuoteCache openPricedNatureRune() throws Exception
-	{
-		Field clock = PersonalQuotes.class.getDeclaredField("clock");
-		clock.setAccessible(true);
-		clock.set(get("personalQuotes"), h.clock);
-		openUnlistedItem();
-		quoteReplies.remove(0).onSuccess(natureRuneQuote(12_000));
-		flushEdt();
-		return (QuoteCache) get("quoteCache");
-	}
-
-	private void coinsChanged(int coins) throws Exception
-	{
-		ItemContainer inventory = (ItemContainer) Proxy.newProxyInstance(getClass().getClassLoader(),
-			new Class<?>[] { ItemContainer.class }, (proxy, method, args) ->
-				"count".equals(method.getName()) ? coins : defaultFor(method.getReturnType()));
-		plugin.onItemContainerChanged(new ItemContainerChanged(InventoryID.INV, inventory));
-		flushEdt();
-	}
-
-	@Test
-	public void aQuoteForThePreviousBalanceCannotSwitchTradeToSellOnly() throws Exception
-	{
-		connectSidebar();
-		answerTradeAndStats();
-		QuoteCache highlighter = (QuoteCache) get("quoteCache");
-		highlighter.get(555);
-		FlipApiClient.PersonalQuoteCallback previous = quoteReplies.remove(0);
-		coinsChanged(75_000);
-		previous.onSuccess(waterRuneSale());
-		flushEdt();
-		assertFalse("the previous balance cannot publish a sale", sidebarLabels().contains("8 gp"));
-		assertTrue("the old response cannot queue a refresh", pollReplies.isEmpty() && quoteReplies.isEmpty());
-
-		highlighter.get(555);
-		assertEquals("a current lookup can ask again", 1, quoteReplies.size());
-		quoteReplies.remove(0).onSuccess(waterRuneSale());
-		flushEdt();
-		assertTrue("the same answer applies at the current balance",
-			sidebarLabels().containsAll(List.of("250", "8 gp")));
-		assertEquals("entering sell-only requests the complete list", 1, pollReplies.size());
-	}
-
-	@Test
-	public void aGoldChangeRetiresAnOpenQuoteWithoutRequestingAnother() throws Exception
-	{
-		QuoteCache highlighter = openPricedNatureRune();
-		List<String> funded = sidebarLabels();
-		assertTrue(funded.contains("48,000 gp"));
-		coinsChanged(1_000_000);
-		assertEquals("a non-coin inventory change keeps the same price", funded, sidebarLabels());
-
-		coinsChanged(30_000);
-		assertTrue("coin changes wait for the normal refresh", quoteReplies.isEmpty() && pollReplies.isEmpty());
-		highlighter.get(561);
-		flushEdt();
-		assertEquals(1, quoteReplies.size());
-		assertFalse("the old allocation no longer fits", sidebarLabels().contains("48,000 gp"));
-		assertFalse("there is no valid prompt price", promptInstructionsVisible());
-		quoteReplies.remove(0).onSuccess(natureRuneQuote(7_000));
-		flushEdt();
-		assertTrue(sidebarLabels().contains("28,000 gp"));
-		assertTrue("only the new price restores the hint", promptInstructionsVisible());
-	}
-
-	@Test
-	public void aChangedOfferRetiresTheOpenQuoteBeforeEitherReply() throws Exception
-	{
-		QuoteCache highlighter = openPricedNatureRune();
-		assertTrue(promptInstructionsVisible());
-		offerArrives(2, GrandExchangeOfferState.SOLD, 555);
-		assertTrue("the new GE read does not ask for a Quote", quoteReplies.isEmpty());
-		call("flushAdviceRefresh");
-		flushEdt();
-		assertEquals("one poll at the usual tick", 1, pollReplies.size());
-		highlighter.get(561);
-		flushEdt();
-		assertFalse("the old GE snapshot cannot still price the open item", promptInstructionsVisible());
-		pollReplies.remove(0).onSuccess(new Gson().fromJson(recommendationsJson(), RecommendationSet.class));
-		flushEdt();
-		assertEquals("the list and highlighter share the Quote", 1, quoteReplies.size());
-		assertFalse("a replacement list for Water cannot price Nature", sidebarLabels().contains("48,000 gp"));
-	}
-
-	@Test
-	public void aGoldChangeMakesAPinnedQuoteReferenceOnly() throws Exception
-	{
-		connectSidebar();
-		Gson gson = new Gson();
-		JsonObject first = gson.fromJson(recommendationsJson(), JsonObject.class);
-		JsonObject buy = first.getAsJsonArray("items").get(0).getAsJsonObject();
-		buy.addProperty("item_id", 561);
-		buy.addProperty("name", "Nature rune");
-		pollReplies.remove(0).onSuccess(gson.fromJson(first, RecommendationSet.class));
-		askForAdvice();
-		pollReplies.remove(0).onSuccess(gson.fromJson(recommendationsJson(), RecommendationSet.class));
-		flushEdt();
-		quoteReplies.remove(0).onSuccess(natureRuneQuote(10_000));
-		flushEdt();
-		assertTrue(sidebarLabels().contains("40,000 gp"));
-		assertTrue(promptInstructionsVisible());
-
-		coinsChanged(30_000);
-		assertTrue("retain the pin for reference", sidebarLabels().contains("40,000 gp"));
-		assertFalse("the pin was priced for the old balance", promptInstructionsVisible());
-		assertTrue("do not spend another Quote", quoteReplies.isEmpty());
-	}
-
-	@Test
-	public void anotherItemsRateLimitCannotKeepAVisibleQuoteCurrent() throws Exception
-	{
-		QuoteCache highlighter = openPricedNatureRune();
-		highlighter.get(557);
-		quoteReplies.remove(0).onFailure(new TransportException(TransportException.Kind.RATE_LIMITED,
-			429, 180, "slow down"));
-		flushEdt();
-		assertTrue("the Nature rune price is still fresh", promptInstructionsVisible());
-
-		h.clock.now += PersonalQuotes.TTL_MS;
-		highlighter.get(561);
-		flushEdt();
-		assertTrue("the Account limit still applies", quoteReplies.isEmpty());
-		assertTrue(sidebarLabels().contains("48,000 gp"));
-		assertFalse("checking must wait, but the price is already old", promptInstructionsVisible());
-	}
-
-	@Test
-	public void highlighterRepricingMarksThePreviousQuoteEvenWhileOnStats() throws Exception
-	{
-		QuoteCache highlighter = openPricedNatureRune();
-		assertTrue(sidebarLabels().contains("48,000 gp"));
-		assertTrue(promptInstructionsVisible());
-
-		SwingUtilities.invokeAndWait(() -> SidebarFixture.button(panel.getWrappedPanel(), "Stats").doClick(0));
-		h.clock.now += PersonalQuotes.TTL_MS;
-		highlighter.get(561);
-		flushEdt();
-		SwingUtilities.invokeAndWait(() -> SidebarFixture.button(panel.getWrappedPanel(), "Trade").doClick(0));
-		assertEquals("returning to Trade shares the pending request", 1, quoteReplies.size());
-		assertTrue("retain the known cost", sidebarLabels().contains("48,000 gp"));
-		assertFalse("the previous price is awaiting verification", promptInstructionsVisible());
-
-		quoteReplies.remove(0).onSuccess(natureRuneQuote(7_000));
-		flushEdt();
-		assertTrue(sidebarLabels().contains("28,000 gp"));
-		assertTrue("the new Quote restores the hint", promptInstructionsVisible());
-		h.clock.now += PersonalQuotes.TTL_MS;
-		highlighter.get(561);
-		highlighter.get(561);
-		flushEdt();
-		assertFalse("visible Trade updates without a page switch", promptInstructionsVisible());
-		assertEquals("one refresh for repeated game ticks", 1, quoteReplies.size());
 	}
 
 	@Test
@@ -1176,21 +557,6 @@ public class CharacterChangeTest
 		assertFalse(sidebarLabels().contains("Water rune"));
 	}
 
-	private boolean promptInstructionsVisible() throws Exception
-	{
-		FutureTask<Boolean> check = new FutureTask<>(() ->
-			SidebarFixture.promptInstructionsVisible(panel.getWrappedPanel()));
-		SwingUtilities.invokeAndWait(check);
-		return check.get();
-	}
-
-	private List<String> sidebarLabels() throws Exception
-	{
-		FutureTask<List<String>> snapshot = new FutureTask<>(() -> SidebarFixture.labels(panel.getWrappedPanel()));
-		SwingUtilities.invokeAndWait(snapshot);
-		return snapshot.get();
-	}
-
 	@Test
 	public void aPendingPortfolioCannotReportAnEmptyRangeBeforeItsFirstReply() throws Exception
 	{
@@ -1233,44 +599,6 @@ public class CharacterChangeTest
 		SwingUtilities.invokeAndWait(() -> SidebarFixture.button(panel.getWrappedPanel(), "All").doClick(0));
 		assertEquals("a local redraw keeps the failed state", unavailable, sidebarLabels());
 		assertTrue("a range change must not retry the read", flipReplies.isEmpty());
-	}
-
-	@Test
-	public void aRefusedFlipsRefreshMarksTheLastGoodFiguresUntilRecovery() throws Exception
-	{
-		connectSidebar();
-		FlipStats stats = new Gson().fromJson(flipsJson(), FlipStats.class);
-		flipReplies.remove(0).onSuccess(stats);
-		SwingUtilities.invokeAndWait(() -> {
-			SidebarFixture.button(panel.getWrappedPanel(), "Stats").doClick(0);
-			SidebarFixture.button(panel.getWrappedPanel(), "All").doClick(0);
-		});
-		List<String> fresh = sidebarLabels();
-		assertTrue(fresh.contains("+150 gp"));
-
-		call("fetchFlipStats");
-		flipReplies.remove(0).onFailure(new TransportException(TransportException.Kind.MALFORMED_RESPONSE,
-			200, -1, "unreadable answer"));
-		flushEdt();
-		List<String> offline = sidebarLabels();
-		assertTrue("the last good figures stay visible", offline.containsAll(fresh));
-		assertNotEquals("the failed refresh adds a warning", fresh, offline);
-
-		call("fetchFlipStats");
-		FlipStats empty = new Gson().fromJson("{}", FlipStats.class);
-		FutureTask<List<String>> duringRecovery = new FutureTask<>(() -> SidebarFixture.labels(panel.getWrappedPanel()));
-		SwingUtilities.invokeAndWait(() -> {
-			flipReplies.remove(0).onSuccess(empty);
-			// Inspect the first UI turn after both callbacks, before a deferred redraw.
-			SwingUtilities.invokeLater(duringRecovery);
-		});
-		List<String> transition = duringRecovery.get(10, TimeUnit.SECONDS);
-		List<String> recovered = sidebarLabels();
-		assertTrue("a successful empty log replaces the figures", recovered.contains("0"));
-		assertFalse("the new log retires the warning", recovered.stream()
-			.anyMatch(label -> offline.contains(label) && !fresh.contains(label)));
-		assertTrue("old figures cannot lose their warning before the new ledger is visible",
-			transition.equals(offline) || transition.equals(recovered));
 	}
 
 	@Test
@@ -1356,45 +684,6 @@ public class CharacterChangeTest
 		flushEdt();
 		assertEquals(StatsWindow.H1, settings.getConfig(QfaConfig.class).statsWindow());
 		assertTrue("navigation and local ranges must not request more data or send a Decision: " + asked, asked.isEmpty());
-	}
-
-	private static CharacterDetection replacementOf(CharacterDetection answer)
-	{
-		Gson gson = new Gson();
-		return gson.fromJson(gson.toJson(answer)
-			.replace(answer.character().characterId(), CHARACTER_B.characterId()), CharacterDetection.class);
-	}
-
-	@Test
-	public void aQueuedStatsRedrawCannotShowTheRetiredCharactersLedger() throws Exception
-	{
-		initializeSidebar(configFrom(temp.newFile("settings.properties")));
-		CharacterDetection original = connectWithDetection();
-		flipReplies.remove(0).onSuccess(new Gson().fromJson(flipsJson(), FlipStats.class));
-		flushEdt();
-		SwingUtilities.invokeAndWait(() -> {
-			SidebarFixture.button(panel.getWrappedPanel(), "Stats").doClick(0);
-			SidebarFixture.button(panel.getWrappedPanel(), "All").doClick(0);
-		});
-		flushEdt();
-		holdClientChecks = true;
-		callOnEdt("refreshCharacter");
-		FutureTask<Void> afterRedraw = new FutureTask<>(() -> {
-			assertTrue("replacement brings Trade back", panel.isTradeVisible());
-			SidebarFixture.button(panel.getWrappedPanel(), "Stats").doClick(0);
-			assertFalse("the old ledger must never reappear",
-				SidebarFixture.showsValue(panel.getWrappedPanel(), "+150 gp"));
-			return null;
-		});
-		SwingUtilities.invokeAndWait(() -> {
-			assertTrue(SidebarFixture.showsValue(panel.getWrappedPanel(), "+150 gp"));
-			// The replacement is ahead of the redraw in the EDT queue. Inspect
-			// that redraw before any follow-up from the new Character can run.
-			detectionReplies.get(1).onSuccess(replacementOf(original));
-			SidebarFixture.button(panel.getWrappedPanel(), "All").doClick(0);
-			SwingUtilities.invokeLater(afterRedraw);
-		});
-		afterRedraw.get(10, TimeUnit.SECONDS);
 	}
 
 	@Test
@@ -1803,8 +1092,6 @@ public class CharacterChangeTest
 		assertTrue(count("recommendations") > 0);
 	}
 
-	// --- a character change ----------------------------------------------------
-
 	@Test
 	public void anotherCharacterRecordsIntoItsOwnPartitionWithNothingOfTheFirstShown() throws Exception
 	{
@@ -1912,8 +1199,6 @@ public class CharacterChangeTest
 			List.of("adopted-snapshot"), kinds);
 	}
 
-	// --- Log out and Connect ---------------------------------------------------
-
 	@Test
 	public void connectingAnotherAccountInTheGameRecordsUnderItsOwnPartitionAndAsksAgain() throws Exception
 	{
@@ -1931,428 +1216,5 @@ public class CharacterChangeTest
 		}
 		assertTrue("advice is asked for again", count("recommendations") >= 1);
 		assertTrue("the Stats read is asked for again", count("flips") >= 1);
-	}
-
-	// --- replies from before the change ----------------------------------------
-
-	@Test
-	public void repliesAskedForThePreviousCharacterAreDroppedWhenTheyLand() throws Exception
-	{
-		connectAccount(1, "Op Alpha", SessionHarness.DEVICE_A);
-		askForAdvice();
-		assertEquals(1, pollReplies.size());
-		call("fetchFlipStats");
-		flushEdt();
-		assertEquals(1, flipReplies.size());
-		flipReplies.get(0).onSuccess(new Gson().fromJson(flipsJson(), FlipStats.class));
-		flushEdt();
-		assertEquals(150, portfolioProfit());
-		call("fetchFlipStats");
-		flushEdt();
-		assertEquals("a second read is waiting on its answer", 2, flipReplies.size());
-
-		switchCharacter(CHARACTER_B, CHARACTER_B_HASH);
-		assertEquals("Stats are cleared", 0, portfolioProfit());
-		pollReplies.get(0).onSuccess(new Gson().fromJson(recommendationsJson(), RecommendationSet.class));
-		flipReplies.get(1).onSuccess(new Gson().fromJson(flipsJson(), FlipStats.class));
-		flushEdt();
-
-		assertEquals("the late Recommendation shows nowhere", NO_ITEM, pinnedItemId());
-		assertTrue(((Collection<?>) get("currentItems")).isEmpty());
-		assertEquals("the late Flips never become the ledger", 0, portfolioProfit());
-	}
-
-	@Test
-	public void aLateResponseCannotRestoreAdviceAfterGameLogout() throws Exception
-	{
-		connectAccount(1, "Op Alpha", SessionHarness.DEVICE_A);
-		askForAdvice();
-		call("fetchFlipStats");
-		flushEdt();
-		FlipApiClient.RecommendationSetCallback oldAdvice = pollReplies.get(pollReplies.size() - 1);
-		FlipApiClient.FlipStatsCallback oldStats = flipReplies.get(flipReplies.size() - 1);
-
-		gameLogout();
-		oldAdvice.onSuccess(new Gson().fromJson(recommendationsJson(), RecommendationSet.class));
-		oldStats.onSuccess(new Gson().fromJson(flipsJson(), FlipStats.class));
-		flushEdt();
-
-		assertEquals(NO_ITEM, pinnedItemId());
-		assertEquals(0, portfolioProfit());
-		assertEquals(Phase.CONNECTED, h.session.view().phase());
-	}
-
-	// --- helpers -----------------------------------------------------------------
-
-	/**
-	 * Counts the plugin's Portfolio calls. Detection is not under test here, so
-	 * it has already named a Character: what gates a call is the Offer
-	 * Tracker's character check.
-	 */
-	private FlipApiClient countingApi()
-	{
-		FlipApiClient api = new FlipApiClient(null, new Gson())
-		{
-			@Override
-			public void detectCharacter(PluginCredential credential, CharacterDetectionRequest request,
-				CharacterDetectionCallback callback)
-			{
-				detections.add(request);
-				detectionReplies.add(callback);
-			}
-
-			@Override
-			public void fetchRecommendations(PluginCredential credential, RecommendationPoll poll,
-				RecommendationSetCallback callback)
-			{
-				asked.add("recommendations");
-				requestedHorizon = poll.request().horizonMinutes();
-				requestedSlots = poll.request().slots();
-				pollReplies.add(callback);
-			}
-
-			@Override
-			public void fetchQuote(PluginCredential credential, int itemId, int horizonMinutes, long gold, int slots,
-				Collection<ActiveOffer> activeOffers, String membership, boolean f2p, PersonalQuoteCallback callback)
-			{
-				asked.add("quote");
-				quoteReplies.add(callback);
-			}
-
-			@Override
-			public void postDecision(PluginCredential credential, DecisionSubmission decision,
-				DecisionAckCallback callback)
-			{
-				asked.add("decision");
-			}
-
-			@Override
-			public void fetchLastBuyPrice(PluginCredential credential, int itemId, LastBuyPriceCallback callback)
-			{
-				asked.add("last-buy");
-				lastBuyReplies.add(callback);
-			}
-
-			@Override
-			public void fetchFlips(PluginCredential credential, FlipStatsCallback callback)
-			{
-				asked.add("flips");
-				flipReplies.add(callback);
-			}
-
-			@Override
-			public void fetchSlots(PluginCredential credential, SlotsCallback callback)
-			{
-				asked.add("slots");
-			}
-		};
-		api.setDetectedCharacter(SessionHarness.CHARACTER);
-		return api;
-	}
-
-	/** Connects the first Account while character A is in the game, as Connect made in the game would. */
-	private void connectAccount(int user, String name, String device) throws Exception
-	{
-		h.server.byDefault(OkHttpIdentityCheck.ME_PATH,
-			new Reply(200, me("u-" + user, name, "active", device)));
-		fire(GameState.LOGIN_SCREEN);
-		logIn(accountHash.get());
-		h.connectAndApprove(Phase.CONNECTED);
-		feedViews();
-		deliverEmptySlots();
-		// The first Flips read the connection started is answered; what follows is counted from here.
-		while (!flipReplies.isEmpty())
-		{
-			flipReplies.remove(0).onSuccess(new Gson().fromJson("{}", FlipStats.class));
-			flushEdt();
-		}
-		asked.clear();
-		pollReplies.clear();
-		flipReplies.clear();
-	}
-
-	/** Log out and Connect: the operator's only way to change Account. */
-	private void switchAccount(int user, String name, String device) throws Exception
-	{
-		h.session.logout();
-		h.until(Phase.RECONNECT_REQUIRED);
-		feedViews();
-		h.server.byDefault(OkHttpIdentityCheck.ME_PATH,
-			new Reply(200, me("u-" + user, name, "active", device)));
-		h.connect();
-		h.approve("code-" + h.browser.opened.size());
-		SessionView view = h.until(v -> v.phase() == Phase.CONNECTED || v.phase() == Phase.DEVICE_CHANGED);
-		if (view.phase() == Phase.DEVICE_CHANGED)
-		{
-			h.session.acceptDeviceChange();
-			h.until(v -> v.phase() == Phase.CONNECTED && name.equals(v.accountName()));
-		}
-		feedViews();
-	}
-
-	/** Hands the plugin every Sidebar snapshot the session has shown since the last call, in order. */
-	private void feedViews() throws Exception
-	{
-		Method onSessionView = QfaPlugin.class.getDeclaredMethod("onSessionView", SessionView.class);
-		onSessionView.setAccessible(true);
-		while (fed < h.views.size())
-		{
-			SessionView view = h.views.get(fed++);
-			SwingUtilities.invokeAndWait(() -> {
-				try
-				{
-					onSessionView.invoke(plugin, view);
-				}
-				catch (ReflectiveOperationException e)
-				{
-					throw new AssertionError(e);
-				}
-			});
-			flushEdt();
-		}
-	}
-
-	/** A game logout and a login that detection resolves to {@code character}. */
-	private void switchCharacter(DetectedCharacter character, long hash) throws Exception
-	{
-		gameLogout();
-		api.setDetectedCharacter(character);
-		logIn(hash);
-		deliverEmptySlots();
-	}
-
-	private void runClientChecks()
-	{
-		List<Runnable> ready;
-		synchronized (clientChecks)
-		{
-			ready = new ArrayList<>(clientChecks);
-			clientChecks.clear();
-		}
-		for (Runnable task : ready) task.run();
-	}
-
-	private void gameLogout() throws Exception
-	{
-		fire(GameState.LOGIN_SCREEN);
-	}
-
-	private void logIn(long hash) throws Exception
-	{
-		accountHash.set(hash);
-		fire(GameState.LOGGING_IN);
-		fire(GameState.LOGGED_IN);
-		// The reads a login completes: the coins, then the Grand Exchange on the next tick.
-		readGold();
-		set("currentGoldCount", 1_000_000L);
-		call("settleMembershipSignal");
-		call("refreshClientGeState");
-		call("flushAdviceRefresh");
-		flushEdt();
-	}
-
-	private void fire(GameState state) throws Exception
-	{
-		gameState.set(state);
-		GameStateChanged event = new GameStateChanged();
-		event.setGameState(state);
-		plugin.onGameStateChanged(event);
-		tracker.onGameStateChanged(event);
-		flushEdt();
-	}
-
-	private void deliverEmptySlots() throws Exception
-	{
-		for (int slot = 0; slot < 8; slot++)
-		{
-			offerArrives(slot, GrandExchangeOfferState.EMPTY, 0);
-		}
-	}
-
-	private void offerArrives(int slot, GrandExchangeOfferState state, int item) throws Exception
-	{
-		GrandExchangeOffer offer = geOffer(state, item);
-		slots[slot] = offer;
-		GrandExchangeOfferChanged event = new GrandExchangeOfferChanged();
-		event.setSlot(slot);
-		event.setOffer(offer);
-		plugin.onGrandExchangeOfferChanged(event);
-		tracker.onGrandExchangeOfferChanged(event);
-		flushEdt();
-	}
-
-	private void askForAdvice() throws Exception
-	{
-		callOnEdt("fetchRecommendations");
-		flushEdt();
-	}
-
-	/** A shortlist on screen, and Stats with a ledger, as a played session would have. */
-	private void pinARecommendationAndALedger() throws Exception
-	{
-		askForAdvice();
-		pollReplies.get(pollReplies.size() - 1)
-			.onSuccess(new Gson().fromJson(recommendationsJson(), RecommendationSet.class));
-		call("fetchFlipStats");
-		flushEdt();
-		flipReplies.get(flipReplies.size() - 1).onSuccess(new Gson().fromJson(flipsJson(), FlipStats.class));
-		flushEdt();
-		assertEquals(555, pinnedItemId());
-		assertEquals(150, portfolioProfit());
-	}
-
-	private long generation() throws Exception
-	{
-		Method method = get("session").getClass().getDeclaredMethod("generation");
-		method.setAccessible(true);
-		return (Long) method.invoke(get("session"));
-	}
-
-	private int pinnedItemId() throws Exception
-	{
-		Method method = get("session").getClass().getDeclaredMethod("pinnedItemId");
-		method.setAccessible(true);
-		return (Integer) method.invoke(get("session"));
-	}
-
-	private int count(String kind)
-	{
-		synchronized (asked)
-		{
-			return (int) asked.stream().filter(kind::equals).count();
-		}
-	}
-
-	private long portfolioProfit() throws Exception
-	{
-		return ((PersonalPortfolio) get("personalPortfolio")).ledger().slice(0).profit;
-	}
-
-	/** Every file under {@code root}, by relative path, with its content: the store as it stands on disk. */
-	private static Map<String, String> storeContents(Path root) throws IOException
-	{
-		Map<String, String> files = new TreeMap<>();
-		if (!Files.exists(root))
-		{
-			return files;
-		}
-		try (Stream<Path> walk = Files.walk(root))
-		{
-			for (Path path : walk.filter(Files::isRegularFile).collect(Collectors.toList()))
-			{
-				files.put(root.relativize(path).toString(), Files.readString(path));
-			}
-		}
-		return files;
-	}
-
-	private static void flushEdt() throws Exception
-	{
-		SwingUtilities.invokeAndWait(() -> { });
-	}
-
-	private static Object defaultFor(Class<?> type)
-	{
-		if (type == boolean.class)
-		{
-			return false;
-		}
-		if (type == long.class)
-		{
-			return 0L;
-		}
-		return type.isPrimitive() ? (Object) 0 : null;
-	}
-
-	private static GrandExchangeOffer geOffer(GrandExchangeOfferState state, int itemId)
-	{
-		return (GrandExchangeOffer) Proxy.newProxyInstance(CharacterChangeTest.class.getClassLoader(),
-			new Class<?>[] { GrandExchangeOffer.class }, (proxy, method, args) -> {
-				switch (method.getName())
-				{
-					case "getState": return state;
-					case "getItemId": return itemId;
-					case "getQuantitySold": return state == GrandExchangeOfferState.BOUGHT ? 10 : 0;
-					case "getTotalQuantity": return state == GrandExchangeOfferState.EMPTY ? 0 : 10;
-					case "getPrice": return 100L;
-					case "getSpent": return state == GrandExchangeOfferState.BOUGHT ? 1000L : 0L;
-					default: return null;
-				}
-			});
-	}
-
-	private static String recommendationsJson()
-	{
-		return "{\"user_id\":\"u-1\",\"recommendation_id\":42,\"score_generated_at_ms\":1787273002000,"
-			+ "\"requested_at_ms\":1787273010123,\"horizon_minutes\":30,\"items\":["
-			+ "{\"item_id\":555,\"name\":\"Water rune\",\"buy\":4,\"sell\":7,\"qty\":12000,\"net_unit\":2.5,"
-			+ "\"e_profit\":29500.5,\"score\":1250.75,\"slot_hours\":2.2,\"expected_bought\":11200,\"expected_sold\":10300,\"insta_buy\":6,\"insta_sell\":4,\"last_buy_price\":4,"
-			+ "\"last_sell_price\":7,\"full_qty\":20000,\"remaining_buy_limit\":12000}],"
-			+ "\"remaining_gold\":904000,\"remaining_slots\":1,\"open_offers\":4}";
-	}
-
-	/** Two lots (sold at 1000 ms for 50 and at 3000 ms for 100): 150 profit in all. */
-	private static String flipsJson()
-	{
-		return "{\"items\":[{\"item_id\":1,\"item_name\":\"A\",\"qty\":2,\"profit\":150,\"buy_cost\":900,\"tax\":0,"
-			+ "\"lot_count\":2,\"lots\":["
-			+ "{\"item_id\":1,\"item_name\":\"A\",\"qty\":1,\"buy_price\":10,\"sell_price\":70,\"buy_posted_at_ms\":null,"
-			+ "\"buy_completed_at_ms\":null,\"sell_completed_at_ms\":1000,\"buy_uuid\":\"b\",\"sell_uuid\":\"s\","
-			+ "\"buy_cost\":400,\"tax\":1,\"sell_revenue_net\":450,\"profit\":50,\"standing_ms\":null},"
-			+ "{\"item_id\":1,\"item_name\":\"A\",\"qty\":1,\"buy_price\":10,\"sell_price\":70,\"buy_posted_at_ms\":null,"
-			+ "\"buy_completed_at_ms\":null,\"sell_completed_at_ms\":3000,\"buy_uuid\":\"b2\",\"sell_uuid\":\"s2\","
-			+ "\"buy_cost\":500,\"tax\":1,\"sell_revenue_net\":600,\"profit\":100,\"standing_ms\":null}]}],"
-			+ "\"totals\":{\"qty\":2,\"profit\":150,\"buy_cost\":900,\"tax\":2,\"lot_count\":2}}";
-	}
-
-	private void callOnEdt(String name) throws Exception
-	{
-		FutureTask<Void> task = new FutureTask<>(() -> {
-			call(name);
-			return null;
-		});
-		SwingUtilities.invokeAndWait(task);
-		task.get();
-	}
-
-	private void call(String name) throws Exception
-	{
-		Method method = QfaPlugin.class.getDeclaredMethod(name);
-		method.setAccessible(true);
-		method.invoke(plugin);
-	}
-
-	private Object get(String name) throws Exception
-	{
-		return getFrom(plugin, name);
-	}
-
-	private static Object getFrom(Object target, String name) throws Exception
-	{
-		Field field = target.getClass().getDeclaredField(name);
-		field.setAccessible(true);
-		return field.get(target);
-	}
-
-	/** The game's first inventory read: the coins are known. */
-	@SuppressWarnings("unchecked")
-	private void readGold() throws Exception
-	{
-		Field field = QfaPlugin.class.getDeclaredField("gameSession");
-		field.setAccessible(true);
-		((AtomicReference<GameSession>) field.get(plugin)).updateAndGet(GameSession::goldRead);
-	}
-
-	@SuppressWarnings("unchecked")
-	private GameSession gameSession() throws Exception
-	{
-		return ((AtomicReference<GameSession>) get("gameSession")).get();
-	}
-
-	private void set(String name, Object value) throws Exception
-	{
-		Field field = QfaPlugin.class.getDeclaredField(name);
-		field.setAccessible(true);
-		field.set(plugin, value);
 	}
 }

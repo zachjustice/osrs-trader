@@ -250,6 +250,7 @@ public class AdviceDecisionTest
 			assertTrue(SidebarFixture.skipVisibleFor(root, "Water rune"));
 		});
 		viewItem(554);
+		assertEquals("Wiki target", 554, call("displayedItemId"));
 		OfferSetup.inspect(panel, root -> {
 			assertTrue(SidebarFixture.showsValue(root, "Fire rune"));
 			JButton skip = SidebarFixture.visible(root, JButton.class).stream()
@@ -701,11 +702,11 @@ public class AdviceDecisionTest
 		});
 	}
 
-	private void call(String name) throws Exception
+	private Object call(String name) throws Exception
 	{
 		Method method = QfaPlugin.class.getDeclaredMethod(name);
 		method.setAccessible(true);
-		method.invoke(plugin);
+		return method.invoke(plugin);
 	}
 
 	private Object get(String name) throws Exception
