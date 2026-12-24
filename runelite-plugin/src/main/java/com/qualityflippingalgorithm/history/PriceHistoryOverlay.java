@@ -12,11 +12,13 @@ import java.awt.event.MouseEvent;
 import java.awt.geom.Path2D;
 import java.awt.geom.Point2D;
 import java.time.ZoneId;
+import java.util.ArrayList;
 import java.util.List;
 import javax.inject.Inject;
 import javax.inject.Singleton;
 import net.runelite.api.Client;
 import net.runelite.api.Menu;
+import net.runelite.api.MenuEntry;
 import net.runelite.client.input.MouseAdapter;
 import net.runelite.client.input.MouseManager;
 import net.runelite.client.ui.FontManager;
@@ -29,7 +31,8 @@ import net.runelite.client.ui.overlay.OverlayPosition;
  * It never touches a widget, so native titles and Suggestion lines are
  * untouched; it only draws while no prompt is open. Hovering shows the
  * nearest interval's time and both prices in place of the legend, keeping
- * the full plot visible. Native menus draw above the graph and keep their clicks.
+ * the full plot visible. Native menus and submenus keep their clicks,
+ * bypassing later plugin listeners when covering Flipping Utilities.
  * Other mouse presses inside the graph are consumed, so
  * the Flipping Utilities chart underneath cannot set an offer price.
  * The input guard lives only while the graph is visible. Client ticks
@@ -61,33 +64,19 @@ public class PriceHistoryOverlay extends Overlay
 		@Override
 		public MouseEvent mousePressed(MouseEvent event)
 		{
-			Controls controls = consumeInside(event);
-			if (controls != null && event.getButton() == MouseEvent.BUTTON1)
-			{
-				for (PriceHistoryRange range : PriceHistoryRange.values())
-				{
-					if (controls.button(range).contains(event.getPoint()))
-					{
-						history.selectRange(controls.frame, range);
-						break;
-					}
-				}
-			}
-			return event;
+			return route(event);
 		}
 
 		@Override
 		public MouseEvent mouseReleased(MouseEvent event)
 		{
-			consumeInside(event);
-			return event;
+			return route(event);
 		}
 
 		@Override
 		public MouseEvent mouseClicked(MouseEvent event)
 		{
-			consumeInside(event);
-			return event;
+			return route(event);
 		}
 	};
 
@@ -144,16 +133,72 @@ public class PriceHistoryOverlay extends Overlay
 		return controls != null;
 	}
 
-	private Controls consumeInside(MouseEvent event)
+	private MouseEvent route(MouseEvent event)
 	{
 		Controls controls = drawn;
-		if (controls == null || !controls.frame.area.contains(event.getPoint())
-			|| (controls.menu != null && controls.menu.contains(event.getPoint())))
+		java.awt.Point point = event.getPoint();
+		if (controls == null || !controls.frame.area.contains(point))
 		{
-			return null;
+			return event;
+		}
+		for (Rectangle menu : controls.menus)
+		{
+			if (menu.contains(point))
+			{
+				return controls.frame.coversChart ? new NativeMenuEvent(event) : event;
+			}
 		}
 		event.consume();
-		return controls;
+		if (event.getID() == MouseEvent.MOUSE_PRESSED && event.getButton() == MouseEvent.BUTTON1)
+		{
+			for (PriceHistoryRange range : PriceHistoryRange.values())
+			{
+				if (controls.button(range).contains(point))
+				{
+					history.selectRange(controls.frame, range);
+					break;
+				}
+			}
+		}
+		return event;
+	}
+
+	// RuneLite 1.13.10 MouseManager checks isConsumed once after each listener,
+	// then Hooks returns that same event to the game. Stop only the listener loop.
+	private static final class NativeMenuEvent extends MouseEvent
+	{
+		private boolean inMouseManager = true;
+
+		NativeMenuEvent(MouseEvent event)
+		{
+			super(event.getComponent(), event.getID(), event.getWhen(), event.getModifiersEx(),
+				event.getX(), event.getY(), event.getXOnScreen(), event.getYOnScreen(),
+				event.getClickCount(), event.isPopupTrigger(), event.getButton());
+		}
+
+		@Override
+		public boolean isConsumed()
+		{
+			if (inMouseManager)
+			{
+				inMouseManager = false;
+				return true;
+			}
+			return super.isConsumed();
+		}
+	}
+
+	private static void collectMenus(Menu menu, List<Rectangle> bounds)
+	{
+		if (menu == null || menu.getMenuWidth() <= 0 || menu.getMenuHeight() <= 0)
+		{
+			return;
+		}
+		bounds.add(new Rectangle(menu.getMenuX(), menu.getMenuY(), menu.getMenuWidth(), menu.getMenuHeight()));
+		for (MenuEntry entry : menu.getMenuEntries())
+		{
+			collectMenus(entry.getSubMenu(), bounds);
+		}
 	}
 
 	@Override
@@ -170,11 +215,13 @@ public class PriceHistoryOverlay extends Overlay
 		graphics.setFont(FontManager.getRunescapeSmallFont());
 		FontMetrics metrics = graphics.getFontMetrics();
 		int line = metrics.getHeight();
-		Menu menu = client.isMenuOpen() ? client.getMenu() : null;
-		Rectangle menuBounds = menu != null
-			? new Rectangle(menu.getMenuX(), menu.getMenuY(), menu.getMenuWidth(), menu.getMenuHeight())
-			: null;
-		Controls controls = new Controls(frame, line + PAD, menuBounds);
+		List<Rectangle> menus = List.of();
+		if (client.isMenuOpen())
+		{
+			menus = new ArrayList<>();
+			collectMenus(client.getMenu(), menus);
+		}
+		Controls controls = new Controls(frame, line + PAD, menus);
 		if (!show(controls))
 		{
 			return null;
@@ -297,13 +344,13 @@ public class PriceHistoryOverlay extends Overlay
 	{
 		final ChatboxPriceHistory.Frame frame;
 		final int height;
-		final Rectangle menu;
+		final List<Rectangle> menus;
 
-		Controls(ChatboxPriceHistory.Frame frame, int height, Rectangle menu)
+		Controls(ChatboxPriceHistory.Frame frame, int height, List<Rectangle> menus)
 		{
 			this.frame = frame;
 			this.height = height;
-			this.menu = menu;
+			this.menus = menus;
 		}
 
 		Rectangle button(PriceHistoryRange range)

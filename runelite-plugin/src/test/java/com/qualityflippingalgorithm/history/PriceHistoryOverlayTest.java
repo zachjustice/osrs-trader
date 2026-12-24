@@ -19,6 +19,7 @@ import net.runelite.client.ui.overlay.OverlayLayer;
 import org.junit.Before;
 import org.junit.Test;
 
+import static com.qualityflippingalgorithm.history.OfferScreenFixture.menu;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
@@ -95,7 +96,7 @@ public class PriceHistoryOverlayTest
 	{
 		history.update();
 		render();
-		screen.menu = new Rectangle(150, 300, 110, 60);
+		screen.menu = menu(new Rectangle(150, 300, 110, 60));
 		render();
 		assertFalse(mouse.processMousePressed(press(200, 345)).isConsumed());
 		assertEquals(PriceHistoryRange.DAY, range);
@@ -103,6 +104,66 @@ public class PriceHistoryOverlayTest
 		screen.menu = null;
 		render();
 		assertTrue(mouse.processMousePressed(press(200, 345)).isConsumed());
+	}
+
+	@Test
+	public void nativeMenuEventsBypassUnderlyingPriceListener()
+	{
+		mode = PriceHistoryMode.OVERRIDE;
+		competitors.add(new OfferGraphChartOverlay());
+		List<Integer> received = new ArrayList<>();
+		mouse.registerMouseListener(new MouseAdapter()
+		{
+			@Override
+			public MouseEvent mousePressed(MouseEvent event)
+			{
+				return record(event);
+			}
+
+			private MouseEvent record(MouseEvent event)
+			{
+				received.add(event.getID());
+				event.consume();
+				return event;
+			}
+
+			@Override
+			public MouseEvent mouseReleased(MouseEvent event)
+			{
+				return record(event);
+			}
+
+			@Override
+			public MouseEvent mouseClicked(MouseEvent event)
+			{
+				return record(event);
+			}
+		});
+		history.update();
+		screen.menu = menu(new Rectangle(150, 360, 110, 60));
+		render();
+		MouseEvent nativePress = mouse.processMousePressed(press(200, 400));
+		assertTrue(received.isEmpty());
+		assertFalse(nativePress.isConsumed());
+		assertEquals(new java.awt.Point(200, 400), nativePress.getPoint());
+		assertEquals(MouseEvent.BUTTON1, nativePress.getButton());
+		assertFalse(mouse.processMouseReleased(new MouseEvent(new Canvas(), MouseEvent.MOUSE_RELEASED,
+			0, 0, 200, 400, 1, false, MouseEvent.BUTTON1)).isConsumed());
+		assertFalse(mouse.processMouseClicked(new MouseEvent(new Canvas(), MouseEvent.MOUSE_CLICKED,
+			0, 0, 200, 400, 1, false, MouseEvent.BUTTON1)).isConsumed());
+		assertTrue(received.isEmpty());
+	}
+
+	@Test
+	public void nestedMenuOutsideRootOwnsRangeButtonClick()
+	{
+		history.update();
+		screen.menu = menu(new Rectangle(0, 240, 90, 90),
+			menu(new Rectangle(90, 270, 90, 90), menu(new Rectangle(180, 300, 90, 90))));
+		render();
+		assertFalse(mouse.processMousePressed(press(200, 345)).isConsumed());
+		assertEquals(PriceHistoryRange.DAY, range);
+		assertTrue(mouse.processMousePressed(press(100, 370)).isConsumed());
 	}
 
 	@Test

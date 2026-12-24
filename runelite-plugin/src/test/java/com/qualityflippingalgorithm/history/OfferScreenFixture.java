@@ -6,6 +6,7 @@ import net.runelite.api.Client;
 import net.runelite.api.GrandExchangeOffer;
 import net.runelite.api.GrandExchangeOfferState;
 import net.runelite.api.Menu;
+import net.runelite.api.MenuEntry;
 import net.runelite.api.Point;
 import net.runelite.api.widgets.Widget;
 
@@ -21,7 +22,7 @@ final class OfferScreenFixture
 	int selectedSlot;
 	int messages;
 	boolean stretched;
-	Rectangle menu;
+	Menu menu;
 	String offerType = "Buy offer";
 	int itemId = 4151;
 	int chatboxState;
@@ -34,24 +35,36 @@ final class OfferScreenFixture
 	private final Widget offer = widget(() -> "", () -> screen != Screen.SETUP, typeLabel, null);
 	private final Widget chatbox = widget(() -> "", () -> !chatboxVisible, null, this);
 
-	private final Menu nativeMenu = (Menu) Proxy.newProxyInstance(OfferScreenFixture.class.getClassLoader(),
-		new Class<?>[] {Menu.class}, (proxy, method, args) -> {
-			switch (method.getName())
-			{
-				case "getMenuX": return menu.x;
-				case "getMenuY": return menu.y;
-				case "getMenuWidth": return menu.width;
-				case "getMenuHeight": return menu.height;
-				default: return defaultValue(method.getReturnType());
-			}
-		});
+	static Menu menu(Rectangle bounds, Menu... children)
+	{
+		MenuEntry[] entries = new MenuEntry[children.length];
+		for (int i = 0; i < children.length; i++)
+		{
+			Menu child = children[i];
+			entries[i] = (MenuEntry) Proxy.newProxyInstance(OfferScreenFixture.class.getClassLoader(),
+				new Class<?>[] {MenuEntry.class}, (proxy, method, args) ->
+					method.getName().equals("getSubMenu") ? child : defaultValue(method.getReturnType()));
+		}
+		return (Menu) Proxy.newProxyInstance(OfferScreenFixture.class.getClassLoader(),
+			new Class<?>[] {Menu.class}, (proxy, method, args) -> {
+				switch (method.getName())
+				{
+					case "getMenuEntries": return entries;
+					case "getMenuX": return bounds.x;
+					case "getMenuY": return bounds.y;
+					case "getMenuWidth": return bounds.width;
+					case "getMenuHeight": return bounds.height;
+					default: return defaultValue(method.getReturnType());
+				}
+			});
+	}
 
 	final Client client = (Client) Proxy.newProxyInstance(OfferScreenFixture.class.getClassLoader(),
 		new Class<?>[] {Client.class}, (proxy, method, args) -> {
 			switch (method.getName())
 			{
 				case "isMenuOpen": return menu != null;
-				case "getMenu": return nativeMenu;
+				case "getMenu": return menu;
 				case "isStretchedEnabled": return stretched;
 				case "addChatMessage": messages++; return null;
 				case "getWidget":

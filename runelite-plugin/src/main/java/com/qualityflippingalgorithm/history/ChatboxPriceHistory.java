@@ -171,26 +171,30 @@ public class ChatboxPriceHistory
 		{
 			return null;
 		}
-		if (other == OtherPriceGraphs.Conflict.FLIPPING_UTILITIES)
+		boolean coversChart = other == OtherPriceGraphs.Conflict.FLIPPING_UTILITIES;
+		if (coversChart)
 		{
 			OtherPriceGraphs.coverFlippingUtilities(area);
 		}
 		PriceHistoryRange range = selectedRange.get();
-		return new Frame(area, view.generation, range, view.snapshot(range));
+		return new Frame(area, coversChart, view.generation, range, view.snapshot(range));
 	}
 
 	/** The Chatbox area and the snapshot, null while loading. */
 	static final class Frame
 	{
 		final Rectangle area;
+		final boolean coversChart;
 		final long generation;
 		final PriceHistoryRange range;
 		@Nullable
 		final PriceSnapshot snapshot;
 
-		Frame(Rectangle area, long generation, PriceHistoryRange range, @Nullable PriceSnapshot snapshot)
+		Frame(Rectangle area, boolean coversChart, long generation, PriceHistoryRange range,
+			@Nullable PriceSnapshot snapshot)
 		{
 			this.area = area;
+			this.coversChart = coversChart;
 			this.generation = generation;
 			this.range = range;
 			this.snapshot = snapshot;
