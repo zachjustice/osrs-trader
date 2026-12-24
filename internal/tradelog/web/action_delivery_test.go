@@ -494,3 +494,23 @@ func TestRegisterRetryKeepsAUsableLinkWhenDeliveryFails(t *testing.T) {
 		})
 	}
 }
+
+func TestSignupBrowserCanResendAfterRegistrationDeliveryFails(t *testing.T) {
+	s, sink := mailServer(t)
+	browser := newAuthClient(t, s)
+	refused := failNextSend(t, sink, mail.ErrMailUnavailable)
+	rr := browser.postJSONCSRF("/api/auth/register", registerBody(registerNewAddress, registerPassword, "Signup"))
+	s.mailQueue.workers.Wait()
+	if rr.Code != http.StatusAccepted || len(*refused) != 1 {
+		t.Fatal("expected a failed signup delivery")
+	}
+	sink.Err, sink.Observe = nil, nil
+	rr = browser.postJSONCSRF("/api/auth/email/verification", verificationBody(registerNewAddress))
+	delivered := sink.Messages()
+	if rr.Code != http.StatusAccepted || len(delivered) != 1 {
+		t.Fatal("signup browser could not replace the undelivered link")
+	}
+	if got := verifyEmail(t, s, tokenFrom(t, delivered[0].Link)); got.Code != http.StatusOK {
+		t.Fatalf("verify replacement = %d", got.Code)
+	}
+}

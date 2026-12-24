@@ -461,7 +461,7 @@ func (a *AccountActions) WithdrawUndelivered(ctx context.Context, replacement Ac
 			return nil
 		}
 		if _, err := conn.ExecContext(ctx, `UPDATE account_actions
-            SET delivery_state = 'refused', registration_hash = NULL, resend_key = NULL, expires_at_ms = CASE WHEN consumed_at_ms IS NULL
+            SET delivery_state = 'refused', expires_at_ms = CASE WHEN consumed_at_ms IS NULL
                 THEN created_at_ms ELSE expires_at_ms END
             WHERE action_id = ? AND user_id = ?`, replacement.ID, string(replacement.UserID)); err != nil {
 			return fmt.Errorf("journal: withdraw account action: %w", err)
@@ -545,7 +545,8 @@ func (a *AccountActions) RevokeAll(ctx context.Context, userID auth.UserID, nowM
 func retireActions(ctx context.Context, conn *sql.Conn, userID auth.UserID, purpose *auth.ActionPurpose) error {
 	query := `UPDATE account_actions
 		SET expires_at_ms = created_at_ms, registration_hash = NULL, resend_key = NULL
-		WHERE user_id = ? AND consumed_at_ms IS NULL AND expires_at_ms > created_at_ms`
+		WHERE user_id = ? AND consumed_at_ms IS NULL
+		  AND (expires_at_ms > created_at_ms OR resend_key IS NOT NULL OR registration_hash IS NOT NULL)`
 	args := []any{string(userID)}
 	if purpose != nil {
 		query += ` AND purpose = ?`

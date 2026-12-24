@@ -150,9 +150,17 @@ export function ResendVerification({
   } = useSubmission<string>()
   if (sent !== undefined)
     return (
-      <Notice tone="success" focusOnMount>
-        {sent}
-      </Notice>
+      <>
+        <Notice tone="success" focusOnMount>
+          {sent}
+        </Notice>
+        {!own && (
+          <p className="form-followup">
+            Still no email? Check your spam folder or{' '}
+            <a href="/register">sign up again</a>.
+          </p>
+        )}
+      </>
     )
   return (
     <form

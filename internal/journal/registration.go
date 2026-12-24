@@ -282,14 +282,15 @@ func requestVerificationOnConn(ctx context.Context, conn *sql.Conn, emailKey str
 		// no privilege of any kind.
 		return Registration{Outcome: RegistrationIgnored}, nil
 	}
-	// A new registration may have superseded the link, but only a resend
-	// from the original browser may revive its choice of password.
+	// Delivery failure, expiry and supersession disable the link, but the
+	// original browser can still request a fresh one for its own password.
+	// Account-wide revocation clears the resend key itself.
 	var hash auth.EncodedHash
 	matched := false
 	if requester.ResendKey != "" {
 		err = conn.QueryRowContext(ctx, `SELECT COALESCE(registration_hash, '') FROM account_actions
 			WHERE user_id = ? AND purpose = 'verify_email' AND target_email_key = ?
-			AND resend_key = ? AND consumed_at_ms IS NULL AND expires_at_ms > created_at_ms`,
+			AND resend_key = ? AND consumed_at_ms IS NULL`,
 			existingID, emailKey, string(requester.ResendKey)).Scan(&hash)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return Registration{}, fmt.Errorf("journal: find registration credential: %w", err)
