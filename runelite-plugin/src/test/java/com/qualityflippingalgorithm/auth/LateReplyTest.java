@@ -7,6 +7,7 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
+import com.qualityflippingalgorithm.GeContext;
 import com.qualityflippingalgorithm.api.CharacterDetection;
 import com.qualityflippingalgorithm.api.FlipApiClient;
 import com.qualityflippingalgorithm.api.FlipStats;
@@ -20,6 +21,7 @@ import com.qualityflippingalgorithm.ui.SidebarFixture;
 import com.google.gson.Gson;
 import com.google.gson.JsonObject;
 import java.io.IOException;
+import java.lang.reflect.Method;
 import java.util.Collection;
 import java.util.List;
 import java.util.concurrent.FutureTask;
@@ -123,6 +125,11 @@ public class LateReplyTest extends CharacterHarness
 	public void aPublishedOfferAndAQueuedReplacementCannotReturnWithTheOldBalance() throws Exception
 	{
 		QuoteCache highlighter = openPricedNatureRune();
+		OfferSetup.buy(plugin, 561);
+		flushEdt();
+		Method price = plugin.getClass().getDeclaredMethod("promptValue", GeContext.class);
+		price.setAccessible(true);
+		assertEquals(4, price.invoke(plugin, get("geContext")));
 		h.clock.now += 59_999;
 		assertNotNull("a fresh Quote still serves", highlighter.get(561));
 		h.clock.now++;
@@ -138,12 +145,14 @@ public class LateReplyTest extends CharacterHarness
 		List<String> after = sidebarLabels();
 		assertFalse(after.contains("48,000 gp"));
 		assertFalse(after.contains("28,000 gp"));
+		assertEquals("the buy prompt must stay empty", 0, price.invoke(plugin, get("geContext")));
 		assertFalse(promptInstructionsVisible());
 		assertTrue(quoteReplies.isEmpty() && pollReplies.isEmpty());
 		assertNull(highlighter.get(561));
 		quoteReplies.remove(0).onSuccess(natureRuneQuote(8000));
 		flushEdt();
 		assertTrue(sidebarLabels().contains("32,000 gp"));
+		assertEquals(4, price.invoke(plugin, get("geContext")));
 		assertTrue(promptInstructionsVisible());
 	}
 
