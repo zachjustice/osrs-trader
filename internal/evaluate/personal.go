@@ -65,6 +65,16 @@ func AllocatePersonal(evals []Evaluation, profile Profile, c PersonalContext) []
 	return AllocateLive(eligible(evals, c), &config.Config{}, profile, c.Gold, c.Slots, c.RecentBuys)
 }
 
+// ComparePersonal sizes each eligible option against the full spendable
+// balance. One free Slot admits every alternative. A simultaneous placement
+// must still use AllocatePersonal.
+func ComparePersonal(evals []Evaluation, profile Profile, c PersonalContext) []Pick {
+	if c.Slots <= 0 || c.Gold <= 0 {
+		return nil
+	}
+	return Allocate(eligible(evals, c), &config.Config{AvailableGold: c.Gold}, profile, c.RecentBuys)
+}
+
 // eligible is the candidates evals offers c: passing, quoted and eligible.
 func eligible(evals []Evaluation, c PersonalContext) []Evaluation {
 	passed := make([]Evaluation, 0, len(evals))

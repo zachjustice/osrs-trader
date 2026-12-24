@@ -167,6 +167,11 @@ func (f Fill) FillPrice() float64 {
 	return perUnitFillPrice(f.Price, f.Qty, f.Spent)
 }
 
+// RemainingCost prices the unsold tail using the same rounding as matched lots.
+func (f Fill) RemainingCost(remaining int64) int64 {
+	return allocatedMoney(f, f.Qty-remaining, remaining)
+}
+
 // allocatedMoney distributes an observed offer's exact gold over FIFO slices.
 // Cumulative integer division assigns every remainder exactly once.
 func allocatedMoney(f Fill, offset, qty int64) int64 {

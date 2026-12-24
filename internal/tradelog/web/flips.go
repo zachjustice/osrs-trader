@@ -142,23 +142,9 @@ func parseHistoryQuery(r *http.Request, route string, params historyParams) (his
 	return q, "", true
 }
 
-// matchOwnedHistory reads the Account's counted Offers and its override
-// classifications through j -- the caller's own scoped repository, so
-// ownership is settled before matching -- and FIFO-matches the full history.
-// not_flip and force_flip reach matching.MatchOffers identically for all
-// three reads, so the log, the graph and the ranking always agree under an
-// operator's overrides.
-func (s *Server) matchOwnedHistory(pf *journal.Portfolio) (matching.MatchResult, error) {
-	rows, err := pf.Offers().AllOffers()
-	if err != nil {
-		return matching.MatchResult{}, err
-	}
-	overrideMap, err := pf.Overrides().AllOverrides()
-	if err != nil {
-		return matching.MatchResult{}, err
-	}
-
-	return matchHistoryOffers(rows, overrideMap, s.taxRules), nil
+type historyResult struct {
+	matching.MatchResult
+	held []journal.HeldPurchase
 }
 
 // matchHistoryOffers applies one conversion and classification to both
@@ -178,30 +164,71 @@ func matchHistoryOffers(rows []journal.Offer, overrideMap map[string]string, tax
 // ownedHistory is the shared front half of all three handlers: the
 // Principal and its Character, then the query, then that Portfolio's matched
 // history. It answers the request itself on any failure.
-func (s *Server) ownedHistory(w http.ResponseWriter, r *http.Request, route string, params historyParams) (*journal.Portfolio, historyQuery, matching.MatchResult, bool) {
+func (s *Server) ownedHistory(w http.ResponseWriter, r *http.Request, route string, params historyParams) (*journal.Portfolio, historyQuery, historyResult, bool) {
 	const failure = "could not read trade history"
 	_, pf, ok := s.ownedPortfolio(w, r, failure)
 	if !ok {
-		return nil, historyQuery{}, matching.MatchResult{}, false
+		return nil, historyQuery{}, historyResult{}, false
 	}
 	q, detail, ok := parseHistoryQuery(r, route, params)
 	if !ok {
 		writeError(w, http.StatusUnprocessableEntity, detail)
-		return nil, historyQuery{}, matching.MatchResult{}, false
+		return nil, historyQuery{}, historyResult{}, false
 	}
-	result, err := s.matchOwnedHistory(pf)
+	_, plugin := pluginAuthFromContext(r.Context())
+	includeHeld := plugin && params.item && q.item == nil && q.startMs == nil && q.endMs == nil
+	evidence, err := pf.ReadHistory(r.Context(), includeHeld)
 	if err != nil {
 		s.logger.Printf("flip web: read trade history: %v", err)
 		writeError(w, http.StatusInternalServerError, failure)
-		return nil, historyQuery{}, matching.MatchResult{}, false
+		return nil, historyQuery{}, historyResult{}, false
+	}
+	result := historyResult{MatchResult: matchHistoryOffers(evidence.Offers, evidence.Overrides, s.taxRules)}
+	if includeHeld {
+		matched := map[string]int64{}
+		for _, l := range result.Lots {
+			matched[l.BuyUUID] += l.Qty
+			matched[l.SellUUID] += l.Qty
+		}
+		result.held = evidence.HeldPurchases(matched)
 	}
 	return pf, q, result, true
+}
+
+// heldBuy reports one outstanding purchase. Bought includes the part
+// already sold. Cost belongs only to the remaining units.
+type heldBuy struct {
+	ItemID     int64  `json:"item_id" binding:"required"`
+	Name       string `json:"item_name" binding:"required"`
+	Bought     int64  `json:"bought" binding:"required"`
+	Remaining  int64  `json:"remaining" binding:"required"`
+	Cost       *int64 `json:"cost" binding:"required" extensions:"x-nullable"`
+	BoughtAtMs *int64 `json:"bought_at_ms" binding:"required" extensions:"x-nullable"`
+}
+
+func outstanding(purchases []journal.HeldPurchase) []heldBuy {
+	out := make([]heldBuy, 0, len(purchases))
+	for _, p := range purchases {
+		o := p.Buy
+		at := o.CompletedAtMs
+		if at == nil {
+			at = o.PostedAtMs
+		}
+		h := heldBuy{ItemID: o.ItemID, Name: o.ItemName, Bought: o.QtyFilled, Remaining: p.Remaining, BoughtAtMs: at}
+		if o.QtyFilled >= p.Remaining && o.Spent != nil && *o.Spent > 0 {
+			cost := (matching.Fill{Qty: o.QtyFilled, Price: o.Price, Spent: o.Spent}).RemainingCost(p.Remaining)
+			h.Cost = &cost
+		}
+		out = append(out, h)
+	}
+	return out
 }
 
 // flipsResponse is GET /api/flips's exact body: the Character the Flips
 // belong to and their summary.
 type flipsResponse struct {
-	CharacterID string `json:"character_id,omitempty"`
+	HeldBuys    *[]heldBuy `json:"held_buys,omitempty"`
+	CharacterID string     `json:"character_id,omitempty"`
 	matching.SummaryResult
 }
 
@@ -216,6 +243,7 @@ type timeseriesResponse struct {
 
 // @Summary      List the caller's realized Flips
 // @Description  Verified Browser, or a Plugin bearer token whose scope includes trades:read (a missing scope is 403 insufficient_scope; a request presenting both a cookie and a bearer token is 400; a bearer request needs no CSRF token). The Character comes from the path and is resolved inside the caller's Account before the query, any other path record or the body is read: an unknown Character and another Account's get the same 404 not_found. The response names it as character_id. Every lot is FIFO-matched from the authenticated Account's own Offers and overrides only -- over its full history, so a sell inside the range keeps the cost basis of an earlier buy outside it -- and only then filtered. Optional start_ms and end_ms are Unix milliseconds, each a canonical integer from 0 to 9007199254740991, applied to each lot's sell_completed_at_ms as the half-open [start_ms, end_ms): an omitted bound is unbounded, start_ms must not exceed end_ms, and equal bounds select nothing. Optional item selects only lots whose item_name equals it exactly (no case folding, trimming, substring or item-id lookup); an empty item is invalid. Any other query parameter (including the retired start and end), a repeated parameter, or a request body is 422. Items are ordered by profit descending; empty lists are []. Lot timestamps are Unix milliseconds and always present: buy_posted_at_ms is null when the buy's posted time is unknown, standing_ms (buy posted to sell completed) is null then or when it would be negative, and buy_completed_at_ms is nullable -- a force_flip buy with no recorded completion reports the posted time FIFO ordered it by. buy_price and sell_price are the realized per-unit fill prices (spent / filled, rounded) and tax is the per-unit GE tax at sell_price times qty. The response is Cache-Control: no-store.
+// @Description  Unfiltered Plugin reads also include held_buys, one per unsold purchase with remaining cost and buy completion (posting time if still open). Unknown cost or date is null. Held units never enter realized totals.
 // @Tags         flips
 // @Produce      json
 // @Security     BrowserSession
@@ -238,8 +266,13 @@ func (s *Server) handleFlips(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	lots := matching.FilterLots(result.Lots, q.item, q.startMs, q.endMs)
+	response := flipsResponse{CharacterID: pf.CharacterID(), SummaryResult: matching.Summarize(lots)}
+	if result.held != nil {
+		held := outstanding(result.held)
+		response.HeldBuys = &held
+	}
 	s.refreshLedgerSession(r, w)
-	writeJSON(w, http.StatusOK, flipsResponse{CharacterID: pf.CharacterID(), SummaryResult: matching.Summarize(lots)})
+	writeJSON(w, http.StatusOK, response)
 }
 
 // -- GET /api/timeseries -------------------------------------------------

@@ -65,6 +65,33 @@ class RecommendationSession
 	/** Null while nothing is pinned. */
 	@Nullable
 	private volatile Pin pin;
+	@Nullable private Long latestSource;
+	// A temporarily missing pin can recover back to the list. A deliberate
+	// preview stays open as long as the same item remains pinned.
+	private enum Preview { LIST, SELECTED, CHECKING }
+	private Preview preview = Preview.LIST;
+
+	/** Only the exact row of the latest answer may replace the pin. */
+	boolean select(ShortlistItem item, List<ShortlistItem> current)
+	{
+		if (pin == null || findItemInList(current, item.getItemId()) != item || skipIds.contains(item.getItemId()))
+		{
+			return false;
+		}
+		pin = Pin.listed(item, latestSource);
+		preview = Preview.SELECTED;
+		return true;
+	}
+
+	boolean previewing()
+	{
+		return preview != Preview.LIST;
+	}
+
+	void closePreview()
+	{
+		preview = Preview.LIST;
+	}
 
 	/**
 	 * Bumped whenever a response would no longer describe the card we want to
@@ -189,6 +216,7 @@ class RecommendationSession
 	void clearPin()
 	{
 		pin = null;
+		closePreview();
 	}
 
 	/**
@@ -204,6 +232,7 @@ class RecommendationSession
 	/** {@link #applyResponse(List)} for an answer that names the saved Recommendation it is, which the pin remembers for its Decision. */
 	Outcome applyResponse(List<ShortlistItem> items, @Nullable Long sourceId)
 	{
+		latestSource = sourceId;
 		if (sourceId != null && items.isEmpty())
 		{
 			clearPin();
@@ -223,11 +252,19 @@ class RecommendationSession
 		if (match != null)
 		{
 			pin = Pin.listed(match, sourceId);
+			if (preview == Preview.CHECKING)
+			{
+				closePreview();
+			}
 			return Outcome.UPDATED_IN_PLACE;
 		}
 		if (current.stage == Pin.Stage.LISTED)
 		{
 			pin = current.dropped();
+			if (preview == Preview.LIST)
+			{
+				preview = Preview.CHECKING;
+			}
 		}
 		return Outcome.DROPPED;
 	}

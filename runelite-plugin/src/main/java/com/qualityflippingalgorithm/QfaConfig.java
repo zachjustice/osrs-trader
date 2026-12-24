@@ -71,7 +71,7 @@ public interface QfaConfig extends Config
 	)
 	default StatsWindow statsWindow()
 	{
-		return StatsWindow.SESSION;
+		return StatsWindow.W1;
 	}
 
 	@ConfigItem(

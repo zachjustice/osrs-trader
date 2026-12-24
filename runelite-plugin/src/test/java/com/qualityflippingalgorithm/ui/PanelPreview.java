@@ -44,6 +44,22 @@ public class PanelPreview
 		System.out.println("wrote " + args[0]);
 	}
 
+	static java.util.List<ShortlistItem> options()
+	{
+		return java.util.List.of(option(561, "Nature rune", 158, 167, 1232, 6810, 0.64),
+			option(385, "Shark", 914, 952, 507, 7490, 0.88),
+			option(892, "Rune arrow", 42, 45, 11000, 21272, 2.8),
+			option(555, "Water rune", 5, 6, 49355, 33334, 4.5));
+	}
+
+	private static ShortlistItem option(int id, String name, int buy, int sell, int qty, int profit, double hours)
+	{
+		return new Gson().fromJson("{\"item_id\":" + id + ",\"name\":\"" + name + "\",\"buy\":" + buy
+			+ ",\"sell\":" + sell + ",\"qty\":" + qty + ",\"e_profit\":" + profit
+			+ ",\"net_unit\":6,\"expected_bought\":1191,\"expected_sold\":1140,\"score\":10640,"
+			+ "\"remaining_buy_limit\":15000,\"slot_hours\":" + hours + "}", ShortlistItem.class);
+	}
+
 	private static BufferedImage render(String mode) throws Exception
 	{
 		UIManager.setLookAndFeel(new RuneLiteLAF());
@@ -98,7 +114,13 @@ public class PanelPreview
 		{
 			panel.showStats(StatsWindow.H24, StatsLedger.of(stats).slice(0L));
 		}
-		if ("account".equals(mode) || "long-account".equals(mode))
+		if ("holding".equals(mode))
+		{
+			FlipStats purchases = gson.fromJson("{\"held_buys\":[{\"item_id\":561,\"bought\":600,"
+				+ "\"remaining\":400,\"cost\":376000}]}", FlipStats.class);
+			panel.showSale(561, "Nature rune", 927, purchases.getHeldBuys(), com.qualityflippingalgorithm.GeContext.Prompt.PRICE);
+		}
+		else if ("account".equals(mode) || "long-account".equals(mode))
 		{
 			if ("long-account".equals(mode))
 			{
@@ -134,6 +156,23 @@ public class PanelPreview
 		{
 			showBuy(panel, item);
 			panel.showSession(SessionViews.renewing(SessionView.Phase.UNREACHABLE, SessionView.Outcome.NONE));
+		}
+		else if ("price".equals(mode) || "quantity".equals(mode))
+		{
+			panel.showViewingCandidate(item);
+			panel.setPrompt("price".equals(mode) ? com.qualityflippingalgorithm.GeContext.Prompt.PRICE
+				: com.qualityflippingalgorithm.GeContext.Prompt.QUANTITY);
+		}
+		else if ("search".equals(mode))
+		{
+			java.util.List<ShortlistItem> choices = options();
+			panel.showSearch(choices.get(0), choices, ignored -> { });
+			panel.setSkipTarget(choices.get(0));
+		}
+		else if ("overview".equals(mode))
+		{
+			panel.showAlternatives(options(), 561, ignored -> { });
+			panel.setSkipTarget(item);
 		}
 		else if ("large-order".equals(mode))
 		{
@@ -178,9 +217,24 @@ public class PanelPreview
 			// which must read as "no flip closed", not as "you made 0 gp".
 			panel.showStats(StatsWindow.SESSION, StatsLedger.empty().slice(0L));
 		}
-		else if ("slots-filled".equals(mode))
+		else if ("slots-member".equals(mode))
 		{
+			panel.setOffers(OfferFixtures.member(), true);
 			panel.showAllSlotsFilled();
+		}
+		else if ("slots-filled".equals(mode) || "slots-active".equals(mode) || "slots-open".equals(mode))
+		{
+			panel.setOffers("slots-active".equals(mode) ? OfferFixtures.active() : OfferFixtures.collectedSoon(), true);
+			panel.showAllSlotsFilled();
+			if ("slots-open".equals(mode))
+			{
+				SidebarFixture.visible(panel, javax.swing.JToggleButton.class).get(1).doClick(0);
+			}
+		}
+		else if ("collection".equals(mode))
+		{
+			panel.setOffers(OfferFixtures.collectedSoon().subList(0, 2), false);
+			showBuy(panel, item);
 		}
 		else if ("recommendations-pending".equals(mode) || "offline".equals(mode))
 		{
@@ -267,11 +321,34 @@ public class PanelPreview
 			panel.showUnresolvedEvidence(2);
 			showBuy(panel, item);
 		}
+		else if ("history-held".equals(mode))
+		{
+			panel.showLedger(StatsWindow.W1, HeldHistorySample.ledger(HeldHistorySample.PARTIAL),
+				HistorySample.NOW, HistorySample.NOW);
+			panel.openHistory(385, "Shark");
+		}
+		else if (mode.startsWith("history"))
+		{
+			panel.showLedger(StatsWindow.W1, HistorySample.ledger(), HistorySample.NOW, HistorySample.NOW);
+			panel.navigate(SidebarPage.HISTORY);
+			if ("history-item".equals(mode))
+			{
+				panel.openHistory(12, "Rune arrow");
+			}
+			else if ("history-trades".equals(mode))
+			{
+				SidebarFixture.button(panel, "Trades").doClick(0);
+			}
+		}
 		else if ("stats".equals(mode) || mode.startsWith("stats-"))
 		{
 			showBuy(panel, item);
 			showStats(panel, mode, stats, now);
 			panel.navigate(SidebarPage.STATS);
+			if ("stats-volume".equals(mode))
+			{
+				SidebarFixture.button(panel, "Units sold").doClick(0);
+			}
 		}
 		else if ("stale".equals(mode))
 		{
@@ -316,7 +393,12 @@ public class PanelPreview
 
 		// Lay out the same scroll pane and pinned header RuneLite mounts, even in headless CI.
 		Container content = panel.getWrappedPanel();
-		if (details)
+		if (details && mode.startsWith("history"))
+		{
+			SidebarFixture.visible(panel, javax.swing.AbstractButton.class).stream()
+				.filter(b -> b.getText().endsWith("Details")).findFirst().orElseThrow().doClick(0);
+		}
+		else if (details)
 		{
 			SidebarFixture.button(content, "More details").doClick(0);
 		}
@@ -353,7 +435,8 @@ public class PanelPreview
 		switch (mode)
 		{
 			case "stats":
-				panel.showStats(StatsWindow.H1, StatsLedger.of(stats).slice(StatsWindow.H1.startMs(now, now)));
+			case "stats-volume":
+				panel.showLedger(StatsWindow.W1, HistorySample.ledger(), HistorySample.NOW, HistorySample.NOW);
 				break;
 			case "stats-loss":
 				panel.showStats(StatsWindow.H12, new StatsView(-12_400, 4, 376_000));

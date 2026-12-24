@@ -3,6 +3,7 @@ package com.qualityflippingalgorithm.ui;
 import com.qualityflippingalgorithm.api.SellGuidance;
 import java.awt.BorderLayout;
 import java.awt.Component;
+import java.util.function.BiConsumer;
 import javax.annotation.Nullable;
 import javax.swing.BorderFactory;
 import javax.swing.BoxLayout;
@@ -13,7 +14,8 @@ import net.runelite.client.game.ItemManager;
 /** A counted buy can have both units ready to sell and a buy offer still filling. */
 final class SellGuidanceRow extends JPanel
 {
-	SellGuidanceRow(SellGuidance item, @Nullable ItemManager manager, boolean unverified)
+	SellGuidanceRow(SellGuidance item, @Nullable ItemManager manager, boolean unverified,
+		BiConsumer<Integer, String> history)
 	{
 		super(new BorderLayout(0, 3));
 		setOpaque(false);
@@ -54,6 +56,7 @@ final class SellGuidanceRow extends JPanel
 			price.setAmount(sell, PanelTheme.ASK);
 			figures.add(price);
 		}
+		figures.add(HistoryLink.button(item.itemId(), item.name(), history));
 		add(figures, BorderLayout.CENTER);
 
 		if (item.activeBuyOffers() > 0)

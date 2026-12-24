@@ -45,6 +45,21 @@ import org.junit.Test;
 public class PluginDtoContractTest
 {
 	@Test
+	public void outstandingPurchasesUseTheScopedFlipsContract() throws Exception
+	{
+		JsonObject body = fixtureObject("flips-response.json");
+		List<JsonObject> purchases = new ArrayList<>();
+		body.getAsJsonArray("held_buys").forEach(entry -> purchases.add(entry.getAsJsonObject()));
+		assertDeclares(HeldBuy.class, purchases);
+		HeldBuy buy = new Gson().fromJson(body, FlipStats.class).getHeldBuys().get(0);
+		assertEquals(554, buy.itemId());
+		assertEquals(1600, buy.bought());
+		assertEquals(600, buy.remaining());
+		assertEquals(Long.valueOf(2400), buy.cost());
+		assertEquals(Long.valueOf(1_787_273_100_000L), buy.boughtAtMs());
+	}
+
+	@Test
 	public void recommendationSetDeclaresExactlyTheServedResponse() throws Exception
 	{
 		JsonObject body = fixtureObject("recommendation-response.json");

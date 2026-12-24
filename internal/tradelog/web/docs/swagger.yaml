@@ -820,6 +820,8 @@ definitions:
           $ref: '#/definitions/web.activeOffer'
         maxItems: 8
         type: array
+      compare:
+        type: boolean
       f2p_world:
         type: boolean
       gold:
@@ -967,6 +969,10 @@ definitions:
     properties:
       character_id:
         type: string
+      held_buys:
+        items:
+          $ref: '#/definitions/web.heldBuy'
+        type: array
       items:
         items:
           $ref: '#/definitions/web.ItemSummaryDoc'
@@ -1664,6 +1670,30 @@ definitions:
       detail:
         type: string
     type: object
+  web.heldBuy:
+    properties:
+      bought:
+        type: integer
+      bought_at_ms:
+        type: integer
+        x-nullable: true
+      cost:
+        type: integer
+        x-nullable: true
+      item_id:
+        type: integer
+      item_name:
+        type: string
+      remaining:
+        type: integer
+    required:
+    - bought
+    - bought_at_ms
+    - cost
+    - item_id
+    - item_name
+    - remaining
+    type: object
   web.historyCompleteness:
     properties:
       partial_flip_count:
@@ -1934,6 +1964,10 @@ definitions:
         type: integer
       e_profit:
         type: number
+      expected_bought:
+        type: number
+      expected_sold:
+        type: number
       full_qty:
         type: integer
       insta_buy:
@@ -1962,6 +1996,8 @@ definitions:
         type: number
       sell:
         type: integer
+      slot_hours:
+        type: number
     required:
     - buy
     - e_profit
@@ -4138,30 +4174,9 @@ paths:
       - decisions
   /api/characters/{character_id}/flips:
     get:
-      description: 'Verified Browser, or a Plugin bearer token whose scope includes
-        trades:read (a missing scope is 403 insufficient_scope; a request presenting
-        both a cookie and a bearer token is 400; a bearer request needs no CSRF token).
-        The Character comes from the path and is resolved inside the caller''s Account
-        before the query, any other path record or the body is read: an unknown Character
-        and another Account''s get the same 404 not_found. The response names it as
-        character_id. Every lot is FIFO-matched from the authenticated Account''s
-        own Offers and overrides only -- over its full history, so a sell inside the
-        range keeps the cost basis of an earlier buy outside it -- and only then filtered.
-        Optional start_ms and end_ms are Unix milliseconds, each a canonical integer
-        from 0 to 9007199254740991, applied to each lot''s sell_completed_at_ms as
-        the half-open [start_ms, end_ms): an omitted bound is unbounded, start_ms
-        must not exceed end_ms, and equal bounds select nothing. Optional item selects
-        only lots whose item_name equals it exactly (no case folding, trimming, substring
-        or item-id lookup); an empty item is invalid. Any other query parameter (including
-        the retired start and end), a repeated parameter, or a request body is 422.
-        Items are ordered by profit descending; empty lists are []. Lot timestamps
-        are Unix milliseconds and always present: buy_posted_at_ms is null when the
-        buy''s posted time is unknown, standing_ms (buy posted to sell completed)
-        is null then or when it would be negative, and buy_completed_at_ms is nullable
-        -- a force_flip buy with no recorded completion reports the posted time FIFO
-        ordered it by. buy_price and sell_price are the realized per-unit fill prices
-        (spent / filled, rounded) and tax is the per-unit GE tax at sell_price times
-        qty. The response is Cache-Control: no-store.'
+      description: |-
+        Verified Browser, or a Plugin bearer token whose scope includes trades:read (a missing scope is 403 insufficient_scope; a request presenting both a cookie and a bearer token is 400; a bearer request needs no CSRF token). The Character comes from the path and is resolved inside the caller's Account before the query, any other path record or the body is read: an unknown Character and another Account's get the same 404 not_found. The response names it as character_id. Every lot is FIFO-matched from the authenticated Account's own Offers and overrides only -- over its full history, so a sell inside the range keeps the cost basis of an earlier buy outside it -- and only then filtered. Optional start_ms and end_ms are Unix milliseconds, each a canonical integer from 0 to 9007199254740991, applied to each lot's sell_completed_at_ms as the half-open [start_ms, end_ms): an omitted bound is unbounded, start_ms must not exceed end_ms, and equal bounds select nothing. Optional item selects only lots whose item_name equals it exactly (no case folding, trimming, substring or item-id lookup); an empty item is invalid. Any other query parameter (including the retired start and end), a repeated parameter, or a request body is 422. Items are ordered by profit descending; empty lists are []. Lot timestamps are Unix milliseconds and always present: buy_posted_at_ms is null when the buy's posted time is unknown, standing_ms (buy posted to sell completed) is null then or when it would be negative, and buy_completed_at_ms is nullable -- a force_flip buy with no recorded completion reports the posted time FIFO ordered it by. buy_price and sell_price are the realized per-unit fill prices (spent / filled, rounded) and tax is the per-unit GE tax at sell_price times qty. The response is Cache-Control: no-store.
+        Unfiltered Plugin reads also include held_buys, one per unsold purchase with remaining cost and buy completion (posting time if still open). Unknown cost or date is null. Held units never enter realized totals.
       parameters:
       - description: Opaque id of one of the caller's Characters
         in: path
@@ -4885,36 +4900,40 @@ paths:
         unsold holdings, including prior devices and partial fills; sales consume
         earlier purchases. Departures, collection and logout never erase held units.
         The Character''s trailing-four-hour buys cap the estimated remaining buy limit;
-        its recorded history supplies last prices. Operator filters and joint allocation
-        apply to a usable Market Snapshot (503 otherwise); zero gold or Slots yields
-        []. Saved config includes effective configuration and personal context. One
-        Idempotency-Key UUID per logical request, scoped by Account and Character.
-        Normalized gold, slots, membership, f2p_world, active_offers sorted by Slot,
-        skip/holding sets, and the resolved Horizon define its hash. History changes
-        do not change the request hash. Same key and hash replays the committed response
-        bytes, including original id and times, without snapshot work, but only while
-        the current access decision''s state matches the one in the stored bytes;
-        a missing recorded state or different inputs return 409. Recommendation, Suggestions
-        and response commit atomically before 200. For the Character on the free slot,
-        the same transaction opens the Account''s Usage window when none is current
-        (100 recommendations per week, ending exactly 168 hours later; later requests
-        never extend it) and records each Suggestion as an idea for this Character
-        and item in that window, one idea however often it is served there; allowance
-        is the Account''s usage after that write. A replay meters nothing. The access
-        decision a new response is served under is read in that same transaction:
-        once the Account''s current window holds 100 or more uses (ideas served earlier
-        may still be acted on, so the count can exceed 100), the state is free_exhausted
-        and the response has empty items, saves no Suggestions and records no idea.
-        Its sell_guidance lists this Character''s allocated Holdings needing action,
-        by item: units of allocated buys that FIFO matching of recorded sales has
-        not sold, less the unsold remainder of active sell Offers in active_offers
-        (an active sell the server has not yet recorded covers every unit of its item),
-        and active_buy_offers, the allocated buy Offers still active in active_offers;
-        sell is the Snapshot''s proposed sell price or null. It never carries a buy
-        price, buy quantity or buy plan and continues across later windows until the
-        units are sold. sell_guidance is [] for every other response. New requests
-        are limited to 60/minute, burst 24 per Account, with Retry-After on 429. Every
-        response is Cache-Control: no-store.'
+        its recorded history supplies last prices. Optional compare=true returns up
+        to eight independent alternatives ranked against the same full balance when
+        at least one Slot is free. Only this mode includes slot_hours (expected duration),
+        expected_bought and expected_sold (units conditional on the buy price being
+        reached). The mode participates in request identity. Otherwise operator filters
+        and joint allocation apply to a usable Market Snapshot (503 otherwise); zero
+        gold or Slots yields []. Saved config includes effective configuration and
+        personal context. One Idempotency-Key UUID per logical request, scoped by
+        Account and Character. Normalized gold, slots, membership, f2p_world, active_offers
+        sorted by Slot, skip/holding sets, and the resolved Horizon define its hash.
+        History changes do not change the request hash. Same key and hash replays
+        the committed response bytes, including original id and times, without snapshot
+        work, but only while the current access decision''s state matches the one
+        in the stored bytes; a missing recorded state or different inputs return 409.
+        Recommendation, Suggestions and response commit atomically before 200. For
+        the Character on the free slot, the same transaction opens the Account''s
+        Usage window when none is current (100 recommendations per week, ending exactly
+        168 hours later; later requests never extend it) and records each Suggestion
+        as an idea for this Character and item in that window, one idea however often
+        it is served there; allowance is the Account''s usage after that write. A
+        replay meters nothing. The access decision a new response is served under
+        is read in that same transaction: once the Account''s current window holds
+        100 or more uses (ideas served earlier may still be acted on, so the count
+        can exceed 100), the state is free_exhausted and the response has empty items,
+        saves no Suggestions and records no idea. Its sell_guidance lists this Character''s
+        allocated Holdings needing action, by item: units of allocated buys that FIFO
+        matching of recorded sales has not sold, less the unsold remainder of active
+        sell Offers in active_offers (an active sell the server has not yet recorded
+        covers every unit of its item), and active_buy_offers, the allocated buy Offers
+        still active in active_offers; sell is the Snapshot''s proposed sell price
+        or null. It never carries a buy price, buy quantity or buy plan and continues
+        across later windows until the units are sold. sell_guidance is [] for every
+        other response. New requests are limited to 60/minute, burst 24 per Account,
+        with Retry-After on 429. Every response is Cache-Control: no-store.'
       parameters:
       - description: Opaque id of one of the caller's Characters
         in: path

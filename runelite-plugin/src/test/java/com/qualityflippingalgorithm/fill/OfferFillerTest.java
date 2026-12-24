@@ -1,5 +1,6 @@
 package com.qualityflippingalgorithm.fill;
 
+import com.qualityflippingalgorithm.GeContext;
 import com.qualityflippingalgorithm.QfaConfig;
 import com.qualityflippingalgorithm.QfaPlugin;
 import java.awt.Canvas;
@@ -78,6 +79,23 @@ public class OfferFillerTest
 		assertFalse(key.isConsumed());
 		prompt.line().click.run(null);
 		assertEquals("160", prompt.value);
+	}
+
+	@Test
+	public void eligibilityIsRecheckedOnClickEvenWithinOneGameTick()
+	{
+		Prompt prompt = new Prompt();
+		assertEquals(GeContext.Prompt.PRICE, prompt.filler.prompt());
+		int[] price = {155};
+		assertTrue(prompt.filler.labelCurrent(GeContext.Prompt.PRICE, false, () -> price[0]));
+		price[0] = 0;
+		prompt.line().click.run(null);
+		assertEquals("", prompt.value);
+		prompt.openQuantity();
+		assertEquals(GeContext.Prompt.QUANTITY, prompt.filler.prompt());
+		assertFalse(prompt.filler.labelCurrent(GeContext.Prompt.QUANTITY, false, () -> 0));
+		prompt.state = 0;
+		assertEquals(GeContext.Prompt.NONE, prompt.filler.prompt());
 	}
 
 	@Test

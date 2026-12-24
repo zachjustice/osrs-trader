@@ -1,8 +1,11 @@
 package com.qualityflippingalgorithm.ui;
 
+import com.qualityflippingalgorithm.offers.CapturedOffer;
 import com.qualityflippingalgorithm.api.CharacterAccess;
 import com.qualityflippingalgorithm.api.CharacterDetection;
 import com.qualityflippingalgorithm.PersonalQuotes;
+import com.qualityflippingalgorithm.GeContext.Prompt;
+import com.qualityflippingalgorithm.api.HeldBuy;
 import com.qualityflippingalgorithm.api.ItemQuote;
 import com.qualityflippingalgorithm.api.SellGuidance;
 import com.qualityflippingalgorithm.api.ShortlistItem;
@@ -49,7 +52,7 @@ import net.runelite.client.ui.PluginPanel;
  *
  * All rendering and navigation runs on the EDT. Background updates reach
  * the corresponding page even while it is hidden. An outage preserves that
- * binding's last good figures. Losing the binding retires both pages together.
+ * binding's last good figures. Losing the binding retires all personal pages together.
  */
 public class QfaPanel extends PluginPanel
 {
@@ -75,7 +78,10 @@ public class QfaPanel extends PluginPanel
 	private final ConnectionCard connectionCard = new ConnectionCard();
 	private final SidebarHeader header = new SidebarHeader(this::navigate);
 	private final JPanel tradePage = new JPanel();
-	private final StatsCard statsPage;
+	private final OfferRows offerRows;
+	private final OfferRows activeRows;
+	private final JPanel offerStatus = new JPanel(new BorderLayout());
+	private final PortfolioPage portfolio;
 	private SidebarPage page = SidebarPage.CONNECTION;
 	@Nullable
 	private String displayedCharacterId;
@@ -89,6 +95,42 @@ public class QfaPanel extends PluginPanel
 	private final JPanel body = new JPanel(new BorderLayout());
 	private JPanel tradeCard;
 	private JPanel messageCard;
+
+	private final JButton back = PanelTheme.button("Back", "Return to the list of possible buys.");
+	private Runnable returnToList = () -> { };
+
+	public void showAlternatives(List<ShortlistItem> items, int selected, Consumer<ShortlistItem> open)
+	{
+		clearTrade();
+		fillHint.setVisible(false);
+		setBody(new Alternatives(items, selected, itemManager, open));
+	}
+
+	/** Item Search focuses one candidate. Its price target and assumptions stay in the disclosure. */
+	public void showSearch(ShortlistItem focus, List<ShortlistItem> items, Consumer<ShortlistItem> open)
+	{
+		showCandidate(focus, true);
+		fillHint.setVisible(false);
+		List<ShortlistItem> others = new ArrayList<>(items);
+		others.removeIf(item -> item.getItemId() == focus.getItemId());
+		showOtherBuys(others, open);
+	}
+
+	public void showOtherBuys(List<ShortlistItem> others, Consumer<ShortlistItem> open)
+	{
+		if (!others.isEmpty())
+		{
+			body.add(new Alternatives(others, ItemTitle.NO_ITEM, itemManager, open), BorderLayout.SOUTH);
+			body.revalidate();
+			body.repaint();
+		}
+	}
+
+	public void allowReturn(Runnable action)
+	{
+		returnToList = action;
+		back.setVisible(true);
+	}
 
 	private final JLabel eyebrow = new JLabel();
 	private final ItemTitle itemName = new ItemTitle();
@@ -176,9 +218,7 @@ public class QfaPanel extends PluginPanel
 	 *                       item instead of holding the one already on
 	 *                       screen.
 	 * @param onWindowChanged fired when the operator picks a range in the Stats
-	 *                       card. The panel holds no flip data of its own, so
-	 *                       the plugin answers by slicing its ledger and
-	 *                       calling {@link #showStats} back.
+	 *                       card. History and Stats share one local snapshot.
 	 * @param onTierChanged  fired when the operator picks a trade horizon in
 	 *                       the actions row. Unlike the Stats range this costs
 	 *                       a request: the shortlist is priced per tier, so
@@ -247,10 +287,21 @@ public class QfaPanel extends PluginPanel
 		tradePage.add(row(unresolvedNotice));
 		tradePage.add(buildDecisionNotice());
 		tradePage.add(buildBillingNotice());
+		offerRows = new OfferRows(itemManager, taxConfigCache, this::openHistory);
+		offerStatus.setOpaque(false);
+		JLabel pending = new JLabel("Checking Offers");
+		pending.setForeground(PanelTheme.DIM);
+		pending.setFont(PanelTheme.BODY);
+		pending.setToolTipText(PanelTheme.tooltip("Wait for the game to send the current Offers."));
+		offerStatus.add(pending);
+		tradePage.add(row(offerRows));
 		tradePage.add(row(body));
 		tradePage.add(Box.createVerticalStrut(6));
 		tradePage.add(buildActions(onTierChanged));
-		statsPage = new StatsCard(onWindowChanged);
+		activeRows = new OfferRows(itemManager, taxConfigCache, this::openHistory);
+		tradePage.add(row(activeRows));
+		portfolio = new PortfolioPage(onWindowChanged, this::openHistory, () -> navigate(SidebarPage.HISTORY), itemManager);
+
 
 		body.setOpaque(false);
 		body.setAlignmentX(Component.LEFT_ALIGNMENT);
@@ -281,8 +332,18 @@ public class QfaPanel extends PluginPanel
 	/** The item currently pinned to the trade card (see QfaPlugin's RecommendationSession). */
 	public void showCandidate(ShortlistItem item)
 	{
+		showCandidate(item, false);
+	}
+
+	private void showCandidate(ShortlistItem item, boolean compact)
+	{
 		renderTrade(view(item), "Recommended buy", PanelTheme.BID,
 			"QFA recommends this item. Open a buy offer for it.", null);
+		sellAt.setVisible(!compact);
+		if (compact || item.getSlotHours() > 0)
+		{
+			details.showEstimate(item, taxConfigCache == null ? null : taxConfigCache.get(), compact);
+		}
 	}
 
 	/** Keep the pin's prices for reference while its on-demand Quote has no answer. */
@@ -325,9 +386,26 @@ public class QfaPanel extends PluginPanel
 		showMessage("Nothing worth a slot", "No buys qualify in this list. QFA checks again automatically.");
 	}
 
+	public void setOffers(List<CapturedOffer> offers, boolean full)
+	{
+		// With capacity left, keep active Offers below the alternatives and
+		// only collection reminders above them. At capacity preserve Slot order.
+		List<CapturedOffer> first = new ArrayList<>();
+		List<CapturedOffer> active = new ArrayList<>();
+		for (CapturedOffer offer : offers)
+		{
+			(full || OfferRows.complete(offer) ? first : active).add(offer);
+		}
+		offerRows.display(first);
+		activeRows.display(active);
+		offerStatus.setVisible(offers.isEmpty());
+	}
+
 	public void showAllSlotsFilled()
 	{
-		showStatus("All slots filled", "QFA can suggest a new buy when a Grand Exchange slot is free.");
+		clearTrade();
+		fillHint.setVisible(false);
+		setBody(offerStatus);
 	}
 
 	/**
@@ -342,6 +420,10 @@ public class QfaPanel extends PluginPanel
 	{
 		renderTrade(view(item), "Open offer", PanelTheme.GOLD,
 			"You have an offer screen open for this item. The panel shows prices for that item.", null);
+		if (item.getSlotHours() > 0)
+		{
+			details.showEstimate(item, taxConfigCache == null ? null : taxConfigCache.get(), false);
+		}
 	}
 
 	/**
@@ -534,7 +616,7 @@ public class QfaPanel extends PluginPanel
 		showAccessGuide(AccessGuide.sellOnly());
 		for (SellGuidance item : guidance)
 		{
-			messageOptions.add(new SellGuidanceRow(item, itemManager, unverified.test(item.itemId())));
+			messageOptions.add(new SellGuidanceRow(item, itemManager, unverified.test(item.itemId()), this::openHistory));
 		}
 	}
 
@@ -555,23 +637,38 @@ public class QfaPanel extends PluginPanel
 		decisionNotice.setToolTipText(null);
 	}
 
+	/** A redraw never selects a tab or edits the current query. */
+	public void showLedger(StatsWindow window, StatsLedger ledger, long nowMs, long sessionStartMs)
+	{
+		portfolio.showLedger(window, ledger, nowMs, sessionStartMs);
+	}
+
+	void openHistory(int itemId, String name)
+	{
+		if (displayedCharacterId != null)
+		{
+			portfolio.openHistory(itemId, name);
+			navigate(SidebarPage.HISTORY);
+			getScrollPane().getVerticalScrollBar().setValue(0);
+		}
+	}
+
 	/** Redraw the selected period without leaving Trade. Null while the first ledger is pending. */
 	public void showStats(StatsWindow window, @Nullable StatsView view)
 	{
-		statsPage.showStats(window, view);
+		portfolio.showStats(window, view);
 	}
 
 	/** The first Flips read failed, so even the matched count is unknown. */
 	public void showStatsUnavailable(StatsWindow window)
 	{
-		statsPage.setStatsRange(window);
-		statsPage.setStatsUnavailable();
+		portfolio.unavailable(window);
 	}
 
 	/** Restore the saved period without reporting a new selection. */
 	public void setStatsRange(StatsWindow window)
 	{
-		statsPage.setStatsRange(window);
+		portfolio.setStatsRange(window);
 	}
 
 	/**
@@ -633,6 +730,7 @@ public class QfaPanel extends PluginPanel
 		if (!Objects.equals(id, displayedCharacterId))
 		{
 			displayedCharacterId = id;
+			setOffers(List.of(), false);
 			clearTrade();
 			setStale(false);
 			setScoreTime(null);
@@ -643,7 +741,7 @@ public class QfaPanel extends PluginPanel
 			clearQuoteUnreachable();
 			clearPortfolioUnreachable();
 			showIdentificationPending();
-			statsPage.setStatsPending();
+			portfolio.reset();
 			navigate(SidebarPage.TRADE);
 			return;
 		}
@@ -668,10 +766,11 @@ public class QfaPanel extends PluginPanel
 		if (page != next)
 		{
 			page = next;
+			portfolio.display(page);
 			tradeWarning.setVisible(page == SidebarPage.TRADE);
 			removeAll();
-			add(page == SidebarPage.TRADE ? tradePage : page == SidebarPage.STATS ? statsPage : connectionCard,
-				BorderLayout.NORTH);
+			JPanel content = page == SidebarPage.STATS || page == SidebarPage.HISTORY ? portfolio : connectionCard;
+			add(page == SidebarPage.TRADE ? tradePage : content, BorderLayout.NORTH);
 			getScrollPane().getVerticalScrollBar().setValue(0);
 			revalidate();
 			repaint();
@@ -760,6 +859,42 @@ public class QfaPanel extends PluginPanel
 	// Rendering
 	// ------------------------------------------------------------------
 
+	public void showSale(int itemId, @Nullable String name, @Nullable Integer sell,
+		@Nullable List<HeldBuy> buys, Prompt prompt)
+	{
+		showSale(itemId, name, sell, buys, prompt, null);
+	}
+
+	public void showSale(int itemId, @Nullable String name, @Nullable Integer sell,
+		@Nullable List<HeldBuy> buys, Prompt prompt, @Nullable Integer available)
+	{
+		clearTrade();
+		fillHint.setVisible(false);
+		clearMessage();
+		setBody(new SaleCard(itemId, name, sell, Holding.of(buys, itemId),
+			taxConfigCache == null ? null : taxConfigCache.get(), prompt, itemManager, available, this::openHistory));
+	}
+
+	/** Bring a deliberately selected alternative into view without moving other pages. */
+	public void revealTrade()
+	{
+		if (isTradeVisible())
+		{
+			getScrollPane().getVerticalScrollBar().setValue(0);
+		}
+	}
+
+	public void collapseDetails()
+	{
+		details.collapse();
+	}
+
+	public void setPrompt(Prompt prompt)
+	{
+		buyAt.emphasize(prompt == Prompt.PRICE);
+		quantity.emphasize(prompt == Prompt.QUANTITY);
+	}
+
 	private TradeView view(ShortlistItem item)
 	{
 		return TradeView.of(item, heldBuyPrice.apply(item.getItemId()));
@@ -785,6 +920,7 @@ public class QfaPanel extends PluginPanel
 			details.collapse();
 		}
 		itemName.setItem(view.itemId, view.name, itemManager);
+		details.setHistory(HistoryLink.button(view.itemId, view.name, this::openHistory));
 
 		eyebrow.setText(kicker);
 		eyebrow.setForeground(kickerColor);
@@ -824,8 +960,10 @@ public class QfaPanel extends PluginPanel
 		buyAt.setAmount(view.buy, buyRowColor(view.netUnit));
 		quantity.setNumber(view.qty, PanelTheme.TEXT);
 		totalCost.setAmount(view.totalCost(), PanelTheme.GOLD);
+		sellAt.setVisible(true);
 		sellAt.setAmount(view.sell, PanelTheme.ASK);
 		details.display(view, breakEvenPrice(view.itemId, view.breakEvenBasis));
+		details.clearEstimate();
 		setBody(tradeCard);
 	}
 
@@ -920,6 +1058,7 @@ public class QfaPanel extends PluginPanel
 
 	private void setBody(JPanel card)
 	{
+		back.setVisible(false);
 		if (body.getComponentCount() == 1 && body.getComponent(0) == card)
 		{
 			return;
@@ -1026,6 +1165,9 @@ public class QfaPanel extends PluginPanel
 		JPanel eyebrowRow = new JPanel(new BorderLayout());
 		eyebrowRow.setOpaque(false);
 		eyebrowRow.add(eyebrow, BorderLayout.WEST);
+		back.setBorder(PanelTheme.pad(2, 6, 2, 6));
+		back.addActionListener(e -> returnToList.run());
+		eyebrowRow.add(back, BorderLayout.EAST);
 
 		eyebrowRow.setBorder(PanelTheme.pad(8, PanelTheme.GUTTER_PX, 0, PanelTheme.GUTTER_PX));
 		caveat.setFont(PanelTheme.BODY);

@@ -1,5 +1,7 @@
 package com.qualityflippingalgorithm.fill;
 
+import com.qualityflippingalgorithm.GeContext.Prompt;
+import java.util.function.IntSupplier;
 import javax.annotation.Nullable;
 import javax.inject.Inject;
 import javax.inject.Singleton;
@@ -125,6 +127,25 @@ public class OfferFiller
 		this.client = client;
 	}
 
+	/** The same native checks decide which Sidebar amount to emphasize. */
+	public Prompt prompt()
+	{
+		return isPricePromptOpen() ? Prompt.PRICE : isQuantityPromptOpen() ? Prompt.QUANTITY : Prompt.NONE;
+	}
+
+	/** Verify the offered value again on click. Replies can expire between ticks. */
+	public boolean labelCurrent(Prompt prompt, boolean sell, IntSupplier current)
+	{
+		if (prompt == Prompt.NONE || prompt != prompt() || !Boolean.valueOf(!sell).equals(isBuyOfferOpen()))
+		{
+			return false;
+		}
+		int value = current.getAsInt();
+		boolean price = prompt == Prompt.PRICE;
+		return value > 0 && showSuggestion(value, price ? PRICE_LINE_Y : QUANTITY_LINE_Y,
+			price ? "Set price" : "Set quantity", !sell, current);
+	}
+
 	/** Shows the price for the current offer side below the native title. */
 	public boolean labelPricePrompt(int buyPrice, int sellPrice)
 	{
@@ -138,7 +159,7 @@ public class OfferFiller
 			return false;
 		}
 		int price = isBuyOffer ? buyPrice : sellPrice;
-		return showSuggestion(price, PRICE_LINE_Y, "Set price", isBuyOffer);
+		return labelCurrent(Prompt.PRICE, !isBuyOffer, () -> price);
 	}
 
 	public boolean labelQuantityPrompt(int qty)
@@ -146,7 +167,7 @@ public class OfferFiller
 		Boolean isBuyOffer = isBuyOfferOpen();
 		if (isQuantityPromptOpen() && isBuyOffer != null)
 		{
-			return showSuggestion(qty, QUANTITY_LINE_Y, "Set quantity", isBuyOffer);
+			return labelCurrent(Prompt.QUANTITY, !isBuyOffer, () -> qty);
 		}
 		return false;
 	}
@@ -176,7 +197,7 @@ public class OfferFiller
 	 * with the same "Set ..." action. `lineY` is the layer-
 	 * relative top of the free line below that plugin's own lines.
 	 */
-	private boolean showSuggestion(int value, int lineY, String action, boolean buy)
+	private boolean showSuggestion(int value, int lineY, String action, boolean buy, IntSupplier current)
 	{
 		Widget title = client.getWidget(CHATBOX_GROUP, CHATBOX_TITLE_CHILD);
 		Widget layer = suggestionLayer(title);
@@ -206,18 +227,20 @@ public class OfferFiller
 		suggestion.setAction(1, action);
 		final Widget line = suggestion;
 		Suggestion previous = currentSuggestion;
-		if (previous == null || previous.line != line || previous.value != value || !matchesPrompt(previous))
+		if (previous != null && previous.line != line)
 		{
-			if (previous != null && previous.line != line)
-			{
-				previous.line.setHidden(true);
-				previous.line.revalidate();
-			}
-			Suggestion binding = new Suggestion(line, title, input, offer,
-				client.getVarpValue(VARP_CURRENT_GE_ITEM), title.getText(), buy, value);
-			currentSuggestion = binding;
-			suggestion.setOnOpListener((JavaScriptCallback) ev -> fill(binding));
+			previous.line.setHidden(true);
+			previous.line.revalidate();
 		}
+		Suggestion binding = new Suggestion(line, title, input, offer,
+			client.getVarpValue(VARP_CURRENT_GE_ITEM), title.getText(), buy, value);
+		currentSuggestion = binding;
+		suggestion.setOnOpListener((JavaScriptCallback) ev -> {
+			if (current.getAsInt() == value)
+			{
+				fill(binding);
+			}
+		});
 		suggestion.setOnMouseOverListener((JavaScriptCallback) ev -> line.setTextColor(SUGGESTION_HOVER_COLOR));
 		suggestion.setOnMouseLeaveListener((JavaScriptCallback) ev -> line.setTextColor(SUGGESTION_TEXT_COLOR));
 		suggestion.setHidden(false);

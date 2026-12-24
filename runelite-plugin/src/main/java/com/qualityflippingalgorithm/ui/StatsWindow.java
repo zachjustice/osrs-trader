@@ -20,7 +20,9 @@ public enum StatsWindow
 
 	H24("24h", "This is every flip in the last 24 hours.", 24L * 3_600_000L),
 
-	W1("7d", "This is every flip in the last 7 days.", 7L * 24L * 3_600_000L);
+	W1("7d", "This is every flip in the last 7 days.", 7L * 24L * 3_600_000L),
+
+	D30("30d", "This is every flip in the last 30 days.", 30L * 24L * 3_600_000L);
 
 	private final String label;
 	private final String help;

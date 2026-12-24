@@ -96,5 +96,12 @@ func TestWebPluginLedgerGoesUnderItsDetectedCharacter(t *testing.T) {
 		if status != http.StatusNotFound || strings.Contains(raw, "scoped-1") {
 			t.Errorf("another Account's %s under this Character = %d: %s, want 404", step.what, status, raw)
 		}
+		if step.suffix == "/flips" {
+			missing, body := pluginCall(t, proc.BaseURL, other, step.method,
+				"/api/characters/5adb2f9a-02d6-4e2a-bc45-23e5f018c535/flips", "")
+			if missing != status || body != raw {
+				t.Errorf("unknown Character = %d %q, foreign Character = %d %q", missing, body, status, raw)
+			}
+		}
 	}
 }

@@ -270,3 +270,20 @@ func scribbleAll(v reflect.Value) {
 		v.SetBool(!v.Bool())
 	}
 }
+
+func TestCompareSizesEachAlternativeAgainstAllGold(t *testing.T) {
+	snap := New(30, 0, measurements(), evaluations())
+	p := evaluate.GlobalAdmissionProfile()
+	picks := snap.Compare(live(p, 250000, 1), 4)
+	if len(picks) != 4 || spend(picks) <= 250000 {
+		t.Fatalf("one Slot comparison %v cost %d", pickIDs(picks), spend(picks))
+	}
+	for i, pick := range picks {
+		if pick.Quote.Buy*pick.Quote.Qty > 250000 || i > 0 && pick.Quote.Score() > picks[i-1].Quote.Score() {
+			t.Fatalf("bad ranking or cap at %d", i)
+		}
+	}
+	if len(snap.Compare(live(p, 250000, 0), 4)) != 0 {
+		t.Fatal("full exchange admitted new buys")
+	}
+}

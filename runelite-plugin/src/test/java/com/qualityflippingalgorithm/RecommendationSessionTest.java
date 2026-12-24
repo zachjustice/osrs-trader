@@ -46,6 +46,31 @@ public class RecommendationSessionTest
 		return s == null ? "null" : "\"" + s + "\"";
 	}
 
+	@Test
+	public void chosenAlternativeTracksItsRecommendationThroughReorderAndLoss()
+	{
+		RecommendationSession session = new RecommendationSession();
+		ShortlistItem a = item(12);
+		ShortlistItem b = item(123);
+		List<ShortlistItem> initial = List.of(a, b);
+		session.applyResponse(initial, 50L);
+		assertTrue(session.select(b, initial));
+		session.closePreview();
+		ShortlistItem refreshed = item(123);
+		List<ShortlistItem> reordered = List.of(refreshed, a);
+		session.applyResponse(reordered, 51L);
+		assertSame(refreshed, session.pin().item);
+		assertFalse(session.select(b, reordered));
+		assertEquals(RecommendationSession.Outcome.DROPPED, session.applyResponse(List.of(a), 52L));
+		assertTrue(session.select(a, List.of(a)));
+		session.applyPinQuote(123, quote(123, null));
+		assertSame(a, session.pin().item);
+		assertEquals(Long.valueOf(52), session.pendingDecision().sourceId);
+		assertTrue(session.skipIds().isEmpty());
+		session.startNewSession();
+		assertFalse(session.select(a, List.of(a)));
+	}
+
 	// -- applyResponse: adopting the first item when nothing is pinned --
 
 	@Test

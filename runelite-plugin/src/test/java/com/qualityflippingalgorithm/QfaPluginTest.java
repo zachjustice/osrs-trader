@@ -374,7 +374,7 @@ public class QfaPluginTest
 	}
 
 	@Test
-	public void authenticatedEmptyResultReplacesPinnedCardWithFullSlotsMessage() throws Exception
+	public void authenticatedFullSlotsAnswerRetiresPinnedBuy() throws Exception
 	{
 		QfaPlugin plugin = new QfaPlugin();
 		QfaPanel panel = new QfaPanel(() -> { }, window -> { }, tier -> { });
@@ -390,7 +390,6 @@ public class QfaPluginTest
 		apply.setAccessible(true);
 		apply.invoke(plugin, Collections.emptyList(), 43L, 0, null);
 		assertEquals(RecommendationSession.NO_ITEM, session.pinnedItemId());
-		assertEquals("All slots filled", ((JLabel) getField(panel, "messageTitle")).getText());
 	}
 
 	@Test
@@ -437,7 +436,7 @@ public class QfaPluginTest
 			assertTrue(SidebarFixture.showsValue(root, "40"));
 			for (int viewed : new int[]{555, 999})
 			{
-				setField(plugin, "viewingItemId", viewed);
+				setField(plugin, "geContext", GeContext.status(viewed));
 				render.invoke(plugin);
 				assertTrue("an open offer keeps the sell price", SidebarFixture.showsValue(root, "7 gp"));
 				assertEquals("the wiki hotkey cannot open a hidden viewed item while exhausted", QfaPlugin.NO_ITEM,
@@ -452,7 +451,7 @@ public class QfaPluginTest
 			SidebarFixture.button(root, "Upgrade");
 			for (int viewed : new int[]{555, 999})
 			{
-				setField(plugin, "viewingItemId", viewed);
+				setField(plugin, "geContext", GeContext.status(viewed));
 				render.invoke(plugin);
 				SidebarFixture.button(root, "Upgrade");
 				assertEquals("the wiki hotkey cannot open a hidden viewed item while exhausted", QfaPlugin.NO_ITEM,
@@ -461,11 +460,11 @@ public class QfaPluginTest
 
 			exhaust.invoke(plugin, selling.restored(3L));
 			assertEquals("a newer answer shows the viewed item again", 999, displayedItem.invoke(plugin));
-			setField(plugin, "viewingItemId", 554);
+			setField(plugin, "geContext", GeContext.status(554));
 			render.invoke(plugin);
 			assertTrue(SidebarFixture.shows(root, "#554"));
 			assertFalse("the old shortlist cannot price an open offer", SidebarFixture.showsValue(root, "100 gp"));
-			setField(plugin, "viewingItemId", QfaPlugin.NO_ITEM);
+			setField(plugin, "geContext", GeContext.status(QfaPlugin.NO_ITEM));
 			apply.invoke(plugin, List.of(pinned), 44L, 1, null);
 			assertTrue("new buy advice returns with the next window", SidebarFixture.showsValue(root, "1,000 gp"));
 			return null;
@@ -484,7 +483,7 @@ public class QfaPluginTest
 		setField(plugin, "config", unsetOriginConfig());
 		setField(plugin, "sessionPhase", SessionView.Phase.CONNECTED);
 		setField(plugin, "tradeHorizonTier", TradeHorizonTier.M480);
-		setField(plugin, "viewingItemId", 999);
+		setField(plugin, "geContext", GeContext.status(999));
 		Method currentKey = QfaPlugin.class.getDeclaredMethod("currentViewingKey");
 		currentKey.setAccessible(true);
 		Method render = QfaPlugin.class.getDeclaredMethod("renderCurrentCandidate");
@@ -504,8 +503,10 @@ public class QfaPluginTest
 			invoke(render, plugin);
 			displayed.set(title.getText());
 		};
-		SwingUtilities.invokeAndWait(redraw);
 		assertNotNull("the same inputs keep their Quote", pricing.invoke(plugin));
+		SwingUtilities.invokeAndWait(redraw);
+		assertNull("a failed refresh leaves reference prices only", pricing.invoke(plugin));
+		viewing.set(ViewingQuote.CLOSED.open(asked).publish(asked, quote, null));
 		assertFalse("Pricing item #999".equals(displayed.get()));
 
 		// The horizon moves before the reset that follows it, with the Quote still stored.
@@ -533,11 +534,51 @@ public class QfaPluginTest
 		assertEquals("Pricing item #999", displayed.get());
 
 		asked = (ViewingQuote.Key) currentKey.invoke(plugin);
-		setField(plugin, "viewingItemId", 1511);
+		setField(plugin, "geContext", GeContext.status(1511));
 		viewing.set(ViewingQuote.CLOSED.open(asked).publish(asked, quote, null));
 		assertNull("pricing ignores another item's Quote", pricing.invoke(plugin));
 		SwingUtilities.invokeAndWait(redraw);
 		assertEquals("Pricing item #1511", displayed.get());
+	}
+
+	@Test
+	public void selectedItemAndPromptOverrideThePinWithoutChangingIt() throws Exception
+	{
+		QfaPlugin plugin = new QfaPlugin();
+		QfaPanel panel = new QfaPanel(() -> { }, window -> { }, tier -> { });
+		setField(plugin, "panel", panel);
+		setField(plugin, "sessionPhase", SessionView.Phase.CONNECTED);
+		Method apply = QfaPlugin.class.getDeclaredMethod("applyShortlist", List.class, Long.class, int.class, Double.class);
+		apply.setAccessible(true);
+		Method screen = QfaPlugin.class.getDeclaredMethod("trackScreen", GeContext.class);
+		screen.setAccessible(true);
+		ShortlistItem first = GSON.fromJson("{\"item_id\":123,\"name\":\"Arrow\",\"buy\":15,\"sell\":18,\"qty\":600}", ShortlistItem.class);
+		ShortlistItem second = GSON.fromJson("{\"item_id\":12,\"name\":\"Rune\",\"buy\":50,\"sell\":60,\"qty\":400}", ShortlistItem.class);
+		SwingUtilities.invokeAndWait(() -> {
+			SidebarFixture.connect(panel);
+			invoke(apply, plugin, List.of(first, second), 42L, 1, null);
+		});
+		for (GeContext.Prompt prompt : List.of(GeContext.Prompt.PRICE, GeContext.Prompt.QUANTITY, GeContext.Prompt.NONE))
+		{
+			screen.invoke(plugin, GeContext.setup(12, false, prompt));
+			SwingUtilities.invokeAndWait(() -> {
+				Container root = panel.getWrappedPanel();
+				assertFalse(SidebarFixture.shows(root, "Arrow"));
+				for (String value : List.of("50 gp", "400"))
+				{
+					JLabel label = SidebarFixture.visible(root, JLabel.class).stream()
+						.filter(row -> value.equals(row.getText())).findFirst().orElseThrow();
+					assertEquals(value, prompt == ("400".equals(value) ? GeContext.Prompt.QUANTITY : GeContext.Prompt.PRICE),
+						((javax.swing.JPanel) label.getParent()).isOpaque());
+				}
+			});
+		}
+		screen.invoke(plugin, GeContext.setup(12, true, GeContext.Prompt.QUANTITY));
+		SwingUtilities.invokeAndWait(() -> assertFalse("a buy quantity cannot price a sale",
+			SidebarFixture.showsValue(panel.getWrappedPanel(), "400")));
+		screen.invoke(plugin, GeContext.SEARCH);
+		SwingUtilities.invokeAndWait(() -> assertTrue("the original candidate remains pinned",
+			SidebarFixture.showsValue(panel.getWrappedPanel(), "15 gp")));
 	}
 
 	// -- detailsScreenItemId: the Offer status screen's item, through the

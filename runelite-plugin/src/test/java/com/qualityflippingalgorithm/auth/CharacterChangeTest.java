@@ -1856,7 +1856,7 @@ public class CharacterChangeTest
 		call("refresh");
 		call("fetchFlipStats");
 		flushEdt();
-		set("viewingItemId", 554);
+		trackViewingItem(554);
 		call("renderCurrentCandidate");
 		((QuoteCache) get("quoteCache")).get(554);
 		((LastBuyPriceCache) get("lastBuyPriceCache")).get(554);
@@ -2293,7 +2293,7 @@ public class CharacterChangeTest
 		return "{\"user_id\":\"u-1\",\"recommendation_id\":42,\"score_generated_at_ms\":1787273002000,"
 			+ "\"requested_at_ms\":1787273010123,\"horizon_minutes\":30,\"items\":["
 			+ "{\"item_id\":555,\"name\":\"Water rune\",\"buy\":4,\"sell\":7,\"qty\":12000,\"net_unit\":2.5,"
-			+ "\"e_profit\":29500.5,\"score\":1250.75,\"insta_buy\":6,\"insta_sell\":4,\"last_buy_price\":4,"
+			+ "\"e_profit\":29500.5,\"score\":1250.75,\"slot_hours\":2.2,\"expected_bought\":11200,\"expected_sold\":10300,\"insta_buy\":6,\"insta_sell\":4,\"last_buy_price\":4,"
 			+ "\"last_sell_price\":7,\"full_qty\":20000,\"remaining_buy_limit\":12000}],"
 			+ "\"remaining_gold\":904000,\"remaining_slots\":1,\"open_offers\":4}";
 	}

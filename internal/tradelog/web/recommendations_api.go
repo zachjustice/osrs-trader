@@ -85,9 +85,10 @@ const idempotencyKeyHeader = "Idempotency-Key"
 
 // recommendationRequest is a validated request body.
 type recommendationRequest struct {
-	gold  int64
-	slots int
-	game  gameContext
+	compare bool
+	gold    int64
+	slots   int
+	game    gameContext
 	// skip and holding are the request's id sets, ascending; an omitted
 	// array is empty.
 	skip, holding []int64
@@ -122,24 +123,27 @@ type recommendationResponse struct {
 // full_qty is the uncapped order the snapshot priced. insta_buy and
 // insta_sell are the market's latest instant prices, null when unknown.
 type recommendationItem struct {
-	ItemID            int64   `json:"item_id" binding:"required"`
-	Name              string  `json:"name" binding:"required"`
-	Buy               int64   `json:"buy" binding:"required"`
-	Sell              int64   `json:"sell" binding:"required"`
-	Qty               int64   `json:"qty" binding:"required"`
-	NetUnit           float64 `json:"net_unit" binding:"required"`
-	EProfit           float64 `json:"e_profit" binding:"required"`
-	Score             float64 `json:"score" binding:"required"`
-	InstaBuy          *int64  `json:"insta_buy" binding:"required" extensions:"x-nullable"`
-	InstaSell         *int64  `json:"insta_sell" binding:"required" extensions:"x-nullable"`
-	LastBuyPrice      *int64  `json:"last_buy_price" binding:"required" extensions:"x-nullable"`
-	LastSellPrice     *int64  `json:"last_sell_price" binding:"required" extensions:"x-nullable"`
-	FullQty           int64   `json:"full_qty" binding:"required"`
-	RemainingBuyLimit int64   `json:"remaining_buy_limit" binding:"required"`
+	SlotHours         *float64 `json:"slot_hours,omitempty"`
+	ExpectedBought    *float64 `json:"expected_bought,omitempty"`
+	ExpectedSold      *float64 `json:"expected_sold,omitempty"`
+	ItemID            int64    `json:"item_id" binding:"required"`
+	Name              string   `json:"name" binding:"required"`
+	Buy               int64    `json:"buy" binding:"required"`
+	Sell              int64    `json:"sell" binding:"required"`
+	Qty               int64    `json:"qty" binding:"required"`
+	NetUnit           float64  `json:"net_unit" binding:"required"`
+	EProfit           float64  `json:"e_profit" binding:"required"`
+	Score             float64  `json:"score" binding:"required"`
+	InstaBuy          *int64   `json:"insta_buy" binding:"required" extensions:"x-nullable"`
+	InstaSell         *int64   `json:"insta_sell" binding:"required" extensions:"x-nullable"`
+	LastBuyPrice      *int64   `json:"last_buy_price" binding:"required" extensions:"x-nullable"`
+	LastSellPrice     *int64   `json:"last_sell_price" binding:"required" extensions:"x-nullable"`
+	FullQty           int64    `json:"full_qty" binding:"required"`
+	RemainingBuyLimit int64    `json:"remaining_buy_limit" binding:"required"`
 }
 
 // @Summary      Create personal Recommendations
-// @Description  Verified Browser with X-CSRF-Token, or Plugin bearer with recommendations:read. The Character comes from the path and is resolved inside the caller's Account before the query, any other path record or the body is read: an unknown Character and another Account's get the same 404 not_found. The response names it as character_id. The current Character access decision is checked before new or replayed advice; a linked inactive Character receives 403 character_inactive, whose character member is that Character as detection shows it now. The response carries access_decision, billing_notice and allowance. Owner comes only from the Principal. A missing scope is 403 insufficient_scope; a request presenting both a cookie and a bearer token is 400. No query. JSON body: required gold (spendable, nonnegative safe integer), slots (free, 0-8), membership (current game signal: member or f2p), f2p_world (current world restriction), active_offers (complete current BUYING and SELLING snapshot, explicit [] for none); optional skip and holding (manual additional exclusion sets, at most 1000 distinct positive safe item ids), horizon_minutes (configured tier, defaults to the operator-configured horizon). Each active Offer is exactly slot (0-7, distinct), item_id (positive safe integer), is_buy (boolean); terminal or cancelled Offers awaiting collection are inactive but consume the client's free Slots. slots plus the number of active Offers must not exceed the usable Slots (8 for a member Character, otherwise 3). Missing, null, repeated, unknown or malformed fields return 422. The Plugin waits for its first complete game-state read; it sends no historical holding set. Gold and free Slots are used directly. Active count and excluded item ids come from that snapshot alone; stale journal Offers never add exclusions. Shared counted cumulative Offer evidence derives unsold holdings, including prior devices and partial fills; sales consume earlier purchases. Departures, collection and logout never erase held units. The Character's trailing-four-hour buys cap the estimated remaining buy limit; its recorded history supplies last prices. Operator filters and joint allocation apply to a usable Market Snapshot (503 otherwise); zero gold or Slots yields []. Saved config includes effective configuration and personal context. One Idempotency-Key UUID per logical request, scoped by Account and Character. Normalized gold, slots, membership, f2p_world, active_offers sorted by Slot, skip/holding sets, and the resolved Horizon define its hash. History changes do not change the request hash. Same key and hash replays the committed response bytes, including original id and times, without snapshot work, but only while the current access decision's state matches the one in the stored bytes; a missing recorded state or different inputs return 409. Recommendation, Suggestions and response commit atomically before 200. For the Character on the free slot, the same transaction opens the Account's Usage window when none is current (100 recommendations per week, ending exactly 168 hours later; later requests never extend it) and records each Suggestion as an idea for this Character and item in that window, one idea however often it is served there; allowance is the Account's usage after that write. A replay meters nothing. The access decision a new response is served under is read in that same transaction: once the Account's current window holds 100 or more uses (ideas served earlier may still be acted on, so the count can exceed 100), the state is free_exhausted and the response has empty items, saves no Suggestions and records no idea. Its sell_guidance lists this Character's allocated Holdings needing action, by item: units of allocated buys that FIFO matching of recorded sales has not sold, less the unsold remainder of active sell Offers in active_offers (an active sell the server has not yet recorded covers every unit of its item), and active_buy_offers, the allocated buy Offers still active in active_offers; sell is the Snapshot's proposed sell price or null. It never carries a buy price, buy quantity or buy plan and continues across later windows until the units are sold. sell_guidance is [] for every other response. New requests are limited to 60/minute, burst 24 per Account, with Retry-After on 429. Every response is Cache-Control: no-store.
+// @Description  Verified Browser with X-CSRF-Token, or Plugin bearer with recommendations:read. The Character comes from the path and is resolved inside the caller's Account before the query, any other path record or the body is read: an unknown Character and another Account's get the same 404 not_found. The response names it as character_id. The current Character access decision is checked before new or replayed advice; a linked inactive Character receives 403 character_inactive, whose character member is that Character as detection shows it now. The response carries access_decision, billing_notice and allowance. Owner comes only from the Principal. A missing scope is 403 insufficient_scope; a request presenting both a cookie and a bearer token is 400. No query. JSON body: required gold (spendable, nonnegative safe integer), slots (free, 0-8), membership (current game signal: member or f2p), f2p_world (current world restriction), active_offers (complete current BUYING and SELLING snapshot, explicit [] for none); optional skip and holding (manual additional exclusion sets, at most 1000 distinct positive safe item ids), horizon_minutes (configured tier, defaults to the operator-configured horizon). Each active Offer is exactly slot (0-7, distinct), item_id (positive safe integer), is_buy (boolean); terminal or cancelled Offers awaiting collection are inactive but consume the client's free Slots. slots plus the number of active Offers must not exceed the usable Slots (8 for a member Character, otherwise 3). Missing, null, repeated, unknown or malformed fields return 422. The Plugin waits for its first complete game-state read; it sends no historical holding set. Gold and free Slots are used directly. Active count and excluded item ids come from that snapshot alone; stale journal Offers never add exclusions. Shared counted cumulative Offer evidence derives unsold holdings, including prior devices and partial fills; sales consume earlier purchases. Departures, collection and logout never erase held units. The Character's trailing-four-hour buys cap the estimated remaining buy limit; its recorded history supplies last prices. Optional compare=true returns up to eight independent alternatives ranked against the same full balance when at least one Slot is free. Only this mode includes slot_hours (expected duration), expected_bought and expected_sold (units conditional on the buy price being reached). The mode participates in request identity. Otherwise operator filters and joint allocation apply to a usable Market Snapshot (503 otherwise); zero gold or Slots yields []. Saved config includes effective configuration and personal context. One Idempotency-Key UUID per logical request, scoped by Account and Character. Normalized gold, slots, membership, f2p_world, active_offers sorted by Slot, skip/holding sets, and the resolved Horizon define its hash. History changes do not change the request hash. Same key and hash replays the committed response bytes, including original id and times, without snapshot work, but only while the current access decision's state matches the one in the stored bytes; a missing recorded state or different inputs return 409. Recommendation, Suggestions and response commit atomically before 200. For the Character on the free slot, the same transaction opens the Account's Usage window when none is current (100 recommendations per week, ending exactly 168 hours later; later requests never extend it) and records each Suggestion as an idea for this Character and item in that window, one idea however often it is served there; allowance is the Account's usage after that write. A replay meters nothing. The access decision a new response is served under is read in that same transaction: once the Account's current window holds 100 or more uses (ideas served earlier may still be acted on, so the count can exceed 100), the state is free_exhausted and the response has empty items, saves no Suggestions and records no idea. Its sell_guidance lists this Character's allocated Holdings needing action, by item: units of allocated buys that FIFO matching of recorded sales has not sold, less the unsold remainder of active sell Offers in active_offers (an active sell the server has not yet recorded covers every unit of its item), and active_buy_offers, the allocated buy Offers still active in active_offers; sell is the Snapshot's proposed sell price or null. It never carries a buy price, buy quantity or buy plan and continues across later windows until the units are sold. sell_guidance is [] for every other response. New requests are limited to 60/minute, burst 24 per Account, with Retry-After on 429. Every response is Cache-Control: no-store.
 // @Tags         recommendations
 // @Accept       json
 // @Produce      json
@@ -290,10 +294,15 @@ func (s *Server) handleRecommendations(w http.ResponseWriter, r *http.Request) {
 		var picks []evaluate.Pick
 		guidance := []sellGuidance{}
 		if decision.OffersNewBuys() {
-			picks = snap.Recommend(snapshot.Live{Profile: evaluate.ConfigProfile(tierCfg), Personal: evaluate.PersonalContext{
+			live := snapshot.Live{Profile: evaluate.ConfigProfile(tierCfg), Personal: evaluate.PersonalContext{
 				Gold: req.gold, Slots: slots, ActiveOffers: portfolio.openItems, Holdings: portfolio.holding,
 				Skip: req.exclude, RecentBuys: portfolio.recentBuys,
-			}})
+			}}
+			if req.compare {
+				picks = snap.Compare(live, 8)
+			} else {
+				picks = snap.Recommend(live)
+			}
 		} else {
 			holdings, err := offers.AllocatedHoldings(liveOffers(req.activeOffers))
 			if err != nil {
@@ -301,7 +310,7 @@ func (s *Server) handleRecommendations(w http.ResponseWriter, r *http.Request) {
 			}
 			guidance = recommendationSellGuidance(holdings, snap)
 		}
-		items := recommendationItems(picks, portfolio)
+		items := recommendationItems(picks, portfolio, req.compare)
 		response := recommendationResponse{
 			AccessDecision:     decision.AccessDecision,
 			BillingNotice:      decision.BillingNotice,
@@ -318,6 +327,9 @@ func (s *Server) handleRecommendations(w http.ResponseWriter, r *http.Request) {
 		}
 		scoreMs := snap.GeneratedAtMs()
 		appliedConfig := appliedPersonalConfig(tierCfg, req, portfolio)
+		if req.compare {
+			appliedConfig["compare"] = true
+		}
 		appliedConfig["access_decision"] = decision.AccessDecision
 		ideas := make([]int64, 0, len(picks))
 		for _, p := range picks {
@@ -410,6 +422,7 @@ func idempotencyKey(r *http.Request) (string, bool) {
 // The format tag lets a later encoding change never collide with this one.
 func recommendationRequestHash(characterID string, req recommendationRequest, tier int) string {
 	canonical, err := json.Marshal(struct {
+		Compare        bool          `json:"compare,omitempty"`
 		Format         string        `json:"format"`
 		CharacterID    string        `json:"character_id,omitempty"`
 		Gold           int64         `json:"gold"`
@@ -420,7 +433,7 @@ func recommendationRequestHash(characterID string, req recommendationRequest, ti
 		Holding        []int64       `json:"holding"`
 		HorizonMinutes int           `json:"horizon_minutes"`
 	}{
-		Format: "recommendation-request/v4", CharacterID: characterID, Game: req.game,
+		Compare: req.compare, Format: "recommendation-request/v4", CharacterID: characterID, Game: req.game,
 		Gold: req.gold, Slots: req.slots,
 		Skip: sortedIDs(req.skip), ActiveOffers: req.activeOffers, Holding: sortedIDs(req.holding),
 		HorizonMinutes: tier,
@@ -566,12 +579,19 @@ func (s *Server) decodeRecommendationRequest(body []byte) (recommendationRequest
 	if !singleJSONValue(body) {
 		return req, recommendationsBodyMalformedDetail, false
 	}
-	var rawGold, rawSlots, rawSkip, rawHolding, rawActive, rawHorizon, rawMembership, rawF2PWorld json.RawMessage
+	var rawCompare, rawGold, rawSlots, rawSkip, rawHolding, rawActive, rawHorizon, rawMembership, rawF2PWorld json.RawMessage
 	if err := decodeClosedObject(body, map[string]*json.RawMessage{
-		"gold": &rawGold, "slots": &rawSlots, "skip": &rawSkip, "active_offers": &rawActive, "holding": &rawHolding, "horizon_minutes": &rawHorizon,
+		"compare": &rawCompare, "gold": &rawGold, "slots": &rawSlots, "skip": &rawSkip, "active_offers": &rawActive, "holding": &rawHolding, "horizon_minutes": &rawHorizon,
 		"membership": &rawMembership, "f2p_world": &rawF2PWorld,
 	}); err != nil {
 		return req, recommendationsBodyMalformedDetail, false
+	}
+	if rawCompare != nil {
+		compare, ok := parseExactBool(rawCompare)
+		if !ok {
+			return req, "compare must be a boolean.", false
+		}
+		req.compare = compare
 	}
 	var gameOK bool
 	req.game, gameOK = parseGameContext(rawMembership, rawF2PWorld)
@@ -655,12 +675,12 @@ func parseItemIDSet(raw json.RawMessage) ([]int64, bool) {
 }
 
 // recommendationItems is the response's items, always a non-nil array.
-func recommendationItems(picks []evaluate.Pick, personal personalContext) []recommendationItem {
+func recommendationItems(picks []evaluate.Pick, personal personalContext, compare bool) []recommendationItem {
 	items := make([]recommendationItem, 0, len(picks))
 	for _, p := range picks {
 		q := p.Quote
 		lastBuy, lastSell := personal.lastPrices(p.Eval.Item.ID)
-		items = append(items, recommendationItem{
+		item := recommendationItem{
 			ItemID: p.Eval.Item.ID, Name: p.Eval.Item.Name,
 			Buy: int64(q.Buy), Sell: int64(q.Sell), Qty: int64(q.Qty),
 			NetUnit: q.NetUnit, EProfit: q.EProfit(), Score: q.Score(),
@@ -668,7 +688,12 @@ func recommendationItems(picks []evaluate.Pick, personal personalContext) []reco
 			LastBuyPrice: lastBuy, LastSellPrice: lastSell,
 			FullQty:           int64(p.Eval.Best.Qty),
 			RemainingBuyLimit: evaluate.RemainingBuyLimit(p.Eval.Item.Limit, personal.recentBuys[p.Eval.Item.ID]),
-		})
+		}
+		if compare {
+			hours, bought, sold := q.SlotHours(), q.Units(), q.SoldUnits()
+			item.SlotHours, item.ExpectedBought, item.ExpectedSold = &hours, &bought, &sold
+		}
+		items = append(items, item)
 	}
 	return items
 }

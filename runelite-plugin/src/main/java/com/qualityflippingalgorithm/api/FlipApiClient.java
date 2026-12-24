@@ -799,9 +799,46 @@ public class FlipApiClient
 					throw malformed("Invalid flips lot");
 				}
 				JsonObject fields = lot.getAsJsonObject();
+				requireInt(fields, "item_id");
+				requireString(fields, "item_name");
+				requireLong(fields, "qty");
+				requireLong(fields, "buy_price");
+				requireLong(fields, "sell_price");
+				requireNullableLong(fields, "buy_completed_at_ms");
+				requireLong(fields, "tax");
 				requireLong(fields, "sell_completed_at_ms");
 				requireLong(fields, "profit");
 				requireLong(fields, "buy_cost");
+			}
+		}
+		// Older servers omit the array. Keep the realized lots available,
+		// but never treat missing evidence as a confirmed empty Holding.
+		if (response.has("held_buys"))
+		{
+			JsonElement held = response.get("held_buys");
+			if (!held.isJsonArray())
+			{
+				throw malformed("Invalid held purchases");
+			}
+			for (JsonElement purchase : held.getAsJsonArray())
+			{
+				if (!purchase.isJsonObject())
+				{
+					throw malformed("Invalid held purchase");
+				}
+				JsonObject fields = purchase.getAsJsonObject();
+				requireInt(fields, "item_id");
+				requireString(fields, "item_name");
+				requireLong(fields, "bought");
+				requireLong(fields, "remaining");
+				requireNullableLong(fields, "cost");
+				requireNullableLong(fields, "bought_at_ms");
+				long remaining = fields.get("remaining").getAsLong();
+				if (remaining <= 0 || remaining > fields.get("bought").getAsLong()
+					|| (!fields.get("cost").isJsonNull() && fields.get("cost").getAsLong() < 0))
+				{
+					throw malformed("Invalid held quantity or cost");
+				}
 			}
 		}
 		FlipStats parsed = gson.fromJson(body, FlipStats.class);
@@ -900,6 +937,9 @@ public class FlipApiClient
 			requireDouble(object, "net_unit");
 			requireDouble(object, "e_profit");
 			requireDouble(object, "score");
+			requireDouble(object, "slot_hours");
+			requireDouble(object, "expected_bought");
+			requireDouble(object, "expected_sold");
 			requireNullableInt(object, "insta_buy");
 			requireNullableInt(object, "insta_sell");
 			requireNullableLong(object, "last_buy_price");

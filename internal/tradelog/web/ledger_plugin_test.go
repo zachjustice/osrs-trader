@@ -2,12 +2,14 @@ package web
 
 // ledger_plugin_test.go covers GET /api/last-buy/{item_id} and
 // GET /api/flips under PolicyBrowserOrPluginScope with trades:read, through
-// SecureHandler. The handlers are unchanged; what is under test is who the
+// SecureHandler. The test checks who the
 // policy admits and that the Account comes only from the credential.
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -57,8 +59,18 @@ func TestPluginWithTradesReadReadsItsOwnLastBuyAndFlips(t *testing.T) {
 				if plugin.Code != http.StatusOK || browser.Code != http.StatusOK {
 					t.Fatalf("%s: Plugin = %d, Browser = %d: %s", path, plugin.Code, browser.Code, plugin.Body.String())
 				}
-				if plugin.Body.String() != browser.Body.String() {
-					t.Errorf("%s: Plugin body =\n%s\nBrowser body =\n%s\nwant identical", path, plugin.Body.String(), browser.Body.String())
+				var personal, shared map[string]json.RawMessage
+				if json.Unmarshal(plugin.Body.Bytes(), &personal) != nil || json.Unmarshal(browser.Body.Bytes(), &shared) != nil {
+					t.Fatal("invalid ledger response")
+				}
+				if strings.HasSuffix(path, "/flips") {
+					if personal["held_buys"] == nil {
+						t.Fatal("missing Plugin holdings")
+					}
+					delete(personal, "held_buys")
+				}
+				if !reflect.DeepEqual(personal, shared) {
+					t.Errorf("%s: Plugin body =\n%s\nBrowser body =\n%s\nwant identical shared fields", path, plugin.Body.String(), browser.Body.String())
 				}
 				if got := plugin.Header().Get("Vary"); got != "Cookie, Authorization" {
 					t.Errorf("%s: Vary = %q", path, got)

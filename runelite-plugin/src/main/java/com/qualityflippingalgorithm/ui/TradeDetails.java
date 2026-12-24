@@ -1,5 +1,8 @@
 package com.qualityflippingalgorithm.ui;
 
+import com.qualityflippingalgorithm.api.ShortlistItem;
+import com.qualityflippingalgorithm.api.TaxConfig;
+import com.qualityflippingalgorithm.highlight.BreakEven;
 import java.awt.BorderLayout;
 import java.awt.Component;
 import java.awt.event.FocusAdapter;
@@ -20,7 +23,27 @@ final class TradeDetails extends JPanel
 {
 	private final JToggleButton toggle = PanelTheme.toggle("More details",
 		"Show or hide the estimates, market prices and your last trades.");
+	void setHistory(javax.swing.JButton link)
+	{
+		BorderLayout layout = (BorderLayout) actions.getLayout();
+		Component old = layout.getLayoutComponent(BorderLayout.EAST);
+		if (old != null)
+		{
+			actions.remove(old);
+		}
+		actions.add(link, BorderLayout.EAST);
+		actions.revalidate();
+	}
+
+	private final JPanel actions = new JPanel(new BorderLayout());
 	private final JPanel figures = new JPanel();
+	private final JPanel estimate = new JPanel();
+	private final StatRow target = detail("Sell each", "This is the proposed price per item before sale tax.");
+	private final StatRow bought = detail("Est. bought", "This is the expected quantity if the market reaches your buy price.");
+	private final StatRow sold = detail("Est. sold", "This is how many of those units you can expect to sell in time.");
+	private final StatRow full = detail("Net if all sell", "This is the net if you buy and sell the full order.");
+	private final StatRow tax = detail("Tax each", "This is the sale tax on one item at the proposed price.");
+	private final StatRow duration = detail("Time", "This is the expected time the buy and sale use a slot.");
 	private final StatRow limit = detail("Buy limit left",
 		"This is how many units you can still buy in the four-hour window.");
 	private final StatRow profitEach = detail("Net each",
@@ -69,6 +92,15 @@ final class TradeDetails extends JPanel
 		figures.setLayout(new BoxLayout(figures, BoxLayout.Y_AXIS));
 		figures.setOpaque(false);
 		figures.setBorder(PanelTheme.pad(0, PanelTheme.GUTTER_PX, 6, PanelTheme.GUTTER_PX));
+		estimate.setLayout(new BoxLayout(estimate, BoxLayout.Y_AXIS));
+		estimate.setAlignmentX(Component.LEFT_ALIGNMENT);
+		estimate.setOpaque(false);
+		for (StatRow row : new StatRow[]{target, bought, sold, full, tax, duration})
+		{
+			estimate.add(row);
+		}
+		estimate.setVisible(false);
+		figures.add(estimate);
 		figures.add(limit);
 		figures.add(profitEach);
 		figures.add(roi);
@@ -83,7 +115,9 @@ final class TradeDetails extends JPanel
 		figures.add(lastSell);
 		figures.add(breakEven);
 		figures.setVisible(false);
-		add(toggle, BorderLayout.NORTH);
+		actions.setOpaque(false);
+		actions.add(toggle, BorderLayout.CENTER);
+		add(actions, BorderLayout.NORTH);
 		add(figures, BorderLayout.CENTER);
 	}
 
@@ -109,6 +143,23 @@ final class TradeDetails extends JPanel
 		heading.setToolTipText(PanelTheme.tooltip(help));
 		heading.setBorder(PanelTheme.pad(4, 0, 0, 0));
 		return heading;
+	}
+
+	void showEstimate(ShortlistItem item, @Nullable TaxConfig config, boolean includeTarget)
+	{
+		target.setVisible(includeTarget);
+		target.setAmount(item.getSell(), PanelTheme.ASK);
+		bought.setNumber(Math.round(item.getExpectedBought()), PanelTheme.TEXT);
+		sold.setNumber(Math.round(item.getExpectedSold()), PanelTheme.TEXT);
+		full.setEstimate(item.getQty() * item.getNetUnit());
+		tax.setAmount(config == null ? null : BreakEven.taxPerUnit(item.getSell(), item.getItemId(), config), PanelTheme.TEXT);
+		duration.set(Alternatives.duration(item.getSlotHours()));
+		estimate.setVisible(true);
+	}
+
+	void clearEstimate()
+	{
+		estimate.setVisible(false);
 	}
 
 	void collapse()

@@ -1,5 +1,15 @@
 {
   "character_id": "3d0c8a2e-5b1f-4c7a-9e2d-8f6b4a1c0e93",
+  "held_buys": [
+    {
+      "item_id": 554,
+      "item_name": "Fire rune",
+      "bought": 1600,
+      "remaining": 600,
+      "cost": 2400,
+      "bought_at_ms": 1787273100000
+    }
+  ],
   "items": [
     {
       "item_id": 554,

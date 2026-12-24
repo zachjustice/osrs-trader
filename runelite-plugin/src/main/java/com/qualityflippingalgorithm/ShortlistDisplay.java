@@ -55,6 +55,11 @@ final class ShortlistDisplay
 			: new ShortlistDisplay(Kind.PREVIOUS, pin, scoredAt);
 	}
 
+	ShortlistDisplay selected(RecommendationSession.Pin pin, @Nullable Double generatedAt)
+	{
+		return new ShortlistDisplay(Kind.BUY, pin, generatedAt);
+	}
+
 	/** The previous allocation has not been verified under the new capacity. */
 	ShortlistDisplay checkingCapacity()
 	{

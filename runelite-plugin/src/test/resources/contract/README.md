@@ -8,9 +8,10 @@ Golden request and response bodies for the authenticated Plugin routes
 the shared `{detail, code}` error body. Every Portfolio response names the
 `character_id` it was served for, the detected Character of
 `character-detection-response.json`.
-Every side checks them, so none can drift alone. `last-buy-response*.json`
-and `flips-response.json` have no Java DTO yet; the Go server
-and the live e2e comparison hold them:
+Every side checks them, so none can drift alone. The Flips contract includes
+the matched lots and, on unfiltered Plugin reads, outstanding purchases.
+`FlipStats` reads the fields used by History, Stats and sale guidance.
+The server owns the totals and matches.
 
 - `FlipApiClientTest` (Java) asserts the plugin sends exactly each
   `*-request.json` and accepts each `*-response.json`.

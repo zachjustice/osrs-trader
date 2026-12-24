@@ -8,11 +8,18 @@ import (
 
 // HistoryEvidence is one Character's counted Portfolio and classifications from one SQLite read transaction. Date selection happens after this read.
 type HistoryEvidence struct {
+	holdings  *holdingEvidence
 	Offers    []Offer
 	Overrides map[string]string
 }
 
 func (u *Portfolio) HistoryEvidence(ctx context.Context) (HistoryEvidence, error) {
+	return u.ReadHistory(ctx, false)
+}
+
+// ReadHistory includes outstanding purchases in the same snapshot when requested.
+// An arriving sale cannot remove units before the ledger recognizes the sale.
+func (u *Portfolio) ReadHistory(ctx context.Context, includeHeld bool) (HistoryEvidence, error) {
 	tx, err := u.j.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return HistoryEvidence{}, err
@@ -52,6 +59,12 @@ func (u *Portfolio) HistoryEvidence(ctx context.Context) (HistoryEvidence, error
 	rows.Close()
 	if err != nil {
 		return result, err
+	}
+	if includeHeld {
+		result.holdings, err = u.Offers().holdingEvidence(ctx, tx, result.Offers)
+		if err != nil {
+			return result, err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return result, err

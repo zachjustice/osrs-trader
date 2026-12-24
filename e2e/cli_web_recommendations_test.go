@@ -130,6 +130,9 @@ type e2eSellGuidance struct {
 }
 
 type e2eRecommendationItem struct {
+	SlotHours         float64 `json:"slot_hours,omitempty"`
+	ExpectedBought    float64 `json:"expected_bought,omitempty"`
+	ExpectedSold      float64 `json:"expected_sold,omitempty"`
 	ItemID            int64   `json:"item_id"`
 	Name              string  `json:"name"`
 	Buy               int64   `json:"buy"`

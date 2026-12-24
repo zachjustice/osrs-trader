@@ -16,6 +16,7 @@ import com.qualityflippingalgorithm.api.TransportException;
 import com.qualityflippingalgorithm.auth.SessionHarness.Reply;
 import com.qualityflippingalgorithm.auth.SessionHarness.Seen;
 import com.qualityflippingalgorithm.auth.SessionView.Phase;
+import com.qualityflippingalgorithm.ui.HeldHistorySample;
 import com.qualityflippingalgorithm.ui.StatsLedger;
 import com.google.gson.Gson;
 import java.io.IOException;
@@ -176,6 +177,72 @@ public class PersonalPortfolioTest
 		StatsLedger ledger = portfolio.ledger();
 		assertEquals(150, ledger.slice(0).profit);
 		assertEquals("a range is a search over the loaded lots", 100, ledger.slice(2_000).profit);
+	}
+
+	@Test
+	public void acceptedSalesReplaceOutstandingPurchasesWithoutChangingEarlierSnapshots() throws Exception
+	{
+		h.server.script(FLIPS, new Reply(200, HeldHistorySample.OPEN));
+		portfolio.refreshFlips();
+		awaitUi(() -> ledgers.get() == 1);
+		StatsLedger open = portfolio.ledger();
+		assertTrue(open.slice(0).isEmpty());
+		h.server.script(FLIPS, new Reply(200, HeldHistorySample.PARTIAL));
+		portfolio.evidenceAccepted(h.session.authorization());
+		awaitUi(() -> ledgers.get() == 2);
+		assertEquals(600, open.heldBuys().get(0).remaining());
+		assertEquals(400, portfolio.ledger().heldBuys().get(0).remaining());
+		assertEquals(-6200, portfolio.ledger().slice(0).profit);
+		h.server.script(FLIPS, new Reply(200, HeldHistorySample.SOLD));
+		portfolio.evidenceAccepted(h.session.authorization());
+		awaitUi(() -> ledgers.get() == 3);
+		assertTrue(portfolio.ledger().heldBuys().isEmpty());
+		assertEquals(9800, portfolio.ledger().slice(0).profit);
+		assertEquals(564000, portfolio.ledger().slice(0).buyCost);
+	}
+
+	@Test
+	public void anEarlierReplyCannotRestoreSaleQuantityDuringEvidenceRefresh() throws Exception
+	{
+		h.server.script(FLIPS, new Reply(200, HeldHistorySample.OPEN));
+		portfolio.refreshFlips();
+		awaitUi(() -> ledgers.get() == 1);
+		assertEquals(600, portfolio.currentHeldBuys().get(0).remaining());
+		Reply early = new Reply(200, HeldHistorySample.OPEN);
+		Reply updated = new Reply(200, HeldHistorySample.PARTIAL);
+		early.hold = new CountDownLatch(1);
+		updated.hold = new CountDownLatch(1);
+		h.server.script(FLIPS, early);
+		h.server.script(FLIPS, updated);
+		try
+		{
+			portfolio.refreshFlips();
+			h.untilRequested(FLIPS, 2);
+			portfolio.evidenceAccepted(h.session.authorization());
+			assertNull(portfolio.currentHeldBuys());
+			early.hold.countDown();
+			awaitUi(() -> ledgers.get() == 2);
+			assertNull(portfolio.currentHeldBuys());
+		}
+		finally
+		{
+			early.hold.countDown();
+			updated.hold.countDown();
+		}
+		awaitUi(() -> ledgers.get() == 3);
+		assertEquals(400, portfolio.currentHeldBuys().get(0).remaining());
+	}
+
+	@Test
+	public void anImpossibleRemainderNeverReplacesTheLastLedger() throws Exception
+	{
+		h.server.script(FLIPS, new Reply(200, HeldHistorySample.OPEN));
+		portfolio.refreshFlips();
+		assertTrue(nextFlipsCallback() instanceof FlipStats);
+		h.server.script(FLIPS, new Reply(200, HeldHistorySample.PARTIAL.replace("remaining\":400", "remaining\":601")));
+		portfolio.refreshFlips();
+		assertTrue(nextFlipsCallback() instanceof IOException);
+		assertEquals(600, portfolio.ledger().heldBuys().get(0).remaining());
 	}
 
 	@Test

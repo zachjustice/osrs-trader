@@ -46,6 +46,16 @@ type Live struct {
 // return new values.
 func (s *Snapshot) Recommend(l Live) []evaluate.Pick {
 	picks := evaluate.AllocatePersonal(s.forProfile(l.Profile), l.Profile, l.Personal)
+	return copyPicks(picks)
+}
+
+// Compare returns up to limit ranked alternatives, each independently affordable.
+func (s *Snapshot) Compare(l Live, limit int) []evaluate.Pick {
+	picks := evaluate.ComparePersonal(s.forProfile(l.Profile), l.Profile, l.Personal)
+	return copyPicks(picks[:min(len(picks), max(limit, 0))])
+}
+
+func copyPicks(picks []evaluate.Pick) []evaluate.Pick {
 	if picks == nil {
 		return []evaluate.Pick{}
 	}

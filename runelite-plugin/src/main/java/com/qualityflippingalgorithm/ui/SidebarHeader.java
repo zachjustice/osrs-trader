@@ -16,6 +16,7 @@ final class SidebarHeader extends JPanel
 {
 	private final JToggleButton character = control("", "Open your Account and device details.");
 	private final JToggleButton trade = control("Trade", "Show the current item or the advice for this character.");
+	private final JToggleButton history = control("History", "Find items and review individual trades.");
 	private final JToggleButton stats = control("Stats", "Show the results of your finished flips.");
 	private final JButton warning = PanelTheme.button("", "Open your connection details.");
 
@@ -43,9 +44,11 @@ final class SidebarHeader extends JPanel
 
 		trade.addActionListener(e -> navigate.accept(SidebarPage.TRADE));
 		stats.addActionListener(e -> navigate.accept(SidebarPage.STATS));
-		JPanel tabs = new JPanel(new GridLayout(1, 2));
+		JPanel tabs = new JPanel(new GridLayout(1, 3));
 		tabs.setOpaque(false);
 		tabs.add(trade);
+		history.addActionListener(e -> navigate.accept(SidebarPage.HISTORY));
+		tabs.add(history);
 		tabs.add(stats);
 		warning.addActionListener(e -> navigate.accept(SidebarPage.ACCOUNT));
 
@@ -69,6 +72,7 @@ final class SidebarHeader extends JPanel
 			+ (page == SidebarPage.ACCOUNT ? "Return to Trade." : "Open your Account and device details.")));
 		character.setSelected(page == SidebarPage.ACCOUNT);
 		selectTab(trade, page == SidebarPage.TRADE);
+		selectTab(history, page == SidebarPage.HISTORY);
 		selectTab(stats, page == SidebarPage.STATS);
 
 		// An in-place renewal keeps the last good figures. Make the interruption
