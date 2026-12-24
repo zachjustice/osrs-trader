@@ -48,6 +48,17 @@ processResources {
 	}
 }
 
+// Resolve artifacts without compiling or running any plugin source. The
+// offline worker image receives only the trusted Gradle inputs.
+tasks.register('prepareOffline') {
+	doLast {
+		['compileClasspath', 'annotationProcessor', 'runtimeClasspath',
+		 'testCompileClasspath', 'testAnnotationProcessor', 'testRuntimeClasspath'].each {
+			configurations.getByName(it).resolve()
+		}
+	}
+}
+
 test {
 	useJUnit()
 	// Two forks, not one per core: the suite mostly waits on loopback servers,
