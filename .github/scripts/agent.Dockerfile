@@ -87,15 +87,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends fontconfig font
   rm -rf /var/lib/apt/lists/* && ln -s /opt/jdk/bin/javac /usr/local/bin/javac
 COPY runelite-plugin/ /opt/deps/runelite-plugin/
 RUN set -eu; cd /opt/deps/runelite-plugin; \
-  JAVA_HOME=/opt/jdk GRADLE_USER_HOME=/opt/gradle ./gradlew --no-daemon prepareOffline; \
-  rm -rf /opt/gradle/daemon /opt/gradle/native /opt/gradle/caches/8.*; \
-  printf '%s\n' '#!/bin/sh' \
-    'set -eu' \
-    'if [ "${HOME:-}" = /tmp/home ] && [ -z "${GRADLE_USER_HOME:-}" ]; then' \
-    '  export GRADLE_USER_HOME="$HOME/.gradle"' \
-    '  if [ ! -e "$HOME/.gradle-seeded" ]; then' \
-    '    flock "$HOME/.gradle-seed.lock" sh -ec '\''if [ ! -e "$HOME/.gradle-seeded" ]; then mkdir -p "$GRADLE_USER_HOME/caches"; cp -Rn /opt/gradle/wrapper "$GRADLE_USER_HOME/"; cp -Rn /opt/gradle/caches/modules-2 "$GRADLE_USER_HOME/caches/"; touch "$HOME/.gradle-seeded"; fi'\''' \
-    '  fi' \
-    'fi' \
-    'exec /opt/jdk/bin/java "$@"' > /usr/local/bin/java; \
-  chmod 755 /usr/local/bin/java
+  JAVA_HOME=/opt/jdk GRADLE_USER_HOME=/opt/gradle ./gradlew --no-daemon prepareOffline
+COPY worker-java.sh /usr/local/bin/java
+RUN chmod 755 /usr/local/bin/java

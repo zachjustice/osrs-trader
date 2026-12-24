@@ -39,7 +39,7 @@ context="$(mktemp -d)"
 trap 'rm -rf "$context"' EXIT
 mkdir "$context/e2e" "$context/web"
 cp .github/scripts/agent.Dockerfile "$context/Dockerfile"
-cp go.mod go.sum "$context/"
+cp go.mod go.sum .github/scripts/worker-java.sh "$context/"
 cp e2e/go.mod e2e/go.sum "$context/e2e/"
 cp web/package.json web/package-lock.json "$context/web/"
 # Only the trusted driver supplies executable Gradle inputs. Never copy the
@@ -57,7 +57,7 @@ key="$(cd "$context" && node -e '
     hash.update(path + "\0").update(require("node:fs").readFileSync(path)).update("\0");
   }
   console.log(hash.digest("hex"));
-' Dockerfile go.* e2e/* web/* "${inputs[@]}")"
+' Dockerfile worker-java.sh go.* e2e/* web/* "${inputs[@]}")"
 cache=".scratch/agent-image-$key"
 if [[ -f "$cache" ]]; then
   image="$(cat "$cache")"
