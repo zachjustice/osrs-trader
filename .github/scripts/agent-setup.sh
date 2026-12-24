@@ -42,6 +42,14 @@ cp .github/scripts/agent.Dockerfile "$context/Dockerfile"
 cp go.mod go.sum "$context/"
 cp e2e/go.mod e2e/go.sum "$context/e2e/"
 cp web/package.json web/package-lock.json "$context/web/"
+# Only the trusted driver supplies executable Gradle inputs. Never copy the
+# ticket checkout, local properties, Maven repository or Gradle user home.
+plugin=runelite-plugin
+mkdir -p "$context/$plugin/gradle/wrapper"
+inputs=("$plugin"/{build.gradle,settings.gradle,gradle.lockfile,gradlew,gradle/verification-metadata.xml,gradle/wrapper/gradle-wrapper.{jar,properties}})
+for input in "${inputs[@]}"; do
+  cp "$input" "$context/$input"
+done
 mkdir -p .scratch
 key="$(cd "$context" && node -e '
   const hash = require("node:crypto").createHash("sha256");
@@ -49,7 +57,7 @@ key="$(cd "$context" && node -e '
     hash.update(path + "\0").update(require("node:fs").readFileSync(path)).update("\0");
   }
   console.log(hash.digest("hex"));
-' Dockerfile go.* e2e/* web/*)"
+' Dockerfile go.* e2e/* web/* "${inputs[@]}")"
 cache=".scratch/agent-image-$key"
 if [[ -f "$cache" ]]; then
   image="$(cat "$cache")"
@@ -60,7 +68,7 @@ if [[ -f "$cache" ]]; then
   fi
 fi
 docker build --iidfile "$context/image.id" "$context" >&2 || {
-  echo 'Could not prepare ticket tools. Check Docker Hub, nodejs.org, Go module proxy and npm access.' >&2
+  echo 'Could not prepare ticket tools. Check Docker Hub, nodejs.org, Go module proxy, npm, Debian, Gradle, RuneLite and Maven Central access.' >&2
   exit 1
 }
 image="$(cat "$context/image.id")"
