@@ -6,7 +6,7 @@ for invariants. See root and portfolio/accounts CONTEXT files for terms.
 
 ## Commands
 
-From `runelite-plugin`, warm once online. The export selects Homebrew JDK 11 on macOS.
+In `runelite-plugin`, use JDK 11 (Homebrew export below). Warm once online.
 During edits, check risky transitions first using `OfferSetup`, `CharacterHarness`
 and `LateReplyTest` for held callbacks and queued Swing work.
 
@@ -15,7 +15,7 @@ export JAVA_HOME="$(brew --prefix openjdk@11)/libexec/openjdk.jdk/Contents/Home"
 "$JAVA_HOME/bin/java" -version
 ./gradlew prepareOffline
 ./gradlew --offline panelPreview -Pmode=quote -Pout=build/quote.png
-./gradlew --offline test --tests '*.ui.*' --tests '*TradeDisplayTest' --tests '*LateReplyTest' --tests '*AdviceDecisionTest'
+./gradlew --offline test --tests '*.ui.*' --tests '*TradeDisplayTest' --tests '*LateReplyTest' --tests '*AdviceDecisionTest' --tests '*QuoteRequestTest'
 ./gradlew --offline panelPreview -Pmode=list
 ./gradlew --offline panelPreview -Pmode=all -Pout=build/previews
 ./gradlew runClient
@@ -25,8 +25,7 @@ Inspect affected PNGs at 242 × 600, including details and scroll ends.
 Use `runClient` for manual checks. [Before integration](../CONTRIBUTING.md#verify)
 run `./gradlew build`, `(cd .. && runelite-plugin/hub/test.sh)` and `bash verify-inputs.test.sh`.
 
-- After a client update moves a widget id or varc, open the screen in
-  `runClient` and press F9 to log the GE and chatbox widget trees as `[DUMP]`.
+- Press F9 in `runClient` to log GE and chatbox widget trees as `[DUMP]`.
 - `runClient` uses the Jagex session in `~/.runelite/credentials.properties`.
   "Try again" or a 401 in `client.log` means it expired. Set the client
   argument `--insecure-write-credentials` (`RuneLite --configure`), delete the
@@ -67,9 +66,8 @@ Keep it off for CI and pin updates.
    the RuneLite repository or Maven Central. Remove obsolete entries.
    Investigate a changed digest at the same version before accepting it.
    A generated digest alone provides no independent verification.
-4. Run the checks below on the reviewed files. Use a new Gradle home to
-   exercise the wrapper download. The negative tests use disposable files
-   and reuse the build's dependencies offline.
+4. Check the reviewed inputs from a fresh Gradle home. Negative tests reuse
+   cached dependencies offline.
 
    ```sh
    export GRADLE_USER_HOME="$(mktemp -d)"
@@ -150,5 +148,5 @@ placeholders. A slot is real only after a live callback while `LOGGED_IN`
 
 ## Tests
 
-Script time and threads; never sleep. Use `SessionHarness` for anything through
-the Plugin session and `AuthorizationHarness` for Browser authorization.
+Script time and threads. Never sleep. Use `SessionHarness` for Plugin sessions
+and `AuthorizationHarness` for Browser authorization.

@@ -37,7 +37,7 @@ This removes saved connections and queued offers for all users of that folder.
 ## Place an offer
 
 In **Trade**, Refresh releases the pinned buy immediately. Any price left
-visible is for reference. Open a buy slot yourself. Click the suggested item in the native GE search
+visible is for reference. Open a buy slot. Click the suggested item in the GE search
 row or search normally. Open the price or quantity prompt and click the
 suggestion in the chatbox to fill in the number. Check the value, press
 Enter to accept it and confirm the offer yourself. For a sale, select
@@ -56,11 +56,9 @@ graphs by overlay name and leaves them in place.
 
 ## For reviewers
 
-The [main repository](https://github.com/zachjustice/quality-flipping-algorithm)
-is the source of truth. Each mirror commit names its source revision.
-For a development client, check out that revision in the main repository,
-enter `runelite-plugin` and run `./gradlew clean build runClient` with JDK 11.
-The mirror contains only the source for the Hub's standard build.
+The Hub mirror contains only build sources. Check out its recorded revision
+in the [main repository](https://github.com/zachjustice/quality-flipping-algorithm).
+Run `./gradlew clean build runClient` in `runelite-plugin` with JDK 11.
 
 1. Start with a blank server address. Check price history with page charts enabled and disabled.
    Configure a trusted server. Cancel Connect, then approve it. Check that
