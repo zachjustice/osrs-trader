@@ -378,7 +378,7 @@ func TestRestoreWithoutCurrentIdentityClosesSignInAndRecovery(t *testing.T) {
 	if cred.Hash != "" || cred.User.Status != auth.StatusDisabled || cred.User.EmailVerified {
 		t.Fatalf("backup still grants access: password present=%t, status=%s, verified=%t", cred.Hash != "", cred.User.Status, cred.User.EmailVerified)
 	}
-	resend, err := j.Accounts().RequestVerification(t.Context(), cred.User.Email, 801)
+	resend, err := j.Accounts().RequestVerification(t.Context(), cred.User.Email, VerificationRequester{UserID: "kept"}, 801)
 	if err != nil || resend.Verification != nil {
 		t.Fatalf("backup mailbox issued a verification: %v", err)
 	}

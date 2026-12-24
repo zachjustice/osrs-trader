@@ -461,7 +461,7 @@ func (a *AccountActions) WithdrawUndelivered(ctx context.Context, replacement Ac
 			return nil
 		}
 		if _, err := conn.ExecContext(ctx, `UPDATE account_actions
-            SET delivery_state = 'refused', registration_hash = NULL, expires_at_ms = CASE WHEN consumed_at_ms IS NULL
+            SET delivery_state = 'refused', registration_hash = NULL, resend_key = NULL, expires_at_ms = CASE WHEN consumed_at_ms IS NULL
                 THEN created_at_ms ELSE expires_at_ms END
             WHERE action_id = ? AND user_id = ?`, replacement.ID, string(replacement.UserID)); err != nil {
 			return fmt.Errorf("journal: withdraw account action: %w", err)
@@ -544,7 +544,7 @@ func (a *AccountActions) RevokeAll(ctx context.Context, userID auth.UserID, nowM
 // cannot later restore one.
 func retireActions(ctx context.Context, conn *sql.Conn, userID auth.UserID, purpose *auth.ActionPurpose) error {
 	query := `UPDATE account_actions
-		SET expires_at_ms = created_at_ms, registration_hash = NULL
+		SET expires_at_ms = created_at_ms, registration_hash = NULL, resend_key = NULL
 		WHERE user_id = ? AND consumed_at_ms IS NULL AND expires_at_ms > created_at_ms`
 	args := []any{string(userID)}
 	if purpose != nil {
@@ -637,9 +637,9 @@ func (ActivateVerifiedAccount) apply(ctx context.Context, conn *sql.Conn, action
 		if err := storeActionPassword(ctx, conn, action.UserID, auth.EncodedHash(hash.String), nowMs); err != nil {
 			return err
 		}
-		if _, err := conn.ExecContext(ctx, `UPDATE account_actions SET registration_hash = NULL WHERE action_id = ?`, action.ID); err != nil {
-			return fmt.Errorf("journal: clear registration credential: %w", err)
-		}
+	}
+	if _, err := conn.ExecContext(ctx, `UPDATE account_actions SET registration_hash = NULL, resend_key = NULL WHERE action_id = ?`, action.ID); err != nil {
+		return fmt.Errorf("journal: clear registration credential: %w", err)
 	}
 	revoked, err := revokeAccountAccess(ctx, conn, action.UserID, nowMs)
 	if err != nil {

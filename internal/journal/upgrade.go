@@ -282,7 +282,15 @@ func copiedAtOtherVersion(path string, inspected int) (bool, error) {
 	return got != inspected, nil
 }
 
+// Legacy retry links discarded the submitted password. They cannot safely
+// activate the first registrant's credential under token-only verification.
 func upgradeV58ToV59(ctx context.Context, conn *sql.Conn, _ upgradeEnv) error {
-	_, err := conn.ExecContext(ctx, `ALTER TABLE account_actions ADD COLUMN registration_hash TEXT CHECK (registration_hash IS NULL OR purpose = 'verify_email')`)
+	_, err := conn.ExecContext(ctx, `
+		ALTER TABLE account_actions ADD COLUMN resend_key TEXT CHECK (resend_key IS NULL OR purpose = 'verify_email');
+		ALTER TABLE account_actions ADD COLUMN registration_hash TEXT CHECK (registration_hash IS NULL OR purpose = 'verify_email');
+		UPDATE account_actions SET expires_at_ms = created_at_ms
+		WHERE purpose = 'verify_email' AND consumed_at_ms IS NULL
+		AND user_id IN (SELECT subject_user_id FROM security_events WHERE event_type = 'account.verification_requested'
+ AND json_extract(metadata_json, '$.source') = 'registration');`)
 	return err
 }

@@ -54,6 +54,8 @@ const maxRegisterBodyBytes = 16 << 10
 
 const registerBodyMalformedDetail = `Body must be exactly {"email":string,"password":string,"display_name":string}.`
 
+const signupCookie = "__Host-flip_signup"
+
 // registrationAcceptedMessage is the ONE answer this route gives every
 // submission it accepted, whether an Account was created, an existing pending
 // Account was sent a fresh link, or an address somebody already holds was
@@ -63,7 +65,7 @@ const registrationAcceptedMessage = "If that address can be used, a verification
 	"The link expires in 24 hours. Sign in after verifying your address."
 
 // @Summary      Register an Account
-// @Description  Public, requires X-CSRF-Token. No query parameters. Body exactly {"email": string, "password": string, "display_name": string}. Passwords are 15-128 Unicode characters and are stored byte for byte; display names are 1-80 characters with no control characters. A new Account is created pending and is mailed a single-use verification link valid 24 hours; no session is created and no login cookie is set. The response is the same generic 202 whether or not the address is already registered, and an address an existing Account holds is never overwritten. Unavailable with 503 when this deployment has no mail transport configured.
+// @Description  Public, requires X-CSRF-Token. No query parameters. Body exactly {"email": string, "password": string, "display_name": string}. Passwords are 15-128 Unicode characters and are stored byte for byte; display names are 1-80 characters with no control characters. A new Account is created pending and is mailed a single-use verification link valid 24 hours; a secure HttpOnly cookie allows resending from this browser for seven days. No session is created. The response is the same generic 202 whether or not the address is already registered, and an address an existing Account holds is never overwritten. Unavailable with 503 when this deployment has no mail transport configured.
 // @Tags         auth
 // @Accept       json
 // @Produce      json
@@ -157,12 +159,22 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "could not complete registration")
 		return
 	}
+	resend, err := auth.NewActionToken()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "could not complete registration")
+		return
+	}
+	write.ResendKey = resend.Hash()
 	registration, err := j.Accounts().Register(r.Context(), write)
 	if err != nil {
 		s.logger.Printf("flip web: register account: %v", err)
 		writeError(w, http.StatusInternalServerError, "could not complete registration")
 		return
 	}
+	// Every accepted submission gets the same cookie shape. It can only
+	// request a replacement email, never redeem a link or create a session.
+	http.SetCookie(w, &http.Cookie{Name: signupCookie, Value: string(resend), Secure: true,
+		HttpOnly: true, Path: "/", SameSite: http.SameSiteLaxMode, MaxAge: 7 * 24 * 60 * 60})
 	if registration.Verification != nil {
 		s.queueMail(j, mailJob{issued: registration.Verification, to: registration.Address})
 	}

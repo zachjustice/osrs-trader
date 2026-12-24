@@ -71,6 +71,7 @@ type ValidatedRegistration struct {
 // a fresh verification -- so the id is minted beside the event that is
 // actually written rather than guessed here.
 type RegistrationWrite struct {
+	ResendKey   auth.ActionTokenHash
 	UserID      auth.UserID
 	Email       auth.NormalizedEmail
 	DisplayName string

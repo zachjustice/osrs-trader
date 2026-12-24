@@ -370,10 +370,12 @@ func TestVerificationResendKeepsTheLastDeliveredSignupPassword(t *testing.T) {
 		t.Fatal(err)
 	}
 	retry := first
+	retry.ResendKey = "browser"
 	retry.Hash, retry.NowMS = "second", 2000
 	if _, err := j.Accounts().Register(ctx, retry); err != nil {
 		t.Fatal(err)
 	}
+	retry.ResendKey = "other"
 	retry.Hash, retry.NowMS = "refused", 3000
 	refused, err := j.Accounts().Register(ctx, retry)
 	if err != nil {
@@ -382,7 +384,7 @@ func TestVerificationResendKeepsTheLastDeliveredSignupPassword(t *testing.T) {
 	if err := j.AccountActions().WithdrawUndelivered(ctx, refused.Verification.Action, 4000); err != nil {
 		t.Fatal(err)
 	}
-	resent, err := j.Accounts().RequestVerification(ctx, first.Email.Key, day+5000)
+	resent, err := j.Accounts().RequestVerification(ctx, first.Email.Key, VerificationRequester{ResendKey: "browser"}, day+5000)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -482,7 +484,7 @@ func TestRequestVerificationResendsForAPendingAccountWithoutChangingIt(t *testin
 	before := readAccountState(t, j, string(write.UserID))
 
 	const later = now + 3_600_000
-	got, err := j.Accounts().RequestVerification(context.Background(), write.Email.Key, later)
+	got, err := j.Accounts().RequestVerification(context.Background(), write.Email.Key, VerificationRequester{UserID: write.UserID}, later)
 	if err != nil {
 		t.Fatalf("RequestVerification: %v", err)
 	}
@@ -552,7 +554,7 @@ func TestRequestVerificationWritesNothingForAnyOtherAddress(t *testing.T) {
 			seedUser(t, j, "held-1", held, "Holder", status, "user", 1)
 			before := readAccountState(t, j, "held-1")
 
-			got, err := j.Accounts().RequestVerification(context.Background(), held, 2_000)
+			got, err := j.Accounts().RequestVerification(context.Background(), held, VerificationRequester{UserID: "held-1"}, 2_000)
 			if err != nil {
 				t.Fatalf("RequestVerification: %v", err)
 			}
@@ -578,7 +580,7 @@ func TestRequestVerificationWritesNothingForAnyOtherAddress(t *testing.T) {
 
 	t.Run("absent", func(t *testing.T) {
 		j := newTestJournal(t)
-		got, err := j.Accounts().RequestVerification(context.Background(), "nobody@example.com", 2_000)
+		got, err := j.Accounts().RequestVerification(context.Background(), "nobody@example.com", VerificationRequester{}, 2_000)
 		if err != nil {
 			t.Fatalf("RequestVerification: %v", err)
 		}
@@ -611,7 +613,7 @@ func TestRequestVerificationTreatsThePendingAdministratorLikeAnyPendingAccount(t
 	seedUser(t, j, "admin-1", adminEmail, "Operator", "pending", "admin", 1)
 	before := readAccountState(t, j, "admin-1")
 
-	got, err := j.Accounts().RequestVerification(context.Background(), adminEmail, 5_000)
+	got, err := j.Accounts().RequestVerification(context.Background(), adminEmail, VerificationRequester{UserID: "admin-1"}, 5_000)
 	if err != nil {
 		t.Fatalf("RequestVerification: %v", err)
 	}
@@ -639,10 +641,10 @@ func TestRequestVerificationTreatsThePendingAdministratorLikeAnyPendingAccount(t
 // clock reading.
 func TestRequestVerificationRefusesACallerBug(t *testing.T) {
 	j := newTestJournal(t)
-	if _, err := j.Accounts().RequestVerification(context.Background(), "   ", 1_000); !errors.Is(err, ErrRegistrationIncomplete) {
+	if _, err := j.Accounts().RequestVerification(context.Background(), "   ", VerificationRequester{}, 1_000); !errors.Is(err, ErrRegistrationIncomplete) {
 		t.Errorf("an empty address key = %v, want ErrRegistrationIncomplete", err)
 	}
-	if _, err := j.Accounts().RequestVerification(context.Background(), "a@example.com", -1); !errors.Is(err, ErrActionTimeOutOfRange) {
+	if _, err := j.Accounts().RequestVerification(context.Background(), "a@example.com", VerificationRequester{}, -1); !errors.Is(err, ErrActionTimeOutOfRange) {
 		t.Errorf("a negative clock reading = %v, want ErrActionTimeOutOfRange", err)
 	}
 }

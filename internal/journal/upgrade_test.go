@@ -2500,3 +2500,48 @@ func TestUpgradeToV57KeepsHistoryButRejectsUnboundReplay(t *testing.T) {
 		t.Fatalf("legacy Recommendation = %+v, %v; want the original response retained in history", saved, err)
 	}
 }
+
+func TestUpgradeKeepsLegacyResendsButRetiresLinksWithDiscardedSignupPasswords(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "journal.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(string(readFile(t, goldenPath(58))) + `
+		PRAGMA user_version=58;
+		INSERT INTO users(user_id,email,email_key,display_name,status,role,created_at_ms,updated_at_ms)
+		VALUES('u1','a@example.com','a@example.com','A','pending','user',1,1),
+		      ('u2','b@example.com','b@example.com','B','pending','user',1,1);
+		INSERT INTO security_events(event_id,occurred_at_ms,subject_user_id,event_type,outcome,metadata_json)
+		VALUES('e1',2,'u1','account.verification_requested','success','{"source":"registration"}'),
+		      ('e2',2,'u2','account.verification_requested','success','{"source":"verification_request"}');`); err != nil {
+		t.Fatal(err)
+	}
+	retry, err := auth.NewActionToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	resend, err := auth.NewActionToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO account_actions(action_id,user_id,token_hash,purpose,target_email,target_email_key,created_at_ms,expires_at_ms)
+		VALUES('a1','u1',?,'verify_email','a@example.com','a@example.com',2,100),
+		      ('a2','u2',?,'verify_email','b@example.com','b@example.com',2,100)`, string(retry.Hash()), string(resend.Hash())); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	j, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer j.Close()
+	if _, err := j.AccountActions().Redeem(t.Context(), auth.ActionVerifyEmail, string(retry), 3, ConsumeOnly{}); !errors.Is(err, ErrInvalidAction) {
+		t.Fatalf("legacy registration retry = %v, want invalid action", err)
+	}
+	if _, err := j.AccountActions().Redeem(t.Context(), auth.ActionVerifyEmail, string(resend), 3, ConsumeOnly{}); err != nil {
+		t.Fatalf("ordinary resend stopped working: %v", err)
+	}
+}

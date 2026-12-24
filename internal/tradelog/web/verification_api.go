@@ -34,7 +34,7 @@ const maxVerificationBodyBytes = 4 << 10
 const verificationBodyMalformedDetail = `Body must be exactly {"email":string}.`
 
 // @Summary      Resend an Account verification link
-// @Description  Public, requires X-CSRF-Token. No query parameters. Body exactly {"email": string}. A pending Account holding that address is mailed a fresh single-use verification link valid 24 hours, which supersedes its older verification links; every other address -- unregistered, or held by an active, deactivated or disabled Account -- is left alone and mailed nothing. The response is the same generic 202 in all cases, no Account is created or changed, and no session is created. Unavailable with 503 when this deployment has no mail transport configured.
+// @Description  Public, requires X-CSRF-Token. No query parameters. Body exactly {"email": string}. The signup browser or a signed-in pending Account can request a fresh single-use verification link valid 24 hours, which supersedes its older verification links. Other requests send nothing. The response is the same generic 202 in all cases, no Account is created or changed, and no session is created. Unavailable with 503 when this deployment has no mail transport configured.
 // @Tags         auth
 // @Accept       json
 // @Produce      json
@@ -102,7 +102,21 @@ func (s *Server) handleRequestVerification(w http.ResponseWriter, r *http.Reques
 	// Only the normalized lookup key crosses this boundary: the address a
 	// message is sent to comes back out of the transaction, so no submitted
 	// spelling can redirect one.
-	requested, err := j.Accounts().RequestVerification(r.Context(), email.Key, nowMS())
+	var requester journal.VerificationRequester
+	if cookie, err := r.Cookie(signupCookie); err == nil {
+		if token, err := auth.ParseActionToken(cookie.Value); err == nil {
+			requester.ResendKey = token.Hash()
+		}
+	}
+	user, err := s.authenticateBrowser(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "could not request a verification link")
+		return
+	}
+	if user != nil {
+		requester.UserID = user.UserID
+	}
+	requested, err := j.Accounts().RequestVerification(r.Context(), email.Key, requester, nowMS())
 	if err != nil {
 		s.logger.Printf("flip web: request account verification: %v", err)
 		writeError(w, http.StatusInternalServerError, "could not request a verification link")

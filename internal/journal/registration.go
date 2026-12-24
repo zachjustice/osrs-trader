@@ -31,13 +31,8 @@ package journal
 //     address gets an Account they cannot touch and a response identical to
 //     everyone else's.
 //
-// RequestVerification is the standalone resend, and is deliberately the SAME
-// two latter outcomes reached the same way: somebody who never received the
-// first message, or whose link expired, submits only an address, and a
-// pending Account holding it is issued a fresh action while every other state
-// of that address -- including one nobody holds at all -- writes nothing. It
-// has no creating branch, because an address nobody registered is not a
-// registration.
+// A resend requires the signup browser or a pending session for that
+// Account. An address alone cannot identify which password to activate.
 
 import (
 	"context"
@@ -237,31 +232,17 @@ func registerOnConn(ctx context.Context, conn *sql.Conn, write accounts.Registra
 	// Stage its password only on its own link until the mailbox confirms it.
 	return resendVerification(ctx, conn, auth.UserID(existingID),
 		auth.NormalizedEmail{Display: existingEmail, Key: write.Email.Key},
-		write.NowMS, SourceRegistration, write.Hash)
+		write.NowMS, SourceRegistration, write.Hash, write.ResendKey)
 }
 
-// RequestVerification commits one standalone resend for emailKey --
-// POST /api/auth/email/verification -- and is the two non-creating
-// outcomes of Register, reached for the same reason and through the same
-// write.
-//
-// emailKey is auth.NormalizedEmail.Key: the caller has already applied the
-// shared address policy, and passing the lookup key alone makes it impossible
-// for a submitted display spelling to reach storage. Nothing about the
-// Account is read back out except the authoritative address the message must
-// go to.
-//
-// Like Register it decides inside the transaction, and for the same reason:
-// "is this address one a pending Account holds?" is exactly the question the
-// response must not answer, so the caller is told only whether a message
-// follows. An address nobody holds and an address an active, deactivated, or
-// disabled Account holds are one branch, not four.
-//
-// BEGIN IMMEDIATE is what keeps that answer from being stale. Taking the
-// write lock before `users` is read means a registration committing
-// concurrently is either wholly visible here -- in which case this request
-// resends for it -- or wholly absent, never half-created.
-func (a *Accounts) RequestVerification(ctx context.Context, emailKey string, nowMS int64) (Registration, error) {
+// VerificationRequester identifies the signup browser or the Principal
+// whose current pending password can be confirmed.
+type VerificationRequester struct {
+	ResendKey auth.ActionTokenHash
+	UserID    auth.UserID
+}
+
+func (a *Accounts) RequestVerification(ctx context.Context, emailKey string, requester VerificationRequester, nowMS int64) (Registration, error) {
 	if strings.TrimSpace(emailKey) == "" {
 		return Registration{}, ErrRegistrationIncomplete
 	}
@@ -272,7 +253,7 @@ func (a *Accounts) RequestVerification(ctx context.Context, emailKey string, now
 	var result Registration
 	if err := withImmediateTx(ctx, a.db, func(ctx context.Context, conn *sql.Conn) error {
 		var err error
-		result, err = requestVerificationOnConn(ctx, conn, emailKey, nowMS)
+		result, err = requestVerificationOnConn(ctx, conn, emailKey, requester, nowMS)
 		return err
 	}); err != nil {
 		return Registration{}, err
@@ -280,7 +261,7 @@ func (a *Accounts) RequestVerification(ctx context.Context, emailKey string, now
 	return result, nil
 }
 
-func requestVerificationOnConn(ctx context.Context, conn *sql.Conn, emailKey string, nowMS int64) (Registration, error) {
+func requestVerificationOnConn(ctx context.Context, conn *sql.Conn, emailKey string, requester VerificationRequester, nowMS int64) (Registration, error) {
 	var existingID, existingEmail, existingStatus string
 	err := conn.QueryRowContext(ctx,
 		`SELECT user_id, email, status FROM users WHERE email_key = ?`, emailKey,
@@ -301,8 +282,25 @@ func requestVerificationOnConn(ctx context.Context, conn *sql.Conn, emailKey str
 		// no privilege of any kind.
 		return Registration{Outcome: RegistrationIgnored}, nil
 	}
+	// A new registration may have superseded the link, but only a resend
+	// from the original browser may revive its choice of password.
+	var hash auth.EncodedHash
+	matched := false
+	if requester.ResendKey != "" {
+		err = conn.QueryRowContext(ctx, `SELECT COALESCE(registration_hash, '') FROM account_actions
+			WHERE user_id = ? AND purpose = 'verify_email' AND target_email_key = ?
+			AND resend_key = ? AND consumed_at_ms IS NULL AND expires_at_ms > created_at_ms`,
+			existingID, emailKey, string(requester.ResendKey)).Scan(&hash)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return Registration{}, fmt.Errorf("journal: find registration credential: %w", err)
+		}
+		matched = err == nil
+	}
+	if !matched && string(requester.UserID) != existingID {
+		return Registration{Outcome: RegistrationIgnored}, nil
+	}
 	return resendVerification(ctx, conn, auth.UserID(existingID),
-		auth.NormalizedEmail{Display: existingEmail, Key: emailKey}, nowMS, SourceVerificationRequest, "")
+		auth.NormalizedEmail{Display: existingEmail, Key: emailKey}, nowMS, SourceVerificationRequest, hash, "")
 }
 
 // resendVerification issues a fresh verification for an existing pending
@@ -323,27 +321,11 @@ func resendVerification(
 	nowMS int64,
 	source registrationSource,
 	hash auth.EncodedHash,
+	resendKey auth.ActionTokenHash,
 ) (Registration, error) {
-	if source == SourceVerificationRequest {
-		// A standalone resend carries forward the latest signup, even after
-		// expiry. A refused or revoked link cannot supply a credential.
-		err := conn.QueryRowContext(ctx, `SELECT COALESCE(registration_hash, '') FROM account_actions
-			WHERE user_id = ? AND purpose = 'verify_email' AND target_email_key = ?
-			AND superseded_by_action_id IS NULL AND consumed_at_ms IS NULL
-			AND expires_at_ms > created_at_ms AND delivery_state <> 'refused'
-			ORDER BY created_at_ms DESC, rowid DESC LIMIT 1`, userID, target.Key).Scan(&hash)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return Registration{}, fmt.Errorf("journal: find registration credential: %w", err)
-		}
-	}
-	issued, err := issueVerification(ctx, conn, userID, target, nowMS)
+	issued, err := issueVerification(ctx, conn, userID, target, nowMS, hash, resendKey)
 	if err != nil {
 		return Registration{}, err
-	}
-	if hash != "" {
-		if _, err := conn.ExecContext(ctx, `UPDATE account_actions SET registration_hash = ? WHERE action_id = ?`, string(hash), issued.ID); err != nil {
-			return Registration{}, fmt.Errorf("journal: stage registration credential: %w", err)
-		}
 	}
 	if err := recordRegistrationEvent(ctx, conn, EventTypeAccountVerificationRequested,
 		userID, nowMS, registrationMetadata{Source: source},
@@ -383,7 +365,7 @@ func createAccount(ctx context.Context, conn *sql.Conn, write accounts.Registrat
 	); err != nil {
 		return Registration{}, &StorageError{Op: StorageOpStoreCredential}
 	}
-	issued, err := issueVerification(ctx, conn, write.UserID, write.Email, write.NowMS)
+	issued, err := issueVerification(ctx, conn, write.UserID, write.Email, write.NowMS, "", write.ResendKey)
 	if err != nil {
 		return Registration{}, err
 	}
@@ -419,6 +401,7 @@ func issueVerification(
 	userID auth.UserID,
 	target auth.NormalizedEmail,
 	nowMs int64,
+	hash auth.EncodedHash, resendKey auth.ActionTokenHash,
 ) (IssuedAction, error) {
 	actionID, err := uuid.NewRandom()
 	if err != nil {
@@ -441,6 +424,11 @@ func issueVerification(
 	}
 	if err := writeIssuedAction(ctx, conn, issued); err != nil {
 		return IssuedAction{}, err
+	}
+	if hash != "" || resendKey != "" {
+		if _, err := conn.ExecContext(ctx, `UPDATE account_actions SET registration_hash = NULLIF(?, ''), resend_key = NULLIF(?, '') WHERE action_id = ?`, string(hash), string(resendKey), issued.ID); err != nil {
+			return IssuedAction{}, fmt.Errorf("journal: bind signup to verification: %w", err)
+		}
 	}
 	return issued, nil
 }

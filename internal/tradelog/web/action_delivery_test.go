@@ -80,7 +80,18 @@ func assertSamePublicReply(t *testing.T, existing, unknown *httptest.ResponseRec
 	if existing.Body.String() != unknown.Body.String() {
 		t.Errorf("bodies differ:\nexisting %q\nunknown  %q", existing.Body.String(), unknown.Body.String())
 	}
-	if !reflect.DeepEqual(existing.Result().Header, unknown.Result().Header) {
+	// Registration sets a fresh random resend cookie on every outcome.
+	headers := func(rr *httptest.ResponseRecorder) http.Header {
+		h := rr.Result().Header.Clone()
+		for i, line := range h["Set-Cookie"] {
+			if strings.HasPrefix(line, signupCookie+"=") {
+				_, attrs, _ := strings.Cut(line, ";")
+				h["Set-Cookie"][i] = signupCookie + "=;" + attrs
+			}
+		}
+		return h
+	}
+	if !reflect.DeepEqual(headers(existing), headers(unknown)) {
 		t.Error("delivery changed the response headers")
 	}
 }
@@ -106,7 +117,7 @@ func (f deliveryFlow) prepare(t *testing.T, s *Server) (*authClient, string, str
 		return newAuthClient(t, s), target, emailChangeOwner
 	case "/api/auth/email/verification":
 		seedCredential(t, s.journalPath, "pending", target, authTestPassword, "pending", false)
-		return newAuthClient(t, s), target, emailChangeOwner
+		return loggedIn(t, s, target), target, emailChangeOwner
 	case "/api/auth/password/reset-request":
 		return newAuthClient(t, s), emailChangeOwner, target
 	default:
@@ -418,7 +429,11 @@ func TestRequestVerificationKeepsAUsableLinkWhenDeliveryFails(t *testing.T) {
 			earlier := registerAndToken(t, s, sink, registerNewAddress, "New Person")
 
 			refused := failNextSend(t, sink, tc.err)
-			existing := requestVerification(t, s, registerNewAddress)
+			browser := newAuthClient(t, s)
+			if rr := browser.postCSRF("/api/auth/login", loginBody(registerNewAddress, registerPassword)); rr.Code != http.StatusOK {
+				t.Fatal("pending login failed")
+			}
+			existing := browser.postJSONCSRF("/api/auth/email/verification", verificationBody(registerNewAddress))
 			unknown := requestVerification(t, s, "verify-nobody@example.com")
 			assertSamePublicReply(t, existing, unknown)
 			s.mailQueue.workers.Wait()

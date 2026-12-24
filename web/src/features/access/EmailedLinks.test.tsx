@@ -118,6 +118,22 @@ it('verifies on opening the link and resumes the pending Plugin request through 
   ).toBe('/login?return_to=%2Fauthorize%3Frequest_id%3Dopaque-274')
 })
 
+it('waits for an explicit retry after a temporary verification failure', async () => {
+  open('/verify-email')
+  const path = '/api/auth/email/verify'
+  const answers = {
+    [path]: getFixture(resendFixtures, 'verification_resend_limited'),
+  }
+  const { sent, session } = server(answers)
+  render(<VerifyEmail session={session} />, { reactStrictMode: true })
+  const retry = await screen.findByRole('button', { name: 'Try again' })
+  expect(sent).toHaveLength(1)
+  answers[path] = getFixture(authorizationFixtures, 'verify')
+  await userEvent.setup().click(retry)
+  await screen.findByRole('heading', { name: 'Email verified' })
+  expect(sent.at(-1)).toEqual({ path, body: { token } })
+})
+
 it('retires the pending identity and resumes the request through sign-in', async () => {
   rememberAuthorization('opaque-274')
   open('/verify-email')

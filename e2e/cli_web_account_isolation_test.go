@@ -373,7 +373,7 @@ func TestWebAccountIsolation(t *testing.T) {
 		t.Errorf("pending POST /api/recommendations = %d %s, want 403", status, got)
 	}
 	step("profile_pending", pending, http.MethodPut, "/api/me/profile", map[string]string{"display_name": "Pending Renamed"}, http.StatusOK)
-	step("resend_pending", anonymous, http.MethodPost, "/api/auth/email/verification", map[string]string{"email": isolationEmailP}, http.StatusAccepted)
+	step("resend_pending", pending, http.MethodPost, "/api/auth/email/verification", map[string]string{"email": isolationEmailP}, http.StatusAccepted)
 	step("email_pending", pending, http.MethodPost, "/api/me/email",
 		map[string]string{"new_email": "pending-194-new@example.com", "current_password": loginFixturePassword}, http.StatusAccepted)
 	smtp.WaitForMessages(2)

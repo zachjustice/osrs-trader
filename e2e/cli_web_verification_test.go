@@ -66,9 +66,9 @@ func TestWebVerificationResendSupersedesAcrossARestart(t *testing.T) {
 	proc.Stop()
 	proc = w.StartWeb(t, smtp.MailEnv(mailOrigin))
 
-	// A DIFFERENT, unauthenticated client asks, in the address's stored
+	// The original signup browser asks, in the address's stored
 	// spelling re-cased: the resend is matched on the normalized key.
-	resendClient := independentWebClient(t)
+	resendClient := client
 	status, body := requestVerificationAt(t, resendClient, proc.BaseURL, strings.ToUpper(newAddress))
 	if status != http.StatusAccepted {
 		t.Fatalf("POST /api/auth/email/verification = %d, want 202: %s", status, body)

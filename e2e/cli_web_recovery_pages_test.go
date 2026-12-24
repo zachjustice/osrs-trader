@@ -149,8 +149,14 @@ func TestWebRecoveryPagesResendVerification(t *testing.T) {
 	csrf := mustGet(t, proc, "/api/auth/csrf")
 	live.record(t, "csrf", csrf.StatusCode, readAndClose(t, csrf))
 
+	browser := independentWebClient(t)
+	login := e2eLoginClient(t, browser, proc.BaseURL, recoveryPendingEmail, loginFixturePassword)
+	if body := readAndClose(t, login); login.StatusCode != http.StatusOK {
+		t.Fatalf("pending sign-in = %d: %s", login.StatusCode, body)
+	}
 	known := func() (int, http.Header, string) {
-		return postRecovery(t, proc, "/api/auth/email/verification", resetRequestBody(recoveryPendingEmail))
+		resp := e2ePostJSON(t, browser, proc.BaseURL, "/api/auth/email/verification", resetRequestBody(recoveryPendingEmail))
+		return resp.StatusCode, resp.Header, readAndClose(t, resp)
 	}
 	status, _, pending := known()
 	if status != http.StatusAccepted {

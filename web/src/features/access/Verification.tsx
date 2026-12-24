@@ -102,7 +102,7 @@ export function VerifyEmail({ session }: { session: AccountSession }) {
         <Notice tone={token ? 'error' : 'info'} focusOnMount={!!token}>
           {token
             ? 'This verification link can’t be used. It may have expired, been replaced by a newer link or already been used.'
-            : 'Open the verification link from your email in this browser. Links expire after 24 hours.'}
+            : 'Open the link in your email to activate your account. Links expire after 24 hours.'}
         </Notice>
       )}
       {(state.step === 'missing' || state.step === 'unusable') && (
@@ -174,6 +174,16 @@ export function ResendVerification({
       }}
     >
       <h2>Need a new link?</h2>
+      {!own && (
+        <p className="field-help">
+          Request a link from the browser you used to sign up. If you switched
+          browsers or cleared cookies,{' '}
+          <a className="text-action" href="/register">
+            sign up again
+          </a>
+          .
+        </p>
+      )}
       {(failure || error) && (
         <Notice key={attempt} tone="error" focusOnMount>
           {failure || error}

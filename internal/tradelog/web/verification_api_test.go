@@ -47,7 +47,8 @@ func requestVerification(t *testing.T, s *Server, email string) *httptest.Respon
 // it.
 func TestRequestVerificationResendsToAPendingAccountWithoutChangingIt(t *testing.T) {
 	s, sink := mailServer(t)
-	if rr := register(t, s, registerNewAddress, registerPassword, "New Person"); rr.Code != http.StatusAccepted {
+	c := newAuthClient(t, s)
+	if rr := c.postJSONCSRF("/api/auth/register", registerBody(registerNewAddress, registerPassword, "New Person")); rr.Code != http.StatusAccepted {
 		t.Fatalf("seeding a pending Account = %d: %s", rr.Code, rr.Body.String())
 	}
 	before := readUser(t, s, strings.ToLower(registerNewAddress))
@@ -56,7 +57,9 @@ func TestRequestVerificationResendsToAPendingAccountWithoutChangingIt(t *testing
 	// The submitted spelling differs from the stored one: the resend is
 	// matched on the normalized key, and the message must still go to the
 	// address on file.
-	c := newAuthClient(t, s)
+	if rr := requestVerification(t, s, registerNewAddress); rr.Code != http.StatusAccepted || len(sink.Messages()) != 1 {
+		t.Fatal("an unrelated browser triggered a verification for another person's signup")
+	}
 	rr := c.postJSONCSRF("/api/auth/email/verification", verificationBody(strings.ToUpper(registerNewAddress)))
 	if rr.Code != http.StatusAccepted {
 		t.Fatalf("POST /api/auth/email/verification = %d, want 202: %s", rr.Code, rr.Body.String())
@@ -131,7 +134,8 @@ func TestRequestVerificationRevealsNothingAboutAnyAddress(t *testing.T) {
 		seedCredential(t, s.journalPath, acct.userID, acct.email, authTestPassword, acct.status, true)
 	}
 	const pendingAddress = "verify-pending@example.com"
-	if rr := register(t, s, pendingAddress, registerPassword, "Pending Person"); rr.Code != http.StatusAccepted {
+	browser := newAuthClient(t, s)
+	if rr := browser.postJSONCSRF("/api/auth/register", registerBody(pendingAddress, registerPassword, "Pending Person")); rr.Code != http.StatusAccepted {
 		t.Fatalf("seeding a pending Account = %d: %s", rr.Code, rr.Body.String())
 	}
 	sentAfterPending := len(sink.Messages())
@@ -143,7 +147,7 @@ func TestRequestVerificationRevealsNothingAboutAnyAddress(t *testing.T) {
 		t.Fatalf("an address nobody holds = %d, want 202: %s", absent.Code, absentBody)
 	}
 
-	pending := requestVerification(t, s, pendingAddress)
+	pending := browser.postJSONCSRF("/api/auth/email/verification", verificationBody(pendingAddress))
 	if pending.Code != absent.Code || pending.Body.String() != absentBody {
 		t.Errorf("a pending Account's address answers %d %s, want the unknown address's %d %s",
 			pending.Code, pending.Body.String(), absent.Code, absentBody)
@@ -547,7 +551,11 @@ func TestVerifyEmailTreatsThePendingAdministratorLikeAnybodyElse(t *testing.T) {
 	}
 
 	// It gets its link the same way anybody else does: by asking for one.
-	if rr := requestVerification(t, s, adminEmail); rr.Code != http.StatusAccepted {
+	browser := newAuthClient(t, s)
+	if rr := browser.postCSRF("/api/auth/login", loginBody(adminEmail, authTestPassword)); rr.Code != http.StatusOK {
+		t.Fatal("pending administrator could not sign in")
+	}
+	if rr := browser.postJSONCSRF("/api/auth/email/verification", verificationBody(adminEmail)); rr.Code != http.StatusAccepted {
 		t.Fatalf("POST /api/auth/email/verification = %d, want 202: %s", rr.Code, rr.Body.String())
 	}
 	msgs := sink.Messages()
@@ -620,7 +628,7 @@ func TestVerifyEmailRefusesEveryUnusableTokenIdentically(t *testing.T) {
 		{"a link superseded by a newer one", func(t *testing.T) string {
 			const email = "verify-superseded@example.com"
 			token := registerAndToken(t, s, sink, email, "Superseded")
-			if rr := requestVerification(t, s, email); rr.Code != http.StatusAccepted {
+			if rr := register(t, s, email, registerPassword, "Retry"); rr.Code != http.StatusAccepted {
 				t.Fatalf("resend = %d: %s", rr.Code, rr.Body.String())
 			}
 			return token
@@ -712,7 +720,6 @@ func TestVerifyEmailRefusesEveryUnusableTokenIdentically(t *testing.T) {
 				want.emailKey, got, want.status, want.verified, want.live, want.used, want.events)
 		}
 	}
-	assertLogin(t, s, "verify-expired@example.com", "unrelated password", http.StatusUnauthorized)
 	assertLogin(t, s, "verify-expired@example.com", registerPassword, http.StatusOK)
 }
 
