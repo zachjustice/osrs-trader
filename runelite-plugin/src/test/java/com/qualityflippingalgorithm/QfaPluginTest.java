@@ -503,8 +503,10 @@ public class QfaPluginTest
 			invoke(render, plugin);
 			displayed.set(title.getText());
 		};
-		SwingUtilities.invokeAndWait(redraw);
 		assertNotNull("the same inputs keep their Quote", pricing.invoke(plugin));
+		SwingUtilities.invokeAndWait(redraw);
+		assertNull("a failed refresh leaves reference prices only", pricing.invoke(plugin));
+		viewing.set(ViewingQuote.CLOSED.open(asked).publish(asked, quote, null));
 		assertFalse("Pricing item #999".equals(displayed.get()));
 
 		// The horizon moves before the reset that follows it, with the Quote still stored.
@@ -537,6 +539,46 @@ public class QfaPluginTest
 		assertNull("pricing ignores another item's Quote", pricing.invoke(plugin));
 		SwingUtilities.invokeAndWait(redraw);
 		assertEquals("Pricing item #1511", displayed.get());
+	}
+
+	@Test
+	public void selectedItemAndPromptOverrideThePinWithoutChangingIt() throws Exception
+	{
+		QfaPlugin plugin = new QfaPlugin();
+		QfaPanel panel = new QfaPanel(() -> { }, window -> { }, tier -> { });
+		setField(plugin, "panel", panel);
+		setField(plugin, "sessionPhase", SessionView.Phase.CONNECTED);
+		Method apply = QfaPlugin.class.getDeclaredMethod("applyShortlist", List.class, Long.class, int.class, Double.class);
+		apply.setAccessible(true);
+		Method screen = QfaPlugin.class.getDeclaredMethod("trackScreen", GeContext.class);
+		screen.setAccessible(true);
+		ShortlistItem first = GSON.fromJson("{\"item_id\":123,\"name\":\"Arrow\",\"buy\":15,\"sell\":18,\"qty\":600}", ShortlistItem.class);
+		ShortlistItem second = GSON.fromJson("{\"item_id\":12,\"name\":\"Rune\",\"buy\":50,\"sell\":60,\"qty\":400}", ShortlistItem.class);
+		SwingUtilities.invokeAndWait(() -> {
+			SidebarFixture.connect(panel);
+			invoke(apply, plugin, List.of(first, second), 42L, 1, null);
+		});
+		for (GeContext.Prompt prompt : List.of(GeContext.Prompt.PRICE, GeContext.Prompt.QUANTITY, GeContext.Prompt.NONE))
+		{
+			screen.invoke(plugin, GeContext.setup(12, false, prompt));
+			SwingUtilities.invokeAndWait(() -> {
+				Container root = panel.getWrappedPanel();
+				assertFalse(SidebarFixture.shows(root, "Arrow"));
+				for (String value : List.of("50 gp", "400"))
+				{
+					JLabel label = SidebarFixture.visible(root, JLabel.class).stream()
+						.filter(row -> value.equals(row.getText())).findFirst().orElseThrow();
+					assertEquals(value, prompt == ("400".equals(value) ? GeContext.Prompt.QUANTITY : GeContext.Prompt.PRICE),
+						((javax.swing.JPanel) label.getParent()).isOpaque());
+				}
+			});
+		}
+		screen.invoke(plugin, GeContext.setup(12, true, GeContext.Prompt.QUANTITY));
+		SwingUtilities.invokeAndWait(() -> assertFalse("a buy quantity cannot price a sale",
+			SidebarFixture.showsValue(panel.getWrappedPanel(), "400")));
+		screen.invoke(plugin, GeContext.SEARCH);
+		SwingUtilities.invokeAndWait(() -> assertTrue("the original candidate remains pinned",
+			SidebarFixture.showsValue(panel.getWrappedPanel(), "15 gp")));
 	}
 
 	// -- detailsScreenItemId: the Offer status screen's item, through the

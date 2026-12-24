@@ -157,6 +157,12 @@ public class PanelPreview
 			showBuy(panel, item);
 			panel.showSession(SessionViews.renewing(SessionView.Phase.UNREACHABLE, SessionView.Outcome.NONE));
 		}
+		else if ("price".equals(mode) || "quantity".equals(mode))
+		{
+			panel.showViewingCandidate(item);
+			panel.setPrompt("price".equals(mode) ? com.qualityflippingalgorithm.GeContext.Prompt.PRICE
+				: com.qualityflippingalgorithm.GeContext.Prompt.QUANTITY);
+		}
 		else if ("search".equals(mode))
 		{
 			java.util.List<ShortlistItem> choices = options();

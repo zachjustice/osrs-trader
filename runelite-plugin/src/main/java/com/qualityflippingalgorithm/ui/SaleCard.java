@@ -16,7 +16,7 @@ import net.runelite.client.game.ItemManager;
 final class SaleCard extends JPanel
 {
 	SaleCard(int id, @Nullable String name, @Nullable Integer sell, @Nullable Holding holding,
-		@Nullable TaxConfig tax, Prompt prompt, @Nullable ItemManager manager,
+		@Nullable TaxConfig tax, Prompt prompt, @Nullable ItemManager manager, @Nullable Integer available,
 		BiConsumer<Integer, String> history)
 	{
 		setLayout(new BoxLayout(this, BoxLayout.Y_AXIS));
@@ -38,7 +38,7 @@ final class SaleCard extends JPanel
 		Long cost = holding == null ? null : holding.cost;
 		StatRow net = new StatRow("Projected net", "This is the gain or loss if you sell all remaining units at this price. "
 			+ "It does not include previous sales.", PanelTheme.AMOUNT);
-		if (cost != null && fee != null)
+		if (cost != null && fee != null && (available == null || available >= holding.remaining))
 		{
 			long projected = (sell - fee) * holding.remaining - cost;
 			net.set(PanelTheme.signedGp(projected), PanelTheme.signColor(projected));
@@ -46,10 +46,19 @@ final class SaleCard extends JPanel
 		add(net);
 		StatRow price = line("Sell each", "This is the proposed sale price for one unit.");
 		price.setAmount(sell, PanelTheme.ASK);
-		emphasize(price, sell != null && prompt == Prompt.PRICE);
+		price.emphasize(sell != null && prompt == Prompt.PRICE);
 		StatRow units = line("Remaining", "These units from recorded purchases have no sale yet.");
 		units.setNumber(holding == null ? null : holding.remaining, PanelTheme.TEXT);
-		emphasize(units, holding != null && holding.remaining > 0 && prompt == Prompt.QUANTITY);
+		if (available != null && available > 0 && holding != null && available < holding.remaining)
+		{
+			StatRow quantity = line("Sell quantity", "Only these units remain available under your sale guidance.");
+			quantity.setNumber(available, PanelTheme.TEXT);
+			quantity.emphasize(prompt == Prompt.QUANTITY);
+		}
+		else
+		{
+			units.emphasize(holding != null && holding.remaining > 0 && prompt == Prompt.QUANTITY);
+		}
 		line("Tax each", "This is the tax on one unit at the proposed price.").setAmount(fee, PanelTheme.TEXT);
 		line("Break-even", "Sell at this price or higher to recover the cost after tax.")
 			.setAmount(holding == null ? null : holding.breakEven(id, tax), PanelTheme.GOLD);
@@ -85,11 +94,5 @@ final class SaleCard extends JPanel
 		StatRow row = StatRow.of(label, help);
 		add(row);
 		return row;
-	}
-
-	private static void emphasize(StatRow row, boolean active)
-	{
-		row.setOpaque(active);
-		row.setBackground(PanelTheme.RAISED);
 	}
 }

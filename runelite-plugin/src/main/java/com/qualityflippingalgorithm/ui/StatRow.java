@@ -56,6 +56,16 @@ class StatRow extends JPanel
 		return new StatRow(label, help, PanelTheme.VALUE);
 	}
 
+	/** A native prompt draws attention to exactly one value without changing its side colour. */
+	void emphasize(boolean active)
+	{
+		setOpaque(active);
+		setBackground(PanelTheme.EDGE);
+		name.setForeground(active ? PanelTheme.GOLD : PanelTheme.DIM);
+		name.setFont(active ? PanelTheme.CONTROL : PanelTheme.LABEL);
+		value.setFont(active ? PanelTheme.VALUE_BOLD : valueFont);
+	}
+
 	void set(String text, Color color)
 	{
 		value.setText(text);

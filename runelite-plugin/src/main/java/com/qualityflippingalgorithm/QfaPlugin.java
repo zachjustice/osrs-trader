@@ -42,6 +42,7 @@ import com.qualityflippingalgorithm.offers.SessionSlotReader;
 import com.qualityflippingalgorithm.ui.AccessGuide;
 import com.qualityflippingalgorithm.ui.ConnectionCard;
 import com.qualityflippingalgorithm.ui.QfaPanel;
+import com.qualityflippingalgorithm.ui.Holding;
 import com.qualityflippingalgorithm.ui.StatsWindow;
 import com.qualityflippingalgorithm.ui.TradeHorizonTier;
 import com.google.gson.Gson;
@@ -2434,7 +2435,7 @@ public class QfaPlugin extends Plugin
 	 */
 	private void doSkip()
 	{
-		if (skipTarget(visibleShortlist()) == null)
+		if (geContext.isSale() || skipTarget(visibleShortlist()) == null)
 		{
 			// The shortcut shares the button's target. Refresh may have left only reference prices.
 			return;
@@ -2648,18 +2649,25 @@ public class QfaPlugin extends Plugin
 			return;
 		}
 
-		trackScreen(GeContext.setup(OfferSetup.item(client),
-			"Sell offer".equals(offerContainer.getChild(20).getText()), GeContext.Prompt.NONE));
-		ViewingPricing pricing = resolveViewingPricing();
-		if (pricing != null)
+		GeContext screen = GeContext.setup(OfferSetup.item(client),
+			"Sell offer".equals(offerContainer.getChild(20).getText()), offerFiller.prompt());
+		trackScreen(screen);
+		long generation = session.generation();
+		if (!offerFiller.labelCurrent(screen.prompt, screen.isSale(), () ->
+			screen.sameScreen(geContext) && generation == session.generation() ? promptValue(screen) : 0))
 		{
-			if (offerFiller.labelPricePrompt(pricing.buy, pricing.sell)
-				|| offerFiller.labelQuantityPrompt(pricing.qty))
-			{
-				return;
-			}
+			offerFiller.clearSuggestion();
 		}
-		offerFiller.clearSuggestion();
+	}
+
+	private int promptValue(GeContext screen)
+	{
+		ViewingPricing prices = resolveViewingPricing();
+		if (prices == null)
+		{
+			return 0;
+		}
+		return screen.prompt == GeContext.Prompt.QUANTITY ? prices.qty : screen.isSale() ? prices.sell : prices.buy;
 	}
 
 	/** The status screen reads the selected Slot, never the setup varp. */
@@ -2685,8 +2693,17 @@ public class QfaPlugin extends Plugin
 		{
 			closeViewingQuote();
 		}
-		SwingUtilities.invokeLater(this::renderCurrentCandidate);
-		if (itemId != NO_ITEM && findCandidateByItemId(itemId) == null)
+		SwingUtilities.invokeLater(() -> {
+			if (panel != null && next == geContext)
+			{
+				if (next == GeContext.SEARCH)
+				{
+					panel.collapseDetails();
+				}
+				renderCurrentCandidate();
+			}
+		});
+		if (itemId != previous.itemId && itemId != NO_ITEM && findCandidateByItemId(itemId) == null)
 		{
 			// Not one of the current shortlist candidates -- fetch an
 			// on-demand quote so the sidebar/prompt suggestion can still
@@ -2985,17 +3002,61 @@ public class QfaPlugin extends Plugin
 	@Nullable
 	private ViewingPricing resolveViewingPricing()
 	{
-		ShortlistItem matched = findCandidateByItemId(geContext.itemId);
-		if (matched != null)
+		GeContext screen = geContext;
+		AdviceMode advice = adviceMode;
+		if (screen.itemId <= 0 || advice.kind() == AdviceMode.Kind.INACTIVE || pluginSession != null && !personalAllowed())
 		{
-			return new ViewingPricing(matched.getBuy(), matched.getSell(), matched.getQty());
+			return null;
 		}
-		ItemQuote quote = viewingQuote.get().quoteFor(currentViewingKey());
-		if (quote != null && quote.hasQuote())
+		if (advice.kind() == AdviceMode.Kind.SELL_ONLY)
 		{
-			return new ViewingPricing(quote.getBuy(), quote.getSell(), quote.getQty());
+			if (!screen.isSale() || advice.unverifiedSale(screen.itemId) || isStale(advice.oldestSaleScore(), priceClock.millis()))
+			{
+				return null;
+			}
+			for (SellGuidance sale : advice.guidance())
+			{
+				if (sale.itemId() == screen.itemId && sale.units() > 0 && sale.sell() != null)
+				{
+					return new ViewingPricing(0, sale.sell(), saleQuantity(screen.itemId, sale.units()));
+				}
+			}
+			return null;
+		}
+		ShortlistItem matched = findCandidateByItemId(screen.itemId);
+		if (matched != null && !isStale(shortlistScoreTime, priceClock.millis()))
+		{
+			return new ViewingPricing(matched.getBuy(), matched.getSell(),
+				screen.isSale() ? saleQuantity(screen.itemId, Long.MAX_VALUE) : matched.getQty());
+		}
+		ViewingQuote view = viewingQuote.get();
+		ItemQuote quote = view.quoteFor(currentViewingKey());
+		if (view.phase() == ViewingQuote.Phase.READY && quote != null && quote.hasQuote()
+			&& (personalQuotes == null || currentQuote(quote)) && !isStale(quote.scoredAt(), priceClock.millis())
+			&& (screen.isSale() || quote.getQty() > 0))
+		{
+			return new ViewingPricing(quote.getBuy(), quote.getSell(),
+				screen.isSale() ? saleQuantity(screen.itemId, Long.MAX_VALUE) : quote.getQty());
 		}
 		return null;
+	}
+
+	/** No buy allocation may supply the quantity of a sale. */
+	private int saleQuantity(int id, long available)
+	{
+		PersonalPortfolio portfolio = personalPortfolio;
+		if (portfolio == null)
+		{
+			return 0;
+		}
+		PersonalPortfolio.Snapshot snapshot = portfolio.snapshot();
+		if (snapshot.state != PersonalPortfolio.Snapshot.State.CURRENT)
+		{
+			return 0;
+		}
+		Long held = Holding.remaining(snapshot.ledger.heldBuys(), id);
+		long units = held == null ? 0 : Math.min(available, held);
+		return units > 0 && units <= Integer.MAX_VALUE ? (int) units : 0;
 	}
 
 	@Nullable
@@ -3243,6 +3304,9 @@ public class QfaPlugin extends Plugin
 		ShortlistDisplay display = visibleShortlist();
 		displayedScoreTime = showCurrentAdvice(display, requestQuote);
 		panel.setSkipTarget(geContext.isSale() ? null : skipTarget(display));
+		GeContext screen = geContext;
+		panel.setPrompt(screen.kind == GeContext.Kind.BUY && screen.prompt != GeContext.Prompt.NONE
+			&& promptValue(screen) > 0 ? screen.prompt : GeContext.Prompt.NONE);
 		renderStaleness();
 	}
 
@@ -3303,25 +3367,35 @@ public class QfaPlugin extends Plugin
 			panel.showSellGuidance(sales, advice::unverifiedSale);
 			return advice.oldestSaleScore();
 		}
-		if (geContext.itemId != NO_ITEM)
+		if (screen.itemId != NO_ITEM)
 		{
-			ShortlistItem matched = findCandidateByItemId(geContext.itemId);
+			ShortlistItem matched = findCandidateByItemId(screen.itemId);
 			if (matched == null && requestQuote)
 			{
-				refreshPersonalViewingQuote(geContext.itemId);
+				refreshPersonalViewingQuote(screen.itemId);
 			}
 			ViewingQuote.Key key = currentViewingKey();
 			ViewingQuote view = viewingQuote.get();
 			ItemQuote quote = view.quoteFor(key);
 			PersonalQuotes.Failure failure = view.failureFor(key);
+			if (screen.kind == GeContext.Kind.BUY && matched != null && isStale(shortlistScoreTime, priceClock.millis()))
+			{
+				panel.showViewingQuoteLoading(screen.itemId);
+				return shortlistScoreTime;
+			}
 			if (matched != null)
 			{
 				panel.showViewingCandidate(matched);
 				return shortlistScoreTime;
 			}
-			else if (quote != null)
+			else if (quote != null && quote.getItemId() == screen.itemId)
 			{
-				if (currentQuote(quote))
+				if (screen.kind == GeContext.Kind.BUY && (!currentQuote(quote)
+					|| isStale(quote.scoredAt(), priceClock.millis())))
+				{
+					panel.showViewingQuoteLoading(screen.itemId);
+				}
+				else if (currentQuote(quote))
 				{
 					panel.showViewingQuote(quote);
 				}
@@ -3333,11 +3407,11 @@ public class QfaPlugin extends Plugin
 			}
 			else if (failure != null)
 			{
-				panel.showViewingQuoteUnavailable(geContext.itemId, failure);
+				panel.showViewingQuoteUnavailable(screen.itemId, failure);
 			}
 			else
 			{
-				panel.showViewingQuoteLoading(geContext.itemId);
+				panel.showViewingQuoteLoading(screen.itemId);
 			}
 			return null;
 		}
@@ -3389,6 +3463,7 @@ public class QfaPlugin extends Plugin
 		shortlist = shortlist.selected(session.pin(), shortlistScoreTime);
 		if (geContext.kind == GeContext.Kind.SEARCH)
 		{
+			session.closePreview();
 			showSuggestedSearchItem();
 		}
 		renderCurrentCandidate(false);
@@ -3422,13 +3497,14 @@ public class QfaPlugin extends Plugin
 					currentAccess == null ? null : currentAccess.notice()));
 				return null;
 			}
-			panel.showSale(id, sale.name(), advice.unverifiedSale(id) ? null : sale.sell(), held, screen.prompt);
+			panel.showSale(id, sale.name(), advice.unverifiedSale(id) || isStale(advice.oldestSaleScore(), priceClock.millis()) ? null : sale.sell(), held,
+				salePrompt(screen), saleQuantity(id, sale.units()));
 			return advice.oldestSaleScore();
 		}
 		ShortlistItem item = findCandidateByItemId(id);
 		if (item != null)
 		{
-			panel.showSale(id, item.getName(), item.getSell(), held, screen.prompt);
+			panel.showSale(id, item.getName(), isStale(shortlistScoreTime, priceClock.millis()) ? null : item.getSell(), held, salePrompt(screen));
 			return shortlistScoreTime;
 		}
 		if (requestQuote)
@@ -3436,13 +3512,18 @@ public class QfaPlugin extends Plugin
 			refreshPersonalViewingQuote(id);
 		}
 		ItemQuote quote = viewingQuote.get().quoteFor(currentViewingKey());
-		if (quote != null && quote.getItemId() == id && currentQuote(quote))
+		if (quote != null && quote.getItemId() == id && currentQuote(quote) && !isStale(quote.scoredAt(), priceClock.millis()))
 		{
-			panel.showSale(id, quote.getName(), quote.getSell(), held, screen.prompt);
+			panel.showSale(id, quote.getName(), quote.getSell(), held, salePrompt(screen));
 			return quote.scoredAt();
 		}
-		panel.showSale(id, name, null, held, screen.prompt);
+		panel.showSale(id, name, null, held, salePrompt(screen));
 		return null;
+	}
+
+	private GeContext.Prompt salePrompt(GeContext screen)
+	{
+		return screen.prompt != GeContext.Prompt.NONE && promptValue(screen) > 0 ? screen.prompt : GeContext.Prompt.NONE;
 	}
 
 	private boolean currentQuote(ItemQuote quote)

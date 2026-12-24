@@ -862,11 +862,28 @@ public class QfaPanel extends PluginPanel
 	public void showSale(int itemId, @Nullable String name, @Nullable Integer sell,
 		@Nullable List<HeldBuy> buys, Prompt prompt)
 	{
+		showSale(itemId, name, sell, buys, prompt, null);
+	}
+
+	public void showSale(int itemId, @Nullable String name, @Nullable Integer sell,
+		@Nullable List<HeldBuy> buys, Prompt prompt, @Nullable Integer available)
+	{
 		clearTrade();
 		fillHint.setVisible(false);
 		clearMessage();
 		setBody(new SaleCard(itemId, name, sell, Holding.of(buys, itemId),
-			taxConfigCache == null ? null : taxConfigCache.get(), prompt, itemManager, this::openHistory));
+			taxConfigCache == null ? null : taxConfigCache.get(), prompt, itemManager, available, this::openHistory));
+	}
+
+	public void collapseDetails()
+	{
+		details.collapse();
+	}
+
+	public void setPrompt(Prompt prompt)
+	{
+		buyAt.emphasize(prompt == Prompt.PRICE);
+		quantity.emphasize(prompt == Prompt.QUANTITY);
 	}
 
 	private TradeView view(ShortlistItem item)
