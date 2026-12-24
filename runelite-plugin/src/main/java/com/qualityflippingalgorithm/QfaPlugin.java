@@ -3034,6 +3034,10 @@ public class QfaPlugin extends Plugin
 			return null;
 		}
 		ShortlistItem matched = findCandidateByItemId(screen.itemId);
+		if (matched != null && TradeDisplay.referenceOnly(screen, session.pin()))
+		{
+			return null;
+		}
 		if (matched != null && !isStale(shortlistScoreTime, priceClock.millis()))
 		{
 			return new ViewingPricing(matched.getBuy(), matched.getSell(),
@@ -3346,6 +3350,7 @@ public class QfaPlugin extends Plugin
 			case LOADING: panel.showViewingQuoteLoading(screen.itemId); return;
 			case UNAVAILABLE: panel.showViewingQuoteUnavailable(screen.itemId, failure); return;
 			case VIEW_ITEM: panel.showViewingCandidate(matched); return;
+			case VIEW_PREVIOUS_ITEM: panel.showDroppedCandidate(matched, null); return;
 			case VIEW_QUOTE: panel.showViewingQuote(quote); return;
 			case VIEW_PREVIOUS: panel.showPreviousViewingQuote(quote, lastQuoteFailure(screen.itemId)); return;
 			case PENDING: panel.showRecommendationsPending(); return;
