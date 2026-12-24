@@ -6,12 +6,10 @@ import com.qualityflippingalgorithm.auth.PluginIdentity;
 import com.qualityflippingalgorithm.auth.SessionView;
 import java.awt.BorderLayout;
 import java.awt.Component;
-import java.awt.Cursor;
 import java.awt.Dimension;
 import java.awt.Toolkit;
 import java.awt.datatransfer.StringSelection;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
 import javax.annotation.Nullable;
 import javax.swing.BorderFactory;
@@ -23,7 +21,8 @@ import javax.swing.JPanel;
 import javax.swing.JTextField;
 
 /**
- * The Sidebar's Plugin-session card: which Account and Linked device this
+ * The Sidebar's setup and recovery screen. A resolved Character opens the
+ * same screen from the header to see which Account and Linked device this
  * installation feeds, which Character the server resolved the logged-in game
  * character to (or that it needs confirmation on the website), what that
  * Character's access and billing need ({@link AccessGuide}), and the one
@@ -42,9 +41,6 @@ import javax.swing.JTextField;
  */
 public final class ConnectionCard extends JPanel
 {
-	private static final int TEXT_WRAP_PX = 162;
-	private static final int MAX_NAME_CHARS = 20;
-
 	/** What the card's buttons ask of the session. Called on the EDT; each must hand off at once. */
 	public interface Actions
 	{
@@ -85,7 +81,7 @@ public final class ConnectionCard extends JPanel
 		CONFIRM_CHARACTER("Confirm on website",
 			"Open your Browser to confirm this character on the website. Then return to RuneLite."),
 		CHECK_CHARACTER("Check character",
-			"Ask the server again for the link and access of this character. Use it after you change the character on the website."),
+			"Check this character after a website change or failed check. If the server asks QFA to wait, the check starts after the delay."),
 		UPGRADE(AccessGuide.Remedy.UPGRADE),
 		FIX_PAYMENT(AccessGuide.Remedy.FIX_PAYMENT),
 		MANAGE_CHARACTERS(AccessGuide.Remedy.MANAGE);
@@ -121,6 +117,7 @@ public final class ConnectionCard extends JPanel
 	public enum Context
 	{
 		IDENTIFICATION_PENDING,
+		CHECK_FAILED,
 		UNSUPPORTED_MODE,
 		RESOLVED
 	}
@@ -192,18 +189,26 @@ public final class ConnectionCard extends JPanel
 		{
 			return content;
 		}
-		if (context != Context.RESOLVED)
+		if (context == Context.CHECK_FAILED && detection == null)
+		{
+			String note = "QFA could not identify this Character. Check again.";
+			List<Action> actions = new ArrayList<>();
+			actions.add(Action.CHECK_CHARACTER);
+			actions.addAll(content.actions);
+			return new Content(content.visible, "Character check failed",
+				content.body == null ? note : note + " " + content.body,
+				content.account, content.device, null, content.copyableUrl, actions);
+		}
+		if (context == Context.UNSUPPORTED_MODE || context == Context.IDENTIFICATION_PENDING || detection == null)
 		{
 			String note = context == Context.UNSUPPORTED_MODE
 				? "This game mode has a separate economy. Log in on an ordinary world to see advice."
 				: "Log in to an ordinary world and wait while this window identifies its Character.";
-			return new Content(content.visible, content.title, note, content.account, content.device,
-				context == Context.UNSUPPORTED_MODE ? "Unsupported mode" : "Identifying", content.copyableUrl,
-				content.actions);
-		}
-		if (detection == null)
-		{
-			return content;
+			String heading = context == Context.UNSUPPORTED_MODE ? "Unsupported game mode" : "Identifying character";
+			String status = context == Context.RESOLVED ? null
+				: context == Context.UNSUPPORTED_MODE ? "Unsupported mode" : "Identifying";
+			return new Content(content.visible, heading, content.body == null ? note : note + " " + content.body,
+				content.account, content.device, status, content.copyableUrl, content.actions);
 		}
 		CharacterDetection.Character character = detection.character();
 		String note = null;
@@ -231,6 +236,10 @@ public final class ConnectionCard extends JPanel
 				remedies.add(Action.CHECK_CHARACTER);
 			}
 		}
+		if (context == Context.CHECK_FAILED && !remedies.contains(Action.CHECK_CHARACTER))
+		{
+			remedies.add(Action.CHECK_CHARACTER);
+		}
 		String body = note == null ? content.body : content.body == null ? note : content.body + " " + note;
 		List<Action> actions = content.actions;
 		if (!remedies.isEmpty())
@@ -238,8 +247,9 @@ public final class ConnectionCard extends JPanel
 			actions = new ArrayList<>(remedies);
 			actions.addAll(content.actions);
 		}
-		return new Content(content.visible, content.title, body, content.account, content.device,
-			character == null ? "Not linked" : character.displayLabel(), content.copyableUrl, actions);
+		return new Content(content.visible, character == null ? "Confirm character" : content.title, body,
+			content.account, content.device, character == null ? "Not linked" : character.displayLabel(),
+			content.copyableUrl, actions);
 	}
 
 	private static Content describeSession(SessionView view)
@@ -409,11 +419,12 @@ public final class ConnectionCard extends JPanel
 		setBorder(PanelTheme.card());
 		setAlignmentX(Component.LEFT_ALIGNMENT);
 
-		title.setFont(PanelTheme.VALUE_BOLD);
+		title.setFont(PanelTheme.CONTROL);
 		title.setForeground(PanelTheme.TEXT);
+		title.setBorder(PanelTheme.pad(1, 0, 5, 0));
 		title.setToolTipText(PanelTheme.tooltip(
 			"This card shows the connection between this RuneLite and your website Account."));
-		body.setFont(PanelTheme.SMALL);
+		body.setFont(PanelTheme.BODY);
 		body.setForeground(PanelTheme.DIM);
 
 		url.setEditable(false);
@@ -423,7 +434,7 @@ public final class ConnectionCard extends JPanel
 		url.setBorder(BorderFactory.createCompoundBorder(BorderFactory.createLineBorder(PanelTheme.EDGE),
 			PanelTheme.pad(3, 3, 3, 3)));
 		url.setToolTipText(PanelTheme.tooltip("Open this link in your Browser to approve the connection."));
-		copy = button("Copy", "Copy the link. Then paste it into your Browser.");
+		copy = PanelTheme.button("Copy", "Copy the link. Then paste it into your Browser.");
 		copy.addActionListener(e -> Toolkit.getDefaultToolkit().getSystemClipboard()
 			.setContents(new StringSelection(url.getText()), null));
 		urlRow.setOpaque(false);
@@ -454,17 +465,44 @@ public final class ConnectionCard extends JPanel
 	/** Draws {@code view}. EDT only. */
 	public void show(SessionView view)
 	{
+		// Only an in-place renewal retains access to the current Character.
+		// Account names are display text and do not identify this binding.
+		String binding = view.displayBinding();
+		if (binding == null || (this.view != null && !binding.equals(this.view.displayBinding())))
+		{
+			detection = null;
+			access = null;
+			if (checkFailed())
+			{
+				context = Context.RESOLVED;
+			}
+		}
 		this.view = view;
 		render();
+	}
+
+	@Nullable
+	CharacterDetection.Character character()
+	{
+		return view != null && view.canRetainDisplay() && detection != null ? detection.character() : null;
+	}
+
+	SessionView session()
+	{
+		return view;
 	}
 
 	/** Names the logged-in Character the server resolved, or none. EDT only. */
 	public void showCharacter(@Nullable CharacterDetection detection)
 	{
+		if (view != null && !view.canRetainDisplay())
+		{
+			return;
+		}
 		this.detection = detection;
 		CharacterDetection.Character character = detection == null ? null : detection.character();
 		this.access = character == null ? null : character.currentAccess();
-		if (detection != null)
+		if (detection != null || checkFailed())
 		{
 			context = Context.RESOLVED;
 		}
@@ -484,12 +522,18 @@ public final class ConnectionCard extends JPanel
 		}
 	}
 
+	boolean checkFailed()
+	{
+		return context == Context.CHECK_FAILED;
+	}
+
 	public void showGameContext(Context context)
 	{
 		this.context = context;
-		if (context != Context.RESOLVED)
+		if (context == Context.IDENTIFICATION_PENDING || context == Context.UNSUPPORTED_MODE)
 		{
 			detection = null;
+			access = null;
 		}
 		if (view != null)
 		{
@@ -505,22 +549,16 @@ public final class ConnectionCard extends JPanel
 		{
 			return;
 		}
-		title.setText(html(content.title));
-		body.setText(content.body == null ? "" : wrapped(content.body));
-		body.setToolTipText(content.body == null ? null : PanelTheme.tooltip(escape(content.body)));
+		title.setText(PanelTheme.wrapped(content.title));
+		body.setText(content.body == null ? "" : PanelTheme.wrapped(content.body));
+		body.setToolTipText(content.body == null ? null : PanelTheme.tooltip(PanelTheme.escape(content.body)));
 		body.setVisible(content.body != null);
 		account.setVisible(content.account != null);
 		device.setVisible(content.device != null);
-		if (content.account != null)
-		{
-			account.set(html(clipped(content.account)));
-			device.set(html(content.device));
-		}
+		account.setIdentity(content.account == null ? "" : content.account);
+		device.set(content.device == null ? "" : html(content.device));
 		characterRow.setVisible(content.character != null);
-		if (content.character != null)
-		{
-			characterRow.set(html(clipped(content.character)));
-		}
+		characterRow.setIdentity(content.character == null ? "" : content.character);
 		urlRow.setVisible(content.copyableUrl != null);
 		url.setText(content.copyableUrl == null ? "" : content.copyableUrl);
 		url.setCaretPosition(0);
@@ -532,7 +570,7 @@ public final class ConnectionCard extends JPanel
 			{
 				buttons.add(Box.createVerticalStrut(6));
 			}
-			JButton button = button(action.label, action.help);
+			JButton button = PanelTheme.button(action.label, action.help);
 			button.addActionListener(e -> run(action));
 			buttons.add(button);
 		}
@@ -593,39 +631,9 @@ public final class ConnectionCard extends JPanel
 		}
 	}
 
-	private static String clipped(String name)
-	{
-		return name.length() > MAX_NAME_CHARS ? name.substring(0, MAX_NAME_CHARS - 1) + "…" : name;
-	}
-
-	/** Server-supplied text is escaped, so a display name can never become Swing HTML. */
-	static String escape(String text)
-	{
-		return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;");
-	}
-
 	private static String html(String text)
 	{
-		return "<html>" + escape(text) + "</html>";
-	}
-
-	private static String wrapped(String text)
-	{
-		return "<html><div style='width:" + TEXT_WRAP_PX + "px'>" + escape(text) + "</div></html>";
-	}
-
-	private static JButton button(String text, String help)
-	{
-		JButton button = new JButton(text);
-		button.setFont(PanelTheme.VALUE);
-		button.setForeground(PanelTheme.TEXT);
-		button.setBackground(PanelTheme.RAISED);
-		button.setBorder(BorderFactory.createCompoundBorder(BorderFactory.createLineBorder(PanelTheme.EDGE),
-			PanelTheme.pad(5, 4, 5, 4)));
-		button.setFocusPainted(false);
-		button.setCursor(new Cursor(Cursor.HAND_CURSOR));
-		button.setToolTipText(PanelTheme.tooltip(help));
-		return button;
+		return "<html>" + PanelTheme.escape(text) + "</html>";
 	}
 
 	private static JPanel holder(Component child)

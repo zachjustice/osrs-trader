@@ -5,6 +5,7 @@ import java.awt.Color;
 import java.awt.Component;
 import java.awt.Dimension;
 import java.awt.Font;
+import javax.annotation.Nullable;
 import javax.swing.JLabel;
 import javax.swing.JPanel;
 
@@ -16,7 +17,9 @@ import javax.swing.JPanel;
  */
 class StatRow extends JPanel
 {
+	private final JLabel name;
 	private final JLabel value;
+	private final Font valueFont;
 
 	/**
 	 * @param help what this row means, in plain prose. It becomes the tooltip
@@ -29,7 +32,9 @@ class StatRow extends JPanel
 		setOpaque(false);
 		setAlignmentX(Component.LEFT_ALIGNMENT);
 
-		JLabel name = new JLabel(label);
+		this.valueFont = valueFont;
+		setBorder(PanelTheme.pad(3, 0, 3, 0));
+		name = new JLabel(label);
 		name.setFont(PanelTheme.LABEL);
 		name.setForeground(PanelTheme.DIM);
 
@@ -43,7 +48,7 @@ class StatRow extends JPanel
 		value.setToolTipText(tooltip);
 
 		add(name, BorderLayout.WEST);
-		add(value, BorderLayout.EAST);
+		add(value, BorderLayout.CENTER);
 	}
 
 	static StatRow of(String label, String help)
@@ -55,6 +60,18 @@ class StatRow extends JPanel
 	{
 		value.setText(text);
 		value.setForeground(color);
+		value.setFont(valueFont);
+		// Never ellipsize an amount or let a large order cover its label.
+		if (value.getPreferredSize().width > PanelTheme.CONTENT_WIDTH)
+		{
+			value.setFont(PanelTheme.VALUE);
+		}
+		boolean stack = name.getPreferredSize().width + 4 + value.getPreferredSize().width > PanelTheme.CONTENT_WIDTH;
+		String placement = stack ? BorderLayout.NORTH : BorderLayout.WEST;
+		if (!placement.equals(((BorderLayout) getLayout()).getConstraints(name)))
+		{
+			add(name, placement);
+		}
 	}
 
 	void set(String text)
@@ -62,10 +79,48 @@ class StatRow extends JPanel
 		set(text, PanelTheme.TEXT);
 	}
 
-	/** Marks a row whose data source is not connected yet. */
+	void setAmount(@Nullable Number price, Color known)
+	{
+		setExact(price, known, " gp");
+	}
+
+	void setNumber(@Nullable Number number, Color known)
+	{
+		setExact(number, known, "");
+	}
+
+	private void setExact(@Nullable Number value, Color known, String unit)
+	{
+		set(value == null ? "—" : PanelTheme.exact(value.longValue()) + unit, value == null ? PanelTheme.DIM : known);
+	}
+
+	void setPercent(@Nullable Double ratio)
+	{
+		set(ratio == null ? "—" : PanelTheme.percent(ratio), ratio == null ? PanelTheme.DIM : PanelTheme.signColor(ratio));
+	}
+
+	void setEstimate(@Nullable Double value)
+	{
+		if (value == null)
+		{
+			set("—", PanelTheme.DIM);
+			return;
+		}
+		set(PanelTheme.estimatedGp(value), PanelTheme.signColor(value));
+	}
+
+	/** A long name may elide on screen. Keep its full, literal text available on hover. */
+	void setIdentity(String text)
+	{
+		value.putClientProperty("html.disable", Boolean.TRUE);
+		value.setText(text);
+		value.setToolTipText(PanelTheme.tooltip(PanelTheme.escape(text)));
+	}
+
+	/** The first response is still pending. */
 	void setPending()
 	{
-		set("TBD", PanelTheme.TBD);
+		set("—", PanelTheme.DIM);
 	}
 
 	@Override

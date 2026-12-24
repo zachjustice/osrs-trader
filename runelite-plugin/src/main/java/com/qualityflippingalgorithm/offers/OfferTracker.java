@@ -384,6 +384,12 @@ public class OfferTracker
 	public void characterLogout()
 	{
 		clearLiveSlots();
+		retireCharacter();
+	}
+
+	/** Detach immediately on any thread. Only the client thread can clear the live Slots. */
+	public void retireCharacter()
+	{
 		transition(RecordingBinding::unbound);
 		EvidenceDelivery delivery = evidenceDelivery;
 		if (delivery != null) worker.execute(delivery::deliver);

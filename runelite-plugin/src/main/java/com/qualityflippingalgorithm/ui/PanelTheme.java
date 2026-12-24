@@ -1,13 +1,17 @@
 package com.qualityflippingalgorithm.ui;
 
 import java.awt.Color;
+import java.awt.Cursor;
 import java.awt.Font;
-import java.awt.font.TextAttribute;
-import java.util.Collections;
+import java.util.Locale;
+import javax.swing.AbstractButton;
 import javax.swing.BorderFactory;
+import javax.swing.JButton;
+import javax.swing.JToggleButton;
 import javax.swing.border.Border;
+import javax.swing.plaf.basic.BasicButtonUI;
 import net.runelite.client.ui.FontManager;
-import net.runelite.client.util.QuantityFormatter;
+import net.runelite.client.ui.PluginPanel;
 
 /**
  * The Sidebar's shared palette, fonts, and number formatting.
@@ -31,14 +35,19 @@ import net.runelite.client.util.QuantityFormatter;
  * 2. Gold is money the operator is being asked to commit; green/red is money
  *    the model expects them to make or lose. Keep those two apart.
  *
- * Fonts pair deliberately: the game's own pixel face carries every name and
- * number (it is the vernacular of the subject, and it is what the numbers
- * look like on the other side of the screen), while a small sans face is
- * used ONLY for the uppercase section eyebrows and row labels, where the
- * pixel face turns to mush at this size.
+ * Use the game font for names and figures. Use the client sans face for
+ * instructions, labels and controls that must stay clear at small sizes.
  */
 final class PanelTheme
 {
+	/** Inset of the shared label and amount columns from the edge of a section. */
+	static final int GUTTER_PX = 10;
+	// Leave room for both gutters, the card border and RuneLite's viewport padding.
+	static final int CONTENT_WIDTH = PluginPanel.PANEL_WIDTH - 2 * (GUTTER_PX + PluginPanel.BORDER_OFFSET + 1);
+
+	/** Swing HTML needs an explicit width inside both gutters and RuneLite's scrollbar. */
+	private static final int TEXT_WRAP_PX = 162;
+
 	/** Panel ground, behind the cards. Darker than the cards so they lift. */
 	static final Color INK = new Color(0x141416);
 	/** Card ground. */
@@ -62,18 +71,18 @@ final class PanelTheme
 	static final Color EVEN = new Color(0xFFC800);
 
 	/** Primary reading colour for values. */
-	static final Color TEXT = new Color(0xDEDEE2);
+	static final Color TEXT = new Color(0xE7E8EB);
 	/** Labels, eyebrows, and anything the eye should skip. */
-	static final Color DIM = new Color(0x85858C);
-	/** Placeholder values that are not wired to data yet. */
-	static final Color TBD = new Color(0x5E5E66);
+	static final Color DIM = new Color(0xB3B3BC);
 
-	static final Font HERO = FontManager.getRunescapeBoldFont().deriveFont(16f);
+	static final Font HERO = FontManager.getRunescapeBoldFont().deriveFont(18f);
+	static final Font AMOUNT = FontManager.getRunescapeBoldFont().deriveFont(20f);
+	static final Font CONTROL = FontManager.getDefaultFont().deriveFont(Font.BOLD, 12f);
+	static final Font BODY = FontManager.getDefaultFont().deriveFont(12f);
 	static final Font VALUE = FontManager.getRunescapeFont();
 	static final Font VALUE_BOLD = FontManager.getRunescapeBoldFont();
 	static final Font SMALL = FontManager.getRunescapeSmallFont();
-	static final Font LABEL = tracked(FontManager.getDefaultFont().deriveFont(Font.BOLD, 10f), 0.08f);
-	static final Font EYEBROW = tracked(FontManager.getDefaultFont().deriveFont(Font.BOLD, 9f), 0.16f);
+	static final Font LABEL = BODY;
 
 	private PanelTheme()
 	{
@@ -92,10 +101,37 @@ final class PanelTheme
 		return BorderFactory.createEmptyBorder(top, left, bottom, right);
 	}
 
-	@SuppressWarnings("unchecked")
-	private static Font tracked(Font font, float tracking)
+	/** The native button fill can hide the theme, especially with the macOS look and feel. */
+	private static void styleControl(AbstractButton button, String help)
 	{
-		return font.deriveFont(Collections.singletonMap(TextAttribute.TRACKING, tracking));
+		button.setUI(new BasicButtonUI());
+		button.setFont(CONTROL);
+		button.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+		button.setToolTipText(tooltip(help));
+		button.setForeground(TEXT);
+		button.setRolloverEnabled(true);
+	}
+
+	static JToggleButton toggle(String text, String help)
+	{
+		JToggleButton button = new JToggleButton(text);
+		styleControl(button, help);
+		return button;
+	}
+
+	static JButton button(String text, String help)
+	{
+		JButton button = new JButton(text);
+		styleControl(button, help);
+		button.setBackground(RAISED);
+		button.setBorder(BorderFactory.createCompoundBorder(
+			BorderFactory.createLineBorder(EDGE), pad(6, 6, 6, 6)));
+		button.getModel().addChangeListener(e -> {
+			boolean active = button.getModel().isRollover() || button.getModel().isPressed();
+			button.setBackground(active ? EDGE : RAISED);
+			button.setForeground(active ? GOLD : TEXT);
+		});
+		return button;
 	}
 
 	/**
@@ -109,33 +145,50 @@ final class PanelTheme
 		return "<html>" + help.trim().replace(". ", ".<br>") + "</html>";
 	}
 
-	/** "1,232" -- exact, for prices the operator will type into a prompt. */
+	/** Wrap plain text at the available Sidebar width. */
+	static String wrapped(String text)
+	{
+		return "<html><div style='width:" + TEXT_WRAP_PX + "px'>" + escape(text) + "</div></html>";
+	}
+
+	/** Escape dynamic text before including it in Swing HTML. */
+	static String escape(String text)
+	{
+		return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;");
+	}
+
+	/** Use the same digits and separators as the English game client, independent of the JVM locale. */
 	static String exact(long value)
 	{
-		return String.format("%,d", value);
+		return String.format(Locale.ENGLISH, "%,d", value);
 	}
 
-	/**
-	 * "8,640" up to five figures, then "194.6K" -- totals stay exact while a
-	 * hand could still read them, and collapse once they cannot.
-	 */
-	static String compact(long value)
+	/** Show the sign on gains and losses. Zero is a result in its own right. */
+	static String signedGp(long value)
 	{
-		long magnitude = Math.abs(value);
-		if (magnitude < 10_000)
-		{
-			return exact(value);
-		}
-		String sign = value < 0 ? "-" : "";
-		return sign + QuantityFormatter.quantityToRSDecimalStack((int) Math.min(magnitude, Integer.MAX_VALUE), true);
+		return (value > 0 ? "+" : "") + exact(value) + " gp";
 	}
 
-	/** "+4.4%" / "-1.2%", or "0%" when the ratio is missing. */
+	/** Keep the direction of fractional expected gains and losses that would read as zero. */
+	static String estimatedGp(double value)
+	{
+		if (value == 0 || Math.abs(value) >= 1)
+		{
+			return signedGp(Math.round(value));
+		}
+		if (Math.abs(value) < 0.01)
+		{
+			return value > 0 ? "+<0.01 gp" : "-<0.01 gp";
+		}
+		return String.format(Locale.ENGLISH, "%+.2f gp", value);
+	}
+
+	/** Use one decimal below 10% and whole percentage points above it. */
 	static String percent(double ratio)
 	{
 		double pct = ratio * 100d;
 		String sign = pct > 0 ? "+" : "";
-		return sign + String.format(Math.abs(pct) < 10 ? "%.1f%%" : "%.0f%%", pct);
+		return sign + String.format(Locale.ENGLISH, Math.abs(pct) < 10 ? "%.1f%%" : "%.0f%%", pct);
 	}
 
 	/** Green above zero, red below, dim at exactly zero. */

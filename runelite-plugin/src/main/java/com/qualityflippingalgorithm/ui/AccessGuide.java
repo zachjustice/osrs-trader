@@ -62,6 +62,13 @@ public final class AccessGuide
 		this.remedies = List.copyOf(remedies);
 	}
 
+	/** A detection can report inactivity without a more specific access decision. */
+	static AccessGuide inactive()
+	{
+		return new AccessGuide("Character access inactive",
+			"Manage this Character's slot on the website. Select the character name to check its status.", List.of());
+	}
+
 	/** What replaces all advice for an inactive Character. */
 	public static AccessGuide inactive(CharacterAccess access)
 	{
@@ -105,6 +112,15 @@ public final class AccessGuide
 		// access if paid access ends; operators read it as access itself.
 		body += " Making it your Primary character does not assign it.";
 		return new AccessGuide(title, body, remedies);
+	}
+
+	static final String COUNTED_BUY_HELP = "This buy counts toward your free allowance.";
+
+	/** Counted buys can still be sold after the weekly allowance runs out. */
+	static AccessGuide sellOnly()
+	{
+		return new AccessGuide("Finish your trades",
+			"You have no free recommendations left this week. Sell guidance is still available.", List.of());
 	}
 
 	/**

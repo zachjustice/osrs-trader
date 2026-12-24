@@ -3,6 +3,7 @@ package com.qualityflippingalgorithm.auth;
 import static com.qualityflippingalgorithm.auth.SessionHarness.me;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import com.qualityflippingalgorithm.QfaConfig;
@@ -13,6 +14,7 @@ import com.qualityflippingalgorithm.api.ActiveOffer;
 import com.qualityflippingalgorithm.api.CharacterDetectionRequest;
 import com.qualityflippingalgorithm.api.DecisionSubmission;
 import com.qualityflippingalgorithm.api.FlipApiClient;
+import com.qualityflippingalgorithm.api.TransportException;
 import com.qualityflippingalgorithm.api.FlipStats;
 import com.qualityflippingalgorithm.api.PluginCredential;
 import com.qualityflippingalgorithm.api.RecommendationPoll;
@@ -28,6 +30,7 @@ import com.qualityflippingalgorithm.history.OtherPriceGraphs;
 import com.qualityflippingalgorithm.offers.OfferObservation;
 import com.qualityflippingalgorithm.offers.OfferTracker;
 import com.qualityflippingalgorithm.ui.QfaPanel;
+import com.qualityflippingalgorithm.ui.SidebarFixture;
 import com.qualityflippingalgorithm.ui.TradeHorizonTier;
 import com.google.gson.Gson;
 import com.google.gson.JsonObject;
@@ -233,6 +236,94 @@ public class AdviceDecisionTest
 	}
 
 	@Test
+	public void skipIdentifiesTheRecommendationWhileAnotherOfferIsOpen() throws Exception
+	{
+		showWaterRune();
+		viewItem(554);
+		SwingUtilities.invokeAndWait(() -> {
+			assertTrue(SidebarFixture.showsValue(panel.getWrappedPanel(), "Fire rune"));
+			JButton skip = SidebarFixture.visible(panel.getWrappedPanel(), JButton.class).stream()
+				.filter(b -> b.getToolTipText() != null && b.getToolTipText().contains("Water rune"))
+				.findFirst().orElseThrow();
+			skip.doClick(0);
+		});
+		flushEdt();
+		assertEquals(1, decisions.size());
+		assertDecision(decisions.get(0), "skip", 42, 555, 4, 7, 900, 2.5);
+		SwingUtilities.invokeAndWait(() -> assertTrue(SidebarFixture.visible(panel.getWrappedPanel(), JButton.class)
+			.stream().noneMatch(b -> b.getToolTipText() != null && b.getToolTipText().contains("Water rune"))));
+	}
+
+	private void viewItem(int item) throws Exception
+	{
+		Method track = QfaPlugin.class.getDeclaredMethod("trackViewingItem", int.class);
+		track.setAccessible(true);
+		track.invoke(plugin, item);
+		flushEdt();
+	}
+
+	@Test
+	public void buyingDuringRefreshRetiresOnlyTheMatchingDisplayWithoutADecision() throws Exception
+	{
+		showWaterRune();
+		SwingUtilities.invokeAndWait(() -> SidebarFixture.button(panel.getWrappedPanel(), "Refresh").doClick(0));
+		flushEdt();
+		offerArrives(1, GrandExchangeOfferState.BUYING, 554);
+		viewItem(554);
+		viewItem(NO_ITEM);
+		SwingUtilities.invokeAndWait(() -> assertTrue(SidebarFixture.showsValue(panel.getWrappedPanel(), "Water rune")));
+
+		viewItem(555);
+		offerArrives(0, GrandExchangeOfferState.BUYING, 555);
+		Poll followup = nextPoll();
+		viewItem(555);
+		SwingUtilities.invokeAndWait(() -> assertFalse("a live Offer cannot reuse its old allocation",
+			SidebarFixture.showsValue(panel.getWrappedPanel(), "3,600 gp")));
+		Method pricing = QfaPlugin.class.getDeclaredMethod("resolveViewingPricing");
+		pricing.setAccessible(true);
+		assertNull("the numeric prompt must wait for the current Quote", pricing.invoke(plugin));
+		followup.reply.onFailure(new TransportException(TransportException.Kind.MALFORMED_RESPONSE,
+			200, -1, "unreadable answer"));
+		flushEdt();
+		assertTrue("Refresh has already released the Decision pin", decisions.isEmpty());
+		assertTrue("a display-only buy cannot change the exclusions", excluded(followup).isEmpty());
+		assertNull("a failed poll cannot restore the old allocation", pricing.invoke(plugin));
+		viewItem(NO_ITEM);
+		SwingUtilities.invokeAndWait(() -> assertFalse(SidebarFixture.showsValue(panel.getWrappedPanel(), "Water rune")));
+	}
+
+	@Test
+	public void capacityRecoveryKeepsThePinnedItemWithItsNewDecision() throws Exception
+	{
+		showWaterRune();
+		for (int slot = 0; slot < 8; slot++)
+		{
+			offerArrives(slot, GrandExchangeOfferState.SELLING, 1000 + slot);
+		}
+		Poll full = nextPoll();
+		full.reply.onFailure(new TransportException(TransportException.Kind.MALFORMED_RESPONSE,
+			200, -1, "unreadable answer"));
+		flushEdt();
+		SwingUtilities.invokeAndWait(() -> assertFalse(SidebarFixture.showsValue(panel.getWrappedPanel(), "Water rune")));
+
+		// Two items can be funded. The new top choice is not the original buy.
+		offerArrives(7, GrandExchangeOfferState.EMPTY, 0);
+		offerArrives(6, GrandExchangeOfferState.EMPTY, 0);
+		JsonObject result = json(shortlist(83, 480, item(554, "Fire rune", 2, 5, 600, 1.5),
+			item(555, "Water rune", 5, 8, 700, 2.25)));
+		result.addProperty("remaining_slots", 2);
+		result.addProperty("open_offers", 6);
+		answer(nextPoll(), result.toString());
+		SwingUtilities.invokeAndWait(() -> {
+			assertTrue(SidebarFixture.showsValue(panel.getWrappedPanel(), "Water rune"));
+			assertTrue(SidebarFixture.showsValue(panel.getWrappedPanel(), "3,500 gp"));
+		});
+		clickSkip();
+		assertEquals(1, decisions.size());
+		assertDecision(decisions.get(0), "skip", 83, 555, 5, 8, 700, 2.25);
+	}
+
+	@Test
 	public void aRefreshedItemLowerInTheShortlistSubmitsItsUpdatedNumbers() throws Exception
 	{
 		showWaterRune();
@@ -307,7 +398,7 @@ public class AdviceDecisionTest
 
 			@Override
 			public void fetchQuote(PluginCredential credential, int itemId, int horizonMinutes, long gold, int slots,
-				Collection<ActiveOffer> activeOffers, PersonalQuoteCallback callback)
+				Collection<ActiveOffer> activeOffers, String membership, boolean f2p, PersonalQuoteCallback callback)
 			{
 			}
 
@@ -354,6 +445,7 @@ public class AdviceDecisionTest
 		flushEdt();
 		h.connectAndApprove(Phase.CONNECTED);
 		feedViews();
+		SwingUtilities.invokeAndWait(() -> SidebarFixture.connect(panel));
 		for (int slot = 0; slot < 8; slot++)
 		{
 			offerArrives(slot, GrandExchangeOfferState.EMPTY, 0);
@@ -372,7 +464,7 @@ public class AdviceDecisionTest
 		answer(last(), shortlist(42, 480, item(555, "Water rune", 4, 7, 900, 2.5),
 			item(554, "Fire rune", 5, 6, 800, 0.75)));
 		assertEquals(555, pinnedItemId());
-		assertEquals("Water rune", ((JLabel) getFrom(panel, "itemName")).getText());
+		SwingUtilities.invokeAndWait(() -> assertTrue(SidebarFixture.showsValue(panel.getWrappedPanel(), "Water rune")));
 		assertEquals("4 gp", shown("buyAt"));
 		assertEquals("7 gp", shown("sellAt"));
 		assertEquals("900", shown("quantity"));

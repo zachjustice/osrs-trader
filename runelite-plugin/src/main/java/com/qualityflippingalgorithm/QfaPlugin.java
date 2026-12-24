@@ -8,6 +8,7 @@ import com.qualityflippingalgorithm.api.DetectedCharacter;
 import com.qualityflippingalgorithm.api.FlipApiClient;
 import com.qualityflippingalgorithm.api.ActiveOffer;
 import com.qualityflippingalgorithm.api.ItemQuote;
+import com.qualityflippingalgorithm.api.PersonalQuote;
 import com.qualityflippingalgorithm.api.RecommendationSet;
 import com.qualityflippingalgorithm.api.SellGuidance;
 import com.qualityflippingalgorithm.api.ShortlistItem;
@@ -39,8 +40,6 @@ import com.qualityflippingalgorithm.offers.SessionSlotReader;
 import com.qualityflippingalgorithm.ui.AccessGuide;
 import com.qualityflippingalgorithm.ui.ConnectionCard;
 import com.qualityflippingalgorithm.ui.QfaPanel;
-import com.qualityflippingalgorithm.ui.StatsLedger;
-import com.qualityflippingalgorithm.ui.StatsView;
 import com.qualityflippingalgorithm.ui.StatsWindow;
 import com.qualityflippingalgorithm.ui.TradeHorizonTier;
 import com.google.gson.Gson;
@@ -323,13 +322,12 @@ public class QfaPlugin extends Plugin
 	// must never stay on screen). EDT-only.
 	private String shownBinding;
 	private boolean shownFirstSessionView;
-	private boolean sessionWasConnected;
 	private SessionView.Phase sessionPhase = SessionView.Phase.DISCONNECTED;
 	// Serializes the Offer Tracker's binding with the session's check.
 	private final Object characterCheckLock = new Object();
 	private long pendingCharacterRetry = -1;
-	// The Character the Sidebar's personal state was last asked for under the
-	// bound identity; null when none was. EDT-only.
+	// Remember the Character even while its recording opens or the game's
+	// membership signal is being checked again. EDT-only.
 	private String shownCharacter;
 	@Nullable
 	private CharacterDetection shownDetection;
@@ -357,6 +355,7 @@ public class QfaPlugin extends Plugin
 	private NavigationButton navButton;
 	private ScheduledFuture<?> recommendationsPollTask;
 	private ScheduledFuture<?> statsRedrawTask;
+	private final AtomicBoolean statsRedrawQueued = new AtomicBoolean();
 	private ScheduledFuture<?> taxConfigPollTask;
 
 	// The Stats card's range state, owned here so the panel stays a renderer
@@ -407,22 +406,20 @@ public class QfaPlugin extends Plugin
 	// into a multi-tick state machine, so this makes the EDT's writes
 	// visible to that one other reader instead.
 	private volatile List<ShortlistItem> currentItems = Collections.emptyList();
-	// Same EDT-write discipline as currentItems above -- lets renderCurrentCandidate
-	// tell "no candidates because every slot is busy" from "no candidates, shortlist
-	// came back empty" without a client-thread reader, so plain volatile is enough.
-	private volatile int currentRemainingSlots = Integer.MAX_VALUE;
+
+	private volatile ShortlistDisplay shortlist = ShortlistDisplay.PENDING;
 
 	// The plugin's own skip set and pinned candidate. EDT-only, like
 	// currentItems above -- see RecommendationSession's own class doc
 	// comment for the full threading rule.
 	private final RecommendationSession session = new RecommendationSession();
 
-	// score_generated_at_ms (as unix seconds) of the last POST
-	// /api/recommendations response, so the stale badge's age can be
-	// recomputed on a timer (see
-	// renderStaleness) and not just when a fresh response lands. Null until
-	// the first response. EDT-only write, same discipline as currentItems.
-	private volatile Double lastGeneratedAt;
+	// The latest buy list and the figures on screen can have different
+	// score times, for example after a pin drops or an offer opens.
+	@Nullable
+	private volatile Double shortlistScoreTime;
+	@Nullable
+	private volatile Double displayedScoreTime;
 
 	// Written only from the client thread (GameTick always fires there), but
 	// read from the EDT too: renderCurrentCandidate() (below) checks it on
@@ -723,7 +720,6 @@ public class QfaPlugin extends Plugin
 			connections, "RuneLite", sessionListener());
 		shownBinding = null;
 		shownFirstSessionView = false;
-		sessionWasConnected = false;
 		sessionPhase = SessionView.Phase.DISCONNECTED;
 		startPersonalRecommendations();
 		startPersonalQuotes();
@@ -1042,16 +1038,18 @@ public class QfaPlugin extends Plugin
 					}
 					panel.clearPersonalUnreachable();
 					panel.clearDecisionNotice();
-					applyAdviceMode(set.isExhausted(), set.sellGuidance(),
-						set.allowance() == null ? null : set.allowance().windowEndMs(), revision);
+					double scored = set.getScoreGeneratedAtMs() / 1000.0;
+					applyAdviceMode(set.isExhausted()
+						? adviceMode.exhausted(revision, set.sellGuidance(),
+							set.allowance() == null ? null : set.allowance().windowEndMs(), scored)
+						: adviceMode.restored(revision));
 					applyAccess(set.currentAccess());
 					if (set.isExhausted())
 					{
 						renderCurrentCandidate();
 						return;
 					}
-					applyShortlist(set.getItems(), set.getRecommendationId(), set.getRemainingSlots(),
-						set.getScoreGeneratedAtMs() / 1000.0);
+					applyShortlist(set.getItems(), set.getRecommendationId(), set.getRemainingSlots(), scored);
 				}
 
 				@Override
@@ -1114,14 +1112,39 @@ public class QfaPlugin extends Plugin
 				}
 
 				@Override
-				public void onAnswer(@Nullable CharacterAccess access, boolean exhausted, @Nullable Long resetAtMs,
-					long revision)
+				public void onQuoteExpired(int itemId)
 				{
-					if (panel == null || !adviceMode.accepts(revision))
+					if (displayedItemId() == itemId)
+					{
+						redrawDisplayedQuote();
+					}
+				}
+
+				@Override
+				public void onPriceFailed(int itemId, long revision)
+				{
+					AdviceMode next = adviceMode.saleFailed(itemId, revision);
+					if (panel != null && next != adviceMode)
+					{
+						adviceMode = next;
+						renderCurrentCandidate();
+					}
+				}
+
+				@Override
+				public void onAnswer(PersonalQuote quote, long revision)
+				{
+					if (panel == null)
 					{
 						return;
 					}
-					AdviceMode before = applyAdviceMode(exhausted, null, resetAtMs, revision);
+					AdviceMode before = applyAdviceMode(adviceMode.quoted(revision, quote));
+					if (before == adviceMode)
+					{
+						return;
+					}
+					// A late Quote may refresh one sale, never the Character's access.
+					CharacterAccess access = before.accepts(revision) ? quote.currentAccess() : null;
 					if (access != null)
 					{
 						applyAccess(access);
@@ -1134,7 +1157,7 @@ public class QfaPlugin extends Plugin
 					if (before.kind() != now
 						&& (before.kind() == AdviceMode.Kind.SELL_ONLY || now == AdviceMode.Kind.SELL_ONLY))
 					{
-						// The sell guidance, or the shortlist buy advice returns with, comes with the next Recommendation.
+						// Ask for the full list, including any other sales.
 						fetchRecommendations();
 					}
 				}
@@ -1166,10 +1189,13 @@ public class QfaPlugin extends Plugin
 			@Override
 			public void clear()
 			{
-				PersonalQuotes quotes = personalQuotes;
-				if (quotes != null)
+				synchronized (personalContextLock)
 				{
-					quotes.reset();
+					PersonalQuotes quotes = personalQuotes;
+					if (quotes != null)
+					{
+						quotes.reset();
+					}
 				}
 			}
 		});
@@ -1178,22 +1204,39 @@ public class QfaPlugin extends Plugin
 	private void startCharacterDetector()
 	{
 		characterDetector = new CharacterDetector(apiClient, pluginSession, SwingUtilities::invokeLater,
-			Scheduler.of(sessionExecutor), (detection, checkedBinding) -> {
-			shownDetection = detection;
-			shownDetectionBinding = checkedBinding;
+			Scheduler.of(sessionExecutor), accessRevision::incrementAndGet, new CharacterDetector.Listener()
+		{
+			@Override
+			public void beforeDetection(CharacterDetection detection)
+			{
+				if (panel != null)
+				{
+					retireChangedDetection(detection);
+				}
+			}
+
+			@Override
+			public void onUnavailable()
+			{
+				if (panel != null)
+				{
+					panel.showGameContext(ConnectionCard.Context.CHECK_FAILED);
+				}
+			}
+
+			@Override
+			public void onDetection(@Nullable CharacterDetection detection, @Nullable String checkedBinding, long revision)
+			{
+				shownDetection = detection;
+				shownDetectionBinding = checkedBinding;
 				if (panel != null)
 				{
 					panel.showCharacter(detection);
-					// A refresh answer is newer than any advice reply already in
-					// flight, which may predate a website assignment.
-					adviceMode = adviceMode.superseded(accessRevision.incrementAndGet());
-					currentAccess = null;
-					applyAccess(detection == null || detection.character() == null ? null
-						: detection.character().currentAccess());
-					renderCurrentCandidate();
+					applyDetectedAccess(detection, revision);
 				}
 				if (detection != null && detection.character() != null)
 				{
+					shownCharacter = detection.character().characterId();
 					SessionSlotReader reader = slotReader;
 					if (reader != null)
 					{
@@ -1204,7 +1247,28 @@ public class QfaPlugin extends Plugin
 					long check = gameSession.updateAndGet(s -> s.withResumeNeeded(true)).check();
 					clientThread.invokeLater(() -> recordIfInGame(check));
 				}
-			});
+			}
+		});
+	}
+
+	/** A delayed same-Character check may update the name but cannot roll back a newer allowance. */
+	private void applyDetectedAccess(@Nullable CharacterDetection detection, long revision)
+	{
+		CharacterDetection.Character character = detection == null ? null : detection.character();
+		if (!adviceMode.accepts(revision))
+		{
+			if (character != null && character.characterId().equals(shownCharacter))
+			{
+				panel.showAccess(currentAccess);
+				return;
+			}
+			// A replacement or unlink retires all answers for the old Character.
+			revision = accessRevision.incrementAndGet();
+		}
+		CharacterAccess access = character == null ? null : character.currentAccess();
+		applyAdviceMode(adviceMode.detected(revision, access));
+		currentAccess = null;
+		applyAccess(access);
 	}
 
 	/**
@@ -1225,19 +1289,13 @@ public class QfaPlugin extends Plugin
 				@Override
 				public void onUnavailable()
 				{
-					if (panel != null)
-					{
-						panel.showPortfolioUnreachable();
-					}
+					renderStats();
 				}
 
 				@Override
 				public void onAvailable()
 				{
-					if (panel != null)
-					{
-						panel.clearPortfolioUnreachable();
-					}
+					renderStats();
 				}
 			}, this::personalAllowed);
 		lastBuyPriceCache.setPersonalSource(new LastBuyPriceCache.PersonalSource()
@@ -1283,14 +1341,21 @@ public class QfaPlugin extends Plugin
 	@Nullable
 	private ItemQuote personalQuote(int itemId, int horizonMinutes)
 	{
-		PersonalQuotes quotes = personalQuotes;
-		LiveContext live = currentLiveContext();
-		CharacterAccess access = currentAccess;
-		if (quotes == null || live == null || (access != null && access.inactive()))
+		// A client read can capture the old tier just before the EDT changes
+		// it. Serialize validation and dispatch with the reset, so the fetch
+		// starts before the reset or never starts.
+		synchronized (personalContextLock)
 		{
-			return null;
+			PersonalQuotes quotes = personalQuotes;
+			LiveContext live = currentLiveContext();
+			CharacterAccess access = currentAccess;
+			if (quotes == null || live == null || horizonMinutes != tradeHorizonTier.minutes()
+				|| (access != null && access.inactive()))
+			{
+				return null;
+			}
+			return quotes.get(itemId, horizonMinutes, live);
 		}
-		return quotes.get(itemId, horizonMinutes, live);
 	}
 
 	/**
@@ -1302,7 +1367,13 @@ public class QfaPlugin extends Plugin
 	 */
 	private boolean personalAllowed()
 	{
-		return gameSession.get().adviceAllowed() && liveOffers != null && offerTracker != null
+		return liveOffers != null && hasCheckedCharacter();
+	}
+
+	/** An incomplete GE read pauses requests but cannot invalidate this Character's loaded ledger. */
+	private boolean hasCheckedCharacter()
+	{
+		return gameSession.get().adviceAllowed() && offerTracker != null
 			&& offerTracker.characterVerified() && apiClient.detectedCharacter() != null;
 	}
 
@@ -1357,37 +1428,51 @@ public class QfaPlugin extends Plugin
 	}
 
 	/**
-	 * The Sidebar's Account changed, or the session moved between connected
-	 * and not: draws the connection card, and drops the showing session when the
-	 * recommendations on screen no longer belong to what is bound (another
-	 * Account, another Linked device or origin, a logout, a renewal that ended
-	 * the binding, or a cleared Server address). A Connect in progress changes
-	 * nothing yet: the Account on screen is only replaced once another one is
-	 * bound. An in-place renewal ({@link SessionView#renewing()}) keeps the
-	 * binding, the last good display, the Offer Tracker's recording and any
-	 * Decision waiting for the successor. A session that becomes connected asks
-	 * for its first Recommendation. EDT-only.
+	 * Update the Sidebar on the EDT. Only an in-place renewal can keep a
+	 * previously authorized display. A pause retains the Account identity
+	 * for recovery, but ends permission to display its personal figures.
 	 */
 	private void onSessionView(SessionView view)
 	{
-		if (view.phase() == SessionView.Phase.CONNECTED && !Objects.equals(bindingOf(view), shownBinding)
-			&& !Objects.equals(bindingOf(view), shownDetectionBinding))
+		boolean wasConnected = sessionPhase == SessionView.Phase.CONNECTED;
+		boolean connected = view.phase() == SessionView.Phase.CONNECTED;
+		String binding = view.displayBinding();
+		if (view.renewing() && !Objects.equals(binding, shownBinding))
 		{
+			// Renewal can begin from a paused session too.
+			binding = null;
+		}
+		boolean changed = !Objects.equals(binding, shownBinding);
+		if (changed && (binding == null || !binding.equals(shownDetectionBinding)))
+		{
+			shownCharacter = null;
 			shownDetection = null;
 			shownDetectionBinding = null;
 			currentAccess = null;
-			panel.showGameContext(ConnectionCard.Context.IDENTIFICATION_PENDING);
 		}
 		panel.showSession(view);
-		if (view.phase() == SessionView.Phase.CONNECTED && shownDetection == null)
+		if (connected && changed && shownDetection == null)
 		{
 			panel.showGameContext(gameSession.get().state() == GameSession.State.UNSUPPORTED
 				? ConnectionCard.Context.UNSUPPORTED_MODE
 				: ConnectionCard.Context.IDENTIFICATION_PENDING);
 		}
+		else if (connected && changed)
+		{
+			// A verified detection may have reached the EDT ahead of the connected view.
+			panel.showCharacter(shownDetection);
+			panel.showAccess(currentAccess);
+		}
 		if (characterDetector != null)
 		{
-			characterDetector.sessionChanged();
+			if (view.phase() == SessionView.Phase.PAUSED)
+			{
+				characterDetector.paused();
+			}
+			else
+			{
+				characterDetector.sessionChanged();
+			}
 		}
 		boolean newlyConnected;
 		long check;
@@ -1411,27 +1496,17 @@ public class QfaPlugin extends Plugin
 			panel.showUnresolvedEvidence(0);
 		}
 		sessionPhase = view.phase();
-		boolean connected = view.phase() == SessionView.Phase.CONNECTED;
-		boolean wasConnected = sessionWasConnected;
-		sessionWasConnected = connected;
 		if (connected && personal != null && personalAllowed())
 		{
 			personal.resumePending();
 		}
-		if (view.phase() == SessionView.Phase.AWAITING_BROWSER || view.phase() == SessionView.Phase.FINISHING
-			|| view.phase() == SessionView.Phase.RESUMING)
-		{
-			return;
-		}
-		String binding = bindingOf(view);
 		boolean first = !shownFirstSessionView;
-		boolean changed = !Objects.equals(binding, shownBinding);
 		shownFirstSessionView = true;
 		shownBinding = binding;
 		if (changed)
 		{
-			shownCharacter = null;
-			resetShownRecommendations();
+			// The matching detection can precede the connected view.
+			resetShownRecommendations(shownCharacter == null ? adviceMode.newSession() : adviceMode.withoutPrices());
 			resetPortfolio();
 		}
 		if (changed || first)
@@ -1441,11 +1516,14 @@ public class QfaPlugin extends Plugin
 			{
 				showSuggestedSearchItem();
 			}
-			panel.setShortlistAge(lastGeneratedAt);
-			renderStaleness();
 		}
 		if (connected && (changed || !wasConnected))
 		{
+			if (!changed)
+			{
+				// An open offer can outlast the request that triggered renewal.
+				onPersonalQuoteChanged();
+			}
 			fetchRecommendations();
 			fetchFlipStats();
 		}
@@ -1463,22 +1541,6 @@ public class QfaPlugin extends Plugin
 			panel.clearPortfolioUnreachable();
 		}
 		renderStats();
-	}
-
-	/** Who the recommendations belong to while {@code view} is showing; null when no one. Static so a test can read it. */
-	static String bindingOf(SessionView view)
-	{
-		switch (view.phase())
-		{
-			case CONNECTED:
-			case PAUSED:
-				return view.origin() + "|" + view.accountId() + "|" + view.deviceId();
-			case RESUMING:
-			case UNREACHABLE:
-				return view.renewing() ? view.origin() + "|" + view.accountId() + "|" + view.deviceId() : null;
-			default:
-				return null;
-		}
 	}
 
 	/**
@@ -1533,12 +1595,10 @@ public class QfaPlugin extends Plugin
 		tradeHorizonTier = tier;
 		configManager.setConfiguration(QfaConfig.GROUP, "tradeHorizonTier", tier);
 
-		resetShownRecommendations();
+		resetShownRecommendations(adviceMode.withoutPrices());
 
 		renderCurrentCandidate();
 		showSuggestedSearchItem();
-		panel.setShortlistAge(lastGeneratedAt);
-		renderStaleness();
 		fetchRecommendations();
 	}
 
@@ -1549,24 +1609,15 @@ public class QfaPlugin extends Plugin
 	 * flight, so a reply asked under the old tier, Account or session is dropped
 	 * on arrival. Shared by a tier change and an Account change. EDT-only.
 	 */
-	private void resetShownRecommendations()
+	private void resetShownRecommendations(AdviceMode next)
 	{
 		session.startNewSession();
-		adviceMode = adviceMode.newSession();
-		geSearchSuggestion.clear();
-		if (offerFiller != null)
-		{
-			clientThread.invokeLater(offerFiller::clearSuggestion);
-		}
+		adviceMode = next;
 		if (personal != null)
 		{
 			personal.reset();
 		}
-		currentItems = Collections.emptyList();
-		currentRemainingSlots = Integer.MAX_VALUE;
-		lastGeneratedAt = null;
-		closeViewingQuote();
-		personalPinQuoteItem = NO_ITEM;
+		dropHeldAdvice();
 		quoteCache.clear();
 		if (panel != null)
 		{
@@ -1577,22 +1628,51 @@ public class QfaPlugin extends Plugin
 	}
 
 	/**
-	 * Re-slices the ledger for the current range and draws it. Safe to call
-	 * from any thread -- it hops to the EDT itself, because its three callers
-	 * (an OkHttp callback, the redraw timer, and the picker) each arrive on a
-	 * different one.
+	 * Ledger and availability notifications for one reply can share a redraw.
+	 * Read the latest range and binding on the EDT. Release the pending slot
+	 * before reading so a change during the draw can request another pass.
 	 */
 	private void renderStats()
 	{
+		if (!statsRedrawQueued.compareAndSet(false, true))
+		{
+			return;
+		}
 		SwingUtilities.invokeLater(() -> {
+			statsRedrawQueued.set(false);
 			if (panel != null)
 			{
 				StatsWindow window = statsWindow;
 				long startMs = window.startMs(System.currentTimeMillis(), sessionStartMs);
 				PersonalPortfolio portfolio = personalPortfolio;
-				StatsLedger ledger = portfolio == null ? StatsLedger.empty() : portfolio.ledger();
-				StatsView view = ledger.slice(startMs);
-				panel.showStats(window, view);
+				if (portfolio == null || shownBinding == null || !hasCheckedCharacter())
+				{
+					panel.showStats(window, null);
+					return;
+				}
+				// Never clear the warning a UI turn before replacing the old figures.
+				PersonalPortfolio.Snapshot snapshot = portfolio.snapshot();
+				if (snapshot.offline())
+				{
+					panel.showPortfolioUnreachable();
+				}
+				else
+				{
+					panel.clearPortfolioUnreachable();
+				}
+				switch (snapshot.state)
+				{
+					case UNAVAILABLE:
+						panel.showStatsUnavailable(window);
+						break;
+					case PENDING:
+						panel.showStats(window, null);
+						break;
+					case CURRENT:
+					case STALE:
+						panel.showStats(window, snapshot.ledger.slice(startMs));
+						break;
+				}
 			}
 		});
 	}
@@ -1683,14 +1763,12 @@ public class QfaPlugin extends Plugin
 			shownDetection = null;
 			shownDetectionBinding = null;
 			currentAccess = null;
-			resetShownRecommendations();
+			resetShownRecommendations(adviceMode.newSession());
 			resetPortfolio();
 			viewingItemId = NO_ITEM;
 			panel.showGameContext(unsupported ? ConnectionCard.Context.UNSUPPORTED_MODE
 				: ConnectionCard.Context.IDENTIFICATION_PENDING);
 			renderCurrentCandidate();
-			panel.setShortlistAge(lastGeneratedAt);
-			renderStaleness();
 		});
 	}
 
@@ -1794,6 +1872,9 @@ public class QfaPlugin extends Plugin
 						return;
 					}
 					resumePersonal();
+					// A verified ledger can return before a complete Slot read
+					// allows resumePersonal to ask for new figures.
+					renderStats();
 					if (personal != null)
 					{
 						personal.resumePending();
@@ -1801,6 +1882,38 @@ public class QfaPlugin extends Plugin
 				}
 			});
 		}
+	}
+
+	/** A website refresh can unlink or replace the Character without a game logout. EDT only. */
+	private void retireChangedDetection(CharacterDetection detection)
+	{
+		String next = detection.character() == null ? null : detection.character().characterId();
+		if (shownCharacter == null || shownCharacter.equals(next))
+		{
+			return;
+		}
+		// No Offer callback or delayed check may keep recording for the old
+		// Character once the detector publishes the new one. Clear live Slots
+		// on the client thread before the new recording replays them.
+		synchronized (characterCheckLock)
+		{
+			gameSession.updateAndGet(GameSession::characterUnchecked);
+			apiClient.clearDetectedCharacter();
+			offerTracker.retireCharacter();
+		}
+		clientThread.invokeLater(offerTracker::clearLiveSlots);
+		resetCharacterDisplay();
+	}
+
+	private void resetCharacterDisplay()
+	{
+		shownCharacter = null;
+		gameSession.updateAndGet(s -> s.withResumeNeeded(true));
+		invalidatePersonalContext();
+		resetShownRecommendations(adviceMode.newSession());
+		resetPortfolio();
+		showSuggestedSearchItem();
+		renderStaleness();
 	}
 
 	/**
@@ -1822,14 +1935,7 @@ public class QfaPlugin extends Plugin
 		String character = detected == null ? null : detected.characterId();
 		if (shownCharacter != null && !shownCharacter.equals(character))
 		{
-			gameSession.updateAndGet(s -> s.withResumeNeeded(true));
-			invalidatePersonalContext();
-			resetShownRecommendations();
-			resetPortfolio();
-			renderCurrentCandidate();
-			showSuggestedSearchItem();
-			panel.setShortlistAge(lastGeneratedAt);
-			renderStaleness();
+			resetCharacterDisplay();
 		}
 		shownCharacter = character;
 		if (shownDetection == null && panel != null)
@@ -1918,22 +2024,26 @@ public class QfaPlugin extends Plugin
 		synchronized (characterCheckLock)
 		{
 			GameSession previous = gameSession.getAndUpdate(s -> s.membershipRead(days));
-			if (previous.isValidated() && !Objects.equals(previous.membership(), gameSession.get().membership()))
+			if (!previous.isValidated() || Objects.equals(previous.membership(), gameSession.get().membership()))
 			{
-				// The same login must report its new membership. Until the new
-				// answer names its Character, even an open recording partition
-				// cannot pass this check.
-				if (characterDetector != null)
-				{
-					characterDetector.logout();
-				}
-				else
-				{
-					apiClient.clearDetectedCharacter();
-				}
-				invalidatePersonalContext();
+				return;
 			}
 		}
+		// The Decision still belongs to this login. Its old allocation cannot
+		// supply current prices for either the shortlist or an open offer.
+		SwingUtilities.invokeLater(this::recheckCapacity);
+		// The gate is closed until the same login reports its new membership.
+		// Enter the detector outside characterCheckLock. A detection callback
+		// holds its own lock while it retires a replaced Character.
+		if (characterDetector != null)
+		{
+			characterDetector.logout();
+		}
+		else
+		{
+			apiClient.clearDetectedCharacter();
+		}
+		invalidatePersonalContext();
 	}
 
 	/**
@@ -1971,7 +2081,7 @@ public class QfaPlugin extends Plugin
 	{
 		session.startNewSession();
 		adviceMode = adviceMode.newSession();
-		currentItems = Collections.emptyList();
+		clearShortlist();
 		fetchRecommendations();
 	}
 
@@ -2077,6 +2187,14 @@ public class QfaPlugin extends Plugin
 		personal.poll(live, session.skipIds());
 	}
 
+	private void clearShortlist()
+	{
+		currentItems = Collections.emptyList();
+		shortlist = ShortlistDisplay.PENDING;
+		shortlistScoreTime = null;
+		displayedScoreTime = null;
+	}
+
 	/**
 	 * Merges an answer into session (see RecommendationSession.applyResponse
 	 * for the merge rule) and renders the result. {@code sourceId} is the saved
@@ -2087,10 +2205,10 @@ public class QfaPlugin extends Plugin
 		@Nullable Double generatedAt)
 	{
 		currentItems = items;
-		currentRemainingSlots = remainingSlots;
-		lastGeneratedAt = generatedAt;
+		shortlistScoreTime = generatedAt;
 
 		RecommendationSession.Outcome outcome = session.applyResponse(items, sourceId);
+		shortlist = shortlist.answered(session.pin(), remainingSlots, generatedAt);
 		if (outcome != RecommendationSession.Outcome.DROPPED)
 		{
 			personalPinQuoteItem = NO_ITEM;
@@ -2104,10 +2222,8 @@ public class QfaPlugin extends Plugin
 			applyPersonalPinQuote(session.pinnedItemId());
 		}
 
-		panel.setShortlistAge(lastGeneratedAt);
 		renderCurrentCandidate();
 		showSuggestedSearchItem();
-		renderStaleness();
 		if (outcome == RecommendationSession.Outcome.UPDATED_IN_PLACE)
 		{
 			panel.flashUpdated();
@@ -2115,9 +2231,8 @@ public class QfaPlugin extends Plugin
 	}
 
 	/**
-	 * An accepted Recommendation or Quote answer at {@code revision} said
-	 * whether the Free allowance is spent; null {@code guidance} keeps the
-	 * guidance known (a Quote names one item). Becoming sell-only drops every
+	 * An accepted Recommendation or Quote states whether the Free
+	 * allowance is spent. Becoming sell-only drops every
 	 * piece of buy advice the plugin holds -- the pin, the shortlist and its
 	 * search suggestion, the Viewing item's Quote -- and the session generation
 	 * moves on, so no reply asked before it can bring one back. Every cached or
@@ -2125,11 +2240,10 @@ public class QfaPlugin extends Plugin
 	 * with the same change. Recording and evidence delivery are untouched.
 	 * Returns the mode before. EDT-only.
 	 */
-	private AdviceMode applyAdviceMode(boolean exhausted, @Nullable List<SellGuidance> guidance,
-		@Nullable Long resetAtMs, long revision)
+	private AdviceMode applyAdviceMode(AdviceMode next)
 	{
 		AdviceMode before = adviceMode;
-		adviceMode = exhausted ? before.exhausted(revision, guidance, resetAtMs) : before.restored(revision);
+		adviceMode = next;
 		if (adviceMode.kind() == AdviceMode.Kind.SELL_ONLY && before.kind() != AdviceMode.Kind.SELL_ONLY)
 		{
 			session.exhaust();
@@ -2149,12 +2263,9 @@ public class QfaPlugin extends Plugin
 		{
 			clientThread.invokeLater(offerFiller::clearSuggestion);
 		}
-		currentItems = Collections.emptyList();
-		currentRemainingSlots = Integer.MAX_VALUE;
-		lastGeneratedAt = null;
+		clearShortlist();
 		closeViewingQuote();
 		personalPinQuoteItem = NO_ITEM;
-		panel.setShortlistAge(null);
 	}
 
 	/**
@@ -2233,8 +2344,9 @@ public class QfaPlugin extends Plugin
 		if (quote != null)
 		{
 			session.applyPinQuote(itemId, quote);
-			renderCurrentCandidate();
 		}
+		shortlist = shortlist.checked(session.pin(), quote != null, lastQuoteFailure(itemId));
+		renderCurrentCandidate();
 	}
 
 	/**
@@ -2263,18 +2375,32 @@ public class QfaPlugin extends Plugin
 	{
 		SwingUtilities.invokeLater(() -> {
 			session.clearPin();
+			panel.setSkipTarget(null);
 			fetchRecommendations();
 		});
 	}
 
-	/** Recomputes the stale badge from lastGeneratedAt -- called after every response, and on STATS_REDRAW_SECONDS so it can also appear between responses. EDT-only, like every other panel.* call. */
+	/** Reprice after a membership change or crossing the last free Slot. Keep the Decision pin. */
+	private void recheckCapacity()
+	{
+		currentItems = Collections.emptyList();
+		shortlist = shortlist.checkingCapacity();
+		personalPinQuoteItem = NO_ITEM;
+		if (panel != null)
+		{
+			renderCurrentCandidate();
+		}
+	}
+
+	/** The timer can age a price while its disclosure is open. EDT only. */
 	private void renderStaleness()
 	{
-		panel.setStale(isStale(lastGeneratedAt, System.currentTimeMillis()));
+		panel.setScoreTime(displayedScoreTime);
+		panel.setStale(isStale(displayedScoreTime, System.currentTimeMillis()));
 	}
 
 	/**
-	 * True once a recommendations response's score_generated_at_ms is more than
+	 * True once the displayed score_generated_at_ms is more than
 	 * STALE_AFTER_SECONDS old. Static and Swing-free so it is directly
 	 * unit-testable (see QfaPluginTest).
 	 */
@@ -2305,10 +2431,29 @@ public class QfaPlugin extends Plugin
 	 */
 	private void doSkip()
 	{
+		if (skipTarget(visibleShortlist()) == null)
+		{
+			// The shortcut shares the button's target. Refresh may have left only reference prices.
+			return;
+		}
 		RecommendationSession.PendingDecision pending = session.pendingDecision();
 		session.skip();
+		retireDisplayedBuy();
 		reportDecision(pending, "skip");
 		fetchRecommendations();
+	}
+
+	private void retireDisplayedBuy()
+	{
+		if (shortlist.buy != null)
+		{
+			shortlist = ShortlistDisplay.PENDING;
+			panel.setSkipTarget(null);
+			if (viewingItemId == NO_ITEM)
+			{
+				renderCurrentCandidate();
+			}
+		}
 	}
 
 	/**
@@ -2611,11 +2756,12 @@ public class QfaPlugin extends Plugin
 				// says, so it waits for its evidence like any observation.
 				invalidatePersonalContext();
 				adviceRefreshPending.set(true);
+				SwingUtilities.invokeLater(this::redrawDisplayedQuote);
 			}
-			if (before == null && clientFreeSlots != null)
+			if (clientFreeSlots != null && (before == null || (before == 0) != (clientFreeSlots == 0)))
 			{
-				// The first complete read of the offers since login: the poll
-				// that was waiting for it can go out now.
+				// A complete read can reveal a full GE even if the last read was missing a Slot.
+				SwingUtilities.invokeLater(this::recheckCapacity);
 				adviceRefreshPending.set(true);
 			}
 			if (client.getGameState() == GameState.LOGGED_IN && worlds != null)
@@ -2899,7 +3045,17 @@ public class QfaPlugin extends Plugin
 
 	private void updateGold(ItemContainer inventory)
 	{
-		currentGoldCount = inventory.count(COINS_ITEM_ID);
+		long coins = inventory.count(COINS_ITEM_ID);
+		boolean changed;
+		synchronized (personalContextLock)
+		{
+			changed = coins != currentGoldCount;
+			if (changed && personalQuotes != null)
+			{
+				personalQuotes.balanceChanged();
+			}
+			currentGoldCount = coins;
+		}
 		boolean firstRead = !gameSession.getAndUpdate(GameSession::goldRead).goldKnown();
 		// Only the first read asks: the poll that waited for it can go out.
 		// A later coin change rides with the next refresh -- flipping moves
@@ -2909,6 +3065,10 @@ public class QfaPlugin extends Plugin
 		if (firstRead)
 		{
 			adviceRefreshPending.set(true);
+		}
+		else if (changed)
+		{
+			SwingUtilities.invokeLater(this::redrawDisplayedQuote);
 		}
 	}
 
@@ -2959,6 +3119,23 @@ public class QfaPlugin extends Plugin
 				// The pin is gone; the next card comes with the next refresh.
 				adviceRefreshPending.set(true);
 			}
+			if (buyOffer && findCandidateByItemId(itemId) != null)
+			{
+				// The same allocation supplies the viewing card and the numeric
+				// prompt. Neither may reuse it after the player places the buy.
+				List<ShortlistItem> remaining = new ArrayList<>(currentItems);
+				remaining.removeIf(item -> item.getItemId() == itemId);
+				currentItems = remaining;
+				if (viewingItemId == itemId)
+				{
+					renderCurrentCandidate();
+				}
+			}
+			if (buyOffer && shortlist.buy != null && shortlist.buy.itemId == itemId)
+			{
+				// Refresh can release the Decision pin while its prices remain visible.
+				retireDisplayedBuy();
+			}
 		});
 	}
 
@@ -2973,7 +3150,7 @@ public class QfaPlugin extends Plugin
 			// currently visible (another RuneLite panel is active, or the
 			// whole sidebar is collapsed) -- the hotkey must not fire then,
 			// since there's no on-screen item for it to act on.
-			if (!panel.isShowing())
+			if (!panel.isShowing() || !panel.isTradeVisible())
 			{
 				return;
 			}
@@ -3003,7 +3180,21 @@ public class QfaPlugin extends Plugin
 		{
 			return viewingItemId;
 		}
-		return session.pinnedItemId();
+		RecommendationSession.Pin buy = visibleShortlist().buy;
+		return buy == null ? NO_ITEM : buy.itemId;
+	}
+
+	private ShortlistDisplay visibleShortlist()
+	{
+		return shortlist.withCapacity(clientFreeSlots);
+	}
+
+	@Nullable
+	private ShortlistItem skipTarget(ShortlistDisplay display)
+	{
+		RecommendationSession.Pin target = session.pin();
+		return target != null && display.buy != null && display.buy.itemId == target.itemId && personalAllowed()
+			? target.item : null;
 	}
 
 	// The single render path for the sidebar's main label -- called after
@@ -3014,56 +3205,88 @@ public class QfaPlugin extends Plugin
 	// the field comment on viewingItemId above).
 	private void renderCurrentCandidate()
 	{
+		renderCurrentCandidate(true);
+	}
+
+	/**
+	 * An expired Quote or a changed balance or Offer can invalidate the price
+	 * before the next poll. Redraw only Quote-backed figures, without spending
+	 * another request or changing the normal refresh cadence. EDT only.
+	 */
+	private void redrawDisplayedQuote()
+	{
+		RecommendationSession.Pin buy = visibleShortlist().buy;
+		boolean quoted = viewingItemId == NO_ITEM
+			? buy != null && buy.quote != null : findCandidateByItemId(viewingItemId) == null;
+		if (panel != null && quoted)
+		{
+			renderCurrentCandidate(false);
+		}
+	}
+
+	private void renderCurrentCandidate(boolean requestQuote)
+	{
+		ShortlistDisplay display = visibleShortlist();
+		displayedScoreTime = showCurrentAdvice(display, requestQuote);
+		panel.setSkipTarget(skipTarget(display));
+		renderStaleness();
+	}
+
+	/** Draw the current Trade state and return the score time of exactly those figures. */
+	@Nullable
+	private Double showCurrentAdvice(ShortlistDisplay display, boolean requestQuote)
+	{
 		panel.showBillingNotice(null);
-		if (pluginSession != null && sessionPhase != SessionView.Phase.CONNECTED)
+		if (pluginSession != null && shownBinding == null)
 		{
 			panel.showNotConnected();
-			return;
+			return null;
 		}
 		if (pluginSession != null && gameSession.get().state() == GameSession.State.UNSUPPORTED)
 		{
 			panel.showUnsupportedMode();
-			return;
+			return null;
 		}
 		if (shownDetection != null && CharacterDetection.CONFIRMATION_NEEDED.equals(shownDetection.outcome()))
 		{
 			panel.showConfirmationNeeded();
-			return;
+			return null;
 		}
 		CharacterAccess access = currentAccess;
 		if (access != null && access.inactive())
 		{
 			panel.showAccessGuide(AccessGuide.inactive(access));
-			return;
+			return null;
 		}
 		if (access == null && shownDetection != null && CharacterDetection.INACTIVE.equals(shownDetection.outcome()))
 		{
 			panel.showInactiveCharacter();
-			return;
+			return null;
 		}
 		if (pluginSession != null && !personalAllowed())
 		{
 			panel.showIdentificationPending();
-			return;
+			return null;
 		}
 		AdviceMode advice = adviceMode;
 		boolean sellOnly = advice.kind() == AdviceMode.Kind.SELL_ONLY;
-		if (sellOnly && advice.guidance().isEmpty())
+		List<SellGuidance> sales = sellOnly ? advice.guidance() : Collections.emptyList();
+		if (sellOnly && sales.isEmpty())
 		{
 			// The upgrade card says what the billing notice would.
 			panel.showAccessGuide(AccessGuide.exhausted(advice.resetAtMs(), access == null ? null : access.notice()));
-			return;
+			return null;
 		}
 		panel.showBillingNotice(access == null ? null : AccessGuide.notice(access));
 		if (sellOnly)
 		{
-			panel.showSellGuidance(advice.guidance());
-			return;
+			panel.showSellGuidance(sales, advice::unverifiedSale);
+			return advice.oldestSaleScore();
 		}
 		if (viewingItemId != NO_ITEM)
 		{
 			ShortlistItem matched = findCandidateByItemId(viewingItemId);
-			if (matched == null)
+			if (matched == null && requestQuote)
 			{
 				refreshPersonalViewingQuote(viewingItemId);
 			}
@@ -3074,10 +3297,19 @@ public class QfaPlugin extends Plugin
 			if (matched != null)
 			{
 				panel.showViewingCandidate(matched);
+				return shortlistScoreTime;
 			}
 			else if (quote != null)
 			{
-				panel.showViewingQuote(quote);
+				if (currentQuote(quote))
+				{
+					panel.showViewingQuote(quote);
+				}
+				else
+				{
+					panel.showPreviousViewingQuote(quote, lastQuoteFailure(quote.getItemId()));
+				}
+				return quote.scoredAt();
 			}
 			else if (failure != null)
 			{
@@ -3087,39 +3319,27 @@ public class QfaPlugin extends Plugin
 			{
 				panel.showViewingQuoteLoading(viewingItemId);
 			}
-			return;
+			return null;
 		}
-		RecommendationSession.Pin pinned = session.pin();
-		if (pinned == null)
+		if (sessionPhase != SessionView.Phase.CONNECTED && shownBinding == null)
 		{
-			if (sessionPhase != SessionView.Phase.CONNECTED)
-			{
-				panel.showNotConnected();
-				return;
-			}
-			if (currentRemainingSlots <= 0)
-			{
-				panel.showAllSlotsFilled();
-			}
-			else
-			{
-				panel.showNoCandidates();
-			}
-			return;
+			panel.showNotConnected();
+			return null;
 		}
-		// Once the pinned item has dropped out of a response, session
-		// carries an on-demand quote for it (applyPersonalPinQuote) --
-		// prefer that over the last known ShortlistItem so the numbers (and
-		// rejection reason) stay as fresh as possible without ever blanking
-		// the card.
-		if (pinned.quote != null)
-		{
-			panel.showCandidateFromQuote(pinned.quote);
-		}
-		else
-		{
-			panel.showCandidate(pinned.item);
-		}
+		return display.show(panel, this::currentQuote);
+	}
+
+	private boolean currentQuote(ItemQuote quote)
+	{
+		PersonalQuotes quotes = personalQuotes;
+		return quotes != null && quotes.isCurrent(quote, tradeHorizonTier.minutes());
+	}
+
+	@Nullable
+	private PersonalQuotes.Failure lastQuoteFailure(int itemId)
+	{
+		PersonalQuotes quotes = personalQuotes;
+		return quotes == null ? null : quotes.lastFailure(itemId, tradeHorizonTier.minutes());
 	}
 
 	@Override
@@ -3199,10 +3419,9 @@ public class QfaPlugin extends Plugin
 		clientThread.invokeLater(priceHistory::close);
 		offerTracker.unregister(eventBus);
 		clientToolbar.removeNavigation(navButton);
-		currentItems = Collections.emptyList();
+		clearShortlist();
 		session.startNewSession();
 		adviceMode = adviceMode.newSession();
-		lastGeneratedAt = null;
 		viewingItemId = NO_ITEM;
 		closeViewingQuote();
 		resetClientGeState();

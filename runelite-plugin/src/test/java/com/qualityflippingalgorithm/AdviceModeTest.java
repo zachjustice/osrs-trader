@@ -7,6 +7,7 @@ import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
 import com.qualityflippingalgorithm.AdviceMode.Kind;
+import com.qualityflippingalgorithm.api.PersonalQuote;
 import com.qualityflippingalgorithm.api.SellGuidance;
 import com.google.gson.Gson;
 import java.util.List;
@@ -70,6 +71,75 @@ public class AdviceModeTest
 
 		AdviceMode buy = AdviceMode.initial().restored(3).restored(5);
 		assertEquals(0, buy.since());
+	}
+
+	@Test
+	public void retiringASaleAlsoRetiresItsScoreWithoutChangingTheOtherPricesOrDeadline()
+	{
+		AdviceMode initial = AdviceMode.initial().exhausted(2, GUIDANCE, RESET, 1d);
+		Gson gson = new Gson();
+		PersonalQuote added = gson.fromJson("{\"item_id\":561,\"score_generated_at_ms\":2000000,"
+			+ "\"access_decision\":{\"state\":\"free_exhausted\"},\"sell_guidance\":"
+			+ "{\"item_id\":561,\"name\":\"Nature rune\",\"units\":40,\"sell\":212}}", PersonalQuote.class);
+		AdviceMode both = initial.quoted(3, added);
+		assertEquals(Double.valueOf(1d), both.oldestSaleScore());
+
+		PersonalQuote finished = gson.fromJson("{\"item_id\":555,\"sell_guidance\":null,"
+			+ "\"access_decision\":{\"state\":\"free_exhausted\"}}", PersonalQuote.class);
+		AdviceMode remaining = both.quoted(4, finished);
+		assertEquals(List.of(added.sellGuidance()), remaining.guidance());
+		assertEquals(Double.valueOf(2_000d), remaining.oldestSaleScore());
+		assertEquals(Long.valueOf(RESET), remaining.resetAtMs());
+		assertSame("a late Quote cannot retire a current sale", both, both.quoted(2, finished));
+	}
+
+	@Test
+	public void anOutOfOrderSaleCannotRollBackTheAccessWindow()
+	{
+		Gson gson = new Gson();
+		PersonalQuote water = gson.fromJson("{\"item_id\":555,\"score_generated_at_ms\":1000,"
+			+ "\"allowance\":{\"window_end_ms\":1234},\"access_decision\":{\"state\":\"free_exhausted\"},"
+			+ "\"sell_guidance\":{\"item_id\":555,\"name\":\"Water rune\",\"units\":250,\"sell\":8}}",
+			PersonalQuote.class);
+		PersonalQuote nature = gson.fromJson("{\"item_id\":561,\"allowance\":{\"window_end_ms\":9876},"
+			+ "\"access_decision\":{\"state\":\"free_exhausted\"}}", PersonalQuote.class);
+		AdviceMode current = AdviceMode.initial().exhausted(1, GUIDANCE, RESET).quoted(5, nature).quoted(3, water);
+		assertEquals(Long.valueOf(9876L), current.resetAtMs());
+		assertEquals(5, current.revision());
+		assertSame("a delayed buy response cannot reopen buys", current, current.restored(4));
+	}
+
+	@Test
+	public void aRecheckAndASaleRemovalCanArriveInEitherOrder()
+	{
+		PersonalQuote sold = new Gson().fromJson("{\"item_id\":555,\"sell_guidance\":null,"
+			+ "\"access_decision\":{\"state\":\"free_exhausted\"}}", PersonalQuote.class);
+		AdviceMode sales = AdviceMode.initial().exhausted(1, GUIDANCE, RESET);
+		AdviceMode rechecked = sales.exhausted(3, null, RESET + 1);
+		AdviceMode settled = rechecked.quoted(2, sold);
+		assertTrue("a completed sale is no longer offered", settled.guidance().isEmpty());
+		assertEquals("detection remains authoritative", Long.valueOf(RESET + 1), settled.resetAtMs());
+		assertTrue("the same result when the price arrives first",
+			sales.quoted(2, sold).exhausted(3, null, RESET + 1).guidance().isEmpty());
+	}
+
+	@Test
+	public void aLateSaleCannotUndoARemovalOrAFullReplacement()
+	{
+		Gson gson = new Gson();
+		PersonalQuote water = gson.fromJson("{\"item_id\":555,\"score_generated_at_ms\":1000,"
+			+ "\"access_decision\":{\"state\":\"free_exhausted\"},\"sell_guidance\":"
+			+ "{\"item_id\":555,\"name\":\"Water rune\",\"units\":250,\"sell\":8}}", PersonalQuote.class);
+		PersonalQuote sold = gson.fromJson("{\"item_id\":555,\"sell_guidance\":null,"
+			+ "\"access_decision\":{\"state\":\"free_exhausted\"}}", PersonalQuote.class);
+		AdviceMode initial = AdviceMode.initial().exhausted(1, GUIDANCE, RESET);
+		AdviceMode removed = initial.quoted(4, sold);
+		assertTrue(removed.quoted(3, water).guidance().isEmpty());
+		AdviceMode replaced = initial.exhausted(4, List.of(), RESET);
+		assertTrue(replaced.quoted(3, water).guidance().isEmpty());
+		AdviceMode reopened = initial.restored(3).exhausted(5, null, RESET + 1);
+		assertTrue("a Quote issued before the new sell-only period cannot add a sale",
+			reopened.quoted(4, water).guidance().isEmpty());
 	}
 
 	@Test

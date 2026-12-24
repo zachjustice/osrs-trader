@@ -1,20 +1,35 @@
 package com.qualityflippingalgorithm.ui;
 
+import static com.qualityflippingalgorithm.ui.SidebarFixture.DEVICE;
+
+import com.qualityflippingalgorithm.PersonalQuotes;
+import com.qualityflippingalgorithm.api.CharacterDetection;
 import com.qualityflippingalgorithm.api.FlipStats;
+import com.qualityflippingalgorithm.api.ItemQuote;
+import com.qualityflippingalgorithm.api.PersonalQuote;
+import com.qualityflippingalgorithm.api.SellGuidance;
 import com.qualityflippingalgorithm.api.ShortlistItem;
 import com.qualityflippingalgorithm.auth.PluginIdentity;
 import com.qualityflippingalgorithm.auth.SessionView;
 import com.qualityflippingalgorithm.auth.SessionViews;
 import com.google.gson.Gson;
-import java.awt.Component;
 import java.awt.Container;
 import java.awt.Graphics2D;
 import java.awt.image.BufferedImage;
 import java.io.File;
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
+import java.util.concurrent.FutureTask;
 import javax.imageio.ImageIO;
-import javax.swing.JFrame;
+import javax.swing.JScrollPane;
+import javax.swing.SwingUtilities;
+import javax.swing.UIManager;
+import net.runelite.client.ui.laf.RuneLiteLAF;
 
-/** Dev-only: paints the Sidebar to a PNG so its layout can be eyeballed without a client. */
+/**
+ * Paint the Sidebar without a live client. Append -details to a Trade mode
+ * to open More details, then -bottom to inspect the end of a scrolled page.
+ */
 public class PanelPreview
 {
 	private static final int WIDTH = 242;
@@ -22,26 +37,46 @@ public class PanelPreview
 
 	public static void main(String[] args) throws Exception
 	{
+		String mode = args.length > 1 ? args[1] : "candidate";
+		FutureTask<BufferedImage> task = new FutureTask<>(() -> render(mode));
+		SwingUtilities.invokeAndWait(task);
+		ImageIO.write(task.get(), "png", new File(args[0]));
+		System.out.println("wrote " + args[0]);
+	}
+
+	private static BufferedImage render(String mode) throws Exception
+	{
+		UIManager.setLookAndFeel(new RuneLiteLAF());
+		boolean bottom = mode.endsWith("-bottom");
+		if (bottom)
+		{
+			mode = mode.substring(0, mode.length() - "-bottom".length());
+		}
+		boolean details = mode.endsWith("-details");
+		if (details)
+		{
+			mode = mode.substring(0, mode.length() - "-details".length());
+		}
 		Gson gson = new Gson();
 		ShortlistItem item = gson.fromJson("{\"item_id\":561,\"name\":\"Nature rune\",\"buy\":158,\"sell\":167,"
 			+ "\"qty\":1232,\"net_unit\":7.2,\"e_profit\":8640,\"score\":21400,\"insta_buy\":167,"
 			+ "\"insta_sell\":156,\"last_buy_price\":155,\"last_sell_price\":null,"
 			+ "\"full_qty\":4800,\"remaining_buy_limit\":16768}", ShortlistItem.class);
 
-		com.qualityflippingalgorithm.api.ItemQuote quote = gson.fromJson("{\"item_id\":1965,\"name\":\"Cabbage\","
+		ItemQuote quote = gson.fromJson("{\"item_id\":1965,\"name\":\"Cabbage\","
 			+ "\"buy\":2,\"sell\":4,\"qty\":11000,\"net_unit\":1.8,\"e_profit\":19800,\"score\":4100,"
-			+ "\"rejected\":\"volume concentration\",\"insta_buy\":4,\"insta_sell\":2,"
+			+ "\"rejected\":\"volume_concentration\",\"insta_buy\":4,\"insta_sell\":2,"
 			+ "\"last_buy_price\":3,\"last_sell_price\":5,"
-			+ "\"full_qty\":11000,\"remaining_buy_limit\":25000}", com.qualityflippingalgorithm.api.ItemQuote.class);
+			+ "\"full_qty\":11000,\"remaining_buy_limit\":25000}", ItemQuote.class);
 
 		// No fitted plan at all (buy/sell/qty/net_unit/e_profit/score all null)
 		// -- exercises the "unprofitable/no-history item still shows insta
 		// prices and the rejection reason" path in showViewingQuote.
-		com.qualityflippingalgorithm.api.ItemQuote unpricedQuote = gson.fromJson("{\"item_id\":1953,\"name\":\"Cabbage seed\","
+		ItemQuote unpricedQuote = gson.fromJson("{\"item_id\":1953,\"name\":\"Cabbage seed\","
 			+ "\"buy\":null,\"sell\":null,\"qty\":null,\"net_unit\":null,\"e_profit\":null,\"score\":null,"
 			+ "\"rejected\":\"coverage\",\"insta_buy\":6,\"insta_sell\":3,"
 			+ "\"last_buy_price\":null,\"last_sell_price\":null,"
-			+ "\"full_qty\":null,\"remaining_buy_limit\":9000}", com.qualityflippingalgorithm.api.ItemQuote.class);
+			+ "\"full_qty\":null,\"remaining_buy_limit\":9000}", ItemQuote.class);
 
 		com.qualityflippingalgorithm.api.TaxConfigCache taxConfigCache = new com.qualityflippingalgorithm.api.TaxConfigCache();
 		taxConfigCache.set(new com.qualityflippingalgorithm.api.TaxConfig(0.02d, 5_000_000L, 50,
@@ -56,11 +91,78 @@ public class PanelPreview
 			+ "]}]}", FlipStats.class);
 
 		QfaPanel panel = new QfaPanel(() -> {}, () -> {}, window -> {}, tier -> {}, () -> {}, null, taxConfigCache,
-			itemId -> 155L);
-		panel.setSkipHotkey("Tab");
-		String mode = args.length > 1 ? args[1] : "candidate";
-		panel.showStats(StatsWindow.H24, StatsLedger.of(stats).slice(0L));
-		if ("quote".equals(mode))
+			itemId -> itemId == 561 ? 155L : null);
+		panel.setSkipHotkey("long-shortcut".equals(mode) ? "Ctrl+Alt+Shift+Page Down" : "Tab");
+		SidebarFixture.connect(panel);
+		if (!"stats-pending".equals(mode) && !"stats-unavailable".equals(mode))
+		{
+			panel.showStats(StatsWindow.H24, StatsLedger.of(stats).slice(0L));
+		}
+		if ("account".equals(mode) || "long-account".equals(mode))
+		{
+			if ("long-account".equals(mode))
+			{
+				panel.showSession(SessionViews.bound(SessionView.Phase.CONNECTED,
+					"Long Account Name With Many Characters", PluginIdentity.AccountStatus.ACTIVE, DEVICE, null));
+			}
+			panel.navigate(SidebarPage.ACCOUNT);
+		}
+		else if ("character-offline".equals(mode))
+		{
+			panel.showCharacter(null);
+			panel.showGameContext(ConnectionCard.Context.CHECK_FAILED);
+		}
+		else if ("check-offline".equals(mode) || "account-offline".equals(mode))
+		{
+			showBuy(panel, item);
+			panel.showGameContext(ConnectionCard.Context.CHECK_FAILED);
+			if ("account-offline".equals(mode))
+			{
+				panel.navigate(SidebarPage.ACCOUNT);
+			}
+		}
+		else if ("confirm".equals(mode))
+		{
+			panel.showCharacter(ConnectionCardTest.detection("character-detection-response-confirmation.json"));
+		}
+		else if ("pending".equals(mode) || "unsupported".equals(mode))
+		{
+			panel.showGameContext("pending".equals(mode)
+				? ConnectionCard.Context.IDENTIFICATION_PENDING : ConnectionCard.Context.UNSUPPORTED_MODE);
+		}
+		else if ("renew".equals(mode))
+		{
+			showBuy(panel, item);
+			panel.showSession(SessionViews.renewing(SessionView.Phase.UNREACHABLE, SessionView.Outcome.NONE));
+		}
+		else if ("large-order".equals(mode))
+		{
+			showBuy(panel, gson.fromJson("{\"item_id\":22296,\"name\":\"Staff of light (or) (uncharged)\","
+				+ "\"buy\":123456789,\"sell\":130000000,\"qty\":48,\"net_unit\":3943211,"
+				+ "\"e_profit\":189274128,\"score\":123456789,\"insta_buy\":130000000,\"insta_sell\":123456789,"
+				+ "\"last_buy_price\":122986588,\"last_sell_price\":131456789,"
+				+ "\"full_qty\":48,\"remaining_buy_limit\":48}", ShortlistItem.class));
+		}
+		else if ("quote-loss".equals(mode))
+		{
+			panel.showViewingQuote(gson.fromJson("{\"item_id\":385,\"name\":\"Shark\","
+				+ "\"buy\":940,\"sell\":927,\"qty\":400,\"net_unit\":-31,\"e_profit\":-12400,\"score\":-8000,"
+				+ "\"rejected\":\"profit\",\"insta_buy\":949,\"insta_sell\":926,"
+				+ "\"full_qty\":400,\"remaining_buy_limit\":1200}", ItemQuote.class));
+		}
+		else if ("quote-capped".equals(mode))
+		{
+			try (InputStreamReader json = new InputStreamReader(
+				PanelPreview.class.getResourceAsStream("/contract/quote-response-capped-zero.json"), StandardCharsets.UTF_8))
+			{
+				panel.showViewingQuote(ItemQuote.of(gson.fromJson(json, PersonalQuote.class)));
+			}
+		}
+		else if ("quote-previous".equals(mode))
+		{
+			panel.showPreviousViewingQuote(quote, PersonalQuotes.Failure.UNREACHABLE);
+		}
+		else if ("quote".equals(mode))
 		{
 			panel.showViewingQuote(quote);
 		}
@@ -68,9 +170,10 @@ public class PanelPreview
 		{
 			panel.showViewingQuote(unpricedQuote);
 		}
-		else if ("empty".equals(mode))
+		else if ("empty".equals(mode) || "stale-empty".equals(mode))
 		{
 			panel.showNoCandidates();
+			panel.setStale("stale-empty".equals(mode));
 			// Nothing to trade and nothing traded: the card's own empty state,
 			// which must read as "no flip closed", not as "you made 0 gp".
 			panel.showStats(StatsWindow.SESSION, StatsLedger.empty().slice(0L));
@@ -79,29 +182,62 @@ public class PanelPreview
 		{
 			panel.showAllSlotsFilled();
 		}
-		else if ("offline".equals(mode))
+		else if ("recommendations-pending".equals(mode) || "offline".equals(mode))
 		{
+			panel.showRecommendationsPending();
+			if ("offline".equals(mode))
+			{
+				panel.showPersonalUnreachable();
+			}
+		}
+		else if ("offline-session".equals(mode) || "offline-stale".equals(mode))
+		{
+			showBuy(panel, item);
+			panel.setStale("offline-stale".equals(mode));
 			panel.showPersonalUnreachable();
 		}
-		else if ("offline-session".equals(mode))
+		else if ("quote-loading".equals(mode))
 		{
-			// A Plugin session's Offline notice over the last good card.
-			panel.showCandidate(item);
-			panel.showPersonalUnreachable();
+			panel.showViewingQuoteLoading(3);
+		}
+		else if ("quote-offline".equals(mode))
+		{
+			panel.showViewingQuoteUnavailable(3, PersonalQuotes.Failure.UNREACHABLE);
+			panel.showQuoteUnreachable();
+		}
+		else if ("quote-refused".equals(mode) || "quote-not-askable".equals(mode))
+		{
+			panel.showViewingQuoteUnavailable(3, "quote-refused".equals(mode)
+				? PersonalQuotes.Failure.REFUSED : PersonalQuotes.Failure.NOT_ASKABLE);
 		}
 		else if ("not-connected".equals(mode))
 		{
 			panel.showSession(sessionView("reconnect"));
 			panel.showNotConnected();
 		}
-		else if ("exhausted-sell".equals(mode))
+		else if ("exhausted-sell-long".equals(mode))
+		{
+			panel.showSellGuidance(java.util.List.of(
+				gson.fromJson("{\"item_id\":22296,\"name\":\"Staff of light (or) (uncharged)\","
+					+ "\"units\":48,\"active_buy_offers\":2,\"sell\":130000000}", SellGuidance.class),
+				gson.fromJson("{\"item_id\":561,\"name\":\"Nature rune\",\"units\":123456789,"
+					+ "\"active_buy_offers\":0,\"sell\":null}", SellGuidance.class)));
+		}
+		else if ("exhausted-sell".equals(mode) || "sell-offline".equals(mode)
+			|| "stale-sell".equals(mode) || "sell-previous".equals(mode))
 		{
 			// The Free allowance is spent and counted buys still need a sell.
+			boolean previous = "sell-previous".equals(mode);
 			panel.showSellGuidance(java.util.List.of(
-				new Gson().fromJson("{\"item_id\":555,\"name\":\"Water rune\",\"units\":12000,\"active_buy_offers\":0,\"sell\":7}",
-					com.qualityflippingalgorithm.api.SellGuidance.class),
-				new Gson().fromJson("{\"item_id\":561,\"name\":\"Nature rune\",\"units\":0,\"active_buy_offers\":1,\"sell\":null}",
-					com.qualityflippingalgorithm.api.SellGuidance.class)));
+				gson.fromJson("{\"item_id\":555,\"name\":\"Water rune\",\"units\":12000,\"active_buy_offers\":0,\"sell\":7}",
+					SellGuidance.class),
+				gson.fromJson("{\"item_id\":561,\"name\":\"Nature rune\",\"units\":0,\"active_buy_offers\":1,\"sell\":null}",
+					SellGuidance.class)), id -> previous && id == 555);
+			panel.setStale("stale-sell".equals(mode));
+			if ("sell-offline".equals(mode))
+			{
+				panel.showPersonalUnreachable();
+			}
 		}
 		else if ("exhausted-upgrade".equals(mode))
 		{
@@ -109,99 +245,172 @@ public class PanelPreview
 		}
 		else if ("access-inactive".equals(mode))
 		{
-			// Every purchased slot holds another Character.
-			panel.showSession(sessionView("connected"));
-			panel.showAccessGuide(AccessGuide.inactive(previewAccess("inactive", "no_capacity", "null")));
+			CharacterDetection inactive = ConnectionCardTest.detection("character-detection-response-inactive.json");
+			panel.showCharacter(inactive);
+			panel.showAccessGuide(AccessGuide.inactive(inactive.character().currentAccess()));
 		}
 		else if ("billing-grace".equals(mode))
 		{
 			// A failed renewal keeps paid advice until its deadline.
-			panel.showSession(sessionView("connected"));
-			panel.showBillingNotice(AccessGuide.notice(previewAccess("paid", null,
-				"{\"kind\":\"renewal_grace\",\"deadline_ms\":" + (now + 6L * 24 * 60 * 60 * 1000) + "}")));
-			panel.showCandidate(item);
+			panel.showBillingNotice(AccessGuide.notice(ConnectionCardTest.access("paid", null, null,
+				ConnectionCardTest.notice("renewal_grace", now + 6L * 24 * 60 * 60 * 1000), 3)));
+			showBuy(panel, item);
 		}
 		else if ("decision-refused".equals(mode))
 		{
-			panel.showCandidate(item);
+			showBuy(panel, item);
 			panel.showDecisionNotice("The server refused this choice.");
 		}
 		else if ("unresolved".equals(mode))
 		{
 			// Acknowledged evidence the server kept without counting it.
-			panel.showSession(sessionView("connected"));
 			panel.showUnresolvedEvidence(2);
-			panel.showCandidate(item);
+			showBuy(panel, item);
 		}
-		else if ("stats".equals(mode))
+		else if ("stats".equals(mode) || mode.startsWith("stats-"))
 		{
-			panel.showCandidate(item);
-			panel.showStats(StatsWindow.H1,
-				StatsLedger.of(stats).slice(StatsWindow.H1.startMs(now, now)));
+			showBuy(panel, item);
+			showStats(panel, mode, stats, now);
+			panel.navigate(SidebarPage.STATS);
 		}
 		else if ("stale".equals(mode))
 		{
-			// The "STALE" badge next to the eyebrow, shown once the last
-			// response's generated_at is more than
-			// QfaPlugin.STALE_AFTER_SECONDS old -- the numbers
-			// themselves are untouched.
-			panel.showCandidate(item);
+			showBuy(panel, item);
 			panel.setStale(true);
 		}
 		else if (mode.startsWith("session-"))
 		{
-			// The Plugin-session card above the trade card, one state per mode:
-			// session-connect, session-approve, session-connected,
-			// session-device, session-paused, session-reconnect,
-			// session-resuming, session-unreachable, session-storage.
-			panel.showCandidate(item);
+			showBuy(panel, item);
 			panel.showSession(sessionView(mode.substring("session-".length())));
 		}
-		else if ("candidate-dropped".equals(mode))
+		else if ("requote-pending".equals(mode))
+		{
+			panel.showPreviousQuote(quote, null);
+			panel.setSkipTarget(gson.fromJson("{\"item_id\":1965,\"name\":\"Cabbage\"}", ShortlistItem.class));
+		}
+		else if ("dropped-pending".equals(mode) || "dropped-refused".equals(mode))
+		{
+			panel.showDroppedCandidate(item, "dropped-refused".equals(mode) ? PersonalQuotes.Failure.REFUSED : null);
+			panel.setSkipTarget(item);
+		}
+		else if ("candidate-dropped".equals(mode) || "stale-dropped".equals(mode))
 		{
 			// The pinned candidate has dropped out of the live
 			// response (a filter it now fails) -- the card stays up, priced
 			// from an on-demand quote instead, with the rejection reason
 			// shown as the caveat.
 			panel.showCandidateFromQuote(quote);
+			panel.setSkipTarget(gson.fromJson("{\"item_id\":1965,\"name\":\"Cabbage\"}", ShortlistItem.class));
+			panel.setStale("stale-dropped".equals(mode));
 		}
 		else
 		{
-			panel.showCandidate(item);
+			showBuy(panel, item);
 		}
 
-		JFrame frame = new JFrame();
-		frame.add(panel.getWrappedPanel());
-		frame.setSize(WIDTH, HEIGHT);
-		Container content = frame.getContentPane();
+		// The open offer can differ from the buy that Skip still targets.
+		if (mode.startsWith("quote"))
+		{
+			panel.setSkipTarget(item);
+		}
+
+		// Lay out the same scroll pane and pinned header RuneLite mounts, even in headless CI.
+		Container content = panel.getWrappedPanel();
+		if (details)
+		{
+			SidebarFixture.button(content, "More details").doClick(0);
+		}
 		content.setSize(WIDTH, HEIGHT);
-		layoutDeep(content);
+		SidebarFixture.layout(content);
+		if (bottom)
+		{
+			JScrollPane scroll = SidebarFixture.visible(content, JScrollPane.class).get(0);
+			scroll.getVerticalScrollBar().setValue(scroll.getVerticalScrollBar().getMaximum());
+			SidebarFixture.layout(content);
+		}
 
 		BufferedImage image = new BufferedImage(WIDTH, HEIGHT, BufferedImage.TYPE_INT_ARGB);
 		Graphics2D g = image.createGraphics();
-		content.printAll(g);
-		g.dispose();
-		ImageIO.write(image, "png", new File(args[0]));
-		System.out.println("wrote " + args[0]);
-		System.exit(0);
+		try
+		{
+			content.printAll(g);
+			return image;
+		}
+		finally
+		{
+			g.dispose();
+		}
+	}
+
+	private static void showBuy(QfaPanel panel, ShortlistItem item)
+	{
+		panel.showCandidate(item);
+		panel.setSkipTarget(item);
+	}
+
+	private static void showStats(QfaPanel panel, String mode, FlipStats stats, long now)
+	{
+		switch (mode)
+		{
+			case "stats":
+				panel.showStats(StatsWindow.H1, StatsLedger.of(stats).slice(StatsWindow.H1.startMs(now, now)));
+				break;
+			case "stats-loss":
+				panel.showStats(StatsWindow.H12, new StatsView(-12_400, 4, 376_000));
+				break;
+			case "stats-even":
+				panel.showStats(StatsWindow.H24, new StatsView(0, 2, 10_000));
+				break;
+			case "stats-no-cost":
+				panel.showStats(StatsWindow.SESSION, new StatsView(1_250, 1, 0));
+				break;
+			case "stats-large":
+				panel.showStats(StatsWindow.ALL, new StatsView(12_345_678_901L, 121_344, 2_000_000_000_000L));
+				break;
+			case "stats-empty":
+				panel.showStats(StatsWindow.W1, StatsLedger.empty().slice(0));
+				break;
+			case "stats-unavailable":
+				panel.showStatsUnavailable(StatsWindow.SESSION);
+				panel.showPortfolioUnreachable();
+				break;
+			case "stats-offline":
+				panel.showPortfolioUnreachable();
+				break;
+			case "stats-pending":
+				break;
+			default:
+				throw new IllegalArgumentException("Unknown Stats mode " + mode);
+		}
 	}
 
 	private static SessionView sessionView(String state)
 	{
-		String device = "6f1c1a3e-7d0b-4f0e-9a43-0c6f7a1d2b55";
 		switch (state)
 		{
+			case "missing":
+				return SessionViews.noOrigin();
+			case "invalid":
+				return SessionViews.invalid("Use an https:// server address.");
+			case "preparing":
+				return SessionViews.awaiting(null);
+			case "finishing":
+				return SessionViews.of(SessionView.Phase.FINISHING, SessionView.Outcome.NONE);
+			case "signed-out":
+				return SessionViews.of(SessionView.Phase.RECONNECT_REQUIRED, SessionView.Outcome.LOGGED_OUT);
+			case "protocol":
+				return SessionViews.of(SessionView.Phase.UNREACHABLE, SessionView.Outcome.PROTOCOL_FAILED);
 			case "approve":
 				return SessionViews.awaiting("https://flip.example/api/auth/authorize?response_type=code&client_id=flip-runelite");
 			case "connected":
 				return SessionViews.bound(SessionView.Phase.CONNECTED, "Op Alpha", PluginIdentity.AccountStatus.ACTIVE,
-					device, null);
+					DEVICE, null);
 			case "device":
 				return SessionViews.bound(SessionView.Phase.DEVICE_CHANGED, "Op Alpha",
-					PluginIdentity.AccountStatus.ACTIVE, device, "0b9e5d1c-3f2a-4c7d-8e61-5a4b3c2d1e0f");
+					PluginIdentity.AccountStatus.ACTIVE, DEVICE, "0b9e5d1c-3f2a-4c7d-8e61-5a4b3c2d1e0f");
 			case "paused":
 				return SessionViews.bound(SessionView.Phase.PAUSED, "Op Alpha", PluginIdentity.AccountStatus.PENDING,
-					device, null);
+					DEVICE, null);
 			case "reconnect":
 				return SessionViews.of(SessionView.Phase.RECONNECT_REQUIRED, SessionView.Outcome.EXPIRED);
 			case "resuming":
@@ -211,30 +420,10 @@ public class PanelPreview
 			case "storage":
 				return SessionViews.storageFailed(SessionView.Phase.RECONNECT_REQUIRED,
 					"The connections folder is not private to you. Delete it, then reconnect.");
+			case "connect":
+				return SessionViews.of(SessionView.Phase.DISCONNECTED, SessionView.Outcome.NONE);
 			default:
-				return SessionViews.of(SessionView.Phase.DISCONNECTED, SessionView.Outcome.DENIED);
+				throw new IllegalArgumentException("Unknown session mode " + state);
 		}
-	}
-
-	private static void layoutDeep(Component c)
-	{
-		if (c instanceof Container)
-		{
-			Container container = (Container) c;
-			container.doLayout();
-			for (Component child : container.getComponents())
-			{
-				layoutDeep(child);
-			}
-		}
-	}
-
-	private static com.qualityflippingalgorithm.api.CharacterAccess previewAccess(String state, String reason, String notice)
-	{
-		return new Gson().fromJson("{\"character_id\":\"preview\",\"display_label\":\"Alt\",\"access\":\"active\","
-			+ "\"slot_capacity\":3,\"access_decision\":{\"state\":\"" + state + "\",\"reason\":"
-			+ (reason == null ? "null" : "\"" + reason + "\"") + ",\"reassignment_deadline_ms\":null},"
-			+ "\"billing_notice\":" + notice + ",\"allowance\":null}",
-			com.qualityflippingalgorithm.api.CharacterDetection.Character.class).currentAccess();
 	}
 }

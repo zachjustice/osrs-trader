@@ -50,6 +50,8 @@ public class ItemQuote
 
 	// Set only by a personal Quote's copy; the anonymous route sends none.
 	private transient List<String> capacityReasons = Collections.emptyList();
+	@Nullable
+	private transient Double scoredAt;
 
 	// Same meaning as ShortlistItem's own fields of the same names -- see
 	// that class's field comments.
@@ -106,6 +108,7 @@ public class ItemQuote
 		copy.score = quote.getScore();
 		copy.rejected = quote.getRejected();
 		copy.capacityReasons = quote.getCapacityReasons();
+		copy.scoredAt = quote.getScoreGeneratedAtMs() / 1000.0;
 		copy.instaBuy = quote.getInstaBuy();
 		copy.instaSell = quote.getInstaSell();
 		copy.lastBuyPrice = quote.getLastBuyPrice();
@@ -113,6 +116,13 @@ public class ItemQuote
 		copy.fullQty = quote.getFullQty();
 		copy.remainingBuyLimit = (int) Math.min(Integer.MAX_VALUE, quote.getRemainingBuyLimit());
 		return copy;
+	}
+
+	/** Score time in Unix seconds, available on authenticated Quotes only. */
+	@Nullable
+	public Double scoredAt()
+	{
+		return scoredAt;
 	}
 
 	public int getItemId()

@@ -92,6 +92,24 @@ class TradeView
 		this.capacityReasons = CapacityReason.parse(capacityReasons);
 	}
 
+	/** The funded quantity can be smaller than the proposal. The product can exceed one stack. */
+	@Nullable
+	Long totalCost()
+	{
+		return buy == null || qty == null ? null : (long) buy * qty;
+	}
+
+	@Nullable
+	Double roi()
+	{
+		return netUnit == null || buy == null || buy <= 0 ? null : netUnit / buy;
+	}
+
+	boolean hasSummary()
+	{
+		return buy != null || sell != null || qty != null || eProfit != null;
+	}
+
 	@Nullable
 	private static Long breakEvenBasis(@Nullable Long heldBuyPrice, @Nullable Integer cardBuyPrice)
 	{

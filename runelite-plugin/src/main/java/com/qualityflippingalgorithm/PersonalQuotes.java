@@ -8,6 +8,7 @@ import com.qualityflippingalgorithm.api.TransportException;
 import com.qualityflippingalgorithm.auth.PluginSession;
 import com.qualityflippingalgorithm.auth.Scheduler;
 import com.qualityflippingalgorithm.auth.SessionAuthorization;
+import com.qualityflippingalgorithm.auth.SessionView;
 import java.io.IOException;
 import java.time.Clock;
 import java.time.Duration;
@@ -17,7 +18,6 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
-import com.qualityflippingalgorithm.api.CharacterAccess;
 import java.util.concurrent.Executor;
 import javax.annotation.Nullable;
 import org.slf4j.Logger;
@@ -58,7 +58,13 @@ import org.slf4j.LoggerFactory;
  * #get} keeps answering with the last good Quote for that item and horizon
  * within the same effective personal context. A change in gold, free Slots,
  * active Offers or accepted history drops that fallback along with old flights.
+ * A balance change retires the old context immediately, including replies
+ * already waiting on the EDT. The next normal lookup supplies the new balance.
  * A null result means no good Quote is known for the current context.
+ * The Sidebar checks {@link #isCurrent} before presenting a cached price as
+ * updated, including while the Account is waiting for its next request.
+ * A highlighter can be first to read an expired price. Notify the Sidebar
+ * once per expired Quote, even if the Account quota defers its refresh.
  *
  * <b>Isolation.</b> {@link #reset} drops the cache and every reply in flight
  * (a tier change, or the Sidebar dropping its showing session), and calls
@@ -74,8 +80,9 @@ import org.slf4j.LoggerFactory;
  * <b>Advice mode.</b> The plugin's {@link AdviceMode} decides which Quotes
  * serve, so the Sidebar and every highlighter agree on it. Every reply
  * reports its access and whether the Free allowance is spent through
- * {@link Listener#onAnswer}, where the plugin accepts it only when no newer
- * answer has applied. A Quote serves only while the mode is the kind its
+ * {@link Listener#onAnswer}. Only a newer answer can change access. A sale
+ * can also update independently of other items in the same sell-only period.
+ * A Quote serves only while the mode is the kind its
  * reply stated (buy plan under {@link AdviceMode.Kind#BUY}, sell-only under
  * {@link AdviceMode.Kind#SELL_ONLY}, nothing under
  * {@link AdviceMode.Kind#INACTIVE}). A Quote or reply in flight asked before
@@ -105,11 +112,10 @@ import org.slf4j.LoggerFactory;
  * any thread (the highlighters read on the client thread, the Sidebar on the
  * EDT); all state is under one lock, and no call out runs while a reply
  * waits for it. {@link Listener} calls run on the {@code ui} executor, after
- * the state they report is in place, if the game-context generation has not
- * been retired since the request. Nothing here reads the game client or
- * touches a Grand Exchange prompt: a Quote only ever changes what the Sidebar
- * and the highlighters show, and Fill stays direct-action-only
- * (ADR-0004).
+ * the state they report is in place, while the game context, tier and session
+ * binding that asked for the Quote are still current. Nothing here reads
+ * the game client or touches a Grand Exchange prompt. A Quote changes what
+ * the Sidebar and highlighters show. Fill stays direct-action-only (ADR-0004).
  */
 public final class PersonalQuotes
 {
@@ -142,13 +148,18 @@ public final class PersonalQuotes
 		/** A reply was applied, or a call ended without one: draw again from {@link #get}. */
 		void onChanged();
 
-		/**
-		 * A reply stated the Character's access (null when it named none) and
-		 * whether the Free allowance is spent. {@code resetAtMs} is when the
-		 * Usage window ends, null when unknown. Accept it only when it is newer
-		 * than every answer applied.
-		 */
-		default void onAnswer(@Nullable CharacterAccess access, boolean exhausted, @Nullable Long resetAtMs, long revision)
+		/** A caller is using the last good price while it waits for a new Quote. */
+		default void onQuoteExpired(int itemId)
+		{
+		}
+
+		/** The current answer includes any sell guidance for this item. Ignore older access revisions. */
+		default void onAnswer(PersonalQuote quote, long revision)
+		{
+		}
+
+		/** A failure belongs to the requested item even when a different Quote restores service. */
+		default void onPriceFailed(int itemId, long revision)
 		{
 		}
 
@@ -185,6 +196,8 @@ public final class PersonalQuotes
 	private final Supplier<AdviceMode> mode;
 
 	private final Object lock = new Object();
+	/** A cache reset, including a change of gold, retires even a reply already in the UI queue. */
+	private volatile long resetGeneration;
 	private String binding;
 	private final Map<Key, Entry> entries = new HashMap<>();
 	private final Map<Slot, Entry> lastGood = new HashMap<>();
@@ -249,7 +262,7 @@ public final class PersonalQuotes
 			}
 			retire(advice.since());
 			Entry hit = entries.get(key);
-			if (hit != null && now - hit.fetchedAtMs < TTL_MS && !hit.servesUnder(advice))
+			if (hit != null && !hit.servesUnder(advice))
 			{
 				if (advice.accepts(hit.revision))
 				{
@@ -260,12 +273,18 @@ public final class PersonalQuotes
 				entries.remove(key);
 				hit = null;
 			}
-			if (hit != null && now - hit.fetchedAtMs < TTL_MS)
+			if (hit != null)
 			{
 				return hit.quote;
 			}
 			Entry good = lastGood.get(slot);
 			ItemQuote fallback = good != null && good.servesUnder(advice) ? good.quote : null;
+			if (fallback != null && !good.expiryReported)
+			{
+				// Redrawing the open offer reads the same fallback. Only the first read notifies.
+				good.expiryReported = true;
+				deliver(auth, deliveryGeneration(), () -> listener.onQuoteExpired(itemId));
+			}
 			FlipApiClient.QuoteProblem problem = FlipApiClient.quoteProblem(itemId, horizonMinutes,
 				context.gold(), context.freeSlots());
 			if (problem != null)
@@ -313,6 +332,35 @@ public final class PersonalQuotes
 		}
 	}
 
+	/** Test the exact displayed answer, since another reply can land between lookup and display. */
+	boolean isCurrent(ItemQuote quote, int horizonMinutes)
+	{
+		synchronized (lock)
+		{
+			Entry last = lastGood.get(new Slot(quote.getItemId(), horizonMinutes));
+			return last != null && last.quote == quote && last.fresh(clock.millis()) && last.servesUnder(mode.get());
+		}
+	}
+
+	/** A previous Quote can still be shown after a failed refresh. Only its own success verifies it. */
+	@Nullable
+	Failure lastFailure(int itemId, int horizonMinutes)
+	{
+		synchronized (lock)
+		{
+			return failures.get(new Slot(itemId, horizonMinutes));
+		}
+	}
+
+	/** Unlike a tier change, a coin change alone must not cause another request. */
+	void balanceChanged()
+	{
+		synchronized (lock)
+		{
+			dropCache();
+		}
+	}
+
 	/** Drops every cached Quote and every reply in flight: a tier change, or the Sidebar's showing session ending. */
 	public void reset()
 	{
@@ -340,7 +388,7 @@ public final class PersonalQuotes
 			return;
 		}
 		long revision = accessRevision.getAsLong();
-		long generation = contextGeneration.getAsLong();
+		long generation = deliveryGeneration();
 		askedAt.put(key, revision);
 		LiveContext live = key.context;
 		api.fetchQuote(auth.credential(), key.itemId, key.horizonMinutes, live.gold(), live.freeSlots(), live.activeOffers(),
@@ -381,11 +429,11 @@ public final class PersonalQuotes
 				failures.remove(key.slot());
 			}
 		}
-		CharacterAccess access = quote.currentAccess();
-		Long resetAtMs = quote.allowance() == null ? null : quote.allowance().windowEndMs();
-		deliver(generation, () -> listener.onAnswer(access, quote.isExhausted(), resetAtMs, revision));
-		deliver(generation, listener::onChanged);
-		deliver(generation, listener::onAvailable);
+		deliver(auth, generation, () -> {
+			listener.onAnswer(quote, revision);
+			listener.onChanged();
+			listener.onAvailable();
+		});
 	}
 
 	private void refused(SessionAuthorization auth, Key key, FetchState.Ticket flight, IOException failure, long revision, long generation)
@@ -399,9 +447,18 @@ public final class PersonalQuotes
 		{
 			session.reportForbidden(auth);
 		}
-		boolean unreachable = false;
+		Failure failed = null;
+		boolean limited = transport != null && transport.kind() == TransportException.Kind.RATE_LIMITED;
 		synchronized (lock)
 		{
+			if (limited)
+			{
+				// The limit belongs to the issuing Account, even if renewal has
+				// retired this reply. Install it before a redraw can ask again.
+				Quota account = quotaFor(auth);
+				account.suppressedUntilMs = Math.max(account.suppressedUntilMs,
+					saturatingAdd(clock.millis(), retryAfterMs(transport)));
+			}
 			if (!settle(key, flight, auth, generation))
 			{
 				return;
@@ -411,29 +468,27 @@ public final class PersonalQuotes
 				long now = clock.millis();
 				if (transport == null)
 				{
-					unreachable = true;
-					holdBack(key, saturatingAdd(now, FAILURE_COOLDOWN_MS), Failure.UNREACHABLE);
+					failed = Failure.UNREACHABLE;
+					holdBack(key, saturatingAdd(now, FAILURE_COOLDOWN_MS), failed);
 				}
 				else
 				{
 					switch (transport.kind())
 					{
-						case RATE_LIMITED:
-							quota.suppressedUntilMs = Math.max(quota.suppressedUntilMs,
-								saturatingAdd(now, retryAfterMs(transport)));
-							break;
 						case UNAVAILABLE:
 						case SERVER:
-							unreachable = true;
-							holdBack(key, saturatingAdd(now, FAILURE_COOLDOWN_MS), Failure.UNREACHABLE);
+							failed = Failure.UNREACHABLE;
+							holdBack(key, saturatingAdd(now, FAILURE_COOLDOWN_MS), failed);
 							break;
+						case RATE_LIMITED:
 						case AUTHENTICATION:
 						case SCOPE:
-							// The session has stopped personal traffic; nothing more to ask.
+							// The Account deadline or session already controls the next request.
 							break;
 						default:
 							log.warn("personal quote refused: {}", transport.kind());
-							holdBack(key, saturatingAdd(now, TTL_MS), Failure.REFUSED);
+							failed = Failure.REFUSED;
+							holdBack(key, saturatingAdd(now, TTL_MS), failed);
 							break;
 					}
 				}
@@ -442,7 +497,7 @@ public final class PersonalQuotes
 		if (transport != null && transport.kind() == TransportException.Kind.CHARACTER_INACTIVE)
 		{
 			CharacterDetection.Character character = transport.character();
-			deliver(generation, () -> {
+			deliver(auth, generation, () -> {
 				if (listener.onInactive(character, revision))
 				{
 					synchronized (lock)
@@ -457,18 +512,29 @@ public final class PersonalQuotes
 			});
 			return;
 		}
-		deliver(generation, listener::onChanged);
-		if (unreachable)
+		// A rate-limited sale also lacks a verified price, without a transport outage.
+		if (failed != null || limited)
 		{
-			deliver(generation, listener::onUnavailable);
+			deliver(auth, generation, () -> listener.onPriceFailed(key.itemId, revision));
+		}
+		deliver(auth, generation, listener::onChanged);
+		if (failed == Failure.UNREACHABLE)
+		{
+			deliver(auth, generation, listener::onUnavailable);
 		}
 	}
 
-	/** A reply that has already been queued still belongs to the game context that asked for it. */
-	private void deliver(long generation, Runnable callback)
+	/** Both counters only advance. A reset in either scope invalidates earlier replies. */
+	private long deliveryGeneration()
+	{
+		return contextGeneration.getAsLong() + resetGeneration;
+	}
+
+	/** A logout can happen between receipt and EDT delivery. An in-place renewal keeps the binding. */
+	private void deliver(SessionAuthorization auth, long generation, Runnable callback)
 	{
 		ui.execute(() -> {
-			if (contextGeneration.getAsLong() == generation)
+			if (deliveryGeneration() == generation && session.isCurrentBinding(auth))
 			{
 				callback.run();
 			}
@@ -483,7 +549,14 @@ public final class PersonalQuotes
 		{
 			return false;
 		}
-		return session.isCurrent(auth) && contextGeneration.getAsLong() == generation;
+		if (!session.isCurrent(auth))
+		{
+			// A redraw during renewal may have found this flight still out.
+			// Let the same view ask again now that the item is free.
+			deliver(auth, generation, listener::onChanged);
+			return false;
+		}
+		return deliveryGeneration() == generation;
 	}
 
 	private boolean anyInFlight()
@@ -553,7 +626,7 @@ public final class PersonalQuotes
 	/** A new binding drops Quotes; the origin and Account retain their shared quota. */
 	private void bind(SessionAuthorization auth)
 	{
-		String now = auth.origin().url() + "|" + auth.identity().userId() + "|" + auth.identity().deviceId();
+		String now = SessionView.displayBinding(auth);
 		if (Objects.equals(now, binding))
 		{
 			return;
@@ -561,16 +634,22 @@ public final class PersonalQuotes
 		boolean first = binding == null;
 		binding = now;
 		dropCache();
-		String account = auth.origin().url() + "|" + auth.identity().userId();
-		quota = quotas.computeIfAbsent(account, ignored -> new Quota(clock.millis()));
+		quota = quotaFor(auth);
 		if (!first)
 		{
 			log.debug("personal quotes restarted for a new binding");
 		}
 	}
 
+	private Quota quotaFor(SessionAuthorization auth)
+	{
+		String account = auth.origin().url() + "|" + auth.identity().userId();
+		return quotas.computeIfAbsent(account, ignored -> new Quota(clock.millis()));
+	}
+
 	private void dropCache()
 	{
+		resetGeneration++;
 		liveContext = null;
 		entries.clear();
 		lastGood.clear();
@@ -622,7 +701,7 @@ public final class PersonalQuotes
 		Iterator<Entry> it = entries.values().iterator();
 		while (it.hasNext())
 		{
-			if (now - it.next().fetchedAtMs >= TTL_MS)
+			if (!it.next().fresh(now))
 			{
 				it.remove();
 			}
@@ -715,6 +794,7 @@ public final class PersonalQuotes
 		final long revision;
 		/** Its reply said the Free allowance is spent: no buy plan. */
 		final boolean exhausted;
+		boolean expiryReported;
 
 		Entry(ItemQuote quote, long fetchedAtMs, long revision, boolean exhausted)
 		{
@@ -722,6 +802,11 @@ public final class PersonalQuotes
 			this.fetchedAtMs = fetchedAtMs;
 			this.revision = revision;
 			this.exhausted = exhausted;
+		}
+
+		boolean fresh(long now)
+		{
+			return now - fetchedAtMs < TTL_MS;
 		}
 
 		boolean servesUnder(AdviceMode advice)

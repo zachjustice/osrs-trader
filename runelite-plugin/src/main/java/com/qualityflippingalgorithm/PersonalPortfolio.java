@@ -6,6 +6,7 @@ import com.qualityflippingalgorithm.api.LastBuyPrice;
 import com.qualityflippingalgorithm.api.TransportException;
 import com.qualityflippingalgorithm.auth.PluginSession;
 import com.qualityflippingalgorithm.auth.SessionAuthorization;
+import com.qualityflippingalgorithm.auth.SessionView;
 import com.qualityflippingalgorithm.auth.Scheduler;
 import com.qualityflippingalgorithm.ui.StatsLedger;
 import java.io.IOException;
@@ -50,6 +51,8 @@ import org.slf4j.LoggerFactory;
  * StatsLedger}; a range is then a search over it, so a change of range makes
  * no request. A refresh asked for while one is in flight runs again when it
  * settles, because the answer in flight may predate the offer that caused it.
+ * The Sidebar takes the ledger and the state of both reads in one
+ * {@link #snapshot}. A failed last buy affects the Offline notice only.
  *
  * <b>Isolation.</b> {@link #reset} drops the cache, the ledger and every reply
  * in flight; so does a change of bound origin, Account or Linked device seen
@@ -67,8 +70,9 @@ import org.slf4j.LoggerFactory;
  * out). 503, any other 5xx, a 429 and a network failure keep the last good
  * display, ask again no sooner than {@link #FAILURE_COOLDOWN_MS} (or the
  * Retry-After) later, and call {@link Listener#onUnavailable}. Flips schedules
- * its own retry at that deadline; any other
- * refusal is not asked again for the same item until a reset.
+ * its own retry at that deadline. Other Flips refusals show the same notice
+ * until the next successful read without scheduling a retry. Other last-buy
+ * refusals wait for a reset.
  *
  * <b>Threads.</b> Every method is safe from any thread (the highlighters read
  * on the client thread, the Sidebar on the EDT); state is under one lock and
@@ -113,7 +117,8 @@ public final class PersonalPortfolio
 
 	private final Map<Integer, LastBuy> lastBuys = new HashMap<>();
 
-	private StatsLedger ledger = StatsLedger.empty();
+	@Nullable
+	private StatsLedger ledger;
 	private final FetchState flips = new FetchState();
 	private Scheduler.Cancellable flipsRetry;
 
@@ -189,7 +194,44 @@ public final class PersonalPortfolio
 	{
 		synchronized (lock)
 		{
-			return ledger;
+			return ledger == null ? StatsLedger.empty() : ledger;
+		}
+	}
+
+	/** One consistent read for the Stats figures and the Portfolio warning. */
+	static final class Snapshot
+	{
+		enum State { PENDING, UNAVAILABLE, CURRENT, STALE }
+
+		final State state;
+		@Nullable final StatsLedger ledger;
+		private final boolean lastBuyFailed;
+
+		private Snapshot(@Nullable StatsLedger ledger, boolean flipsFailed, boolean lastBuyFailed)
+		{
+			this.ledger = ledger;
+			this.lastBuyFailed = lastBuyFailed;
+			if (ledger == null)
+			{
+				state = flipsFailed ? State.UNAVAILABLE : State.PENDING;
+			}
+			else
+			{
+				state = flipsFailed ? State.STALE : State.CURRENT;
+			}
+		}
+
+		boolean offline()
+		{
+			return lastBuyFailed || state == State.UNAVAILABLE || state == State.STALE;
+		}
+	}
+
+	Snapshot snapshot()
+	{
+		synchronized (lock)
+		{
+			return new Snapshot(ledger, flips.failed(), lastBuys.values().stream().anyMatch(LastBuy::failed));
 		}
 	}
 
@@ -219,7 +261,7 @@ public final class PersonalPortfolio
 	public void evidenceAccepted(SessionAuthorization source)
 	{
 		SessionAuthorization auth = session.authorization();
-		if (auth == null || !bindingKey(auth).equals(bindingKey(source)))
+		if (auth == null || !SessionView.displayBinding(auth).equals(SessionView.displayBinding(source)))
 		{
 			return;
 		}
@@ -384,16 +426,14 @@ public final class PersonalPortfolio
 	private void flipsRefused(SessionAuthorization auth, long sent, FetchState.Ticket ticket, IOException failure)
 	{
 		report(auth, failure);
-		boolean unreachable;
 		synchronized (lock)
 		{
-			if (!settleFlips(auth, ticket))
+			if (!settleFlips(auth, ticket) || isSessionStop(failure))
 			{
 				return;
 			}
 			long until = holdUntil(clock.millis(), failure);
-			unreachable = until != Long.MAX_VALUE;
-			if (unreachable)
+			if (until != Long.MAX_VALUE)
 			{
 				flips.fail(until);
 				if (flipsRetry != null)
@@ -413,15 +453,14 @@ public final class PersonalPortfolio
 					refreshFlips();
 				}, Duration.ofMillis(Math.max(0, until - clock.millis())));
 			}
-			if (!unreachable && !isSessionStop(failure))
+			else
 			{
+				// Mark the display stale without delaying the next event-driven refresh.
+				flips.fail(0);
 				log.warn("flips refused: {}", failure.getClass().getSimpleName());
 			}
 		}
-		if (unreachable)
-		{
-			notifyAvailability(auth, sent);
-		}
+		notifyAvailability(auth, sent);
 	}
 
 	private void notifyAvailability(SessionAuthorization auth, long sent)
@@ -434,7 +473,7 @@ public final class PersonalPortfolio
 				{
 					return;
 				}
-				unavailable = flips.failed() || lastBuys.values().stream().anyMatch(LastBuy::failed);
+				unavailable = snapshot().offline();
 			}
 			if (unavailable)
 			{
@@ -554,14 +593,9 @@ public final class PersonalPortfolio
 	}
 
 	/** A new origin, Account or Linked device drops everything held for the old one. */
-	private static String bindingKey(SessionAuthorization auth)
-	{
-		return auth.origin().url() + "|" + auth.identity().userId() + "|" + auth.identity().deviceId();
-	}
-
 	private void bind(SessionAuthorization auth)
 	{
-		String now = bindingKey(auth);
+		String now = SessionView.displayBinding(auth);
 		if (Objects.equals(now, binding))
 		{
 			return;
@@ -574,7 +608,7 @@ public final class PersonalPortfolio
 	{
 		epoch++;
 		lastBuys.clear();
-		ledger = StatsLedger.empty();
+		ledger = null;
 		flips.reset();
 		if (flipsRetry != null)
 		{

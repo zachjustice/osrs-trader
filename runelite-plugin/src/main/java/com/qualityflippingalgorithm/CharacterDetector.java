@@ -8,9 +8,11 @@ import com.qualityflippingalgorithm.api.TransportException;
 import com.qualityflippingalgorithm.auth.PluginSession;
 import com.qualityflippingalgorithm.auth.Scheduler;
 import com.qualityflippingalgorithm.auth.SessionAuthorization;
+import com.qualityflippingalgorithm.auth.SessionView;
 import java.io.IOException;
 import java.time.Duration;
 import java.util.concurrent.Executor;
+import java.util.function.LongSupplier;
 import javax.annotation.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -25,6 +27,8 @@ import org.slf4j.LoggerFactory;
  * connected, else as soon as one is ({@link #sessionChanged}). Each
  * observation is answered once per bound origin, Account and Linked device: a
  * renewal of the same binding sends nothing, another binding sends it again.
+ * A pause ends display authorization, so even automatic recovery of the
+ * same binding must verify the Character again.
  * {@link #logout} (the game's login screen) forgets it. The website can change
  * an answered observation's link or access (confirming the Character,
  * assigning it a slot) without the game noticing, so {@link #refresh} asks
@@ -39,17 +43,20 @@ import org.slf4j.LoggerFactory;
  * say for themselves when it has none. A new observation, logout or binding
  * clears it first, so nothing is sent under the previous login. A refresh
  * keeps the card and the scoped Character until its answer replaces them,
- * and a refresh that fails changes neither: the operator keeps the last good
- * answer. The
- * request's {@code toString} omits the account hash, so nothing here can log
- * it.
+ * and a failed check signals an outage while retaining the last good
+ * answer. A response becomes the Portfolio target only on delivery to
+ * the Sidebar. A second refresh can retire it in the UI queue. The
+ * access revision dates from dispatch so a slow refresh cannot override
+ * newer advice for the same Character. The request's {@code toString} omits
+ * the account hash, so nothing here can log it.
  *
  * <b>Failures.</b> 401 goes to {@link PluginSession#reportUnauthorized} and
  * 403 to {@link PluginSession#reportForbidden}; the next connected view sends
- * the observation again. A 429, 503, other 5xx or network failure retries
- * after its Retry-After or {@link #RETRY_DELAY_MS}, at most
- * {@link #MAX_ATTEMPTS} sends per observation. Any other refusal is not
- * retried: the same observation would be refused again.
+ * the observation again. A 429 holds even a manual check until Retry-After
+ * (or {@link #RETRY_DELAY_MS} when absent). A network failure or 5xx
+ * schedules the default delay but allows an immediate manual check.
+ * Automatic attempts stop at {@link #MAX_ATTEMPTS}. Any other refusal
+ * waits for a manual check or a new observation.
  *
  * <b>Send state.</b> One {@link Send} value owns the current flight and the
  * retry deadline: ready (nothing out, waiting for a bearer), sending,
@@ -74,8 +81,18 @@ public final class CharacterDetector
 	/** Receives the card's Character on {@code ui}. */
 	public interface Listener
 	{
-		/** The answer and its verified binding, or both null when the card should name none. */
-		void onDetection(@Nullable CharacterDetection detection, @Nullable String checkedBinding);
+		/** Retire the old display and close its personal gate before changing the Portfolio target. */
+		default void beforeDetection(CharacterDetection detection)
+		{
+		}
+
+		/** A check failed for the current observation. Keep any earlier answer. */
+		default void onUnavailable()
+		{
+		}
+
+		/** The answer and binding, or both null to clear the card. Order access by send time. */
+		void onDetection(@Nullable CharacterDetection detection, @Nullable String checkedBinding, long revision);
 	}
 
 	private final FlipApiClient api;
@@ -83,14 +100,17 @@ public final class CharacterDetector
 	private final Executor ui;
 	private final Scheduler scheduler;
 	private final Listener listener;
+	private final LongSupplier accessRevision;
 
 	private enum Phase
 	{
 		/** Nothing out; sends once a bearer allows. Also where a 401 or 403 leaves it for the next connected view. */
 		READY,
 		SENDING,
-		/** Waits for its retry timer; nothing else sends. */
+		/** A manual check can replace the automatic retry. */
 		BACKOFF,
+		/** Even a manual check waits for the server's deadline. */
+		RATE_LIMITED,
 		/** Answered, refused for good or out of attempts, until the next reset. */
 		SETTLED
 	}
@@ -99,7 +119,7 @@ public final class CharacterDetector
 	private static final class Send
 	{
 		final Phase phase;
-		/** The timer that ends a {@link Phase#BACKOFF}. */
+		/** The timer that releases a backoff or rate limit. */
 		@Nullable
 		Scheduler.Cancellable retry;
 
@@ -114,7 +134,7 @@ public final class CharacterDetector
 	private CharacterDetectionRequest observed;
 	/** The binding the observation was last sent under; another one sends it again. */
 	private long bindingEpoch = -1;
-	/** Replaced by every transition; every new observation, logout, binding and refresh resets it to ready. */
+	/** A new observation, logout or binding retires the previous send and its timer. */
 	private Send state = new Send(Phase.READY);
 	private int attempts;
 	/** Invalidates queued UI deliveries when the observation or binding is retired. */
@@ -123,8 +143,9 @@ public final class CharacterDetector
 	private Runnable refreshSuccess;
 
 	public CharacterDetector(FlipApiClient api, PluginSession session, Executor ui, Scheduler scheduler,
-		Listener listener)
+		LongSupplier accessRevision, Listener listener)
 	{
+		this.accessRevision = accessRevision;
 		this.api = api;
 		this.session = session;
 		this.ui = ui;
@@ -142,7 +163,7 @@ public final class CharacterDetector
 			restart();
 			if (!sameCharacter)
 			{
-				show(null);
+				clearDisplay();
 			}
 			send();
 		}
@@ -168,6 +189,14 @@ public final class CharacterDetector
 			{
 				return;
 			}
+			if (state.phase == Phase.RATE_LIMITED)
+			{
+				// Start the latest requested check at the existing deadline, even
+				// if the last automatic attempt used up the previous budget.
+				attempts = 0;
+				refreshSuccess = success;
+				return;
+			}
 			reset();
 			refreshSuccess = success;
 			send();
@@ -181,7 +210,16 @@ public final class CharacterDetector
 		{
 			observed = null;
 			restart();
-			show(null);
+			clearDisplay();
+		}
+	}
+
+	/** Keep the login observation for recovery, but retire the previous answer. */
+	void paused()
+	{
+		synchronized (lock)
+		{
+			restart();
 		}
 	}
 
@@ -209,13 +247,8 @@ public final class CharacterDetector
 		{
 			bindingEpoch = auth.bindingEpoch();
 			restart();
-			show(null);
+			clearDisplay();
 		}
-	}
-
-	private static String bindingOf(SessionAuthorization auth)
-	{
-		return auth.origin() + "|" + auth.identity().userId() + "|" + auth.identity().deviceId();
 	}
 
 	private void send()
@@ -231,6 +264,7 @@ public final class CharacterDetector
 			return;
 		}
 		CharacterDetectionRequest request = observed;
+		long revision = accessRevision.getAsLong();
 		Send sent = new Send(Phase.SENDING);
 		state = sent;
 		attempts++;
@@ -241,7 +275,7 @@ public final class CharacterDetector
 				@Override
 				public void onSuccess(CharacterDetection detection)
 				{
-					received(auth, sent, detection);
+					received(auth, sent, detection, revision);
 				}
 
 				@Override
@@ -254,11 +288,12 @@ public final class CharacterDetector
 		catch (IllegalArgumentException e)
 		{
 			state = new Send(Phase.SETTLED);
+			deliver(auth, listener::onUnavailable);
 			log.warn("character detection not sent: {}", e.getMessage());
 		}
 	}
 
-	private void received(SessionAuthorization auth, Send sent, CharacterDetection answer)
+	private void received(SessionAuthorization auth, Send sent, CharacterDetection answer, long revision)
 	{
 		synchronized (lock)
 		{
@@ -268,26 +303,22 @@ public final class CharacterDetector
 			}
 			if (!session.isCurrent(auth))
 			{
-				// A renewal replaced the bearer; ask again under the successor.
-				attempts--;
-				state = new Send(Phase.READY);
-				send();
+				retryWithSuccessor();
 				return;
 			}
 			state = new Send(Phase.SETTLED);
-			if (answer.character() != null)
-			{
-				api.setDetectedCharacter(new DetectedCharacter(answer.character().characterId(), observed.recordingKey()));
-			}
-			else
-			{
-				// A refresh found the link gone; nothing may stay scoped to it.
-				api.clearDetectedCharacter();
-			}
 			Runnable refreshed = refreshSuccess;
 			refreshSuccess = null;
-			show(answer, auth, refreshed);
+			show(answer, auth, refreshed, revision);
 		}
+	}
+
+	/** A superseded request cannot settle this observation. Wait for the connected view if necessary. */
+	private void retryWithSuccessor()
+	{
+		attempts--;
+		state = new Send(Phase.READY);
+		send();
 	}
 
 	private void refused(SessionAuthorization auth, Send sent, IOException failure)
@@ -299,26 +330,36 @@ public final class CharacterDetector
 			{
 				return;
 			}
-			if (isSessionStop(failure))
-			{
-				// The session renews or pauses; its next connected view asks again.
-				attempts--;
-				state = new Send(Phase.READY);
-				return;
-			}
 			long delay = retryDelayMs(failure);
+			if (isSessionStop(failure) || !session.isCurrent(auth))
+			{
+				if (delay < 0)
+				{
+					retryWithSuccessor();
+					return;
+				}
+				// Keep the deadline, including Retry-After, without reporting a
+				// superseded request as an outage of the renewed connection.
+				attempts--;
+			}
+			else
+			{
+				deliver(auth, listener::onUnavailable);
+			}
 			if (delay < 0)
 			{
 				state = new Send(Phase.SETTLED);
 				log.warn("character detection refused: {}", failure.getClass().getSimpleName());
 				return;
 			}
-			if (attempts >= MAX_ATTEMPTS)
+			boolean limited = failure instanceof TransportException
+				&& ((TransportException) failure).kind() == TransportException.Kind.RATE_LIMITED;
+			if (attempts >= MAX_ATTEMPTS && !limited)
 			{
 				state = new Send(Phase.SETTLED);
 				return;
 			}
-			Send backoff = new Send(Phase.BACKOFF);
+			Send backoff = new Send(limited ? Phase.RATE_LIMITED : Phase.BACKOFF);
 			state = backoff;
 			backoff.retry = scheduler.schedule(() -> {
 				synchronized (lock)
@@ -327,7 +368,7 @@ public final class CharacterDetector
 					{
 						return;
 					}
-					state = new Send(Phase.READY);
+					state = new Send(attempts >= MAX_ATTEMPTS ? Phase.SETTLED : Phase.READY);
 					send();
 				}
 			}, Duration.ofMillis(delay));
@@ -400,28 +441,48 @@ public final class CharacterDetector
 		attempts = 0;
 	}
 
-	private void show(@Nullable CharacterDetection detection)
+	private void clearDisplay()
 	{
-		show(detection, null, null);
+		show(null, null, null, accessRevision.getAsLong());
 	}
 
 	private void show(@Nullable CharacterDetection detection, @Nullable SessionAuthorization checked,
-		@Nullable Runnable refreshed)
+		@Nullable Runnable refreshed, long revision)
+	{
+		String checkedBinding = checked == null ? null : SessionView.displayBinding(checked);
+		deliver(checked, () -> {
+			if (detection != null)
+			{
+				// The same guard must protect both the label and the target of personal requests.
+				listener.beforeDetection(detection);
+				if (detection.character() == null)
+				{
+					api.clearDetectedCharacter();
+				}
+				else
+				{
+					api.setDetectedCharacter(new DetectedCharacter(
+						detection.character().characterId(), observed.recordingKey()));
+				}
+			}
+			if (refreshed != null)
+			{
+				refreshed.run();
+			}
+			listener.onDetection(detection, checkedBinding, revision);
+		});
+	}
+
+	private void deliver(@Nullable SessionAuthorization checked, Runnable callback)
 	{
 		long epoch = observationEpoch;
-		String checkedBinding = checked == null ? null : bindingOf(checked);
 		ui.execute(() -> {
 			synchronized (lock)
 			{
-				if (epoch != observationEpoch || (checked != null && !session.isCurrentBinding(checked)))
+				if (epoch == observationEpoch && (checked == null || session.isCurrentBinding(checked)))
 				{
-					return;
+					callback.run();
 				}
-				if (refreshed != null)
-				{
-					refreshed.run();
-				}
-				listener.onDetection(detection, checkedBinding);
 			}
 		});
 	}
