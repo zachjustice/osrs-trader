@@ -1,0 +1,97 @@
+package com.qualityflippingalgorithm.auth;
+
+import com.qualityflippingalgorithm.PersonalQuotes;
+import com.qualityflippingalgorithm.api.TransportException;
+import com.qualityflippingalgorithm.highlight.QuoteCache;
+import com.qualityflippingalgorithm.ui.SidebarFixture;
+import java.io.IOException;
+import java.lang.reflect.Field;
+import java.time.Duration;
+import org.junit.Test;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
+
+public class QuoteRequestTest extends CharacterHarness
+{
+	private void redrawAndSwitchTabs() throws Exception
+	{
+		callOnEdt("renderCurrentCandidate");
+		OfferSetup.inspect(panel, root -> {
+			SidebarFixture.button(root, "Stats").doClick(0);
+			SidebarFixture.button(root, "Trade").doClick(0);
+		});
+		callOnEdt("renderCurrentCandidate");
+	}
+
+	@Test
+	public void onlyAnUnlistedOfferRequestsAPriceAndTheHighlighterSharesIt() throws Exception
+	{
+		connectSidebar();
+		answerTradeAndStats();
+		OfferSetup.view(plugin, 555);
+		flushEdt();
+		assertTrue(sidebarLabels().contains("48,000 gp"));
+		assertEquals(0, count("quote"));
+		OfferSetup.view(plugin, 561);
+		assertEquals(1, count("quote"));
+		((QuoteCache) get("quoteCache")).get(561);
+		redrawAndSwitchTabs();
+		assertEquals(1, count("quote"));
+		assertTrue(pollReplies.isEmpty());
+		quoteReplies.remove(0).onSuccess(natureRuneQuote(7000));
+		flushEdt();
+		assertTrue(sidebarLabels().contains("28,000 gp"));
+	}
+
+	@Test
+	public void expiredOrMissingPricesCannotSpendRequestsOnRedraw() throws Exception
+	{
+		openPricedNatureRune();
+		h.clock.now += PersonalQuotes.TTL_MS;
+		OfferSetup.inspect(panel, root -> SidebarFixture.button(root, "More details").doClick(0));
+		redrawAndSwitchTabs();
+		assertFalse(promptInstructionsVisible());
+		assertTrue(quoteReplies.isEmpty() && pollReplies.isEmpty());
+
+		coinsChanged(31_000);
+		redrawAndSwitchTabs();
+		assertFalse(sidebarLabels().contains("48,000 gp"));
+		assertTrue(quoteReplies.isEmpty() && pollReplies.isEmpty());
+	}
+
+	@Test
+	public void anOpenOfferRetriesAfterFailureAndAnAccountLimit() throws Exception
+	{
+		AuthorizationHarness.ManualScheduler timer = new AuthorizationHarness.ManualScheduler();
+		Field scheduler = PersonalQuotes.class.getDeclaredField("scheduler");
+		scheduler.setAccessible(true);
+		scheduler.set(get("personalQuotes"), timer);
+		QuoteCache highlighter = openPricedNatureRune();
+		h.clock.now += PersonalQuotes.TTL_MS;
+		highlighter.get(561);
+		quoteReplies.remove(0).onFailure(new IOException("offline"));
+		flushEdt();
+		assertTrue(quoteReplies.isEmpty());
+		assertFalse(promptInstructionsVisible());
+		assertEquals(Duration.ofSeconds(15), timer.delays.get(0));
+		h.clock.now += 15_000;
+		timer.fireLast();
+		flushEdt();
+		assertEquals(1, quoteReplies.size());
+		quoteReplies.remove(0).onFailure(new TransportException(TransportException.Kind.RATE_LIMITED,
+			429, 27, "wait"));
+		flushEdt();
+		assertTrue(quoteReplies.isEmpty());
+		assertEquals(Duration.ofSeconds(27), timer.delays.get(1));
+		h.clock.now += 27_000;
+		timer.fireLast();
+		flushEdt();
+		assertEquals(1, quoteReplies.size());
+		quoteReplies.remove(0).onSuccess(natureRuneQuote(7000));
+		flushEdt();
+		assertTrue(sidebarLabels().contains("28,000 gp"));
+		assertTrue(promptInstructionsVisible());
+	}
+}
