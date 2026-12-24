@@ -2362,25 +2362,13 @@ public class QfaPlugin extends Plugin
 		SwingUtilities.invokeLater(this::fetchRecommendations);
 	}
 
-	/**
-	 * "The operator clicks Refresh" -- fired by the Sidebar's Refresh button.
-	 * Unlike {@link #onPanelOpened()}'s plain re-poll, this clears the pin
-	 * first: the operator asking for a full refresh wants to see the
-	 * server's current top item, not have the "never remove the pin"
-	 * rule hold the same item on screen through a request they explicitly
-	 * triggered. The skip set is left untouched -- Refresh is not a way to
-	 * un-skip items. Button clicks already arrive on the EDT, but hops via
-	 * invokeLater anyway to match every other fetchRecommendations call
-	 * site's style.
-	 */
+	/** Release the Decision pin in the button's EDT turn. Keep the price for reference until the poll returns. */
 	private void refresh()
 	{
-		SwingUtilities.invokeLater(() -> {
-			session.clearPin();
-			showSuggestedSearchItem();
-			renderCurrentCandidate(false);
-			fetchRecommendations();
-		});
+		session.clearPin();
+		showSuggestedSearchItem();
+		renderCurrentCandidate(false);
+		SwingUtilities.invokeLater(this::fetchRecommendations);
 	}
 
 	/** Reprice after a membership change or crossing the last free Slot. Keep the Decision pin. */

@@ -275,7 +275,20 @@ public class AdviceDecisionTest
 	public void buyingDuringRefreshRetiresOnlyTheMatchingDisplayWithoutADecision() throws Exception
 	{
 		showWaterRune();
-		SwingUtilities.invokeAndWait(() -> SidebarFixture.button(panel.getWrappedPanel(), "Refresh").doClick(0));
+		OfferSetup.inspect(panel, root -> {
+			assertTrue(SidebarFixture.skipVisibleFor(root, "Water rune"));
+			SidebarFixture.button(root, "Refresh").doClick(0);
+			assertFalse(SidebarFixture.skipVisibleFor(root, "Water rune"));
+			assertTrue(SidebarFixture.showsValue(root, "Water rune"));
+			try
+			{
+				assertEquals(NO_ITEM, pinnedItemId());
+			}
+			catch (Exception e)
+			{
+				throw new AssertionError(e);
+			}
+		});
 		flushEdt();
 		offerArrives(1, GrandExchangeOfferState.BUYING, 554);
 		viewItem(554);
