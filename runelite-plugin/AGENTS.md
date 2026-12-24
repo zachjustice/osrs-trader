@@ -77,8 +77,8 @@ verification still apply. Leave this flag off in CI and when refreshing pins.
 
 ## Rules
 
-- **Fill requires a deliberate click on a Suggestion line or optional Fill
-  hotkey in an open Price or Quantity Prompt** (ADR-0004). The player opens
+- **Fill requires a deliberate click on a Suggestion line in an open
+  Price or Quantity Prompt** (ADR-0004). The player opens
   the prompt, accepts the value and confirms the Offer. Sidebar buttons talk
   only to the server, the Plugin session and the Browser.
 - **The chatbox title keeps the game's text**; other plugins match it exactly.

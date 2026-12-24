@@ -12,8 +12,6 @@ import net.runelite.api.Client;
 import net.runelite.api.widgets.Widget;
 import net.runelite.api.widgets.JavaScriptCallback;
 import net.runelite.api.widgets.WidgetType;
-import net.runelite.client.callback.ClientThread;
-import net.runelite.client.config.Keybind;
 import net.runelite.client.input.KeyListener;
 import org.junit.Test;
 
@@ -31,15 +29,15 @@ public class OfferFillerTest
 		FakeWidget title = prompt.title;
 		OfferFiller filler = prompt.filler;
 
-		filler.labelPricePrompt(155, 160, "E");
-		filler.labelPricePrompt(156, 161, "E");
+		filler.labelPricePrompt(155, 160);
+		filler.labelPricePrompt(156, 161);
 
 		assertEquals("a text widget must never be asked to create a child", 0, title.createCalls);
 		assertEquals("the existing dynamic child must be reused on the next tick", 1, layer.createCalls);
 		assertEquals("the plugin must append instead of claiming another plugin's index", -1, layer.createIndex);
 		FakeWidget suggestion = layer.dynamicChildren.get(0);
 		assertEquals(WidgetType.TEXT, suggestion.type);
-		assertEquals("Suggested price (E): 156", suggestion.text);
+		assertTrue(suggestion.text.contains("156"));
 		assertEquals("left edge shared with Flipping Utilities' hint lines", 10, suggestion.originalX);
 		assertEquals("first free line below its single quantity line", 35, suggestion.originalY);
 		assertFalse(suggestion.hidden);
@@ -50,31 +48,17 @@ public class OfferFillerTest
 	}
 
 	@Test
-	public void pricePromptIsRecognisedWhenTheClientReportsChatboxState30()
-	{
-		// Live capture after the client update: the GE price prompt reports 30, the quantity prompt 7.
-		Prompt prompt = new Prompt();
-		prompt.filler.labelPricePrompt(155, 160, "E");
-
-		assertEquals("Suggested price (E): 155", prompt.line().text);
-	}
-
-	@Test
-	public void clicksFillPriceAndQuantityWithNoKeyConfigured() throws Exception
+	public void clicksFillPriceAndQuantityWithoutAcceptingThem()
 	{
 		Prompt prompt = new Prompt();
-		prompt.filler.labelPricePrompt(155, 160, null);
-		assertEquals("Suggested price: 155", prompt.line().text);
-		KeyListener listener = prompt.listener(Keybind.NOT_SET);
-		listener.keyPressed(fillKeyEvent());
-		assertEquals("", prompt.value);
+		prompt.filler.labelPricePrompt(155, 160);
 		prompt.line().click.run(null);
 		assertEquals("155", prompt.value);
 		assertEquals("155*", prompt.input.text);
 		assertEquals(30, prompt.state);
 
 		prompt.openQuantity();
-		prompt.filler.labelQuantityPrompt(5000, null);
+		prompt.filler.labelQuantityPrompt(5000);
 		prompt.line().click.run(null);
 		assertEquals("5000", prompt.value);
 		assertEquals("5000*", prompt.input.text);
@@ -82,60 +66,25 @@ public class OfferFillerTest
 	}
 
 	@Test
-	public void configuredFillKeyFillsOnlyTheDisplayedNumericPrompt() throws Exception
+	public void pressingEDoesNotFillButClickingUsesTheSellPrice() throws Exception
 	{
 		Prompt prompt = new Prompt();
-		KeyListener listener = prompt.listener(new Keybind(KeyEvent.VK_E, 0));
+		KeyListener listener = prompt.listener();
 		prompt.offerType.text = "Sell offer";
-		prompt.filler.labelPricePrompt(155, 160, "E");
+		prompt.filler.labelPricePrompt(155, 160);
 		KeyEvent key = fillKeyEvent();
 		listener.keyPressed(key);
-		assertTrue(key.isConsumed());
+		assertEquals("", prompt.value);
+		assertFalse(key.isConsumed());
+		prompt.line().click.run(null);
 		assertEquals("160", prompt.value);
-		assertEquals("160*", prompt.input.text);
-		assertEquals(30, prompt.state);
-
-		prompt.openQuantity();
-		prompt.filler.labelQuantityPrompt(5000, "E");
-		listener.keyPressed(fillKeyEvent());
-		assertEquals("5000", prompt.value);
-		assertEquals("5000*", prompt.input.text);
-		assertEquals(7, prompt.state);
-
-		prompt.state = 0;
-		KeyEvent closed = fillKeyEvent();
-		listener.keyPressed(closed);
-		assertFalse(closed.isConsumed());
-		assertEquals("5000", prompt.value);
-	}
-
-	@Test
-	public void queuedFillKeySurvivesAnUnchangedRedrawAndRejectsChangedAdvice() throws Exception
-	{
-		List<Runnable> pending = new ArrayList<>();
-		Prompt prompt = new Prompt(new ClientThread()
-		{
-			@Override public void invokeLater(Runnable task) { pending.add(task); }
-		});
-		KeyListener listener = prompt.listener(new Keybind(KeyEvent.VK_E, 0));
-		prompt.filler.labelPricePrompt(155, 160, "E");
-		listener.keyPressed(fillKeyEvent());
-		prompt.filler.labelPricePrompt(155, 160, "E");
-		pending.remove(0).run();
-		assertEquals("155", prompt.value);
-
-		listener.keyPressed(fillKeyEvent());
-		prompt.item = 555;
-		prompt.filler.labelPricePrompt(166, 170, "E");
-		pending.remove(0).run();
-		assertEquals("155", prompt.value);
 	}
 
 	@Test
 	public void staleSuggestionCannotFillADifferentItemOrPrompt()
 	{
 		Prompt prompt = new Prompt();
-		prompt.filler.labelPricePrompt(155, 160, null);
+		prompt.filler.labelPricePrompt(155, 160);
 		JavaScriptCallback click = prompt.line().click;
 		prompt.item = 555;
 		click.run(null);
@@ -148,7 +97,7 @@ public class OfferFillerTest
 		prompt.openQuantity();
 		click.run(null);
 		assertEquals("", prompt.value);
-		prompt.filler.labelQuantityPrompt(5000, null);
+		prompt.filler.labelQuantityPrompt(5000);
 		click.run(null);
 		assertEquals("", prompt.value);
 		prompt.line().click.run(null);
@@ -159,7 +108,7 @@ public class OfferFillerTest
 	public void clearedOrGameHiddenSuggestionCannotWrite()
 	{
 		Prompt prompt = new Prompt();
-		prompt.filler.labelPricePrompt(155, 160, null);
+		prompt.filler.labelPricePrompt(155, 160);
 		JavaScriptCallback click = prompt.line().click;
 		prompt.input.hidden = true;
 		click.run(null);
@@ -193,14 +142,6 @@ public class OfferFillerTest
 
 		Prompt()
 		{
-			this(new ClientThread()
-			{
-				@Override public void invokeLater(Runnable task) { task.run(); }
-			});
-		}
-
-		Prompt(ClientThread thread)
-		{
 			title.parent = layer.widget;
 			title.text = "Set a price for each item:";
 			offerType.text = "Buy offer";
@@ -224,7 +165,7 @@ public class OfferFillerTest
 						default: return defaultValue(method.getReturnType());
 					}
 				});
-			filler = new OfferFiller(client, thread);
+			filler = new OfferFiller(client);
 		}
 
 		FakeWidget line()
@@ -238,16 +179,13 @@ public class OfferFillerTest
 			title.text = "How many do you wish to buy?";
 		}
 
-		KeyListener listener(Keybind key) throws Exception
+		KeyListener listener() throws Exception
 		{
 			// Script the plugin's registered RuneLite key-listener boundary.
 			QfaPlugin plugin = new QfaPlugin();
 			inject(plugin, "client", client);
 			inject(plugin, "offerFiller", filler);
-			inject(plugin, "config", new QfaConfig()
-			{
-				@Override public Keybind fillHotkey() { return key; }
-			});
+			inject(plugin, "config", new QfaConfig() {});
 			Field field = QfaPlugin.class.getDeclaredField("hotkeyListener");
 			field.setAccessible(true);
 			return (KeyListener) field.get(plugin);

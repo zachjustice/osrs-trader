@@ -39,10 +39,9 @@ This removes saved connections and queued offers for all users of that folder.
 
 Open a buy slot yourself. Click the suggested item in the native GE search
 row or search normally. Open the price or quantity prompt and click the
-suggested number or press your optional **Fill hotkey**. This only writes
-the number in the open prompt. Check the value, press Enter to accept it
-and confirm the offer yourself. For a sale, select your item and review
-the suggested sell price the same way.
+suggestion in the chatbox to fill in the number. Check the value, press
+Enter to accept it and confirm the offer yourself. For a sale, select
+your item and review the suggested sell price the same way.
 
 ## Price history
 

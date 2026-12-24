@@ -10,12 +10,10 @@ import net.runelite.api.widgets.Widget;
 import net.runelite.api.widgets.WidgetSizeMode;
 import net.runelite.api.widgets.WidgetTextAlignment;
 import net.runelite.api.widgets.WidgetType;
-import net.runelite.client.callback.ClientThread;
 
 /**
- * Fills the GE offer-setup screen's price/quantity chatbox prompt with a
- * suggested value. Fill only -- it never presses Enter or clicks Confirm,
- * so the user still commits the value themselves.
+ * Clicking a suggestion fills the open GE price or quantity prompt.
+ * The player accepts the value and confirms the offer. Client thread only.
  *
  * The mechanism (write the digits into the chatbox's full-input widget text
  * *and* into VarClientID.MESLAYERINPUT) is exactly what the game itself does
@@ -81,9 +79,6 @@ public class OfferFiller
 	// Shared by buy AND sell quantity prompts -- see class doc comment.
 	private static final String QUANTITY_PROMPT_TITLE = "How many do you wish to buy?";
 
-	private static final String PRICE_SUGGESTION_PREFIX = "Suggested price";
-	private static final String QUANTITY_SUGGESTION_PREFIX = "Suggested quantity";
-
 	private static final String SUGGESTION_WIDGET_NAME = "QFA offer suggestion";
 	// Matched to Flipping Utilities' hint lines in the same layer (live F9
 	// capture): font 1443, colour 0x800000, left edge 10, height 20, one line
@@ -98,10 +93,7 @@ public class OfferFiller
 	private static final int PRICE_LINE_Y = 35;
 
 	private final Client client;
-	private final ClientThread clientThread;
-	// The key listener captures the displayed suggestion on the AWT thread.
-	// Its identity and the live prompt are checked again on the client thread.
-	private volatile Suggestion currentSuggestion;
+	private Suggestion currentSuggestion;
 
 	private static final class Suggestion
 	{
@@ -128,39 +120,13 @@ public class OfferFiller
 	}
 
 	@Inject
-	public OfferFiller(Client client, ClientThread clientThread)
+	public OfferFiller(Client client)
 	{
 		this.client = client;
-		this.clientThread = clientThread;
 	}
 
-	/**
-	 * Fills the displayed suggestion after a deliberate Fill key press.
-	 * Safe to call from any thread. The player accepts the value separately.
-	 */
-	public boolean fillSuggestion()
-	{
-		Suggestion suggestion = currentSuggestion;
-		if (suggestion == null)
-		{
-			return false;
-		}
-		clientThread.invokeLater(() -> fill(suggestion));
-		return true;
-	}
-
-	/**
-	 * Shows a suggestion line ("Suggested price (E): 155") below the price
-	 * prompt's native title -- which stays untouched, see class doc comment
-	 * -- using whichever of buyPrice/sellPrice matches the offer type
-	 * currently open. `hotkeyLabel` is the configured fill hotkey's display
-	 * text (e.g. "E"), or null/blank to omit the parenthetical when no
-	 * hotkey is configured. No-op if the price prompt isn't open. Client-
-	 * thread-only (no ClientThread hop), reasserted each GameTick. Returns
-	 * true when a suggestion is displayed. Identical redraws preserve the
-	 * binding captured by a pending Fill keypress.
-	 */
-	public boolean labelPricePrompt(int buyPrice, int sellPrice, @Nullable String hotkeyLabel)
+	/** Shows the price for the current offer side below the native title. */
+	public boolean labelPricePrompt(int buyPrice, int sellPrice)
 	{
 		if (!isPricePromptOpen())
 		{
@@ -172,21 +138,15 @@ public class OfferFiller
 			return false;
 		}
 		int price = isBuyOffer ? buyPrice : sellPrice;
-		return showSuggestion(suggestionText(PRICE_SUGGESTION_PREFIX, price, hotkeyLabel), price, PRICE_LINE_Y, "Set price", isBuyOffer);
+		return showSuggestion(price, PRICE_LINE_Y, "Set price", isBuyOffer);
 	}
 
-	/**
-	 * Same as {@link #labelPricePrompt} for the quantity prompt (suggestion
-	 * line "Suggested quantity (E): 5,000" below the untouched native title
-	 * "How many do you wish to buy?"). Client-thread-only, like
-	 * {@link #labelPricePrompt}.
-	 */
-	public boolean labelQuantityPrompt(int qty, @Nullable String hotkeyLabel)
+	public boolean labelQuantityPrompt(int qty)
 	{
 		Boolean isBuyOffer = isBuyOfferOpen();
 		if (isQuantityPromptOpen() && isBuyOffer != null)
 		{
-			return showSuggestion(suggestionText(QUANTITY_SUGGESTION_PREFIX, qty, hotkeyLabel), qty, QUANTITY_LINE_Y, "Set quantity", isBuyOffer);
+			return showSuggestion(qty, QUANTITY_LINE_Y, "Set quantity", isBuyOffer);
 		}
 		return false;
 	}
@@ -213,11 +173,10 @@ public class OfferFiller
 	 * Draws the suggestion as one more line in the stack of hint lines the
 	 * Flipping Utilities plugin already paints in the same chatbox layer
 	 * (same font, colour, left edge and 15px pitch), and makes it clickable
-	 * with the same "Set ..." action. The click is a direct user action, so
-	 * it is within ADR-0004's hotkey-or-click rule. `lineY` is the layer-
+	 * with the same "Set ..." action. `lineY` is the layer-
 	 * relative top of the free line below that plugin's own lines.
 	 */
-	private boolean showSuggestion(String text, int value, int lineY, String action, boolean buy)
+	private boolean showSuggestion(int value, int lineY, String action, boolean buy)
 	{
 		Widget title = client.getWidget(CHATBOX_GROUP, CHATBOX_TITLE_CHILD);
 		Widget layer = suggestionLayer(title);
@@ -242,12 +201,11 @@ public class OfferFiller
 		}
 		suggestion.setOriginalX(SUGGESTION_X);
 		suggestion.setOriginalY(lineY);
-		suggestion.setText(text);
+		suggestion.setText(String.format("%s: %,d (click to fill)", action, value));
 		suggestion.setHasListener(true);
 		suggestion.setAction(1, action);
 		final Widget line = suggestion;
 		Suggestion previous = currentSuggestion;
-		// Keep an in-flight keypress valid across a redraw of the same advice.
 		if (previous == null || previous.line != line || previous.value != value || !matchesPrompt(previous))
 		{
 			if (previous != null && previous.line != line)
@@ -296,13 +254,7 @@ public class OfferFiller
 		return null;
 	}
 
-	private static String suggestionText(String prefix, int value, @Nullable String hotkeyLabel)
-	{
-		String suffix = hotkeyLabel != null && !hotkeyLabel.isEmpty() ? " (" + hotkeyLabel + ")" : "";
-		return String.format("%s%s: %,d", prefix, suffix, value);
-	}
-
-	/** A queued key press or click can only write into the prompt it was offered for. */
+	/** A click can only write into the prompt it was offered for. */
 	private void fill(Suggestion suggestion)
 	{
 		if (currentSuggestion != suggestion || !visible(suggestion.line) || !matchesPrompt(suggestion))
