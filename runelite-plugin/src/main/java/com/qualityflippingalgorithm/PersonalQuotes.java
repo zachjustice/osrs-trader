@@ -50,7 +50,7 @@ import org.slf4j.LoggerFactory;
  * queued: {@link #get} answers with the last good Quote in the same context and the next
  * {@link #get} asks again once it may. A recurring view therefore refreshes at
  * most once per {@link #TTL_MS}. A view that has nothing good to show must not
- * wait on a Quote that is not coming: a request the bucket or a 429 holds back
+ * wait on a Quote that is not coming: a request the bucket, a transient failure or a 429 holds back
  * keeps one {@link Listener#onChanged} scheduled for when it may go out, and
  * every other hold has a {@link #failure} to show.
  *
@@ -299,7 +299,12 @@ public final class PersonalQuotes
 			FetchState fetch = fetches.get(key);
 			if (fetch != null && !fetch.ready(now))
 			{
-				// Checked before the bucket so a held key spends no allowance.
+				// A different key may wake first. Re-arm this deadline while
+				// the open Offer or a dropped pin still needs a retry.
+				if (!fetch.inFlight() && failures.get(slot) == Failure.UNREACHABLE)
+				{
+					wakeAt(fetch.retryAtMs(), now);
+				}
 				return fallback;
 			}
 			if (now < quota.suppressedUntilMs)

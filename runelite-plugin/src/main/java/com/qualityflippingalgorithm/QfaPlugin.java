@@ -968,7 +968,7 @@ public class QfaPlugin extends Plugin
 			portfolio.evidenceAccepted(status.authorization());
 			if (panel != null && geContext.isSale())
 			{
-				renderCurrentCandidate(false);
+				renderCurrentCandidate();
 			}
 		}
 	}
@@ -1055,6 +1055,8 @@ public class QfaPlugin extends Plugin
 					if (panel != null)
 					{
 						panel.showPersonalUnreachable();
+						// A failed list cannot leave an unlisted Offer waiting for its price.
+						onPersonalQuoteChanged();
 					}
 				}
 
@@ -1283,7 +1285,7 @@ public class QfaPlugin extends Plugin
 					renderStats();
 					if (panel != null && geContext.isSale())
 					{
-						renderCurrentCandidate(false);
+						renderCurrentCandidate();
 					}
 				}
 
@@ -1424,7 +1426,19 @@ public class QfaPlugin extends Plugin
 		}
 		if (geContext.itemId != NO_ITEM)
 		{
+			refreshOpenOffer();
 			renderCurrentCandidate();
+		}
+	}
+
+	/** A poll, a resumed session or a Quote retry may need to price the open Offer. EDT only. */
+	private void refreshOpenOffer()
+	{
+		GeContext screen = geContext;
+		if (screen.itemId != NO_ITEM && findCandidateByItemId(screen.itemId) == null
+			&& blockedTrade(screen) == null && adviceMode.kind() == AdviceMode.Kind.BUY)
+		{
+			refreshPersonalViewingQuote(screen.itemId);
 		}
 	}
 
@@ -1599,6 +1613,7 @@ public class QfaPlugin extends Plugin
 
 		resetShownRecommendations(adviceMode.withoutPrices());
 
+		refreshOpenOffer();
 		renderCurrentCandidate();
 		showSuggestedSearchItem();
 		fetchRecommendations();
@@ -1944,6 +1959,7 @@ public class QfaPlugin extends Plugin
 		{
 			panel.showGameContext(ConnectionCard.Context.RESOLVED);
 		}
+		refreshOpenOffer();
 		renderCurrentCandidate();
 		if (!gameSession.getAndUpdate(s -> s.withResumeNeeded(false)).resumeNeeded())
 		{
@@ -2224,6 +2240,7 @@ public class QfaPlugin extends Plugin
 			applyPersonalPinQuote(session.pinnedItemId());
 		}
 
+		refreshOpenOffer();
 		renderCurrentCandidate();
 		showSuggestedSearchItem();
 		if (outcome == RecommendationSession.Outcome.UPDATED_IN_PLACE)
@@ -2367,7 +2384,7 @@ public class QfaPlugin extends Plugin
 	{
 		session.clearPin();
 		showSuggestedSearchItem();
-		renderCurrentCandidate(false);
+		renderCurrentCandidate();
 		SwingUtilities.invokeLater(this::fetchRecommendations);
 	}
 
@@ -2380,7 +2397,7 @@ public class QfaPlugin extends Plugin
 		personalPinQuoteItem = NO_ITEM;
 		if (panel != null)
 		{
-			renderCurrentCandidate(false);
+			renderCurrentCandidate();
 		}
 	}
 
@@ -2927,9 +2944,8 @@ public class QfaPlugin extends Plugin
 	/**
 	 * Takes the Viewing item's Quote from the Plugin session: the fresh one, the
 	 * last good one while it refreshes or after a failure, or "failed" when
-	 * nothing good is known. Asking again is cheap: the session answers from its
-	 * 60-second cache, so each redraw may call this and a shown view still
-	 * refreshes at most once a minute. Safe from the client thread and the EDT.
+	 * nothing good is known. Only Offer and refresh events ask. Redraws read
+	 * the published result. Safe from the client thread and the EDT.
 	 */
 	private void refreshPersonalViewingQuote(int itemId)
 	{
@@ -3183,7 +3199,7 @@ public class QfaPlugin extends Plugin
 				List<ShortlistItem> remaining = new ArrayList<>(currentItems);
 				remaining.removeIf(item -> item.getItemId() == itemId);
 				currentItems = remaining;
-				renderCurrentCandidate(false);
+				renderCurrentCandidate();
 			}
 			if (buyOffer && shortlist.buy != null && shortlist.buy.itemId == itemId)
 			{
@@ -3226,17 +3242,6 @@ public class QfaPlugin extends Plugin
 		return shortlist.withCapacity(clientFreeSlots);
 	}
 
-	// The single render path for the sidebar's main label -- called after
-	// every event that could change what it should show (a recommendations
-	// response, skip, offer screen opened/closed). Checking geContext.itemId
-	// first keeps a recommendations response landing mid-"Set up offer" from
-	// clobbering the "Viewing" display back to the recommendations view (see
-	// the field comment on geContext.itemId above).
-	private void renderCurrentCandidate()
-	{
-		renderCurrentCandidate(true);
-	}
-
 	/**
 	 * An expired Quote or a changed balance or Offer can invalidate the price
 	 * before the next poll. Redraw only Quote-backed figures, without spending
@@ -3249,7 +3254,7 @@ public class QfaPlugin extends Plugin
 			? buy != null && buy.quote != null : findCandidateByItemId(geContext.itemId) == null;
 		if (panel != null && quoted)
 		{
-			renderCurrentCandidate(false);
+			renderCurrentCandidate();
 		}
 	}
 
@@ -3283,16 +3288,11 @@ public class QfaPlugin extends Plugin
 		return tradeDisplay(screen, view.quoteFor(key), view.failureFor(key));
 	}
 
-	private void renderCurrentCandidate(boolean requestQuote)
+	private void renderCurrentCandidate()
 	{
 		renderOccupiedSlots();
 		GeContext screen = geContext;
 		ShortlistItem matched = findCandidateByItemId(screen.itemId);
-		if (requestQuote && screen.itemId != NO_ITEM && matched == null
-			&& blockedTrade(screen) == null && adviceMode.kind() == AdviceMode.Kind.BUY)
-		{
-			refreshPersonalViewingQuote(screen.itemId);
-		}
 		ViewingQuote.Key key = currentViewingKey();
 		ViewingQuote view = viewingQuote.get();
 		ItemQuote quote = view.quoteFor(key);
@@ -3367,7 +3367,7 @@ public class QfaPlugin extends Plugin
 			{
 				panel.allowReturn(() -> {
 					session.closePreview();
-					renderCurrentCandidate(false);
+					renderCurrentCandidate();
 				});
 			}
 		}
@@ -3388,7 +3388,7 @@ public class QfaPlugin extends Plugin
 			session.closePreview();
 			showSuggestedSearchItem();
 		}
-		renderCurrentCandidate(false);
+		renderCurrentCandidate();
 		panel.revealTrade();
 	}
 

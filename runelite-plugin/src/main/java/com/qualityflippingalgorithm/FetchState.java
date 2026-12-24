@@ -63,6 +63,11 @@ final class FetchState
 		return flight == null && nowMs >= notBeforeMs;
 	}
 
+	long retryAtMs()
+	{
+		return notBeforeMs;
+	}
+
 	boolean inFlight()
 	{
 		return flight != null;
