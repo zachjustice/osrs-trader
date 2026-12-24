@@ -14,9 +14,16 @@ Each additional $1 monthly or $10 annually adds two Characters, up to seven.
 
 ## Connect
 
-Set **Server address** to
-`https://flip.zachjustice.dev` or a trusted development server. Choose
+The server starts blank. Set **Server address** to
+`https://qfaplugin.online` or a trusted development server. Choose
 **Connect**, sign in through your browser and approve the device.
+
+Moving from the previous server address? While still connected, let all
+queued offers upload and confirm their receipt in History. If any are
+missing, keep the connection and queue intact until resolved. Then log out
+of QFA in the sidebar, change **Server address** as above and choose
+**Connect**. Sign in again and approve the same account. Never copy saved
+credentials or move queued offers between servers.
 
 QFA checks tax rules with the configured server even before you connect.
 The server sees your IP address. During Connect, a temporary listener on

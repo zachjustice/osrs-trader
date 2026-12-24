@@ -34,7 +34,7 @@ for f in "$bin" "$admin" "$meta"; do
 done
 
 # Asked on the host, through Caddy, as run.sh's harness will ask.
-code=$(ssh "$host" "curl -s -o /dev/null -w '%{http_code}' --max-time 10 https://flip.zachjustice.dev/health" || true)
+code=$(ssh "$host" "curl -s -o /dev/null -w '%{http_code}' --max-time 10 https://qfaplugin.online/health" || true)
 if [[ $code != 200 ]]; then
   echo "stage.sh: /health on $host answered ${code:-nothing}, not 200; not staging" >&2
   exit 1

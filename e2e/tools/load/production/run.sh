@@ -69,7 +69,7 @@ esac
 # before exiting. A second signal is a second Ctrl-C and skips the sign-out.
 # `command` finds PATH's time, since bash's keyword has no -v.
 set -m
-command time -v -o "$out.time" ./load -url https://flip.zachjustice.dev -ssh root@localhost -root "$dir" -out "$out" "$@" \
+command time -v -o "$out.time" ./load -url https://qfaplugin.online -ssh root@localhost -root "$dir" -out "$out" "$@" \
   </dev/null >"$out.stdout" 2>>"$log" &
 harness=$!
 set +m

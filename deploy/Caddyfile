@@ -37,7 +37,7 @@
 
 	servers {
 		# A TLS connection opened for FLIP_HOST cannot then ask for another
-		# Host, so the site block below is the only one ever served.
+		# Host, including the previous production name.
 		strict_sni_host on
 
 		# Explicit, so a slow client holds a connection for a known time.
@@ -121,3 +121,34 @@
 http:// {
 	abort
 }
+
+# Enable only after the canonical host has switched. No proxy on the old
+# authority, even for Stripe retries. Replace inherited URL fragments too.
+(single_site) {
+	# No legacy hostname.
+}
+
+# Obtain and verify the new certificate while the old site still serves.
+(qfa_stage) {
+	qfaplugin.online {
+		header Cache-Control no-store
+		respond "QFA migration in progress" 503
+	}
+}
+
+(qfa_moved) {
+	http://flip.zachjustice.dev, https://flip.zachjustice.dev {
+		header {
+			Cache-Control no-store
+			Referrer-Policy no-referrer
+		}
+		@bookmark {
+			method GET HEAD
+			path / /login /register /forgot-password
+		}
+		redir @bookmark "https://qfaplugin.online/#moved" 302
+		respond "QFA moved to https://qfaplugin.online. Request fresh email links or reconnect there." 410
+	}
+}
+
+import {$FLIP_DOMAIN_MODE:single_site}

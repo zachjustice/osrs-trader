@@ -30,7 +30,7 @@ func newVerifyHTTPSCmd() *cobra.Command {
 			httpsverify.RequiredGroup.String() + ". See docs/deployment.md.",
 		Args: cobra.NoArgs,
 	}
-	cmd.Flags().StringVar(&host, "host", "", "hostname the certificate must cover, such as flip.zachjustice.dev (required)")
+	cmd.Flags().StringVar(&host, "host", "", "hostname the certificate must cover, such as qfaplugin.online (required)")
 	cmd.Flags().StringVar(&connect, "connect", "", "host:port to dial instead of --host:443")
 	cmd.Flags().StringVar(&caFile, "ca-file", "", "PEM file of trusted roots (default: the system's)")
 	cmd.Flags().DurationVar(&timeout, "timeout", 10*time.Second, "give up on the handshake after this long")

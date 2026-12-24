@@ -3,7 +3,7 @@ package main
 // target.go is where a rehearsal sends its load and what it can observe
 // there. The local target is the disposable tools/qa deployment (deploy.go);
 // the remote target is a running production-path host, such as
-// https://flip.zachjustice.dev, whose own Wiki, journal and configuration
+// https://qfaplugin.online, whose own Wiki, journal and configuration
 // serve the load. Both sign in as Test Accounts (`flip accounts create-test`),
 // so every simulated Account has Paid access, as a paying person's does.
 //
