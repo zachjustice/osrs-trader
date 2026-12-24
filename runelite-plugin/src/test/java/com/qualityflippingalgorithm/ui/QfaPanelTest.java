@@ -30,6 +30,39 @@ import static org.junit.Assert.assertTrue;
 public class QfaPanelTest
 {
 	@Test
+	public void collectionFollowsTheCompletedSlotAndRetiresOnCollection() throws Exception
+	{
+		SwingUtilities.invokeAndWait(() -> {
+			TaxConfigCache taxes = new TaxConfigCache();
+			taxes.set(new TaxConfig(0.02, 5_000_000, 50, List.of()));
+			QfaPanel panel = new QfaPanel(() -> {}, () -> {}, range -> {}, tier -> {}, () -> {}, null, taxes, id -> null);
+			SidebarFixture.connect(panel);
+			panel.showCandidate(fireRune());
+			panel.setOffers(OfferFixtures.active(), true);
+			panel.showAllSlotsFilled();
+			assertEquals(3, visible(panel, ItemTitle.class).size());
+			assertTrue(shows(panel, "378 / 1,000"));
+			assertFalse(shows(panel, "1,000 gp"));
+			visible(panel, javax.swing.JToggleButton.class).get(1).doClick(0);
+			assertTrue(shows(panel, "927 gp"));
+			assertTrue(shows(panel, "181,800 gp"));
+			panel.setOffers(OfferFixtures.collectedSoon(), true);
+			assertTrue(shows(panel, "927 gp"));
+			assertTrue(shows(panel, "545,400 gp"));
+			assertTrue(shows(panel, "1,232 items"));
+			panel.setOffers(OfferFixtures.collectedSoon().subList(0, 2), false);
+			panel.showCandidate(fireRune());
+			assertTrue(shows(panel, "1,000 gp"));
+			assertTrue(shows(panel, "545,400 gp"));
+			assertFalse(shows(panel, "1,232 items"));
+			assertFalse(shows(panel, "378 / 1,000"));
+			panel.showCharacter(null);
+			SidebarFixture.connect(panel);
+			assertFalse(shows(panel, "545,400 gp"));
+		});
+	}
+
+	@Test
 	public void noAnswerNoQualifyingBuyAndNoFreeSlotsAreDistinctAndKeepTheControls() throws Exception
 	{
 		SwingUtilities.invokeAndWait(() -> {

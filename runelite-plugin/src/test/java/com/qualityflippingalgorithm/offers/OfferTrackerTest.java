@@ -453,6 +453,26 @@ public class OfferTrackerTest
 		assertFalse(tracker.isRecording());
 	}
 
+	@Test
+	public void sidebarUsesOnlyReportedSlotsInGameOrderWithinCharacterCapacity()
+	{
+		liveCallback(tracker, 7, offer(GrandExchangeOfferState.SELLING, 385, 927, 100, 600));
+		liveCallback(tracker, 2, offer(GrandExchangeOfferState.BOUGHT, 561, 158, 1232, 1232));
+		liveCallback(tracker, 0, offer(GrandExchangeOfferState.BUYING, 554, 4, 0, 1000));
+		List<CapturedOffer> rows = tracker.occupiedSlots(8);
+		assertEquals(3, rows.size());
+		assertEquals(0, rows.get(0).slot);
+		assertEquals(2, rows.get(1).slot);
+		assertEquals(385, rows.get(2).getItemId());
+		assertEquals(rows.subList(0, 2), tracker.occupiedSlots(3));
+		tracker.onClockTick(1000, clearedSlots());
+		assertEquals(rows, tracker.occupiedSlots(8));
+		liveCallback(tracker, 2, clearedSlots()[2]);
+		assertEquals(List.of(rows.get(0)), tracker.occupiedSlots(3));
+		gameState(tracker, GameState.HOPPING);
+		assertTrue(tracker.occupiedSlots(8).isEmpty());
+	}
+
 	private static void liveCallback(OfferTracker tracker, int slot, GrandExchangeOffer offer)
 	{
 		GrandExchangeOfferChanged event = new GrandExchangeOfferChanged();

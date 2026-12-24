@@ -6,6 +6,8 @@ import com.qualityflippingalgorithm.auth.SessionView;
 import com.google.gson.Gson;
 import java.io.IOException;
 import java.util.Arrays;
+import java.util.List;
+import java.util.stream.Collectors;
 import java.util.concurrent.Executor;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ThreadPoolExecutor;
@@ -457,10 +459,18 @@ public class OfferTracker
 		return client == null || client.getGameState() == GameState.LOGGED_IN;
 	}
 
-	private CapturedOffer capture(GrandExchangeOffer offer)
+	/** Client thread only. Never show a polled login placeholder as a live Offer. */
+	public List<CapturedOffer> occupiedSlots(int usable)
+	{
+		return Arrays.stream(liveSlots, 0, usable)
+			.filter(o -> o != null && o.getState() != GrandExchangeOfferState.EMPTY && o.getItemId() > 0)
+			.collect(Collectors.toUnmodifiableList());
+	}
+
+	private CapturedOffer capture(int slot, GrandExchangeOffer offer)
 	{
 		int id = offer.getItemId();
-		return new CapturedOffer(offer, id > 0 ? resolveItemName(id) : "");
+		return new CapturedOffer(slot, offer, id > 0 ? resolveItemName(id) : "");
 	}
 
 	@Subscribe
@@ -469,7 +479,7 @@ public class OfferTracker
 		int slot = event.getSlot();
 		if (slot >= 0 && slot < liveSlots.length && loggedIn())
 		{
-			liveSlots[slot] = capture(event.getOffer());
+			liveSlots[slot] = capture(slot, event.getOffer());
 			record(slot, liveSlots[slot], false, clock.getAsLong());
 		}
 	}
@@ -508,7 +518,7 @@ public class OfferTracker
 	// Package-private so tests can drive this without a real Client.
 	void handleOfferChange(int slot, GrandExchangeOffer offer, boolean adopted)
 	{
-		if (loggedIn()) record(slot, capture(offer), adopted, clock.getAsLong());
+		if (loggedIn()) record(slot, capture(slot, offer), adopted, clock.getAsLong());
 	}
 
 	private void record(int slot, CapturedOffer snapshot, boolean adopted, long now)
@@ -531,7 +541,7 @@ public class OfferTracker
 				// world hop; only a live callback reports a slot emptied.
 				if (offers[slot] != null && offers[slot].getState() != GrandExchangeOfferState.EMPTY)
 				{
-					record(slot, capture(offers[slot]), false, nowMs);
+					record(slot, capture(slot, offers[slot]), false, nowMs);
 				}
 			}
 		}

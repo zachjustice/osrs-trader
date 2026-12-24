@@ -1,5 +1,6 @@
 package com.qualityflippingalgorithm.ui;
 
+import com.qualityflippingalgorithm.offers.CapturedOffer;
 import com.qualityflippingalgorithm.api.CharacterAccess;
 import com.qualityflippingalgorithm.api.CharacterDetection;
 import com.qualityflippingalgorithm.PersonalQuotes;
@@ -77,6 +78,8 @@ public class QfaPanel extends PluginPanel
 	private final ConnectionCard connectionCard = new ConnectionCard();
 	private final SidebarHeader header = new SidebarHeader(this::navigate);
 	private final JPanel tradePage = new JPanel();
+	private final OfferRows offerRows;
+	private final JPanel offerStatus = new JPanel(new BorderLayout());
 	private final StatsCard statsPage;
 	private SidebarPage page = SidebarPage.CONNECTION;
 	@Nullable
@@ -265,6 +268,14 @@ public class QfaPanel extends PluginPanel
 		tradePage.add(row(unresolvedNotice));
 		tradePage.add(buildDecisionNotice());
 		tradePage.add(buildBillingNotice());
+		offerRows = new OfferRows(itemManager, taxConfigCache);
+		offerStatus.setOpaque(false);
+		JLabel pending = new JLabel("Checking Offers");
+		pending.setForeground(PanelTheme.DIM);
+		pending.setFont(PanelTheme.BODY);
+		pending.setToolTipText(PanelTheme.tooltip("Wait for the game to send the current Offers."));
+		offerStatus.add(pending);
+		tradePage.add(row(offerRows));
 		tradePage.add(row(body));
 		tradePage.add(Box.createVerticalStrut(6));
 		tradePage.add(buildActions(onTierChanged));
@@ -343,9 +354,17 @@ public class QfaPanel extends PluginPanel
 		showMessage("Nothing worth a slot", "No buys qualify in this list. QFA checks again automatically.");
 	}
 
+	public void setOffers(List<CapturedOffer> offers, boolean full)
+	{
+		offerRows.display(offers, full);
+		offerStatus.setVisible(offers.isEmpty());
+	}
+
 	public void showAllSlotsFilled()
 	{
-		showStatus("All slots filled", "QFA can suggest a new buy when a Grand Exchange slot is free.");
+		clearTrade();
+		fillHint.setVisible(false);
+		setBody(offerStatus);
 	}
 
 	/**
@@ -651,6 +670,7 @@ public class QfaPanel extends PluginPanel
 		if (!Objects.equals(id, displayedCharacterId))
 		{
 			displayedCharacterId = id;
+			setOffers(List.of(), false);
 			clearTrade();
 			setStale(false);
 			setScoreTime(null);

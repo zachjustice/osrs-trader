@@ -204,9 +204,24 @@ public class PanelPreview
 			// which must read as "no flip closed", not as "you made 0 gp".
 			panel.showStats(StatsWindow.SESSION, StatsLedger.empty().slice(0L));
 		}
-		else if ("slots-filled".equals(mode))
+		else if ("slots-member".equals(mode))
 		{
+			panel.setOffers(OfferFixtures.member(), true);
 			panel.showAllSlotsFilled();
+		}
+		else if ("slots-filled".equals(mode) || "slots-active".equals(mode) || "slots-open".equals(mode))
+		{
+			panel.setOffers("slots-active".equals(mode) ? OfferFixtures.active() : OfferFixtures.collectedSoon(), true);
+			panel.showAllSlotsFilled();
+			if ("slots-open".equals(mode))
+			{
+				SidebarFixture.visible(panel, javax.swing.JToggleButton.class).get(1).doClick(0);
+			}
+		}
+		else if ("collection".equals(mode))
+		{
+			panel.setOffers(OfferFixtures.collectedSoon().subList(0, 2), false);
+			showBuy(panel, item);
 		}
 		else if ("recommendations-pending".equals(mode) || "offline".equals(mode))
 		{

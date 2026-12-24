@@ -4,7 +4,7 @@ import net.runelite.api.GrandExchangeOffer;
 import net.runelite.api.GrandExchangeOfferState;
 
 /** The values a live callback carried, read once on the client thread. */
-final class CapturedOffer implements GrandExchangeOffer
+public final class CapturedOffer implements GrandExchangeOffer
 {
 	private final int quantitySold;
 	private final int itemId;
@@ -13,10 +13,12 @@ final class CapturedOffer implements GrandExchangeOffer
 	private final long spent;
 	private final GrandExchangeOfferState state;
 
-	final String itemName;
+	public final int slot;
+	public final String itemName;
 
-	CapturedOffer(GrandExchangeOffer offer, String itemName)
+	public CapturedOffer(int slot, GrandExchangeOffer offer, String itemName)
 	{
+		this.slot = slot;
 		this.itemName = itemName;
 		quantitySold = offer.getQuantitySold();
 		itemId = offer.getItemId();

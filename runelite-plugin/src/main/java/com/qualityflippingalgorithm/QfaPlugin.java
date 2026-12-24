@@ -35,6 +35,7 @@ import com.qualityflippingalgorithm.highlight.ShiftedOfferOverlay;
 import com.qualityflippingalgorithm.history.ChatboxPriceHistory;
 import com.qualityflippingalgorithm.history.PriceHistoryOverlay;
 import com.qualityflippingalgorithm.offers.EvidenceDelivery;
+import com.qualityflippingalgorithm.offers.CapturedOffer;
 import com.qualityflippingalgorithm.offers.OfferTracker;
 import com.qualityflippingalgorithm.offers.SessionSlotReader;
 import com.qualityflippingalgorithm.ui.AccessGuide;
@@ -469,6 +470,8 @@ public class QfaPlugin extends Plugin
 	private volatile Integer clientFreeSlots;
 	// Published together: never mix the free count from one read with Offers from another.
 	private volatile LiveOffers liveOffers;
+	// Partial fills update the Sidebar independently of the request snapshot.
+	private volatile List<CapturedOffer> occupiedSlots = List.of();
 	// Serializes publication, cache invalidation and request capture across client/UI threads.
 	private final Object personalContextLock = new Object();
 	// Advances whenever the active Offer snapshot, free Slots or accepted
@@ -2747,6 +2750,18 @@ public class QfaPlugin extends Plugin
 				active.removeIf(o -> o.slot() >= usable);
 			}
 			liveOffers = active == null || clientFreeSlots == null ? null : new LiveOffers(clientFreeSlots, active, membership, f2pWorld);
+			List<CapturedOffer> rows = liveOffers == null || offerTracker == null
+				? List.of() : offerTracker.occupiedSlots(usable);
+			if (!rows.equals(occupiedSlots))
+			{
+				occupiedSlots = rows;
+				SwingUtilities.invokeLater(() -> {
+					if (panel != null)
+					{
+						renderOccupiedSlots();
+					}
+				});
+			}
 			if (previous != null && !previous.equals(liveOffers))
 			{
 				// An Offer was placed, finished, cancelled or collected. A
@@ -2792,6 +2807,7 @@ public class QfaPlugin extends Plugin
 			standingBuyItemIds = Collections.emptySet();
 			clientFreeSlots = null;
 			liveOffers = null;
+			occupiedSlots = List.of();
 			invalidatePersonalContext();
 		}
 	}
@@ -3091,7 +3107,7 @@ public class QfaPlugin extends Plugin
 	 * BOUGHT; either used to leave the card pinned until the operator skipped.
 	 * pendingDecision() is resolved before session.accept() clears the pin.
 	 */
-	@Subscribe
+	@Subscribe(priority = -1) // OfferTracker captures this Slot before the Sidebar reads it.
 	public void onGrandExchangeOfferChanged(GrandExchangeOfferChanged event)
 	{
 		GrandExchangeOffer offer = event.getOffer();
@@ -3222,8 +3238,16 @@ public class QfaPlugin extends Plugin
 		}
 	}
 
+	/** Read the latest snapshot on the EDT, never a list queued for an earlier login. */
+	private void renderOccupiedSlots()
+	{
+		boolean overview = viewingItemId == NO_ITEM && personalAllowed() && adviceMode.kind() != AdviceMode.Kind.INACTIVE;
+		panel.setOffers(overview ? occupiedSlots : List.of(), Integer.valueOf(0).equals(clientFreeSlots));
+	}
+
 	private void renderCurrentCandidate(boolean requestQuote)
 	{
+		renderOccupiedSlots();
 		ShortlistDisplay display = visibleShortlist();
 		displayedScoreTime = showCurrentAdvice(display, requestQuote);
 		panel.setSkipTarget(skipTarget(display));

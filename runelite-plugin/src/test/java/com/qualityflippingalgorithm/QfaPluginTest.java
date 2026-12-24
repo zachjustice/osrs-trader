@@ -374,7 +374,7 @@ public class QfaPluginTest
 	}
 
 	@Test
-	public void authenticatedEmptyResultReplacesPinnedCardWithFullSlotsMessage() throws Exception
+	public void authenticatedFullSlotsAnswerRetiresPinnedBuy() throws Exception
 	{
 		QfaPlugin plugin = new QfaPlugin();
 		QfaPanel panel = new QfaPanel(() -> { }, window -> { }, tier -> { });
@@ -390,7 +390,6 @@ public class QfaPluginTest
 		apply.setAccessible(true);
 		apply.invoke(plugin, Collections.emptyList(), 43L, 0, null);
 		assertEquals(RecommendationSession.NO_ITEM, session.pinnedItemId());
-		assertEquals("All slots filled", ((JLabel) getField(panel, "messageTitle")).getText());
 	}
 
 	@Test
