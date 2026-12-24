@@ -26,20 +26,18 @@ import javax.swing.JComponent;
  */
 class SpreadRail extends JComponent
 {
-	private static final int HEIGHT = 46;
+	private static final int HEIGHT = 36;
 	private static final int TRACK_TOP = 9;
 	private static final int TRACK_HEIGHT = 9;
 	private static final int TICK_TOP = 4;
 	private static final int TICK_BOTTOM = 22;
-	private static final int LABEL_BASELINE = 31;
-	private static final int LEGEND_BASELINE = 43;
-	private static final int LEGEND_SWATCH_TOP = 36;
+	private static final int LEGEND_BASELINE = 33;
+	private static final int LEGEND_SWATCH_TOP = 26;
 	private static final int LEGEND_SWATCH_HEIGHT = 7;
 	private static final int LEGEND_GAP = 12;
-	/** Keeps the end handles and their labels off the component's edges. */
+	/** Keeps the end handles off the component's edges. */
 	private static final int INSET = 3;
 
-	private boolean hasData;
 	private int buy;
 	private int sell;
 	private double lo;
@@ -54,6 +52,7 @@ class SpreadRail extends JComponent
 	SpreadRail()
 	{
 		setOpaque(false);
+		setVisible(false);
 		Dimension size = new Dimension(0, HEIGHT);
 		setPreferredSize(size);
 		setMinimumSize(size);
@@ -61,15 +60,13 @@ class SpreadRail extends JComponent
 	}
 
 	/**
-	 * @param breakEven the operator's break-even sell price against their own
-	 *                  last buy, or null when there is none to show: they
-	 *                  hold none of the item, they have never bought it, or
-	 *                  the tax config has not loaded yet. A null break-even
-	 *                  draws no gold tick and does not widen the axis.
+	 * @param breakEven sell price to recover the held buy or the suggested
+	 *                  price. Without a basis or tax rules, omit that tick
+	 *                  and keep the axis on the known prices.
 	 */
 	void setSpread(int buy, int sell, @Nullable Integer instaBuy, @Nullable Integer instaSell, @Nullable Long breakEven)
 	{
-		this.hasData = true;
+		setVisible(true);
 		this.buy = buy;
 		this.sell = sell;
 		this.instaBuy = instaBuy;
@@ -121,7 +118,12 @@ class SpreadRail extends JComponent
 
 	void clear()
 	{
-		hasData = false;
+		setVisible(false);
+		instaBuy = null;
+		instaSell = null;
+		breakEven = null;
+		buy = sell = 0;
+		lo = hi = 0;
 		setToolTipText(null);
 		repaint();
 	}
@@ -135,15 +137,15 @@ class SpreadRail extends JComponent
 	{
 		StringBuilder help = new StringBuilder();
 		help.append("The bar shows the gap you try to capture. ");
-		help.append("You buy at the blue end. ");
-		help.append("You sell at the orange end. ");
+		help.append("The blue end is the buy price of ").append(PanelTheme.exact(buy)).append(" gp. ");
+		help.append("The orange end is the sell price of ").append(PanelTheme.exact(sell)).append(" gp. ");
 		if (instaSell != null || instaBuy != null)
 		{
 			help.append("A grey line marks a price the item trades at right now. ");
 		}
 		if (breakEven != null)
 		{
-			help.append("The gold line marks your break-even price. ");
+			help.append("The gold line marks the break-even price of ").append(PanelTheme.exact(breakEven)).append(" gp. ");
 			help.append("Sell above the gold line to make a profit. ");
 		}
 		return help.toString();
@@ -152,7 +154,7 @@ class SpreadRail extends JComponent
 	@Override
 	protected void paintComponent(Graphics g)
 	{
-		if (!hasData)
+		if (!isVisible())
 		{
 			return;
 		}
@@ -168,13 +170,6 @@ class SpreadRail extends JComponent
 			g2.setColor(PanelTheme.EDGE);
 			g2.fillRect(left, TRACK_TOP + (TRACK_HEIGHT / 2) - 1, span, 2);
 
-			paintTick(g2, x(instaSell, left, span), PanelTheme.DIM);
-			paintTick(g2, x(instaBuy, left, span), PanelTheme.DIM);
-			if (breakEven != null)
-			{
-				paintTick(g2, x((int) (long) breakEven, left, span), PanelTheme.EVEN);
-			}
-
 			int buyX = x(buy, left, span);
 			int sellX = x(sell, left, span);
 			int barLeft = Math.min(buyX, sellX);
@@ -188,15 +183,14 @@ class SpreadRail extends JComponent
 			paintHandle(g2, buyX, PanelTheme.BID);
 			paintHandle(g2, sellX, PanelTheme.ASK);
 
+			// Coincident prices keep distinct marks. Wiki prices extend above
+			// the handles, and break-even extends below them.
+			paintTick(g2, instaSell, left, span, PanelTheme.DIM, 0, TRACK_TOP);
+			paintTick(g2, instaBuy, left, span, PanelTheme.DIM, 0, TRACK_TOP);
+			paintTick(g2, breakEven, left, span, PanelTheme.EVEN, TRACK_TOP + TRACK_HEIGHT, LEGEND_SWATCH_TOP - 1);
+
 			g2.setFont(PanelTheme.SMALL);
 			FontMetrics fm = g2.getFontMetrics();
-			String buyText = PanelTheme.exact(buy);
-			String sellText = PanelTheme.exact(sell);
-			g2.setColor(PanelTheme.BID);
-			g2.drawString(buyText, clampLabel(buyX - (fm.stringWidth(buyText) / 2), fm.stringWidth(buyText)), LABEL_BASELINE);
-			g2.setColor(PanelTheme.ASK);
-			g2.drawString(sellText, clampLabel(sellX - (fm.stringWidth(sellText) / 2), fm.stringWidth(sellText)), LABEL_BASELINE);
-
 			paintLegend(g2, fm, left);
 		}
 		finally
@@ -205,11 +199,7 @@ class SpreadRail extends JComponent
 		}
 	}
 
-	/**
-	 * Names the two marks that are not self-evident. The blue and orange ends
-	 * already carry their own price labels, so they get no legend entry; the
-	 * grey and gold lines are the ones that need a word.
-	 */
+	/** The summary gives the two endpoint prices. Only the extra marks need a key. */
 	private void paintLegend(Graphics2D g2, FontMetrics fm, int left)
 	{
 		int x = left;
@@ -233,14 +223,14 @@ class SpreadRail extends JComponent
 		return x + 5 + fm.stringWidth(text) + LEGEND_GAP;
 	}
 
-	private void paintTick(Graphics2D g2, @Nullable Integer atX, java.awt.Color color)
+	private void paintTick(Graphics2D g2, @Nullable Number price, int left, int span, java.awt.Color color,
+		int top, int bottom)
 	{
-		if (atX == null)
+		if (price != null)
 		{
-			return;
+			g2.setColor(color);
+			g2.fillRect(x(price.longValue(), left, span), top, 2, bottom - top);
 		}
-		g2.setColor(color);
-		g2.fillRect(atX, TICK_TOP, 1, TICK_BOTTOM - TICK_TOP);
 	}
 
 	private static void paintHandle(Graphics2D g2, int atX, java.awt.Color color)
@@ -251,21 +241,9 @@ class SpreadRail extends JComponent
 		g2.fillRect(atX, TICK_TOP + 2, 1, TICK_BOTTOM - TICK_TOP - 4);
 	}
 
-	/** Keeps a centred label from spilling past either end of the component. */
-	private int clampLabel(int x, int width)
-	{
-		return Math.max(0, Math.min(x, getWidth() - width));
-	}
-
-	private int x(int price, int left, int span)
+	private int x(long price, int left, int span)
 	{
 		double t = (price - lo) / (hi - lo);
 		return left + (int) Math.round(Math.max(0d, Math.min(1d, t)) * span);
-	}
-
-	@Nullable
-	private Integer x(@Nullable Integer price, int left, int span)
-	{
-		return price == null ? null : x((int) price, left, span);
 	}
 }

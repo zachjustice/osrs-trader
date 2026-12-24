@@ -5,6 +5,7 @@ import static com.qualityflippingalgorithm.ui.SidebarFixture.DEVICE;
 import com.qualityflippingalgorithm.api.CharacterDetection;
 import com.qualityflippingalgorithm.api.FlipStats;
 import com.qualityflippingalgorithm.api.ItemQuote;
+import com.qualityflippingalgorithm.api.PersonalQuote;
 import com.qualityflippingalgorithm.api.SellGuidance;
 import com.qualityflippingalgorithm.api.ShortlistItem;
 import com.qualityflippingalgorithm.auth.PluginIdentity;
@@ -15,13 +16,19 @@ import java.awt.Container;
 import java.awt.Graphics2D;
 import java.awt.image.BufferedImage;
 import java.io.File;
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
 import java.util.concurrent.FutureTask;
 import javax.imageio.ImageIO;
+import javax.swing.JScrollPane;
 import javax.swing.SwingUtilities;
 import javax.swing.UIManager;
 import net.runelite.client.ui.laf.RuneLiteLAF;
 
-/** Dev-only: paints the Sidebar to a PNG so its layout can be eyeballed without a client. */
+/**
+ * Paint the Sidebar without a live client. Append -details to a Trade mode
+ * to open More details, then -bottom to inspect the end of a scrolled page.
+ */
 public class PanelPreview
 {
 	private static final int WIDTH = 242;
@@ -39,6 +46,16 @@ public class PanelPreview
 	private static BufferedImage render(String mode) throws Exception
 	{
 		UIManager.setLookAndFeel(new RuneLiteLAF());
+		boolean bottom = mode.endsWith("-bottom");
+		if (bottom)
+		{
+			mode = mode.substring(0, mode.length() - "-bottom".length());
+		}
+		boolean details = mode.endsWith("-details");
+		if (details)
+		{
+			mode = mode.substring(0, mode.length() - "-details".length());
+		}
 		Gson gson = new Gson();
 		ShortlistItem item = gson.fromJson("{\"item_id\":561,\"name\":\"Nature rune\",\"buy\":158,\"sell\":167,"
 			+ "\"qty\":1232,\"net_unit\":7.2,\"e_profit\":8640,\"score\":21400,\"insta_buy\":167,"
@@ -47,7 +64,7 @@ public class PanelPreview
 
 		ItemQuote quote = gson.fromJson("{\"item_id\":1965,\"name\":\"Cabbage\","
 			+ "\"buy\":2,\"sell\":4,\"qty\":11000,\"net_unit\":1.8,\"e_profit\":19800,\"score\":4100,"
-			+ "\"rejected\":\"volume concentration\",\"insta_buy\":4,\"insta_sell\":2,"
+			+ "\"rejected\":\"volume_concentration\",\"insta_buy\":4,\"insta_sell\":2,"
 			+ "\"last_buy_price\":3,\"last_sell_price\":5,"
 			+ "\"full_qty\":11000,\"remaining_buy_limit\":25000}", ItemQuote.class);
 
@@ -73,8 +90,8 @@ public class PanelPreview
 			+ "]}]}", FlipStats.class);
 
 		QfaPanel panel = new QfaPanel(() -> {}, () -> {}, window -> {}, tier -> {}, () -> {}, null, taxConfigCache,
-			itemId -> 155L);
-		panel.setSkipHotkey("Tab");
+			itemId -> itemId == 561 ? 155L : null);
+		panel.setSkipHotkey("long-shortcut".equals(mode) ? "Ctrl+Alt+Shift+Page Down" : "Tab");
 		SidebarFixture.connect(panel);
 		if (!"stats-pending".equals(mode) && !"stats-unavailable".equals(mode))
 		{
@@ -102,6 +119,29 @@ public class PanelPreview
 		{
 			panel.showCandidate(item);
 			panel.showSession(SessionViews.renewing(SessionView.Phase.UNREACHABLE, SessionView.Outcome.NONE));
+		}
+		else if ("large-order".equals(mode))
+		{
+			panel.showCandidate(gson.fromJson("{\"item_id\":22296,\"name\":\"Staff of light (or) (uncharged)\","
+				+ "\"buy\":123456789,\"sell\":130000000,\"qty\":48,\"net_unit\":3943211,"
+				+ "\"e_profit\":189274128,\"score\":123456789,\"insta_buy\":130000000,\"insta_sell\":123456789,"
+				+ "\"last_buy_price\":122986588,\"last_sell_price\":131456789,"
+				+ "\"full_qty\":48,\"remaining_buy_limit\":48}", ShortlistItem.class));
+		}
+		else if ("quote-loss".equals(mode))
+		{
+			panel.showViewingQuote(gson.fromJson("{\"item_id\":385,\"name\":\"Shark\","
+				+ "\"buy\":940,\"sell\":927,\"qty\":400,\"net_unit\":-31,\"e_profit\":-12400,\"score\":-8000,"
+				+ "\"rejected\":\"profit\",\"insta_buy\":949,\"insta_sell\":926,"
+				+ "\"full_qty\":400,\"remaining_buy_limit\":1200}", ItemQuote.class));
+		}
+		else if ("quote-capped".equals(mode))
+		{
+			try (InputStreamReader json = new InputStreamReader(
+				PanelPreview.class.getResourceAsStream("/contract/quote-response-capped-zero.json"), StandardCharsets.UTF_8))
+			{
+				panel.showViewingQuote(ItemQuote.of(gson.fromJson(json, PersonalQuote.class)));
+			}
 		}
 		else if ("quote".equals(mode))
 		{
@@ -209,8 +249,18 @@ public class PanelPreview
 
 		// Lay out the same scroll pane and pinned header RuneLite mounts, even in headless CI.
 		Container content = panel.getWrappedPanel();
+		if (details)
+		{
+			SidebarFixture.button(content, "More details").doClick(0);
+		}
 		content.setSize(WIDTH, HEIGHT);
 		SidebarFixture.layout(content);
+		if (bottom)
+		{
+			JScrollPane scroll = SidebarFixture.visible(content, JScrollPane.class).get(0);
+			scroll.getVerticalScrollBar().setValue(scroll.getVerticalScrollBar().getMaximum());
+			SidebarFixture.layout(content);
+		}
 
 		BufferedImage image = new BufferedImage(WIDTH, HEIGHT, BufferedImage.TYPE_INT_ARGB);
 		Graphics2D g = image.createGraphics();

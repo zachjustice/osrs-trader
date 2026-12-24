@@ -2,13 +2,10 @@ package com.qualityflippingalgorithm.ui;
 
 import com.qualityflippingalgorithm.auth.SessionView;
 import java.awt.BorderLayout;
-import java.awt.Component;
 import java.awt.Cursor;
-import java.awt.Graphics;
 import java.awt.GridLayout;
 import java.util.function.Consumer;
 import javax.swing.BorderFactory;
-import javax.swing.Icon;
 import javax.swing.JButton;
 import javax.swing.JLabel;
 import javax.swing.JPanel;
@@ -37,7 +34,7 @@ final class SidebarHeader extends JPanel
 		character.setFont(PanelTheme.VALUE_BOLD);
 		character.setHorizontalAlignment(SwingConstants.RIGHT);
 		character.setHorizontalTextPosition(SwingConstants.LEFT);
-		character.setIcon(new Caret());
+		character.setIcon(new DisclosureCaret());
 		character.setBorder(PanelTheme.pad(7, 4, 7, 0));
 		character.addActionListener(e -> navigate.accept(character.isSelected() ? SidebarPage.ACCOUNT : SidebarPage.TRADE));
 		JPanel identity = new JPanel(new BorderLayout());
@@ -114,22 +111,5 @@ final class SidebarHeader extends JPanel
 		button.setBorder(BorderFactory.createCompoundBorder(
 			BorderFactory.createMatteBorder(0, 0, 2, 0, active ? PanelTheme.GOLD : PanelTheme.EDGE),
 			PanelTheme.pad(8, 0, 8, 0)));
-	}
-
-	/** The game font has no triangle glyph. Keep the icon visible if the name is elided. */
-	private static final class Caret implements Icon
-	{
-		@Override public int getIconWidth() { return 8; }
-		@Override public int getIconHeight() { return 5; }
-
-		@Override
-		public void paintIcon(Component c, Graphics g, int x, int y)
-		{
-			boolean expanded = ((JToggleButton) c).isSelected();
-			int top = expanded ? y + 4 : y;
-			int bottom = expanded ? y : y + 4;
-			g.setColor(c.getForeground());
-			g.fillPolygon(new int[] {x, x + 8, x + 4}, new int[] {top, top, bottom}, 3);
-		}
 	}
 }

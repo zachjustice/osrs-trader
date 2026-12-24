@@ -11,7 +11,6 @@ import javax.swing.JButton;
 import javax.swing.border.Border;
 import javax.swing.plaf.basic.BasicButtonUI;
 import net.runelite.client.ui.FontManager;
-import net.runelite.client.util.QuantityFormatter;
 
 /**
  * The Sidebar's shared palette, fonts, and number formatting.
@@ -153,22 +152,21 @@ final class PanelTheme
 		return (value > 0 ? "+" : "") + exact(value) + " gp";
 	}
 
-	/**
-	 * "8,640" up to five figures, then "194.6K" -- totals stay exact while a
-	 * hand could still read them, and collapse once they cannot.
-	 */
-	static String compact(long value)
+	/** Keep the direction of fractional expected gains and losses that would read as zero. */
+	static String estimatedGp(double value)
 	{
-		long magnitude = Math.abs(value);
-		if (magnitude < 10_000)
+		if (value == 0 || Math.abs(value) >= 1)
 		{
-			return exact(value);
+			return signedGp(Math.round(value));
 		}
-		String sign = value < 0 ? "-" : "";
-		return sign + QuantityFormatter.quantityToRSDecimalStack((int) Math.min(magnitude, Integer.MAX_VALUE), true);
+		if (Math.abs(value) < 0.01)
+		{
+			return value > 0 ? "+<0.01 gp" : "-<0.01 gp";
+		}
+		return String.format(Locale.ENGLISH, "%+.2f gp", value);
 	}
 
-	/** "+4.4%" / "-1.2%", or "0%" when the ratio is missing. */
+	/** Use one decimal below 10% and whole percentage points above it. */
 	static String percent(double ratio)
 	{
 		double pct = ratio * 100d;

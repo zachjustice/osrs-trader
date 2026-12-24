@@ -13,6 +13,18 @@ public class TradeViewTest
 	private final Gson gson = new Gson();
 
 	@Test
+	public void quoteCostUsesTheFundedQuantityAndKeepsZeroDistinctFromMissing()
+	{
+		ItemQuote large = gson.fromJson("{\"buy\":1125001,\"qty\":4800,\"full_qty\":6000}", ItemQuote.class);
+		assertEquals(Long.valueOf(5_400_004_800L), TradeView.of(large, null).totalCost());
+
+		ItemQuote empty = gson.fromJson("{\"buy\":1125001,\"qty\":0,\"full_qty\":6000}", ItemQuote.class);
+		assertEquals(Long.valueOf(0), TradeView.of(empty, null).totalCost());
+		assertNull(TradeView.of(gson.fromJson("{\"buy\":1125001}", ItemQuote.class), null).totalCost());
+		assertNull(TradeView.of(gson.fromJson("{\"qty\":4800}", ItemQuote.class), null).totalCost());
+	}
+
+	@Test
 	public void quotePreservesLargeOfferPrices()
 	{
 		ItemQuote quote = gson.fromJson(

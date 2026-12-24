@@ -5,6 +5,7 @@ import java.awt.Color;
 import java.awt.Component;
 import java.awt.Dimension;
 import java.awt.Font;
+import javax.annotation.Nullable;
 import javax.swing.JLabel;
 import javax.swing.JPanel;
 import net.runelite.client.ui.PluginPanel;
@@ -80,6 +81,16 @@ class StatRow extends JPanel
 	void set(String text)
 	{
 		set(text, PanelTheme.TEXT);
+	}
+
+	void setEstimate(@Nullable Double value)
+	{
+		if (value == null)
+		{
+			set("—", PanelTheme.DIM);
+			return;
+		}
+		set(PanelTheme.estimatedGp(value), PanelTheme.signColor(value));
 	}
 
 	/** A long name may elide on screen. Keep its full, literal text available on hover. */

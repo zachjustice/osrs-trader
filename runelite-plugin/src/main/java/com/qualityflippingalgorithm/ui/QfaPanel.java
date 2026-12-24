@@ -103,11 +103,12 @@ public class QfaPanel extends PluginPanel
 	private JPanel tradeCard;
 	private JPanel messageCard;
 
-	private final JLabel icon = new JLabel();
 	private final JLabel eyebrow = new JLabel();
 	private final JLabel itemName = new JLabel();
 	private final JLabel caveat = new JLabel();
-	private final SpreadRail spreadRail = new SpreadRail();
+	private final TradeDetails details = new TradeDetails();
+	@Nullable
+	private Double generatedAt;
 
 	/**
 	 * Shown next to the eyebrow once the last POST /api/recommendations
@@ -121,39 +122,18 @@ public class QfaPanel extends PluginPanel
 	 */
 	private final JLabel staleBadge = new JLabel("STALE");
 
-	private final StatRow buyAt = StatRow.of("Buy at",
-		"Type this price into your buy offer. The tool picks a price that fills in the buy window.");
-	private final StatRow sellAt = StatRow.of("Sell at",
-		"Type this price into your sell offer. You place this offer after the buy offer fills.");
-	private final StatRow quantity = StatRow.of("Quantity",
-		"Buy this many units. The buy limit caps this number. The buy limit is the most you can buy in 4 hours.");
-	private final StatRow maxBuyLimit = StatRow.of("Max buy limit",
-		"This is the most of this item you can still buy in the next 4 hours. It can be more than the quantity above.");
-	private final StatRow totalCost = StatRow.of("Total cost",
-		"This is the gold you spend. It is the buy price times the quantity.");
-
-	private final StatRow profitEach = StatRow.of("Profit / ea",
-		"This is the gold you make on one unit. The tool takes the sale tax off first.");
-	private final StatRow roi = StatRow.of("ROI",
-		"This is the profit as a part of the buy price. Example: 4% means you make 4 gp for each 100 gp you spend.");
-	private final StatRow expectedProfit = StatRow.of("Expected profit",
-		"This is the gold you make on the whole trade. The tool makes this number smaller if an offer can fail to fill.");
-	private final StatRow slotRate = StatRow.of("gp / slot-hr",
-		"This is the gold one Grand Exchange slot makes in one hour. The tool ranks items by this number. "
-			+ "You have only 8 slots, so the slots limit you, not the gold.");
-
-	private final StatRow instaSell = StatRow.of("Insta sell",
-		"This is the price you get if you sell the item now. The wiki reports this price.");
-	private final StatRow instaBuy = StatRow.of("Insta buy",
-		"This is the price you pay if you buy the item now. The wiki reports this price.");
-	private final StatRow lastBuy = StatRow.of("Last buy",
-		"This is the price you paid the last time you bought this item.");
-	private final StatRow lastSell = StatRow.of("Last sell",
-		"This is the price you got the last time you sold this item.");
-	private final StatRow breakEven = StatRow.of("Break-even",
-		"Sell at this price to make no profit and no loss. The plugin uses the sale tax and your buy price. "
-			+ "While you hold items from a buy, it uses your last buy price. "
-			+ "Otherwise it uses the buy price on this card.");
+	private final StatRow expectedProfit = new StatRow("Est. net",
+		"This is the estimated profit after sale tax. The estimate allows for offers that fill only in part.",
+		PanelTheme.AMOUNT);
+	private final StatRow buyAt = new StatRow("Buy each",
+		"This is the suggested price for one unit in your buy offer.", PanelTheme.HERO);
+	private final StatRow quantity = new StatRow("Quantity",
+		"Buy this many units at the suggested price.", PanelTheme.HERO);
+	private final StatRow totalCost = new StatRow("Total cost",
+		"This is the gold you spend. It is the buy price times the quantity.", PanelTheme.VALUE_BOLD);
+	private final StatRow sellAt = new StatRow("Sell each",
+		"This is the suggested price for one unit in your sell offer.", PanelTheme.HERO);
+	private final JPanel summary = group(expectedProfit, buyAt, quantity, totalCost, sellAt);
 
 	/**
 	 * The round trip the shortlist is asked for. It sits in the actions row
@@ -190,6 +170,7 @@ public class QfaPanel extends PluginPanel
 	@Nullable
 	private AccessGuide.Remedy billingNoticeRemedy;
 
+	private static final String SKIP_HELP = "Skip this item for this session. The tool shows the next item.";
 	private final JButton skipButton;
 	private final JButton refreshButton;
 
@@ -234,8 +215,8 @@ public class QfaPanel extends PluginPanel
 	 *                       row as unknown.
 	 * @param heldBuyPrice   an item's last buy price while the operator still
 	 *                       holds an unsold part of what they bought, else
-	 *                       null. Break-even shows only while it is non-null
-	 *                       for the item on the card. Called on the EDT, so
+	 *                       null. Without a held buy, the suggested buy price
+	 *                       supplies the basis. Called on the EDT, so
 	 *                       it must be safe to read from there.
 	 */
 	public QfaPanel(Runnable onSkip, Runnable onRefresh, Consumer<StatsWindow> onWindowChanged,
@@ -267,8 +248,7 @@ public class QfaPanel extends PluginPanel
 		pinned.add(buildOfflineNotice(), BorderLayout.SOUTH);
 		getWrappedPanel().add(pinned, BorderLayout.NORTH);
 
-		skipButton = PanelTheme.button("Skip",
-			"Skip this item for this session. The tool shows the next item.");
+		skipButton = PanelTheme.button("Skip", SKIP_HELP);
 		skipButton.addActionListener(e -> onSkip.run());
 
 		refreshButton = PanelTheme.button("Refresh",
@@ -338,8 +318,8 @@ public class QfaPanel extends PluginPanel
 	public void showCandidateFromQuote(ItemQuote quote)
 	{
 		setConnected(true);
-		renderTrade(view(quote), "Recommended buy", PanelTheme.BID,
-			"The tool ranked this item first. Its price or a filter has since moved, so these numbers are a fresh, on-demand quote.");
+		renderTrade(view(quote), "Updated quote", PanelTheme.GOLD,
+			"This item is no longer on the shortlist. The tool checked its prices again.");
 	}
 
 	public void showNoCandidates()
@@ -397,12 +377,14 @@ public class QfaPanel extends PluginPanel
 	/** Shown for {@link #showViewingQuote}'s item while its GET /api/quote/{item_id} fetch is still in flight. */
 	public void showViewingQuoteLoading(int itemId)
 	{
+		clearDifferentItem(itemId);
 		showMessage("Pricing item #" + itemId, "Fetching a suggested price.");
 	}
 
 	/** Shown for {@link #showViewingQuote}'s item when no Quote can be shown for it, saying why. */
 	public void showViewingQuoteUnavailable(int itemId, PersonalQuotes.Failure why)
 	{
+		clearDifferentItem(itemId);
 		String detail;
 		switch (why)
 		{
@@ -678,7 +660,7 @@ public class QfaPanel extends PluginPanel
 		if (!Objects.equals(id, displayedCharacterId))
 		{
 			displayedCharacterId = id;
-			shownItemId = NO_ITEM;
+			clearTrade();
 			setStale(false);
 			setShortlistAge(null);
 			clearDecisionNotice();
@@ -731,14 +713,33 @@ public class QfaPanel extends PluginPanel
 	public void setSkipHotkey(@Nullable String skipKey)
 	{
 		skipButton.setText(skipKey == null ? "Skip" : "Skip  " + skipKey);
+		skipButton.setToolTipText(PanelTheme.tooltip(skipKey == null ? SKIP_HELP
+			: SKIP_HELP + " Press " + PanelTheme.escape(skipKey) + " to skip."));
+		// A custom key combination must leave Refresh and the horizon usable.
+		if (skipButton.getPreferredSize().width + refreshButton.getPreferredSize().width
+			+ tierPicker.getPreferredSize().width + 6 > PANEL_WIDTH)
+		{
+			skipButton.setText("Skip");
+		}
 	}
 
 	/** Shows how old the server's shortlist is, from POST /api/recommendations' `score_generated_at_ms`. */
 	public void setShortlistAge(@Nullable Double generatedAtEpochSeconds)
 	{
-		itemName.setToolTipText(PanelTheme.tooltip(generatedAtEpochSeconds == null
-			? "The server has not made a shortlist yet."
-			: "The server made this shortlist " + PanelTheme.age(generatedAtEpochSeconds) + "."));
+		generatedAt = generatedAtEpochSeconds;
+		updateItemHelp();
+	}
+
+	private void updateItemHelp()
+	{
+		if (itemName.getText().isEmpty())
+		{
+			itemName.setToolTipText(null);
+			return;
+		}
+		String age = generatedAt == null ? "The server has not made a shortlist yet."
+			: "The server made this shortlist " + PanelTheme.age(generatedAt) + ".";
+		itemName.setToolTipText(PanelTheme.tooltip(PanelTheme.escape(itemName.getText()) + ". " + age));
 	}
 
 	/**
@@ -794,123 +795,79 @@ public class QfaPanel extends PluginPanel
 	/**
 	 * @param kicker     the eyebrow above the item name -- why this item is on
 	 *                    screen (the tool ranked it, or an offer is open).
-	 * @param kickerColor blue for a recommendation, gold for an open offer.
+	 * @param kickerColor blue for a recommendation, gold for a quote or open offer.
 	 * @param kickerHelp  the eyebrow's tooltip, in Simplified Technical English.
 	 */
 	private void renderTrade(TradeView view, String kicker, Color kickerColor, String kickerHelp)
 	{
 		if (view.itemId != shownItemId)
 		{
+			details.collapse();
 			shownItemId = view.itemId;
 			setIcon(view.itemId);
 		}
 
-		eyebrow.setText(kicker.toUpperCase());
+		eyebrow.setText(kicker);
 		eyebrow.setForeground(kickerColor);
 		eyebrow.setToolTipText(PanelTheme.tooltip(kickerHelp));
-		itemName.setText(view.name);
+		itemName.setText(view.name == null || view.name.isBlank() ? "Item #" + view.itemId : view.name);
+		updateItemHelp();
 
 		List<String> notices = new ArrayList<>();
+		if (!view.hasSummary())
+		{
+			notices.add("No price plan is available.");
+		}
 		if (view.rejected != null)
 		{
-			notices.add("Unvetted price — this item fails " + view.rejected + ".");
+			if (view.hasSummary())
+			{
+				notices.add("Price guide only.");
+			}
+			notices.add("This item fails the " + view.rejected.replace('_', ' ') + " check.");
 		}
 		for (CapacityReason reason : view.capacityReasons)
 		{
 			notices.add(reason.notice());
 		}
 		caveat.setVisible(!notices.isEmpty());
-		if (!notices.isEmpty())
-		{
-			caveat.setText(wrapped(String.join(" ", notices)));
-		}
+		String warning = PanelTheme.escape(String.join(" ", notices));
+		caveat.setText(notices.isEmpty() ? "" : wrapped(warning));
+		caveat.setToolTipText(notices.isEmpty() ? null : PanelTheme.tooltip(warning));
 
-		Long breakEvenPrice = breakEvenPrice(view.itemId, view.breakEvenBasis);
-		if (view.buy != null && view.sell != null)
-		{
-			spreadRail.setSpread(view.buy, view.sell, view.instaBuy, view.instaSell, breakEvenPrice);
-		}
-		else
-		{
-			spreadRail.clear();
-		}
-
-		if (view.buy != null)
-		{
-			buyAt.set(PanelTheme.exact(view.buy) + " gp", buyRowColor(view.netUnit));
-		}
-		else
-		{
-			buyAt.set("—", PanelTheme.DIM);
-		}
-		if (view.sell != null)
-		{
-			sellAt.set(PanelTheme.exact(view.sell) + " gp", PanelTheme.ASK);
-		}
-		else
-		{
-			sellAt.set("—", PanelTheme.DIM);
-		}
-		if (view.qty != null)
-		{
-			quantity.set(PanelTheme.exact(view.qty), PanelTheme.TEXT);
-		}
-		else
-		{
-			quantity.set("—", PanelTheme.DIM);
-		}
-		maxBuyLimit.set(PanelTheme.exact(view.remainingBuyLimit), PanelTheme.TEXT);
-		if (view.buy != null && view.qty != null)
-		{
-			totalCost.set(PanelTheme.compact((long) view.buy * view.qty) + " gp", PanelTheme.GOLD);
-		}
-		else
-		{
-			totalCost.set("—", PanelTheme.DIM);
-		}
-
-		if (view.netUnit != null)
-		{
-			profitEach.set(PanelTheme.exact(Math.round(view.netUnit)) + " gp", PanelTheme.signColor(view.netUnit));
-		}
-		else
-		{
-			profitEach.set("—", PanelTheme.DIM);
-		}
-		if (view.netUnit != null && view.buy != null && view.buy > 0)
-		{
-			roi.set(PanelTheme.percent(view.netUnit / view.buy), PanelTheme.signColor(view.netUnit));
-		}
-		else
-		{
-			roi.set("—", PanelTheme.DIM);
-		}
-		if (view.eProfit != null)
-		{
-			expectedProfit.set(PanelTheme.compact(Math.round(view.eProfit)) + " gp", PanelTheme.signColor(view.eProfit));
-		}
-		else
-		{
-			expectedProfit.set("—", PanelTheme.DIM);
-		}
-		if (view.score != null)
-		{
-			slotRate.set(PanelTheme.compact(Math.round(view.score)) + " gp", PanelTheme.TEXT);
-		}
-		else
-		{
-			slotRate.set("—", PanelTheme.DIM);
-		}
-
-		setPrice(instaBuy, view.instaBuy, PanelTheme.ASK);
-		setPrice(instaSell, view.instaSell, PanelTheme.BID);
-		setPrice(lastBuy, view.lastBuyPrice, PanelTheme.BID);
-		setPrice(lastSell, view.lastSellPrice, PanelTheme.ASK);
-		// A tax config still loading shows a dash rather than hiding the row.
-		breakEven.setVisible(view.breakEvenBasis != null);
-		setPrice(breakEven, breakEvenPrice, PanelTheme.EVEN);
-
+		summary.setVisible(view.hasSummary());
+		expectedProfit.setEstimate(view.eProfit);
+		setAmount(buyAt, view.buy, buyRowColor(view.netUnit));
+		quantity.set(view.qty == null ? "—" : PanelTheme.exact(view.qty),
+			view.qty == null ? PanelTheme.DIM : PanelTheme.TEXT);
+		setAmount(totalCost, view.totalCost(), PanelTheme.GOLD);
+		setAmount(sellAt, view.sell, PanelTheme.ASK);
+		details.display(view, breakEvenPrice(view.itemId, view.breakEvenBasis));
 		setBody(tradeCard);
+	}
+
+	/** The game can change items before a new Quote is ready to render. */
+	private void clearDifferentItem(int itemId)
+	{
+		if (shownItemId != NO_ITEM && shownItemId != itemId)
+		{
+			clearTrade();
+		}
+	}
+
+	private void clearTrade()
+	{
+		shownItemId = NO_ITEM;
+		itemName.setText("");
+		itemName.setToolTipText(null);
+		itemName.setIcon(null);
+		caveat.setText("");
+		caveat.setToolTipText(null);
+		for (StatRow row : new StatRow[]{expectedProfit, buyAt, quantity, totalCost, sellAt})
+		{
+			row.set("—", PanelTheme.DIM);
+		}
+		details.clear();
 	}
 
 	/**
@@ -937,9 +894,9 @@ public class QfaPanel extends PluginPanel
 	}
 
 	/** A known price in its side's colour; an unknown one as a dim dash. */
-	private static void setPrice(StatRow row, @Nullable Number price, Color known)
+	private static void setAmount(StatRow row, @Nullable Number price, Color known)
 	{
-		row.set(price == null ? "—" : PanelTheme.exact(price.longValue()), price == null ? PanelTheme.DIM : known);
+		row.set(price == null ? "—" : PanelTheme.exact(price.longValue()) + " gp", price == null ? PanelTheme.DIM : known);
 	}
 
 	private void showMessage(String title, String direction)
@@ -984,7 +941,7 @@ public class QfaPanel extends PluginPanel
 
 	private void setIcon(int itemId)
 	{
-		icon.setIcon(null);
+		itemName.setIcon(null);
 		if (itemManager == null)
 		{
 			return;
@@ -992,7 +949,7 @@ public class QfaPanel extends PluginPanel
 		AsyncBufferedImage image = itemManager.getImage(itemId);
 		if (image != null)
 		{
-			image.addTo(icon);
+			image.addTo(itemName);
 		}
 	}
 
@@ -1068,12 +1025,12 @@ public class QfaPanel extends PluginPanel
 
 	private JPanel buildTradeCard()
 	{
-		icon.setPreferredSize(new Dimension(36, 32));
-		icon.setVerticalAlignment(SwingConstants.CENTER);
-
-		eyebrow.setFont(PanelTheme.EYEBROW);
+		eyebrow.setFont(PanelTheme.CONTROL);
+		itemName.putClientProperty("html.disable", Boolean.TRUE);
 		itemName.setFont(PanelTheme.HERO);
 		itemName.setForeground(PanelTheme.TEXT);
+		itemName.setIconTextGap(6);
+		itemName.setBorder(PanelTheme.pad(8, PanelTheme.GUTTER_PX, 4, PanelTheme.GUTTER_PX));
 
 		staleBadge.setFont(PanelTheme.EYEBROW);
 		staleBadge.setForeground(PanelTheme.LOSS);
@@ -1086,53 +1043,22 @@ public class QfaPanel extends PluginPanel
 		eyebrowRow.add(eyebrow, BorderLayout.WEST);
 		eyebrowRow.add(staleBadge, BorderLayout.EAST);
 
-		JPanel headings = new JPanel();
-		headings.setLayout(new BoxLayout(headings, BoxLayout.Y_AXIS));
-		headings.setOpaque(false);
-		headings.add(row(eyebrowRow));
-		headings.add(row(itemName));
-
-		JPanel hero = new JPanel(new BorderLayout(8, 0));
-		hero.setOpaque(false);
-		hero.add(icon, BorderLayout.WEST);
-		hero.add(headings, BorderLayout.CENTER);
-
-		caveat.setFont(PanelTheme.SMALL);
+		eyebrowRow.setBorder(PanelTheme.pad(8, PanelTheme.GUTTER_PX, 0, PanelTheme.GUTTER_PX));
+		caveat.setFont(PanelTheme.BODY);
 		caveat.setForeground(PanelTheme.EVEN);
-		caveat.setToolTipText(PanelTheme.tooltip(
-			"This item fails one of the tool's checks. The tool still gives you a price. "
-				+ "The price is a guide only. Do not read it as a recommendation."));
+		caveat.setBorder(PanelTheme.pad(2, PanelTheme.GUTTER_PX, 4, PanelTheme.GUTTER_PX));
 		caveat.setVisible(false);
 
 		JPanel card = new JPanel();
 		card.setLayout(new BoxLayout(card, BoxLayout.Y_AXIS));
 		card.setBackground(PanelTheme.CARD);
-		card.setBorder(PanelTheme.card());
-		card.add(row(hero));
+		card.setBorder(BorderFactory.createLineBorder(PanelTheme.EDGE));
+		card.add(row(eyebrowRow));
+		card.add(row(itemName));
 		card.add(row(caveat));
+		card.add(summary);
 		card.add(Box.createVerticalStrut(6));
-		card.add(sectionHeader("Spread",
-			"The bar shows the gap you try to capture. You buy at the blue end. You sell at the orange end."));
-		card.add(row(spreadRail));
-		card.add(Box.createVerticalStrut(6));
-		card.add(statBlock(buyAt, sellAt, quantity, maxBuyLimit, totalCost));
-		card.add(Box.createVerticalStrut(8));
-		card.add(sectionHeader("If it fills",
-			"These numbers apply only after both offers fill. They are estimates, not a promise."));
-		card.add(group(profitEach, roi, expectedProfit, slotRate));
-		card.add(Box.createVerticalStrut(8));
-		card.add(sectionHeader("Wiki, right now",
-			"These are the last prices the item traded at. The OSRS wiki reports them. They are not the tool's suggestion."));
-		// Low price first, then high -- the same order as "Buy at" over "Sell
-		// at" above and as the Spread Rail's left-to-right run, so a price
-		// never changes sides as the eye moves down the card. Insta sell is
-		// the low one: it is what a buyer will pay you right now.
-		card.add(group(instaSell, instaBuy));
-		card.add(Box.createVerticalStrut(8));
-		card.add(sectionHeader("Your trades",
-			"These are your own last offers for this item. The plugin reads them from your server's offer history."));
-		card.add(group(lastBuy, lastSell, breakEven));
-
+		card.add(row(details));
 		card.setAlignmentX(Component.LEFT_ALIGNMENT);
 		return card;
 	}
@@ -1179,7 +1105,8 @@ public class QfaPanel extends PluginPanel
 	{
 		JLabel fillHint = new JLabel(wrapped("Click the suggestion in an open price or quantity prompt."));
 		fillHint.setToolTipText(PanelTheme.tooltip("Check the number and press Enter to accept it."));
-		fillHint.setFont(PanelTheme.SMALL);
+		fillHint.setFont(PanelTheme.BODY);
+		fillHint.setBorder(PanelTheme.pad(6, PanelTheme.GUTTER_PX, 0, PanelTheme.GUTTER_PX));
 		fillHint.setForeground(PanelTheme.DIM);
 
 		stylePicker(tierPicker, TradeHorizonTier.M480.help());
@@ -1253,13 +1180,13 @@ public class QfaPanel extends PluginPanel
 				return arrow;
 			}
 		});
-		picker.setFont(PanelTheme.SMALL);
+		picker.setFont(PanelTheme.BODY);
 		picker.setForeground(PanelTheme.TEXT);
 		picker.setBackground(PanelTheme.RAISED);
 		picker.setOpaque(true);
 		picker.setBorder(BorderFactory.createCompoundBorder(
 			BorderFactory.createLineBorder(PanelTheme.EDGE),
-			PanelTheme.pad(1, 4, 1, 2)));
+			PanelTheme.pad(1, 0, 1, 0)));
 		picker.setFocusable(false);
 		picker.setCursor(new Cursor(Cursor.HAND_CURSOR));
 		picker.setToolTipText(PanelTheme.tooltip(help));
@@ -1270,13 +1197,13 @@ public class QfaPanel extends PluginPanel
 				boolean isSelected, boolean cellHasFocus)
 			{
 				super.getListCellRendererComponent(list, value, index, isSelected, cellHasFocus);
-				setFont(PanelTheme.SMALL);
+				setFont(PanelTheme.BODY);
 				// index == -1 is the closed control itself, which must never
 				// look hovered; the highlight belongs to the open list only.
 				boolean highlighted = isSelected && index >= 0;
 				setBackground(highlighted ? PanelTheme.EDGE : PanelTheme.RAISED);
 				setForeground(highlighted ? PanelTheme.GOLD : PanelTheme.TEXT);
-				setBorder(PanelTheme.pad(1, 4, 1, 4));
+				setBorder(PanelTheme.pad(1, 2, 1, 2));
 				return this;
 			}
 		});
@@ -1304,30 +1231,6 @@ public class QfaPanel extends PluginPanel
 			group.add(row);
 		}
 		return group;
-	}
-
-	/**
-	 * The one emphasised group: the numbers the operator is about to type into
-	 * a prompt. It keeps the same gutter as a plain group, so filling it does
-	 * not move its values out of the column.
-	 */
-	private static JPanel statBlock(StatRow... rows)
-	{
-		JPanel block = group(rows);
-		block.setOpaque(true);
-		block.setBackground(PanelTheme.RAISED);
-		block.setBorder(PanelTheme.pad(6, PanelTheme.GUTTER_PX, 6, PanelTheme.GUTTER_PX));
-		return block;
-	}
-
-	private static JPanel sectionHeader(String text, String help)
-	{
-		JLabel header = new JLabel(text.toUpperCase());
-		header.setFont(PanelTheme.EYEBROW);
-		header.setForeground(PanelTheme.DIM);
-		header.setToolTipText(PanelTheme.tooltip(help));
-		header.setBorder(PanelTheme.pad(0, PanelTheme.GUTTER_PX, 3, PanelTheme.GUTTER_PX));
-		return row(header);
 	}
 
 	/** Swing will not wrap a JLabel without an explicit width; this supplies one. */
