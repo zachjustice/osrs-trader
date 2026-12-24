@@ -77,8 +77,8 @@ final class PerformanceChart extends JPanel
 		}
 		PerformanceSeries.Interval interval = intervals.get(index);
 		String amount = volume ? PanelTheme.exact(interval.units) + " units" : PanelTheme.signedGp(interval.net);
-		return PanelTheme.tooltip(HistoryCard.date(interval.from) + " – " + HistoryCard.date(interval.through)
-			+ ". " + amount);
+		return PanelTheme.tooltip("From " + HistoryCard.date(interval.from) + ". Through "
+			+ HistoryCard.date(interval.through) + ". " + amount);
 	}
 
 	private long value(PerformanceSeries.Interval interval)
