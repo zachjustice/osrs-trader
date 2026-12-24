@@ -98,7 +98,13 @@ public class PanelPreview
 		{
 			panel.showStats(StatsWindow.H24, StatsLedger.of(stats).slice(0L));
 		}
-		if ("account".equals(mode) || "long-account".equals(mode))
+		if ("holding".equals(mode))
+		{
+			FlipStats purchases = gson.fromJson("{\"held_buys\":[{\"item_id\":561,\"bought\":600,"
+				+ "\"remaining\":400,\"cost\":376000}]}", FlipStats.class);
+			panel.showSale(561, "Nature rune", 927, purchases.getHeldBuys(), com.qualityflippingalgorithm.GeContext.Prompt.PRICE);
+		}
+		else if ("account".equals(mode) || "long-account".equals(mode))
 		{
 			if ("long-account".equals(mode))
 			{

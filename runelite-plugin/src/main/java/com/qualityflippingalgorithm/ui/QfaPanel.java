@@ -3,6 +3,8 @@ package com.qualityflippingalgorithm.ui;
 import com.qualityflippingalgorithm.api.CharacterAccess;
 import com.qualityflippingalgorithm.api.CharacterDetection;
 import com.qualityflippingalgorithm.PersonalQuotes;
+import com.qualityflippingalgorithm.GeContext.Prompt;
+import com.qualityflippingalgorithm.api.HeldBuy;
 import com.qualityflippingalgorithm.api.ItemQuote;
 import com.qualityflippingalgorithm.api.SellGuidance;
 import com.qualityflippingalgorithm.api.ShortlistItem;
@@ -759,6 +761,16 @@ public class QfaPanel extends PluginPanel
 	// ------------------------------------------------------------------
 	// Rendering
 	// ------------------------------------------------------------------
+
+	public void showSale(int itemId, @Nullable String name, @Nullable Integer sell,
+		@Nullable List<HeldBuy> buys, Prompt prompt)
+	{
+		clearTrade();
+		fillHint.setVisible(false);
+		clearMessage();
+		setBody(new SaleCard(itemId, name, sell, Holding.of(buys, itemId),
+			taxConfigCache == null ? null : taxConfigCache.get(), prompt, itemManager));
+	}
 
 	private TradeView view(ShortlistItem item)
 	{
