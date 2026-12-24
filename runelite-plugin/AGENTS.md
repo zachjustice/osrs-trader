@@ -6,7 +6,7 @@ for invariants. See root and portfolio/accounts CONTEXT files for terms.
 
 ## Commands
 
-From `runelite-plugin` with JDK 11 (macOS Homebrew shown), warm once online.
+From `runelite-plugin`, warm once online. The export selects Homebrew JDK 11 on macOS.
 During edits, check risky transitions first using `OfferSetup`, `CharacterHarness`
 and `LateReplyTest` for held callbacks and queued Swing work.
 
@@ -23,7 +23,7 @@ export JAVA_HOME="$(brew --prefix openjdk@11)/libexec/openjdk.jdk/Contents/Home"
 
 Inspect affected PNGs at 242 × 600, including details and scroll ends.
 Use `runClient` for manual checks. [Before integration](../CONTRIBUTING.md#verify)
-run `./gradlew build`, `hub/test.sh` and `bash verify-inputs.test.sh`.
+run `./gradlew build`, `(cd .. && runelite-plugin/hub/test.sh)` and `bash verify-inputs.test.sh`.
 
 - After a client update moves a widget id or varc, open the screen in
   `runClient` and press F9 to log the GE and chatbox widget trees as `[DUMP]`.
@@ -37,6 +37,8 @@ run `./gradlew build`, `hub/test.sh` and `bash verify-inputs.test.sh`.
   install to a space-free path and point `RuneLite.InstallLocation` in the
   `com.jagex.launcher` defaults at it.
 - Local `flip web`: [`docs/local-https-runelite.md`](../docs/local-https-runelite.md).
+
+From the repository root, `python3 runelite-plugin/check-offline.py` checks Clove watch paths and a fresh cache (Python 3.11+, JDK 11). Run `bash .github/scripts/check-worker.sh` from a trusted revision for isolated Docker checks.
 
 ## Updating build inputs
 
