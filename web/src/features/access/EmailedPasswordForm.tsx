@@ -15,11 +15,11 @@ import {
   useSubmission,
 } from './submission'
 
-export function useEmailedPassword(path: '/verify-email' | '/reset-password') {
-  const [token] = useState(() => emailedToken(path))
+export function useEmailedPassword() {
+  const [token] = useState(() => emailedToken('/reset-password'))
   const submission = useSubmission<'unusable' | 'accepted'>()
   const state = submission.outcome ?? (token ? 'ready' : 'unusable')
-  return { path, token, state, submission }
+  return { token, state, submission }
 }
 
 export function EmailedPasswordForm({
@@ -29,17 +29,14 @@ export function EmailedPasswordForm({
   action: ReturnType<typeof useEmailedPassword>
   session: AccountSession
 }) {
-  const { token, submission, path } = action
+  const { token, submission } = action
   const { formRef, pending, failure, attempt, submit, invalid } = submission
   const [password, setPassword] = useState('')
   const [error, setError] = useState('')
-  const verify = path === '/verify-email'
-  const busyLabel = verify ? 'Verifying…' : 'Changing password…'
-  const buttonLabel = verify ? 'Verify email' : 'Change password'
   return (
     <form
       ref={formRef}
-      aria-label={verify ? 'Verify your email' : 'Choose a new password'}
+      aria-label="Choose a new password"
       noValidate
       className="form-panel"
       aria-busy={pending}
@@ -55,8 +52,7 @@ export function EmailedPasswordForm({
         setError('')
         submit(async (signal) => {
           try {
-            if (verify) await session.verifyEmail(token, result.data, signal)
-            else await session.resetPassword(token, result.data, signal)
+            await session.resetPassword(token, result.data, signal)
             spendEmailedToken()
             return 'accepted'
           } catch (refusal) {
@@ -89,7 +85,7 @@ export function EmailedPasswordForm({
         readOnly={pending}
       />
       <Button type="submit" pending={pending}>
-        {pending ? busyLabel : buttonLabel}
+        {pending ? 'Changing password…' : 'Change password'}
       </Button>
     </form>
   )

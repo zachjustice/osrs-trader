@@ -263,10 +263,6 @@ export async function activateAndSignIn(
     link ?? (await mailedLink(email, 'Verify your email address')),
   )
   await expect(page).toHaveURL(/\/verify-email$/)
-  const chosen = page.getByLabel('New password', { exact: true })
-  await expect(chosen).toBeEmpty()
-  await chosen.fill(password)
-  await page.getByRole('button', { name: 'Verify email' }).click()
   await expect(
     page.getByRole('heading', { name: 'Email verified' }),
   ).toBeVisible()
@@ -282,12 +278,7 @@ export async function registerVerified(
   password: string,
   displayName = 'History Operator',
 ) {
-  await registerPending(
-    page,
-    email,
-    'temporary registration password',
-    displayName,
-  )
+  await registerPending(page, email, password, displayName)
   await activateAndSignIn(page, email, password)
   await expect(
     page.getByRole('heading', { level: 1, name: 'Analytics' }),

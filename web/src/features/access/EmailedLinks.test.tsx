@@ -20,12 +20,6 @@ import {
 import type { Fixture } from '../../../tests/fixtures'
 
 const token = 'ZW1haWxlZC1saW5rLXRva2VuLWZvci1pc3N1ZS0yNzQtdGVzdHM'
-const activationPassword = '  the mailbox owner’s password  '
-async function submitVerification() {
-  const user = userEvent.setup()
-  await user.type(screen.getByLabelText('New password'), activationPassword)
-  await user.click(screen.getByRole('button', { name: 'Verify email' }))
-}
 function open(path: string, fragment = token) {
   window.history.replaceState(null, '', path + '#' + fragment)
   takeEmailedToken()
@@ -101,7 +95,7 @@ it('replaces a sent reset request with its acknowledgement once', async () => {
   ])
 })
 
-it('verifies only when asked and resumes the pending Plugin request through sign-in', async () => {
+it('verifies on opening the link and resumes the pending Plugin request through sign-in', async () => {
   rememberAuthorization('opaque-274')
   open('/verify-email')
   const { sent, session } = server({
@@ -109,23 +103,12 @@ it('verifies only when asked and resumes the pending Plugin request through sign
   })
   render(<VerifyEmail session={session} />)
   expect(window.location.hash).toBe('')
-  expect(sent).toEqual([])
-  const field = screen.getByLabelText<HTMLInputElement>('New password')
-  expect(field.autocomplete).toBe('new-password')
-  expect(field.value).toBe('')
-  const user = userEvent.setup()
-  await user.type(field, 'too short')
-  await user.click(screen.getByRole('button', { name: 'Verify email' }))
-  expect(document.activeElement).toBe(screen.getByRole('alert'))
-  expect(sent).toEqual([])
-  await user.clear(field)
-  await submitVerification()
   await screen.findByRole('heading', { name: 'Email verified' })
   expect(screen.queryByLabelText('New password')).toBeNull()
   expect(sent).toEqual([
     {
       path: '/api/auth/email/verify',
-      body: { token, new_password: activationPassword },
+      body: { token },
     },
   ])
   expect(
@@ -144,7 +127,6 @@ it('retires the pending identity and resumes the request through sign-in', async
   )
   await session.resolveIdentity()
   render(<VerifyEmail session={session} />)
-  await submitVerification()
   expect(
     (
       await screen.findByRole('link', {
@@ -164,7 +146,6 @@ it('sends a different signed-in Account through sign-in after redeeming a link',
   )
   await session.resolveIdentity()
   render(<VerifyEmail session={session} />)
-  await submitVerification()
   expect(
     (
       await screen.findByRole('link', { name: 'Continue to sign in' })
@@ -190,7 +171,6 @@ it('requires an address to resend when a signed-in Account opens an unusable lin
   )
   await session.resolveIdentity()
   render(<VerifyEmail session={session} />)
-  await submitVerification()
   await screen.findByRole('alert')
   expect(session.getSnapshot().status).toBe('pending')
   screen.getByLabelText('Email address')
@@ -217,7 +197,6 @@ it('explains an unusable verification link and offers the generic resend', async
   })
   const user = userEvent.setup()
   render(<VerifyEmail session={session} />)
-  await submitVerification()
   expect((await screen.findByRole('alert')).textContent).toContain(
     'can’t be used',
   )

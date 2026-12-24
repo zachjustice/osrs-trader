@@ -41,8 +41,8 @@ until LINK=$(jq -r 'select(.event=="mail") | .links[0] // empty' "$work/events" 
   kill -0 $QA 2>/dev/null || { echo "the QA launcher exited:" >&2; cat "$work/stderr" >&2; exit 1; }
   sleep 0.2
 done
-post /api/auth/email/verify "$(jq -nc --arg t "${LINK#*#}" '{token:$t,new_password:"a verified QA password"}')" >/dev/null
-post /api/auth/login '{"email":"agent@example.com","password":"a verified QA password"}' >/dev/null
+post /api/auth/email/verify "$(jq -nc --arg t "${LINK#*#}" '{token:$t}')" >/dev/null
+post /api/auth/login '{"email":"agent@example.com","password":"correct horse battery staple"}' >/dev/null
 
 # Approve the Plugin's pending request; the code lands in the redirect.
 AUTH=$(jq -r .plugin.authorization_url <<<"$READY")

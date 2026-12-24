@@ -402,11 +402,11 @@ export class Session {
     this.http.assertCurrent(lease, signal)
     this.retire('anonymous')
   }
-  verifyEmail(token: string, newPassword: string, signal?: AbortSignal) {
+  verifyEmail(token: string, signal?: AbortSignal) {
     return this.redeem(
       '/api/auth/email/verify',
       messageSchema,
-      { token, new_password: newPassword },
+      { token },
       signal,
     )
   }

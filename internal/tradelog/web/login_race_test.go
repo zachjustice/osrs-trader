@@ -112,8 +112,7 @@ func TestLoginRejectsSupersededCredentialsAtCommit(t *testing.T) {
 						t.Fatal(normalizeErr)
 					}
 					token := issue(auth.ActionVerifyEmail, &target)
-					_, err = actions.Redeem(ctx, auth.ActionVerifyEmail, token, now, journal.ActivateVerifiedAccount{Hash: newHash})
-					currentPassword = replacement
+					_, err = actions.Redeem(ctx, auth.ActionVerifyEmail, token, now, journal.ActivateVerifiedAccount{})
 				case "eligibility only":
 					// Isolate eligibility from password replacement. A proof
 					// obtained while pending cannot start an active session.

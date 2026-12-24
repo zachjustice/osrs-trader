@@ -541,7 +541,7 @@ const docTemplate = `{
         },
         "/api/auth/email/verify": {
             "post": {
-                "description": "Public, requires X-CSRF-Token. No query parameters. Body exactly {\"token\": string, \"new_password\": string}. The verification link fragment proves control of the pending Account's current email address. Set the password for the active Account (15-128 Unicode characters, including spaces), consume the link and revoke existing sessions and actions together. Success expires any presented Browser cookie and requires a fresh sign-in. Unusable tokens return 422 invalid_action.",
+                "description": "Public, requires X-CSRF-Token. No query parameters. Body exactly {\"token\": string}. Consume the single-use verification link, activate the Account with its signup password and revoke existing sessions and actions together. Success expires any presented Browser cookie and requires a fresh sign-in. Unusable tokens return 422 invalid_action.",
                 "consumes": [
                     "application/json"
                 ],
@@ -561,7 +561,7 @@ const docTemplate = `{
                         "required": true
                     },
                     {
-                        "description": "token from the verification link and new_password",
+                        "description": "token from the verification link",
                         "name": "body",
                         "in": "body",
                         "required": true,
@@ -7501,13 +7501,9 @@ const docTemplate = `{
         "web.verifyEmailRequest": {
             "type": "object",
             "required": [
-                "new_password",
                 "token"
             ],
             "properties": {
-                "new_password": {
-                    "type": "string"
-                },
                 "token": {
                     "type": "string"
                 }

@@ -1,10 +1,10 @@
 package web
 
 // Resends share registration's budgets and generic reply. Redemption
-// needs no mail service. The mailbox owner sets the active password and
-// signs in afresh after activation retires the pending credentials.
+// needs no mail service. Activation retires pending sessions.
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
 	"time"
@@ -114,19 +114,25 @@ func (s *Server) handleRequestVerification(w http.ResponseWriter, r *http.Reques
 	writeJSON(w, http.StatusAccepted, messageResponse{Message: registrationAcceptedMessage})
 }
 
-// Verification and reset share a closed wire grammar. Each route accepts
-// only a token of its own purpose.
-type verifyEmailRequest resetPasswordRequest
+type verifyEmailRequest struct {
+	Token string `json:"token" binding:"required"`
+}
+
+type verifyEmailWire struct{ Token json.RawMessage }
+
+func (wire *verifyEmailWire) UnmarshalJSON(data []byte) error {
+	return decodeClosedObject(data, map[string]*json.RawMessage{"token": &wire.Token})
+}
 
 const verifiedMessage = "Your email address is verified and your account is active. Sign in to continue."
 
 // @Summary      Verify an Account's email address
-// @Description  Public, requires X-CSRF-Token. No query parameters. Body exactly {"token": string, "new_password": string}. The verification link fragment proves control of the pending Account's current email address. Set the password for the active Account (15-128 Unicode characters, including spaces), consume the link and revoke existing sessions and actions together. Success expires any presented Browser cookie and requires a fresh sign-in. Unusable tokens return 422 invalid_action.
+// @Description  Public, requires X-CSRF-Token. No query parameters. Body exactly {"token": string}. Consume the single-use verification link, activate the Account with its signup password and revoke existing sessions and actions together. Success expires any presented Browser cookie and requires a fresh sign-in. Unusable tokens return 422 invalid_action.
 // @Tags         auth
 // @Accept       json
 // @Produce      json
 // @Param        X-CSRF-Token  header  string              true  "token issued by GET /api/auth/csrf"
-// @Param        body          body    verifyEmailRequest  true  "token from the verification link and new_password"
+// @Param        body          body    verifyEmailRequest  true  "token from the verification link"
 // @Success      200   {object}  messageResponse
 // @Failure      400   {object}  errorBody
 // @Failure      413   {object}  errorBody
@@ -140,8 +146,17 @@ func (s *Server) handleVerifyEmail(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnprocessableEntity, "POST /api/auth/email/verify accepts no query parameters")
 		return
 	}
-	token, hash, ok := s.preparePasswordAction(w, r)
+	if !s.allowActionRedemption(w, r) {
+		return
+	}
+	const malformed = `Body must be exactly {"token":string}.`
+	var wire verifyEmailWire
+	if !decodeExactJSONObject(w, r, maxVerificationBodyBytes, malformed, &wire) {
+		return
+	}
+	token, ok := decodeStrictJSONString(wire.Token)
 	if !ok {
+		writeError(w, http.StatusUnprocessableEntity, malformed)
 		return
 	}
 
@@ -152,7 +167,7 @@ func (s *Server) handleVerifyEmail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, err := j.AccountActions().Redeem(r.Context(), auth.ActionVerifyEmail, token,
-		nowMS(), journal.ActivateVerifiedAccount{Hash: hash}); err != nil {
+		nowMS(), journal.ActivateVerifiedAccount{}); err != nil {
 		if errors.Is(err, journal.ErrInvalidAction) {
 			// Every unusable case, collapsed: malformed, unknown, expired,
 			// consumed, superseded, issued for another purpose, lost to a

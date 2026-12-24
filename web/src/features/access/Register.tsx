@@ -65,8 +65,8 @@ export function Register({
           {sent}
         </Notice>
         <p className="page-intro">
-          Open the verification link in this browser to set your password, then
-          sign in.
+          Open the link in your email to activate your account. Then sign in
+          with the password you just chose.
           {connecting &&
             ' Your RuneLite connection request will be waiting for your approval.'}
         </p>

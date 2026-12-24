@@ -2255,12 +2255,9 @@ definitions:
     type: object
   web.verifyEmailRequest:
     properties:
-      new_password:
-        type: string
       token:
         type: string
     required:
-    - new_password
     - token
     type: object
 info:
@@ -2668,19 +2665,17 @@ paths:
       consumes:
       - application/json
       description: 'Public, requires X-CSRF-Token. No query parameters. Body exactly
-        {"token": string, "new_password": string}. The verification link fragment
-        proves control of the pending Account''s current email address. Set the password
-        for the active Account (15-128 Unicode characters, including spaces), consume
-        the link and revoke existing sessions and actions together. Success expires
-        any presented Browser cookie and requires a fresh sign-in. Unusable tokens
-        return 422 invalid_action.'
+        {"token": string}. Consume the single-use verification link, activate the
+        Account with its signup password and revoke existing sessions and actions
+        together. Success expires any presented Browser cookie and requires a fresh
+        sign-in. Unusable tokens return 422 invalid_action.'
       parameters:
       - description: token issued by GET /api/auth/csrf
         in: header
         name: X-CSRF-Token
         required: true
         type: string
-      - description: token from the verification link and new_password
+      - description: token from the verification link
         in: body
         name: body
         required: true

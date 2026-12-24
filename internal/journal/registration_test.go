@@ -362,6 +362,39 @@ func TestRegisterResendsForAPendingAccountWithoutChangingIt(t *testing.T) {
 	}
 }
 
+func TestVerificationResendKeepsTheLastDeliveredSignupPassword(t *testing.T) {
+	j := newTestJournal(t)
+	ctx := t.Context()
+	first := registrationWrite(t, "owner@example.com", "Owner", 1000)
+	if _, err := j.Accounts().Register(ctx, first); err != nil {
+		t.Fatal(err)
+	}
+	retry := first
+	retry.Hash, retry.NowMS = "second", 2000
+	if _, err := j.Accounts().Register(ctx, retry); err != nil {
+		t.Fatal(err)
+	}
+	retry.Hash, retry.NowMS = "refused", 3000
+	refused, err := j.Accounts().Register(ctx, retry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := j.AccountActions().WithdrawUndelivered(ctx, refused.Verification.Action, 4000); err != nil {
+		t.Fatal(err)
+	}
+	resent, err := j.Accounts().RequestVerification(ctx, first.Email.Key, day+5000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := j.AccountActions().Redeem(ctx, auth.ActionVerifyEmail, string(resent.Verification.Token), day+6000, ActivateVerifiedAccount{}); err != nil {
+		t.Fatal(err)
+	}
+	credential, err := j.Accounts().LookupCredentialByUserID(first.UserID)
+	if err != nil || credential == nil || credential.Hash != "second" {
+		t.Fatalf("resend did not activate the last delivered signup: %v", err)
+	}
+}
+
 // TestRegisterIgnoresAnAddressAnIneligibleAccountHolds is criterion 3's other
 // half: active, deactivated, and disabled Accounts are indistinguishable from
 // each other and unchanged, and no action is minted for any of them.

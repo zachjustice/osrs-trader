@@ -113,7 +113,7 @@ test('an Account holder confirms a detected Character after signing in, and a ne
     await expect(heading(visitor, 'Verify your email')).toBeVisible()
     expect(new URL(visitor.url()).pathname).toBe('/characters/confirm')
 
-    await activateAndSignIn(visitor, newcomer, 'newcomer chosen password')
+    await activateAndSignIn(visitor, newcomer, password)
     await expect(heading(visitor, 'Confirmation unavailable')).toBeVisible()
     await expect(visitor.getByRole('alert')).toContainText(
       'expired or was started for another Account',

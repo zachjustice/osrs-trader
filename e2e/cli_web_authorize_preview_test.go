@@ -221,7 +221,7 @@ func TestWebAuthorizePreviewAfterRegistrationAndVerificationReturn(t *testing.T)
 		t.Fatalf("POST /api/auth/email/verify = %d, want 200: %s", status, body)
 	}
 
-	loginResp := e2eLoginClient(t, registerClient, proc.BaseURL, newAddress, verifiedPassword)
+	loginResp := e2eLoginClient(t, registerClient, proc.BaseURL, newAddress, registerPassword)
 	if loginResp.StatusCode != http.StatusOK {
 		t.Fatalf("login after verification = %d, want 200: %s", loginResp.StatusCode, readAndClose(t, loginResp))
 	}

@@ -101,7 +101,7 @@ export function ForgotPassword({
 }
 
 export function ResetPassword({ session }: { session: AccountSession }) {
-  const action = useEmailedPassword('/reset-password')
+  const action = useEmailedPassword()
   const { token, state } = action
   if (state === 'accepted')
     return (

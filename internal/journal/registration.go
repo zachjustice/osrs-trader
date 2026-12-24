@@ -25,9 +25,7 @@ package journal
 //     its password, display name, role, status, or authoritative address --
 //     and it gets a fresh verification action that supersedes its older ones,
 //     plus the account.verification_requested event. This is how somebody who
-//     lost the first message finishes registering, and it is the one branch
-//     that hands a prepared registration's minted id and hash to nothing at
-//     all.
+//     lost the first message finishes registering, with the retry password bound to the new link.
 //   - an active, deactivated, or disabled Account holds it: nothing is
 //     written and nothing is sent. A stranger who guessed a registered
 //     address gets an Account they cannot touch and a response identical to
@@ -235,13 +233,11 @@ func registerOnConn(ctx context.Context, conn *sql.Conn, write accounts.Registra
 		return Registration{Outcome: RegistrationIgnored}, nil
 	}
 
-	// A pending Account keeps everything it already has: the prepared hash,
-	// display name, and minted id are all discarded here, because somebody
-	// who does not control the mailbox must not be able to change the
-	// credential of an Account that address belongs to.
+	// A retry may come from the real owner of a pre-registered address.
+	// Stage its password only on its own link until the mailbox confirms it.
 	return resendVerification(ctx, conn, auth.UserID(existingID),
 		auth.NormalizedEmail{Display: existingEmail, Key: write.Email.Key},
-		write.NowMS, SourceRegistration)
+		write.NowMS, SourceRegistration, write.Hash)
 }
 
 // RequestVerification commits one standalone resend for emailKey --
@@ -306,7 +302,7 @@ func requestVerificationOnConn(ctx context.Context, conn *sql.Conn, emailKey str
 		return Registration{Outcome: RegistrationIgnored}, nil
 	}
 	return resendVerification(ctx, conn, auth.UserID(existingID),
-		auth.NormalizedEmail{Display: existingEmail, Key: emailKey}, nowMS, SourceVerificationRequest)
+		auth.NormalizedEmail{Display: existingEmail, Key: emailKey}, nowMS, SourceVerificationRequest, "")
 }
 
 // resendVerification issues a fresh verification for an existing pending
@@ -326,10 +322,28 @@ func resendVerification(
 	target auth.NormalizedEmail,
 	nowMS int64,
 	source registrationSource,
+	hash auth.EncodedHash,
 ) (Registration, error) {
+	if source == SourceVerificationRequest {
+		// A standalone resend carries forward the latest signup, even after
+		// expiry. A refused or revoked link cannot supply a credential.
+		err := conn.QueryRowContext(ctx, `SELECT COALESCE(registration_hash, '') FROM account_actions
+			WHERE user_id = ? AND purpose = 'verify_email' AND target_email_key = ?
+			AND superseded_by_action_id IS NULL AND consumed_at_ms IS NULL
+			AND expires_at_ms > created_at_ms AND delivery_state <> 'refused'
+			ORDER BY created_at_ms DESC, rowid DESC LIMIT 1`, userID, target.Key).Scan(&hash)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return Registration{}, fmt.Errorf("journal: find registration credential: %w", err)
+		}
+	}
 	issued, err := issueVerification(ctx, conn, userID, target, nowMS)
 	if err != nil {
 		return Registration{}, err
+	}
+	if hash != "" {
+		if _, err := conn.ExecContext(ctx, `UPDATE account_actions SET registration_hash = ? WHERE action_id = ?`, string(hash), issued.ID); err != nil {
+			return Registration{}, fmt.Errorf("journal: stage registration credential: %w", err)
+		}
 	}
 	if err := recordRegistrationEvent(ctx, conn, EventTypeAccountVerificationRequested,
 		userID, nowMS, registrationMetadata{Source: source},

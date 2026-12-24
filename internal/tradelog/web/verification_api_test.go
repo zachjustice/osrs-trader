@@ -349,9 +349,10 @@ func TestRequestVerificationRefusesEverythingOutsideItsGrammar(t *testing.T) {
 // unusable case against each other, and the caller's session cookie against
 // itself.
 
-const activationPassword = "  a new mailbox owner password 🔑  "
-
-func verifyBody(token string) []byte { return resetBody(token, activationPassword) }
+func verifyBody(token string) []byte {
+	b, _ := json.Marshal(verifyEmailRequest{Token: token})
+	return b
+}
 
 // verifyEmail submits one redemption from its own client address, so the
 // per-address redemption budget of one call never charges another's.
@@ -467,11 +468,8 @@ func TestVerifyEmailActivatesTheAccountItsLinkWasSentTo(t *testing.T) {
 			len(sink.Messages()), sentByRegistration)
 	}
 
-	// Only the password submitted with the mailbox proof works, byte for byte.
-	assertLogin(t, s, registerNewAddress, registerPassword, http.StatusUnauthorized)
-	assertLogin(t, s, registerNewAddress, strings.TrimSpace(activationPassword), http.StatusUnauthorized)
 	verified := newAuthClient(t, s)
-	if rr := verified.postCSRF("/api/auth/login", loginBody(registerNewAddress, activationPassword)); rr.Code != http.StatusOK {
+	if rr := verified.postCSRF("/api/auth/login", loginBody(registerNewAddress, registerPassword)); rr.Code != http.StatusOK {
 		t.Fatalf("login after verifying = %d, want 200: %s", rr.Code, rr.Body.String())
 	}
 	me := verified.do(http.MethodGet, "/api/me", nil, nil)
@@ -714,7 +712,7 @@ func TestVerifyEmailRefusesEveryUnusableTokenIdentically(t *testing.T) {
 				want.emailKey, got, want.status, want.verified, want.live, want.used, want.events)
 		}
 	}
-	assertLogin(t, s, "verify-expired@example.com", activationPassword, http.StatusUnauthorized)
+	assertLogin(t, s, "verify-expired@example.com", "unrelated password", http.StatusUnauthorized)
 	assertLogin(t, s, "verify-expired@example.com", registerPassword, http.StatusOK)
 }
 
@@ -799,25 +797,17 @@ func TestVerifyEmailRefusesEverythingOutsideItsGrammar(t *testing.T) {
 			valid, http.StatusUnprocessableEntity},
 		{"any query parameter", "/api/auth/email/verify?token=" + token, nil, http.StatusUnprocessableEntity},
 		{"an unknown member", "/api/auth/email/verify",
-			[]byte(`{"token":"` + token + `","new_password":"new password long enough","user_id":"` + string(testOwnerID) + `"}`),
-			http.StatusUnprocessableEntity},
-		{"the former token-only request", "/api/auth/email/verify", []byte(`{"token":"` + token + `"}`), http.StatusUnprocessableEntity},
-		{"a missing token", "/api/auth/email/verify", []byte(`{"new_password":"new password long enough"}`), http.StatusUnprocessableEntity},
-		{"a duplicate password", "/api/auth/email/verify",
-			[]byte(`{"token":"` + token + `","new_password":"other long password","new_password":"new password long enough"}`), http.StatusUnprocessableEntity},
-		{"an unpaired surrogate", "/api/auth/email/verify",
-			[]byte(`{"token":"` + token + `","new_password":"new password long enough\ud800"}`), http.StatusUnprocessableEntity},
-		{"a short password", "/api/auth/email/verify", resetBody(token, "short"), http.StatusUnprocessableEntity},
-		{"a long password", "/api/auth/email/verify", resetBody(token, strings.Repeat("x", 129)), http.StatusUnprocessableEntity},
-		{"a non-string token", "/api/auth/email/verify", []byte(`{"token":42,"new_password":"new password long enough"}`), http.StatusUnprocessableEntity},
-		{"a null token", "/api/auth/email/verify", []byte(`{"token":null,"new_password":"new password long enough"}`), http.StatusUnprocessableEntity},
-		{"a non-string password", "/api/auth/email/verify", []byte(`{"token":"` + token + `","new_password":42}`), http.StatusUnprocessableEntity},
-		{"a null password", "/api/auth/email/verify", []byte(`{"token":"` + token + `","new_password":null}`), http.StatusUnprocessableEntity},
+			[]byte(`{"token":"` + token + `","user_id":"` + string(testOwnerID) + `"}`), http.StatusUnprocessableEntity},
+		{"a password", "/api/auth/email/verify", resetBody(token, "another long password"), http.StatusUnprocessableEntity},
+		{"a missing token", "/api/auth/email/verify", []byte(`{}`), http.StatusUnprocessableEntity},
+		{"a duplicate token", "/api/auth/email/verify", []byte(`{"token":"` + token + `","token":"` + token + `"}`), http.StatusUnprocessableEntity},
+		{"a non-string token", "/api/auth/email/verify", []byte(`{"token":42}`), http.StatusUnprocessableEntity},
+		{"a null token", "/api/auth/email/verify", []byte(`{"token":null}`), http.StatusUnprocessableEntity},
 		{"a JSON array", "/api/auth/email/verify", []byte(`["` + token + `"]`), http.StatusUnprocessableEntity},
 		{"trailing content", "/api/auth/email/verify",
 			append(append([]byte{}, valid...), []byte(`{}`)...), http.StatusUnprocessableEntity},
 		{"an oversized body", "/api/auth/email/verify",
-			verifyBody(strings.Repeat("x", maxPasswordResetBodyBytes)), http.StatusRequestEntityTooLarge},
+			verifyBody(strings.Repeat("x", maxVerificationBodyBytes)), http.StatusRequestEntityTooLarge},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			// A fresh client per case: the redemption budget is keyed by

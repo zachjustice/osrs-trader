@@ -118,7 +118,7 @@ const DefaultJournalPath = "data/journal.db"
 // SchemaVersion is the current journal schema. New databases are created at
 // this version and older ones are upgraded to it on open. Every merged schema
 // change bumps it and adds an upgrade step; see upgrade.go.
-const SchemaVersion = 58
+const SchemaVersion = 59
 
 // MaxSafeInteger is the largest integer a JSON number can carry without
 // losing precision in a JavaScript client (2^53 - 1). Database-generated
@@ -643,6 +643,7 @@ CREATE TABLE IF NOT EXISTS account_actions (
     consumed_at_ms   INTEGER CHECK (consumed_at_ms IS NULL OR consumed_at_ms >= 0),
     superseded_by_action_id TEXT CHECK (superseded_by_action_id <> action_id),
     delivery_state TEXT NOT NULL DEFAULT 'accepted' CHECK (delivery_state IN ('pending', 'accepted', 'refused')),
+    registration_hash TEXT CHECK (registration_hash IS NULL OR purpose = 'verify_email'),
     CHECK ((target_email IS NULL) = (target_email_key IS NULL)),
     CHECK ((purpose IN ('verify_email', 'change_email')) = (target_email IS NOT NULL))
 );

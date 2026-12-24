@@ -108,6 +108,7 @@ var upgradeSteps = []upgradeStep{
 	{from: 55, run: upgradeV55ToV56},
 	{from: 56, run: upgradeV56ToV57},
 	{from: 57, run: upgradeV57ToV58},
+	{from: 58, run: upgradeV58ToV59},
 }
 
 // upgradeNotice and upgradeClock are test seams: package variables rather than
@@ -279,4 +280,9 @@ func copiedAtOtherVersion(path string, inspected int) (bool, error) {
 		return false, err
 	}
 	return got != inspected, nil
+}
+
+func upgradeV58ToV59(ctx context.Context, conn *sql.Conn, _ upgradeEnv) error {
+	_, err := conn.ExecContext(ctx, `ALTER TABLE account_actions ADD COLUMN registration_hash TEXT CHECK (registration_hash IS NULL OR purpose = 'verify_email')`)
+	return err
 }

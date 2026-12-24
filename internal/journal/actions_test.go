@@ -867,19 +867,17 @@ func TestRedeemAdmitsExactlyOneOfManySimultaneousBearers(t *testing.T) {
 			defer done.Done()
 			start.Wait()
 			_, results[i] = actions.Redeem(context.Background(), auth.ActionVerifyEmail,
-				string(issued.Token), 1_100, ActivateVerifiedAccount{Hash: auth.EncodedHash(fmt.Sprint("winner-", i))})
+				string(issued.Token), 1_100, ActivateVerifiedAccount{})
 		}(i)
 	}
 	start.Done()
 	done.Wait()
 
 	winners := 0
-	winner := -1
 	for i, err := range results {
 		switch {
 		case err == nil:
 			winners++
-			winner = i
 		case errors.Is(err, ErrInvalidAction):
 		default:
 			t.Errorf("bearer %d got %v, want nil or ErrInvalidAction", i, err)
@@ -895,9 +893,6 @@ func TestRedeemAdmitsExactlyOneOfManySimultaneousBearers(t *testing.T) {
 		t.Fatalf("reopen: %v", err)
 	}
 	defer reopened.Close()
-	if passwordHash(t, reopened, "u1") != fmt.Sprint("winner-", winner) {
-		t.Error("password was set by a losing redemption")
-	}
 	var consumedAtMs int64
 	var status string
 	var verifiedAtMs sql.NullInt64
@@ -935,7 +930,7 @@ func TestActivationPermanentlyRetiresPendingAccess(t *testing.T) {
 
 	ctx := t.Context()
 	if _, err := actions.Redeem(ctx, verify.Purpose, string(verify.Token), 1_000,
-		ActivateVerifiedAccount{Hash: "verified"}); err != nil {
+		ActivateVerifiedAccount{}); err != nil {
 		t.Fatal(err)
 	}
 	if !sessionRevokedAtMs(t, j, pending).Valid || sessionRevokedAtMs(t, j, foreign).Valid {
@@ -969,16 +964,15 @@ func TestRedeemActivatesAPendingAccountWithItsVerification(t *testing.T) {
 		UserID: "u1", Purpose: auth.ActionVerifyEmail,
 		Target: verifyTarget(t, "Verify@example.com"), NowMs: 1_000,
 	})
-	if _, err := actions.Redeem(t.Context(), auth.ActionVerifyEmail,
-		string(issued.Token), 1_500, ActivateVerifiedAccount{}); !errors.Is(err, ErrActionMutationIncomplete) {
-		t.Fatalf("activation without a password = %v, want ErrActionMutationIncomplete", err)
+	if _, err := j.db.Exec(`INSERT INTO password_credentials (user_id,password_hash,changed_at_ms) VALUES ('u1','original',1)`); err != nil {
+		t.Fatal(err)
 	}
 	if _, err := actions.Redeem(t.Context(), auth.ActionVerifyEmail,
-		string(issued.Token), 1_500, ActivateVerifiedAccount{Hash: "verified"}); err != nil {
+		string(issued.Token), 1_500, ActivateVerifiedAccount{}); err != nil {
 		t.Fatalf("Redeem: %v", err)
 	}
-	if passwordHash(t, j, "u1") != "verified" {
-		t.Error("activation omitted the mailbox owner's credential")
+	if passwordHash(t, j, "u1") != "original" {
+		t.Error("activation changed the signup password")
 	}
 
 	account, err := j.Accounts().LookupUser("u1")
@@ -1058,10 +1052,10 @@ func TestRedeemRollsBackConsumptionWhenTheAccountIsNoLongerEligible(t *testing.T
 		mutation ActionMutation
 	}{
 		"verifying an account that is already active": {
-			"active", auth.ActionVerifyEmail, "e@example.com", ActivateVerifiedAccount{Hash: "verified"},
+			"active", auth.ActionVerifyEmail, "e@example.com", ActivateVerifiedAccount{},
 		},
 		"verifying an account an administrator disabled": {
-			"disabled", auth.ActionVerifyEmail, "e@example.com", ActivateVerifiedAccount{Hash: "verified"},
+			"disabled", auth.ActionVerifyEmail, "e@example.com", ActivateVerifiedAccount{},
 		},
 		"resetting the password of a deactivated account": {
 			"deactivated", auth.ActionResetPassword, "", ReplacePasswordHash{Hash: "argon2id$v=19$stub"},
@@ -1128,7 +1122,7 @@ func TestActivationRequiresTheAddressTheLinkWasSentTo(t *testing.T) {
 		t.Fatalf("move the account to another address: %v", err)
 	}
 	if _, err := actions.Redeem(context.Background(), auth.ActionVerifyEmail,
-		string(issued.Token), 1_100, ActivateVerifiedAccount{Hash: "verified"}); !errors.Is(err, ErrInvalidAction) {
+		string(issued.Token), 1_100, ActivateVerifiedAccount{}); !errors.Is(err, ErrInvalidAction) {
 		t.Fatalf("Redeem error = %v, want ErrInvalidAction", err)
 	}
 	var status string
@@ -1478,7 +1472,7 @@ func TestRedeemRollsBackFromEveryStage(t *testing.T) {
 			injected := errors.New("injected failure")
 			failActionStage(t, stage, injected)
 			if _, err := actions.Redeem(context.Background(), auth.ActionVerifyEmail,
-				string(issued.Token), 2_000, ActivateVerifiedAccount{Hash: "verified"}); !errors.Is(err, injected) {
+				string(issued.Token), 2_000, ActivateVerifiedAccount{}); !errors.Is(err, injected) {
 				t.Fatalf("Redeem error = %v, want the injected failure (was stage %q reached?)", err, stage)
 			}
 			if journalRows(t, j) != before {
@@ -1487,7 +1481,7 @@ func TestRedeemRollsBackFromEveryStage(t *testing.T) {
 
 			actionStageHook = nil
 			if _, err := actions.Redeem(context.Background(), auth.ActionVerifyEmail,
-				string(issued.Token), 2_000, ActivateVerifiedAccount{Hash: "verified"}); err != nil {
+				string(issued.Token), 2_000, ActivateVerifiedAccount{}); err != nil {
 				t.Errorf("the rolled-back action should still be redeemable: %v", err)
 			}
 		})

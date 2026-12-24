@@ -461,7 +461,7 @@ func (a *AccountActions) WithdrawUndelivered(ctx context.Context, replacement Ac
 			return nil
 		}
 		if _, err := conn.ExecContext(ctx, `UPDATE account_actions
-            SET delivery_state = 'refused', expires_at_ms = CASE WHEN consumed_at_ms IS NULL
+            SET delivery_state = 'refused', registration_hash = NULL, expires_at_ms = CASE WHEN consumed_at_ms IS NULL
                 THEN created_at_ms ELSE expires_at_ms END
             WHERE action_id = ? AND user_id = ?`, replacement.ID, string(replacement.UserID)); err != nil {
 			return fmt.Errorf("journal: withdraw account action: %w", err)
@@ -544,7 +544,7 @@ func (a *AccountActions) RevokeAll(ctx context.Context, userID auth.UserID, nowM
 // cannot later restore one.
 func retireActions(ctx context.Context, conn *sql.Conn, userID auth.UserID, purpose *auth.ActionPurpose) error {
 	query := `UPDATE account_actions
-		SET expires_at_ms = created_at_ms
+		SET expires_at_ms = created_at_ms, registration_hash = NULL
 		WHERE user_id = ? AND consumed_at_ms IS NULL AND expires_at_ms > created_at_ms`
 	args := []any{string(userID)}
 	if purpose != nil {
@@ -605,23 +605,17 @@ func (ConsumeOnly) authorizedBy(auth.ActionPurpose) bool { return true }
 
 func (ConsumeOnly) apply(context.Context, *sql.Conn, Action, int64) error { return nil }
 
-// ActivateVerifiedAccount establishes the password the mailbox owner chose
-// with their proof. The initial registrant may be a different person, so no
-// pending credential or recovery link can survive this transition.
-type ActivateVerifiedAccount struct {
-	Hash auth.EncodedHash
-}
+// ActivateVerifiedAccount keeps the pending password unless this specific
+// link confirms a subsequent registration with its own password.
+type ActivateVerifiedAccount struct{}
 
 func (ActivateVerifiedAccount) authorizedBy(purpose auth.ActionPurpose) bool {
 	return purpose == auth.ActionVerifyEmail
 }
 
-func (m ActivateVerifiedAccount) apply(ctx context.Context, conn *sql.Conn, action Action, nowMs int64) error {
+func (ActivateVerifiedAccount) apply(ctx context.Context, conn *sql.Conn, action Action, nowMs int64) error {
 	if action.Target == nil {
 		return fmt.Errorf("%w: no verified address", ErrActionMutationIncomplete)
-	}
-	if m.Hash == "" {
-		return fmt.Errorf("%w: no activation password hash", ErrActionMutationIncomplete)
 	}
 	result, err := conn.ExecContext(ctx, `UPDATE users
 		SET status = ?, email_verified_at_ms = ?, updated_at_ms = ?
@@ -635,8 +629,17 @@ func (m ActivateVerifiedAccount) apply(ctx context.Context, conn *sql.Conn, acti
 	if err := requireOneRow(result, "journal: activate verified account"); err != nil {
 		return err
 	}
-	if err := storeActionPassword(ctx, conn, action.UserID, m.Hash, nowMs); err != nil {
-		return err
+	var hash sql.NullString
+	if err := conn.QueryRowContext(ctx, `SELECT registration_hash FROM account_actions WHERE action_id = ?`, action.ID).Scan(&hash); err != nil {
+		return fmt.Errorf("journal: read registration credential: %w", err)
+	}
+	if hash.Valid {
+		if err := storeActionPassword(ctx, conn, action.UserID, auth.EncodedHash(hash.String), nowMs); err != nil {
+			return err
+		}
+		if _, err := conn.ExecContext(ctx, `UPDATE account_actions SET registration_hash = NULL WHERE action_id = ?`, action.ID); err != nil {
+			return fmt.Errorf("journal: clear registration credential: %w", err)
+		}
 	}
 	revoked, err := revokeAccountAccess(ctx, conn, action.UserID, nowMs)
 	if err != nil {

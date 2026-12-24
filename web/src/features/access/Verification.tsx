@@ -1,7 +1,9 @@
-import { useState, useSyncExternalStore } from 'react'
+import { useRef, useState, useSyncExternalStore } from 'react'
 import { z } from 'zod'
 import type { AccountSession } from '../../infrastructure/session'
 import {
+  emailedToken,
+  spendEmailedToken,
   pendingPluginContext,
   returnSearch,
 } from '../../infrastructure/navigation'
@@ -9,25 +11,52 @@ import { ActionLink, Button } from '../../ui/Button'
 import { Field } from '../../ui/Field'
 import { Notice } from '../../ui/Notice'
 import { Page } from '../../ui/Page'
-import { EmailedPasswordForm, useEmailedPassword } from './EmailedPasswordForm'
-import { emailSchema, useSubmission } from './submission'
+import { safeMessage } from '../../infrastructure/api'
+import { emailSchema, isUnusableLink, useSubmission } from './submission'
 
-// Verification is redeemed by an explicit action: opening the page alone
-// spends nothing, and the credential never leaves memory.
+type Verification =
+  | { step: 'missing' | 'checking' | 'accepted' | 'unusable' }
+  | { step: 'failed'; message: string }
+
 export function VerifyEmail({ session }: { session: AccountSession }) {
   const identity = useSyncExternalStore(session.subscribe, session.getSnapshot)
-  const action = useEmailedPassword('/verify-email')
-  const { token, state } = action
+  const [token] = useState(() => emailedToken('/verify-email'))
+  const [state, setState] = useState<Verification>({
+    step: token ? 'checking' : 'missing',
+  })
+  const started = useRef(false)
+
+  function verify() {
+    if (!token || started.current) return
+    // React can attach the ref twice. A single-use link gets one request,
+    // even if the first response is still in flight.
+    started.current = true
+    setState({ step: 'checking' })
+    session.verifyEmail(token).then(
+      () => {
+        spendEmailedToken()
+        setState({ step: 'accepted' })
+      },
+      (error: unknown) => {
+        if (isUnusableLink(error)) {
+          spendEmailedToken()
+          setState({ step: 'unusable' })
+        } else {
+          setState({ step: 'failed', message: safeMessage(error) })
+        }
+      },
+    )
+  }
   const [authorization] = useState(pendingPluginContext)
   const connecting =
     authorization?.startsWith('/authorize?') ||
     authorization?.startsWith('/characters/confirm?') ||
     false
-  if (state === 'accepted') {
+  if (state.step === 'accepted') {
     return (
       <Page title="Email verified" eyebrow="ACCOUNT VERIFICATION">
         <Notice tone="success" focusOnMount>
-          Your email is verified and your new password is set.
+          Your account is active.
         </Notice>
         <p className="page-intro">{continuation(authorization)}</p>
         <div className="page-actions">
@@ -46,13 +75,28 @@ export function VerifyEmail({ session }: { session: AccountSession }) {
       title="Verify your email"
       eyebrow={connecting ? 'CONNECT RUNELITE' : 'ACCOUNT VERIFICATION'}
     >
-      {state === 'ready' ? (
+      {state.step === 'checking' ? (
+        <p
+          ref={(node) => {
+            if (node) verify()
+          }}
+          role="status"
+        >
+          Verifying your email…
+        </p>
+      ) : state.step === 'failed' ? (
         <>
-          <p className="page-intro">
-            Choose a password to activate your Account. This replaces the
-            registration password and signs out all pending sessions.
-          </p>
-          <EmailedPasswordForm action={action} session={session} />
+          <Notice tone="error" focusOnMount>
+            {state.message}
+          </Notice>
+          <Button
+            onClick={() => {
+              started.current = false
+              verify()
+            }}
+          >
+            Try again
+          </Button>
         </>
       ) : (
         <Notice tone={token ? 'error' : 'info'} focusOnMount={!!token}>
@@ -61,8 +105,10 @@ export function VerifyEmail({ session }: { session: AccountSession }) {
             : 'Open the verification link from your email in this browser. Links expire after 24 hours.'}
         </Notice>
       )}
-      {state !== 'ready' && <ResendVerification session={session} />}
-      {!identity.user && (
+      {(state.step === 'missing' || state.step === 'unusable') && (
+        <ResendVerification session={session} />
+      )}
+      {state.step !== 'checking' && !identity.user && (
         <p className="form-followup">
           Already verified?{' '}
           <a href={'/login' + returnSearch(authorization)}>Sign in</a>
@@ -79,7 +125,7 @@ function continuation(authorization: string | null) {
     return 'Sign in to confirm the Character the RuneLite Plugin found.'
   if (authorization)
     return 'Sign in to review the RuneLite connection request you started.'
-  return 'Sign in with your email address and new password.'
+  return 'Sign in with your email address and the password you chose at signup.'
 }
 
 // The server answers every address alike, so the acknowledgement never says
@@ -173,8 +219,8 @@ export function VerificationRequired({
         RuneLite. Account stays available while you wait.
       </Notice>
       <p className="page-intro">
-        Open the verification link sent to <strong>{email}</strong> to set your
-        password. Then sign in again.
+        Open the verification link sent to <strong>{email}</strong> to activate
+        your account. Then sign in again.
       </p>
       <div className="page-actions">
         <Button onClick={onCheck}>I’ve verified my email</Button>
