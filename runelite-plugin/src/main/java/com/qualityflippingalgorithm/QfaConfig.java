@@ -139,7 +139,14 @@ public interface QfaConfig extends Config
 	)
 	default boolean enablePageCharts()
 	{
-		return true;
+		return !"OFF".equals(legacyPriceHistoryMode());
+	}
+
+	/** Preserve the existing Wiki opt-out until the player chooses a checkbox value. */
+	@ConfigItem(keyName = "priceHistoryMode", name = "", description = "", hidden = true)
+	default String legacyPriceHistoryMode()
+	{
+		return "";
 	}
 
 	/** The last range chosen in the Chatbox, persisted across client restarts. */

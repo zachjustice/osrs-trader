@@ -69,10 +69,34 @@ public class PriceHistoryOverlayTest
 		render();
 		assertFalse(mouse.processMousePressed(press(200, 345)).isConsumed());
 		assertEquals(PriceHistoryRange.DAY, range);
-		assertTrue(mouse.processMousePressed(press(200, 400)).isConsumed());
 		screen.menu = null;
 		render();
+		assertFalse(mouse.processMouseReleased(release(200, 345)).isConsumed());
+		assertFalse(mouse.processMouseClicked(click(200, 345)).isConsumed());
 		assertTrue(mouse.processMousePressed(press(200, 345)).isConsumed());
+	}
+
+	@Test
+	public void graphAppearingMidPressLeavesTheGameClickAlone()
+	{
+		assertFalse(mouse.processMousePressed(press(200, 400)).isConsumed());
+		history.update();
+		render();
+		assertFalse(mouse.processMouseReleased(release(200, 400)).isConsumed());
+		assertFalse(mouse.processMouseClicked(click(200, 400)).isConsumed());
+		assertTrue(mouse.processMousePressed(press(200, 400)).isConsumed());
+	}
+
+	@Test
+	public void stopReleasesInputEvenIfAnotherFrameRenders()
+	{
+		history.update();
+		render();
+		assertTrue(mouse.processMousePressed(press(200, 400)).isConsumed());
+		overlay.stop();
+		render();
+		assertFalse(mouse.processMouseReleased(release(200, 400)).isConsumed());
+		assertFalse(mouse.processMousePressed(press(200, 400)).isConsumed());
 	}
 
 	@Test
@@ -170,6 +194,16 @@ public class PriceHistoryOverlayTest
 		return new MouseEvent(new Canvas(), MouseEvent.MOUSE_PRESSED, 0, 0, x, y, 1, false, MouseEvent.BUTTON1);
 	}
 
+	private static MouseEvent release(int x, int y)
+	{
+		return new MouseEvent(new Canvas(), MouseEvent.MOUSE_RELEASED, 0, 0, x, y, 1, false, MouseEvent.BUTTON1);
+	}
+
+	private static MouseEvent click(int x, int y)
+	{
+		return new MouseEvent(new Canvas(), MouseEvent.MOUSE_CLICKED, 0, 0, x, y, 1, false, MouseEvent.BUTTON1);
+	}
+
 	@Test
 	public void gpLabelsHaveRoomForOneLineAtMinimumHeight()
 	{
@@ -253,8 +287,8 @@ public class PriceHistoryOverlayTest
 		render();
 
 		assertTrue(mouse.processMousePressed(press(200, 400)).isConsumed());
-		assertTrue(mouse.processMouseReleased(new MouseEvent(new Canvas(), MouseEvent.MOUSE_RELEASED,
-			0, 0, 200, 400, 1, false, MouseEvent.BUTTON1)).isConsumed());
+		assertTrue(mouse.processMouseReleased(release(200, 400)).isConsumed());
+		assertTrue(mouse.processMouseClicked(click(200, 400)).isConsumed());
 		assertFalse("the chat tab buttons stay clickable", mouse.processMousePressed(press(200, 495)).isConsumed());
 		assertFalse("the GE interface above stays clickable", mouse.processMousePressed(press(200, 300)).isConsumed());
 	}

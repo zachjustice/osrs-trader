@@ -21,7 +21,6 @@ final class OfferScreenFixture
 	private final GrandExchangeOffer[] offers = new GrandExchangeOffer[8];
 	int selectedSlot;
 	int messages;
-	boolean stretched;
 	Menu menu;
 	String offerType = "Buy offer";
 	int itemId = 4151;
@@ -65,7 +64,6 @@ final class OfferScreenFixture
 			{
 				case "isMenuOpen": return menu != null;
 				case "getMenu": return menu;
-				case "isStretchedEnabled": return stretched;
 				case "addChatMessage": messages++; return null;
 				case "getWidget":
 					if (args.length == 1 && (Integer) args[0] == (465 << 16 | 15))

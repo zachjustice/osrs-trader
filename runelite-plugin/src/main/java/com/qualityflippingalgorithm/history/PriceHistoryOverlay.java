@@ -13,9 +13,9 @@ import java.awt.geom.Path2D;
 import java.awt.geom.Point2D;
 import java.time.ZoneId;
 import java.util.ArrayList;
-import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
-import java.util.Map;
+import java.util.Set;
 import javax.inject.Inject;
 import javax.inject.Singleton;
 import net.runelite.api.Client;
@@ -60,62 +60,50 @@ public class PriceHistoryOverlay extends Overlay
 	private MouseManager mouse;
 	private MouseAdapter clickGuard;
 
-	private enum PressOwner { GAME, GRAPH }
-
 	private final class ClickGuard extends MouseAdapter
 	{
 		// AWT only. A drag can omit the click, so each press replaces the previous owner.
-		private final Map<Integer, PressOwner> presses = new HashMap<>();
+		private final Set<Integer> graphPresses = new HashSet<>();
 
 		@Override
 		public MouseEvent mousePressed(MouseEvent event)
 		{
-			return route(event, null);
+			int button = event.getButton();
+			graphPresses.remove(button);
+			Controls controls = drawn;
+			java.awt.Point point = event.getPoint();
+			if (!event.isConsumed() && controls != null && controls.frame.area.contains(point)
+				&& !controls.onMenu(point))
+			{
+				graphPresses.add(button);
+				event.consume();
+				if (button == MouseEvent.BUTTON1)
+				{
+					selectRange(controls, point);
+				}
+			}
+			return event;
 		}
 
 		@Override
 		public MouseEvent mouseReleased(MouseEvent event)
 		{
-			return route(event, presses.get(event.getButton()));
+			return finish(event, graphPresses.contains(event.getButton()));
 		}
 
 		@Override
 		public MouseEvent mouseClicked(MouseEvent event)
 		{
-			return route(event, presses.remove(event.getButton()));
+			return finish(event, graphPresses.remove(event.getButton()));
 		}
 
-		private MouseEvent route(MouseEvent event, PressOwner owner)
+		private MouseEvent finish(MouseEvent event, boolean graphPress)
 		{
-			// MouseManager still calls its first listener for blocked extra buttons.
-			if (event.isConsumed())
-			{
-				return event;
-			}
+			// A press before registration belongs to the game even if the chart now covers it.
 			Controls controls = drawn;
-			java.awt.Point point = event.getPoint();
-			boolean inside = controls != null && controls.frame.area.contains(point);
-			int button = event.getButton();
-			if (owner == null)
+			if (graphPress && controls != null && controls.frame.area.contains(event.getPoint()))
 			{
-				owner = inside && !controls.onMenu(point) ? PressOwner.GRAPH : PressOwner.GAME;
-			}
-			if (event.getID() == MouseEvent.MOUSE_PRESSED)
-			{
-				presses.put(button, owner);
-			}
-			if (!inside)
-			{
-				return event;
-			}
-			if (owner == PressOwner.GAME)
-			{
-				return event;
-			}
-			event.consume();
-			if (event.getID() == MouseEvent.MOUSE_PRESSED && button == MouseEvent.BUTTON1)
-			{
-				selectRange(controls, point);
+				event.consume();
 			}
 			return event;
 		}

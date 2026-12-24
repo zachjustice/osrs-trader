@@ -22,6 +22,7 @@ import net.runelite.client.config.ConfigManager;
  * Client ticks and rendered frames also discard the view on item or slot change
  * or exit, so a quick reopen cannot reuse an earlier reply. Game ticks
  * close the view when disabled or yielding to another graph.
+ * Ticks and frames explain a conflict once until a check finds it clear.
  * Replies apply on the client thread only to the requesting view.
  */
 @Singleton
@@ -91,7 +92,7 @@ public class ChatboxPriceHistory
 			if (!warned)
 			{
 				client.addChatMessage(ChatMessageType.GAMEMESSAGE, "",
-					"Flip hid price history for another graph. To show Flip's graph, disable Flipping Utilities → Charts → Offer page charts.", null);
+					"Flip hid price history because another offer graph is enabled or still visible.", null);
 				warned = true;
 			}
 			return true;
