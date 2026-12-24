@@ -77,8 +77,10 @@ public class LateReplyTest extends CharacterHarness
 		QuoteCache highlighter = (QuoteCache) get("quoteCache");
 		highlighter.get(555);
 		FlipApiClient.PersonalQuoteCallback previous = quoteReplies.remove(0);
+		assertEquals(1_000_000L, get("currentGoldCount"));
 		coinsChanged(75_000);
-		coinsChanged(0); // Back to the original balance, but a different request generation.
+		coinsChanged(1_000_000); // Same balance, different request generation.
+		assertEquals(1_000_000L, get("currentGoldCount"));
 		previous.onSuccess(waterRuneSale());
 		flushEdt();
 		assertFalse("the previous balance cannot publish a sale", sidebarLabels().contains("8 gp"));
