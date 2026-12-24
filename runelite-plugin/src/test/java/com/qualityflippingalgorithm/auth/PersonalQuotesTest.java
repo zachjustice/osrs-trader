@@ -205,6 +205,32 @@ public class PersonalQuotesTest
 	}
 
 	@Test
+	public void changingTierBeforeDeliveryRetiresTheQueuedQuoteEvenInTheSameGame() throws Exception
+	{
+		h.server.script(path(555), new Reply(200, exhaustedQuoteJson(555)));
+		quotes.get(555, HORIZON, live(GOLD, SLOTS));
+		Runnable answer = h.ui.queue.poll(20, TimeUnit.SECONDS);
+		assertNotNull("the Quote has reached the Sidebar queue", answer);
+		quotes.reset();
+		answer.run();
+		assertEquals("the previous tier cannot exhaust the new tier", AdviceMode.Kind.BUY, mode.kind());
+	}
+
+	@Test
+	public void logoutBetweenQuoteReceiptAndSidebarDeliveryRetiresTheAnswer() throws Exception
+	{
+		h.server.script(path(555), new Reply(200, exhaustedQuoteJson(555)));
+		quotes.get(555, HORIZON, live(GOLD, SLOTS));
+		Runnable answer = h.ui.queue.poll(20, TimeUnit.SECONDS);
+		assertNotNull("the Quote has reached the Sidebar queue", answer);
+
+		h.session.logout();
+		h.until(Phase.RECONNECT_REQUIRED);
+		answer.run();
+		assertEquals("the retired binding cannot switch the Sidebar to sell only", AdviceMode.Kind.BUY, mode.kind());
+	}
+
+	@Test
 	public void aQueuedInactiveRefusalCannotDeactivateTheRetiredContext() throws Exception
 	{
 		String refusal;

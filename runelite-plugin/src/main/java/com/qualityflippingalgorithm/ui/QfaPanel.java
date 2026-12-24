@@ -18,10 +18,9 @@ import java.awt.Cursor;
 import java.awt.Dimension;
 import java.awt.Graphics;
 import java.awt.Rectangle;
-import java.awt.event.MouseAdapter;
-import java.awt.event.MouseEvent;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.function.Consumer;
 import java.util.function.IntFunction;
 import javax.annotation.Nullable;
@@ -43,25 +42,14 @@ import net.runelite.client.ui.PluginPanel;
 import net.runelite.client.util.AsyncBufferedImage;
 
 /**
- * The Sidebar.
+ * The Sidebar. RuneLite scrolls just the current page, leaving the Character,
+ * navigation and offline warning in reach. Without a resolved Character the
+ * only page is the setup or recovery card. Switching pages is local and never
+ * changes the game's selection, asks for Recommendations or submits a Decision.
  *
- * The panel answers three questions, in this order, and its layout is that
- * order: what should I trade right now (hero), why is it worth a slot (the
- * spread rail and the model's own numbers), and what do I already know about
- * this item (the wiki's live prices and the operator's own last trades).
- * Actions sit at the bottom, where a hand rests, and never move.
- *
- * See {@link PanelTheme} for the colour and font rules every widget here
- * follows -- in particular that blue always means the buy side and orange
- * always means the sell side, matching the in-game overlays.
- *
- * Every {@code show*} method is EDT-only; QfaPlugin's
- * renderCurrentCandidate() and renderStats() are the only callers and both
- * already hop here via SwingUtilities.invokeLater. The panel holds no state
- * the plugin does not own, with one exception:
- * {@link #showPersonalUnreachable()} only reports the failure and leaves the
- * last good figures standing, because a poll failing while the operator is
- * mid-offer must not blank the numbers they are reading.
+ * All rendering and navigation runs on the EDT. Background updates reach
+ * the corresponding page even while it is hidden. An outage preserves that
+ * binding's last good figures. Losing the binding retires both pages together.
  */
 public class QfaPanel extends PluginPanel
 {
@@ -72,14 +60,6 @@ public class QfaPanel extends PluginPanel
 	 * padding is what is actually left to write in.
 	 */
 	private static final int TEXT_WRAP_PX = 162;
-
-	/**
-	 * Horizontal inset shared by every label/value group in the trade card.
-	 * The emphasised block needs padding inside its fill; the plain groups
-	 * take the same inset so all four sections' values right-align to a
-	 * single column instead of stepping in and out with the fill.
-	 */
-	private static final int GUTTER_PX = 6;
 
 	/** {@link #shownItemId} before the card has ever drawn an item. */
 	private static final int NO_ITEM = -1;
@@ -114,9 +94,13 @@ public class QfaPanel extends PluginPanel
 	/** Acknowledged evidence the server keeps but does not count; never part of a Flip or an Offer here. */
 	private final JLabel unresolvedNotice = new JLabel();
 
-	/** The Plugin-session card and its holder. */
 	private final ConnectionCard connectionCard = new ConnectionCard();
-	private final JPanel connectionHolder = new JPanel(new BorderLayout());
+	private final SidebarHeader header = new SidebarHeader(this::navigate);
+	private final JPanel tradePage = new JPanel();
+	private final JPanel statsPage;
+	private SidebarPage page = SidebarPage.CONNECTION;
+	@Nullable
+	private String displayedCharacterId;
 
 	/**
 	 * Holds exactly one of the trade card or the message card. A CardLayout
@@ -218,7 +202,10 @@ public class QfaPanel extends PluginPanel
 	 * Like the connection card's buttons they only open the website; they
 	 * never touch the game.
 	 */
-	private final JButton[] remedyButtons = {flatButton(""), flatButton("")};
+	private final JButton[] remedyButtons = {
+		PanelTheme.button("", "Open the website for this character."),
+		PanelTheme.button("", "Open the website for this character.")
+	};
 	private final AccessGuide.Remedy[] shownRemedies = new AccessGuide.Remedy[2];
 	private Consumer<AccessGuide.Remedy> remedyAction = remedy -> { };
 
@@ -228,7 +215,7 @@ public class QfaPanel extends PluginPanel
 	 */
 	private final JPanel billingNotice = new JPanel(new BorderLayout(0, 4));
 	private final JLabel billingNoticeText = new JLabel();
-	private final JButton billingNoticeButton = flatButton("");
+	private final JButton billingNoticeButton = PanelTheme.button("", "Open billing on the website.");
 	@Nullable
 	private AccessGuide.Remedy billingNoticeRemedy;
 
@@ -298,50 +285,47 @@ public class QfaPanel extends PluginPanel
 		// and the cards stop reading as raised surfaces.
 		getScrollPane().setBackground(PanelTheme.INK);
 		getScrollPane().getViewport().setBackground(PanelTheme.INK);
+		getScrollPane().getViewport().getView().setBackground(PanelTheme.INK);
 		getWrappedPanel().setBackground(PanelTheme.INK);
 
-		skipButton = flatButton("Skip");
-		skipButton.setToolTipText(PanelTheme.tooltip(
-			"Do not trade this item right now. The tool will not suggest it again this session, "
-				+ "and shows you the next best item instead."));
+		getScrollPane().setBorder(null);
+		getScrollPane().getVerticalScrollBar().setUnitIncrement(16);
+		JPanel pinned = new JPanel(new BorderLayout());
+		pinned.setBackground(PanelTheme.INK);
+		pinned.add(header, BorderLayout.NORTH);
+		pinned.add(buildOfflineNotice(), BorderLayout.SOUTH);
+		getWrappedPanel().add(pinned, BorderLayout.NORTH);
+
+		skipButton = PanelTheme.button("Skip",
+			"Skip this item for this session. The tool shows the next item.");
 		skipButton.addActionListener(e -> onSkip.run());
 
-		refreshButton = flatButton("Refresh");
-		refreshButton.setToolTipText(PanelTheme.tooltip(
-			"Ask the server for a fresh shortlist now, instead of waiting for the next automatic check."));
+		refreshButton = PanelTheme.button("Refresh",
+			"Ask the server for a fresh shortlist now.");
 		refreshButton.addActionListener(e -> onRefresh.run());
 
-		connectionHolder.setOpaque(false);
-		connectionHolder.setBorder(PanelTheme.pad(0, 0, 6, 0));
-		connectionHolder.add(connectionCard, BorderLayout.CENTER);
-		connectionHolder.setVisible(false);
-
-		JPanel column = new JPanel();
-		column.setLayout(new BoxLayout(column, BoxLayout.Y_AXIS));
-		column.setOpaque(false);
-		column.add(row(connectionHolder));
-		column.add(buildOfflineNotice());
+		tradePage.setLayout(new BoxLayout(tradePage, BoxLayout.Y_AXIS));
+		tradePage.setOpaque(false);
 		unresolvedNotice.setFont(PanelTheme.EYEBROW);
 		unresolvedNotice.setForeground(PanelTheme.DIM);
 		unresolvedNotice.setToolTipText(PanelTheme.tooltip("This is the number of Offer observations "
 			+ "that the server keeps but does not count. They are not in your Flips. They do not change your "
 			+ "Offers or your totals. A copy stays on this computer."));
 		unresolvedNotice.setVisible(false);
-		column.add(row(unresolvedNotice));
-		column.add(buildDecisionNotice());
-		column.add(buildBillingNotice());
-		column.add(row(body));
-		column.add(Box.createVerticalStrut(6));
-		column.add(buildActions(onTierChanged));
-		column.add(Box.createVerticalStrut(6));
-		column.add(buildStatsCard(onWindowChanged));
+		tradePage.add(row(unresolvedNotice));
+		tradePage.add(buildDecisionNotice());
+		tradePage.add(buildBillingNotice());
+		tradePage.add(row(body));
+		tradePage.add(Box.createVerticalStrut(6));
+		tradePage.add(buildActions(onTierChanged));
+		statsPage = buildStatsCard(onWindowChanged);
 
 		body.setOpaque(false);
 		body.setAlignmentX(Component.LEFT_ALIGNMENT);
 		tradeCard = buildTradeCard();
 		messageCard = buildMessageCard();
 
-		add(column, BorderLayout.NORTH);
+		add(connectionCard, BorderLayout.NORTH);
 
 		setConnected(true);
 		showMessage("Not connected", "Connect this RuneLite to your Account to see recommendations.");
@@ -522,9 +506,7 @@ public class QfaPanel extends PluginPanel
 	}
 
 	/**
-	 * Shown instead of a candidate while no Account is connected. The connection
-	 * card above carries the button that fixes it, or says the Server address
-	 * is not set.
+	 * Clears the current trade while setup or recovery occupies the Sidebar.
 	 */
 	public void showNotConnected()
 	{
@@ -544,12 +526,12 @@ public class QfaPanel extends PluginPanel
 
 	public void showConfirmationNeeded()
 	{
-		showMessage("Confirm Character", "Use Confirm on website in the Connection card, then return to RuneLite. Use Check character if this does not change.");
+		showMessage("Confirm Character", "Confirm this character on the website, then return to RuneLite.");
 	}
 
 	public void showInactiveCharacter()
 	{
-		showMessage("Character access inactive", "Manage this Character's slot on the website. The Connection card explains its status.");
+		showMessage("Character access inactive", "Manage this Character's slot on the website. Select the character name to check its status.");
 	}
 
 	/**
@@ -558,7 +540,7 @@ public class QfaPanel extends PluginPanel
 	 */
 	public void showAccessGuide(AccessGuide guide)
 	{
-		showMessage(guide.title, escape(guide.body));
+		showMessage(guide.title, PanelTheme.escape(guide.body));
 		for (int i = 0; i < remedyButtons.length; i++)
 		{
 			AccessGuide.Remedy remedy = i < guide.remedies.size() ? guide.remedies.get(i) : null;
@@ -579,7 +561,7 @@ public class QfaPanel extends PluginPanel
 		billingNoticeRemedy = notice == null || notice.remedies.isEmpty() ? null : notice.remedies.get(0);
 		if (notice != null)
 		{
-			billingNoticeText.setText(wrapped(escape(notice.body)));
+			billingNoticeText.setText(wrapped(PanelTheme.escape(notice.body)));
 			billingNoticeText.setToolTipText(PanelTheme.tooltip(notice.body));
 		}
 		billingNoticeButton.setVisible(billingNoticeRemedy != null);
@@ -610,7 +592,7 @@ public class QfaPanel extends PluginPanel
 			{
 				lines.append("<br>");
 			}
-			String name = escape(g.name());
+			String name = PanelTheme.escape(g.name());
 			if (g.units() > 0)
 			{
 				lines.append("Sell ").append(PanelTheme.exact(g.units())).append(" ").append(name);
@@ -723,9 +705,18 @@ public class QfaPanel extends PluginPanel
 		}
 	}
 
+	private void setStatsPending()
+	{
+		statsProfit.setPending();
+		statsFlips.setPending();
+		statsRoi.setPending();
+		setStatsNote("Reading your flip log.");
+	}
+
 	private void setStatsNote(@Nullable String text)
 	{
 		statsNote.setVisible(text != null);
+		statsNote.setToolTipText(text == null ? null : PanelTheme.tooltip(text));
 		if (text != null)
 		{
 			statsNote.setText(wrapped(text));
@@ -738,36 +729,87 @@ public class QfaPanel extends PluginPanel
 		connectionCard.setActions(actions);
 	}
 
-	/** Draws the Plugin session: which Account and Linked device this RuneLite feeds. EDT only. */
+	/** The current Account and Linked device. EDT only. */
 	public void showSession(SessionView view)
 	{
 		connectionCard.show(view);
-		connectionHolder.setVisible(true);
-		revalidate();
-		repaint();
+		updateCharacter();
 	}
 
-	/** Names the logged-in Character on the session card, or none. EDT only. */
+	/** Names the logged-in Character the server resolved, or none. EDT only. */
 	public void showCharacter(@Nullable CharacterDetection detection)
 	{
 		connectionCard.showCharacter(detection);
-		revalidate();
-		repaint();
+		updateCharacter();
 	}
 
 	/** The shown Character's access as the server last answered it. EDT only. */
 	public void showAccess(@Nullable CharacterAccess access)
 	{
 		connectionCard.showAccess(access);
-		revalidate();
-		repaint();
 	}
 
 	public void showGameContext(Context context)
 	{
 		connectionCard.showGameContext(context);
-		revalidate();
-		repaint();
+		updateCharacter();
+	}
+
+	private void updateCharacter()
+	{
+		CharacterDetection.Character character = connectionCard.character();
+		String id = character == null ? null : character.characterId();
+		if (!Objects.equals(id, displayedCharacterId))
+		{
+			displayedCharacterId = id;
+			shownItemId = NO_ITEM;
+			setStale(false);
+			setShortlistAge(null);
+			clearDecisionNotice();
+			showUnresolvedEvidence(0);
+			showBillingNotice(null);
+			clearPersonalUnreachable();
+			clearQuoteUnreachable();
+			clearPortfolioUnreachable();
+			showIdentificationPending();
+			setStatsPending();
+			navigate(SidebarPage.TRADE);
+			return;
+		}
+		navigate(page);
+	}
+
+	/** A tab change never invokes onActivate or a picker callback. */
+	void navigate(SidebarPage next)
+	{
+		CharacterDetection.Character character = connectionCard.character();
+		if (character == null)
+		{
+			next = SidebarPage.CONNECTION;
+			header.clear();
+		}
+		else
+		{
+			String label = character.displayLabel();
+			header.display(next, label == null || label.isBlank() ? "Character" : label, connectionCard.session());
+		}
+
+		if (page != next)
+		{
+			page = next;
+			removeAll();
+			add(page == SidebarPage.TRADE ? tradePage : page == SidebarPage.STATS ? statsPage : connectionCard,
+				BorderLayout.NORTH);
+			getScrollPane().getVerticalScrollBar().setValue(0);
+			revalidate();
+			repaint();
+		}
+	}
+
+	/** Only the Trade page can show an item for the Wiki shortcut. EDT only. */
+	public boolean isTradeVisible()
+	{
+		return page == SidebarPage.TRADE;
 	}
 
 	public void setSkipHotkey(@Nullable String skipKey)
@@ -984,16 +1026,12 @@ public class QfaPanel extends PluginPanel
 		row.set(price == null ? "—" : PanelTheme.exact(price.longValue()), price == null ? PanelTheme.DIM : known);
 	}
 
-	private static String escape(String text)
-	{
-		return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;");
-	}
-
 	private void showMessage(String title, String direction)
 	{
-		for (JButton remedy : remedyButtons)
+		for (int i = 0; i < remedyButtons.length; i++)
 		{
-			remedy.setVisible(false);
+			remedyButtons[i].setVisible(false);
+			shownRemedies[i] = null;
 		}
 		messageTitle.setText(title);
 		messageBody.setText("<html><div style='text-align:center;width:" + TEXT_WRAP_PX + "px'>"
@@ -1271,13 +1309,9 @@ public class QfaPanel extends PluginPanel
 	 */
 	private JPanel buildStatsCard(Consumer<StatsWindow> onWindowChanged)
 	{
-		statsProfit.setPending();
-		statsFlips.setPending();
-		statsRoi.setPending();
-
-		statsNote.setFont(PanelTheme.SMALL);
-		statsNote.setForeground(PanelTheme.TBD);
-		statsNote.setText(wrapped("Reading your flip log."));
+		statsNote.setFont(PanelTheme.BODY);
+		statsNote.setForeground(PanelTheme.DIM);
+		setStatsPending();
 
 		stylePicker(statsPicker,
 			"Pick the time range for the numbers above. Session means since you logged in.");
@@ -1320,7 +1354,7 @@ public class QfaPanel extends PluginPanel
 
 		JPanel line = new JPanel(new BorderLayout());
 		line.setOpaque(false);
-		line.setBorder(PanelTheme.pad(0, GUTTER_PX, 3, GUTTER_PX));
+		line.setBorder(PanelTheme.pad(0, PanelTheme.GUTTER_PX, 3, PanelTheme.GUTTER_PX));
 		line.add(header, BorderLayout.WEST);
 		line.add(statsPicker, BorderLayout.EAST);
 		return row(line);
@@ -1407,7 +1441,7 @@ public class QfaPanel extends PluginPanel
 		group.setLayout(new BoxLayout(group, BoxLayout.Y_AXIS));
 		group.setOpaque(false);
 		group.setAlignmentX(Component.LEFT_ALIGNMENT);
-		group.setBorder(PanelTheme.pad(0, GUTTER_PX, 0, GUTTER_PX));
+		group.setBorder(PanelTheme.pad(0, PanelTheme.GUTTER_PX, 0, PanelTheme.GUTTER_PX));
 		for (StatRow row : rows)
 		{
 			group.add(row);
@@ -1425,7 +1459,7 @@ public class QfaPanel extends PluginPanel
 		JPanel block = group(rows);
 		block.setOpaque(true);
 		block.setBackground(PanelTheme.RAISED);
-		block.setBorder(PanelTheme.pad(6, GUTTER_PX, 6, GUTTER_PX));
+		block.setBorder(PanelTheme.pad(6, PanelTheme.GUTTER_PX, 6, PanelTheme.GUTTER_PX));
 		return block;
 	}
 
@@ -1435,38 +1469,8 @@ public class QfaPanel extends PluginPanel
 		header.setFont(PanelTheme.EYEBROW);
 		header.setForeground(PanelTheme.DIM);
 		header.setToolTipText(PanelTheme.tooltip(help));
-		header.setBorder(PanelTheme.pad(0, GUTTER_PX, 3, GUTTER_PX));
+		header.setBorder(PanelTheme.pad(0, PanelTheme.GUTTER_PX, 3, PanelTheme.GUTTER_PX));
 		return row(header);
-	}
-
-	private static JButton flatButton(String text)
-	{
-		JButton button = new JButton(text);
-		button.setFont(PanelTheme.VALUE);
-		button.setForeground(PanelTheme.TEXT);
-		button.setBackground(PanelTheme.RAISED);
-		button.setBorder(BorderFactory.createCompoundBorder(
-			BorderFactory.createLineBorder(PanelTheme.EDGE),
-			PanelTheme.pad(5, 4, 5, 4)));
-		button.setFocusPainted(false);
-		button.setCursor(new Cursor(Cursor.HAND_CURSOR));
-		button.addMouseListener(new MouseAdapter()
-		{
-			@Override
-			public void mouseEntered(MouseEvent e)
-			{
-				button.setBackground(PanelTheme.EDGE);
-				button.setForeground(PanelTheme.GOLD);
-			}
-
-			@Override
-			public void mouseExited(MouseEvent e)
-			{
-				button.setBackground(PanelTheme.RAISED);
-				button.setForeground(PanelTheme.TEXT);
-			}
-		});
-		return button;
 	}
 
 	/** Swing will not wrap a JLabel without an explicit width; this supplies one. */

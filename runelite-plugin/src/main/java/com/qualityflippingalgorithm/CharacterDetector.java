@@ -25,6 +25,8 @@ import org.slf4j.LoggerFactory;
  * connected, else as soon as one is ({@link #sessionChanged}). Each
  * observation is answered once per bound origin, Account and Linked device: a
  * renewal of the same binding sends nothing, another binding sends it again.
+ * A pause ends display authorization, so even automatic recovery of the
+ * same binding must verify the Character again.
  * {@link #logout} (the game's login screen) forgets it. The website can change
  * an answered observation's link or access (confirming the Character,
  * assigning it a slot) without the game noticing, so {@link #refresh} asks
@@ -40,7 +42,8 @@ import org.slf4j.LoggerFactory;
  * clears it first, so nothing is sent under the previous login. A refresh
  * keeps the card and the scoped Character until its answer replaces them,
  * and a refresh that fails changes neither: the operator keeps the last good
- * answer. The
+ * answer. A response becomes the Portfolio target only on delivery to
+ * the Sidebar. A second refresh can retire it in the UI queue. The
  * request's {@code toString} omits the account hash, so nothing here can log
  * it.
  *
@@ -74,6 +77,11 @@ public final class CharacterDetector
 	/** Receives the card's Character on {@code ui}. */
 	public interface Listener
 	{
+		/** Retire the old display and close its personal gate before changing the Portfolio target. */
+		default void beforeDetection(CharacterDetection detection)
+		{
+		}
+
 		/** The answer and its verified binding, or both null when the card should name none. */
 		void onDetection(@Nullable CharacterDetection detection, @Nullable String checkedBinding);
 	}
@@ -185,6 +193,15 @@ public final class CharacterDetector
 		}
 	}
 
+	/** Keep the login observation for recovery, but retire the previous answer. */
+	void paused()
+	{
+		synchronized (lock)
+		{
+			restart();
+		}
+	}
+
 	/**
 	 * The session moved. A newly bound origin, Account or Linked device clears
 	 * the card's Character and is told about the observation; a renewal of the
@@ -275,15 +292,6 @@ public final class CharacterDetector
 				return;
 			}
 			state = new Send(Phase.SETTLED);
-			if (answer.character() != null)
-			{
-				api.setDetectedCharacter(new DetectedCharacter(answer.character().characterId(), observed.recordingKey()));
-			}
-			else
-			{
-				// A refresh found the link gone; nothing may stay scoped to it.
-				api.clearDetectedCharacter();
-			}
 			Runnable refreshed = refreshSuccess;
 			refreshSuccess = null;
 			show(answer, auth, refreshed);
@@ -416,6 +424,20 @@ public final class CharacterDetector
 				if (epoch != observationEpoch || (checked != null && !session.isCurrentBinding(checked)))
 				{
 					return;
+				}
+				if (detection != null)
+				{
+					// The same guard must protect both the label and the target of personal requests.
+					listener.beforeDetection(detection);
+					if (detection.character() == null)
+					{
+						api.clearDetectedCharacter();
+					}
+					else
+					{
+						api.setDetectedCharacter(new DetectedCharacter(
+							detection.character().characterId(), observed.recordingKey()));
+					}
 				}
 				if (refreshed != null)
 				{

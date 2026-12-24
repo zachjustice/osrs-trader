@@ -214,7 +214,7 @@ public class ConnectionCardTest
 				{
 					assertTrue(phase + "/" + outcome, body.isVisible());
 					assertEquals(phase + "/" + outcome,
-						PanelTheme.tooltip(ConnectionCard.escape(content.body)), body.getToolTipText());
+						PanelTheme.tooltip(PanelTheme.escape(content.body)), body.getToolTipText());
 				}
 				else if (content.visible)
 				{
@@ -481,7 +481,7 @@ public class ConnectionCardTest
 	}
 
 	/** Card actions that do nothing unless a test overrides one. */
-	private static class RecordingActions implements ConnectionCard.Actions
+	static class RecordingActions implements ConnectionCard.Actions
 	{
 		@Override public void connect() { }
 		@Override public void cancel() { }
@@ -532,7 +532,7 @@ public class ConnectionCardTest
 		throw new AssertionError("no " + label + " button: " + buttonLabels(card));
 	}
 
-	private static CharacterDetection detection(String fixture) throws IOException
+	static CharacterDetection detection(String fixture) throws IOException
 	{
 		try (InputStream in = ConnectionCardTest.class.getResourceAsStream("/contract/" + fixture))
 		{
@@ -565,6 +565,6 @@ public class ConnectionCardTest
 	@Test
 	public void serverTextIsEscapedSoItCannotBecomeHtml()
 	{
-		assertEquals("&lt;html&gt;&lt;img src=x&gt; &amp; &quot;", ConnectionCard.escape("<html><img src=x> & \""));
+		assertEquals("&lt;html&gt;&lt;img src=x&gt; &amp; &quot;", PanelTheme.escape("<html><img src=x> & \""));
 	}
 }

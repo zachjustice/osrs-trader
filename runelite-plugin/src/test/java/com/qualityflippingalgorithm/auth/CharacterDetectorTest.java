@@ -422,6 +422,31 @@ public class CharacterDetectorTest
 	}
 
 	@Test
+	public void anOvertakenRefreshCannotMovePortfolioRequestsAheadOfTheSidebar() throws Exception
+	{
+		SessionHarness.QueueExecutor detectionUi = separateDetectionUi();
+		connect();
+		detectionUi.runAll();
+		detector.observe(new CharacterDetectionRequest(HASH, "Zezima", CharacterDetectionRequest.MEMBER));
+		await(() -> detectionUi.queue.size() == 2, "the initial reply was not queued");
+		detectionUi.runAll();
+		DetectedCharacter linked = api.detectedCharacter();
+		String replacement = fixture("character-detection-response.json")
+			.replace(linked.characterId(), "00000000-0000-0000-0000-000000000002");
+		h.server.script(DETECT, new Reply(200, replacement));
+		h.server.script(DETECT, new Reply(422, "{}"));
+		detector.refresh();
+		await(() -> !detectionUi.queue.isEmpty(), "the replacement was not queued");
+		Runnable superseded = detectionUi.queue.remove();
+
+		detector.refresh();
+		superseded.run();
+		assertEquals("the old refresh must not retarget requests under the visible Character",
+			last().character().characterId(), api.detectedCharacter().characterId());
+		assertEquals(linked, api.detectedCharacter());
+	}
+
+	@Test
 	public void aQueuedRefreshDoesNotSettleWebsiteVisitAfterTheGameLoginEnds() throws Exception
 	{
 		SessionHarness.QueueExecutor detectionUi = separateDetectionUi();

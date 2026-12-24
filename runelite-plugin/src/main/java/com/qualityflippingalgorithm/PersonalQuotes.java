@@ -105,11 +105,10 @@ import org.slf4j.LoggerFactory;
  * any thread (the highlighters read on the client thread, the Sidebar on the
  * EDT); all state is under one lock, and no call out runs while a reply
  * waits for it. {@link Listener} calls run on the {@code ui} executor, after
- * the state they report is in place, if the game-context generation has not
- * been retired since the request. Nothing here reads the game client or
- * touches a Grand Exchange prompt: a Quote only ever changes what the Sidebar
- * and the highlighters show, and Fill stays direct-action-only
- * (ADR-0004).
+ * the state they report is in place, while the game context, tier and session
+ * binding that asked for the Quote are still current. Nothing here reads
+ * the game client or touches a Grand Exchange prompt. A Quote changes what
+ * the Sidebar and highlighters show. Fill stays direct-action-only (ADR-0004).
  */
 public final class PersonalQuotes
 {
@@ -185,6 +184,8 @@ public final class PersonalQuotes
 	private final Supplier<AdviceMode> mode;
 
 	private final Object lock = new Object();
+	/** Explicit resets can retire a settled reply while it is in the UI queue. */
+	private volatile long resetGeneration;
 	private String binding;
 	private final Map<Key, Entry> entries = new HashMap<>();
 	private final Map<Slot, Entry> lastGood = new HashMap<>();
@@ -319,6 +320,7 @@ public final class PersonalQuotes
 		boolean dropped;
 		synchronized (lock)
 		{
+			resetGeneration++;
 			dropped = anyInFlight();
 			dropCache();
 		}
@@ -340,7 +342,7 @@ public final class PersonalQuotes
 			return;
 		}
 		long revision = accessRevision.getAsLong();
-		long generation = contextGeneration.getAsLong();
+		long generation = deliveryGeneration();
 		askedAt.put(key, revision);
 		LiveContext live = key.context;
 		api.fetchQuote(auth.credential(), key.itemId, key.horizonMinutes, live.gold(), live.freeSlots(), live.activeOffers(),
@@ -383,9 +385,11 @@ public final class PersonalQuotes
 		}
 		CharacterAccess access = quote.currentAccess();
 		Long resetAtMs = quote.allowance() == null ? null : quote.allowance().windowEndMs();
-		deliver(generation, () -> listener.onAnswer(access, quote.isExhausted(), resetAtMs, revision));
-		deliver(generation, listener::onChanged);
-		deliver(generation, listener::onAvailable);
+		deliver(auth, generation, () -> {
+			listener.onAnswer(access, quote.isExhausted(), resetAtMs, revision);
+			listener.onChanged();
+			listener.onAvailable();
+		});
 	}
 
 	private void refused(SessionAuthorization auth, Key key, FetchState.Ticket flight, IOException failure, long revision, long generation)
@@ -442,7 +446,7 @@ public final class PersonalQuotes
 		if (transport != null && transport.kind() == TransportException.Kind.CHARACTER_INACTIVE)
 		{
 			CharacterDetection.Character character = transport.character();
-			deliver(generation, () -> {
+			deliver(auth, generation, () -> {
 				if (listener.onInactive(character, revision))
 				{
 					synchronized (lock)
@@ -457,18 +461,24 @@ public final class PersonalQuotes
 			});
 			return;
 		}
-		deliver(generation, listener::onChanged);
+		deliver(auth, generation, listener::onChanged);
 		if (unreachable)
 		{
-			deliver(generation, listener::onUnavailable);
+			deliver(auth, generation, listener::onUnavailable);
 		}
 	}
 
-	/** A reply that has already been queued still belongs to the game context that asked for it. */
-	private void deliver(long generation, Runnable callback)
+	/** Both counters only advance. A reset in either scope invalidates earlier replies. */
+	private long deliveryGeneration()
+	{
+		return contextGeneration.getAsLong() + resetGeneration;
+	}
+
+	/** A logout can happen between receipt and EDT delivery. An in-place renewal keeps the binding. */
+	private void deliver(SessionAuthorization auth, long generation, Runnable callback)
 	{
 		ui.execute(() -> {
-			if (contextGeneration.getAsLong() == generation)
+			if (deliveryGeneration() == generation && session.isCurrentBinding(auth))
 			{
 				callback.run();
 			}
@@ -483,7 +493,7 @@ public final class PersonalQuotes
 		{
 			return false;
 		}
-		return session.isCurrent(auth) && contextGeneration.getAsLong() == generation;
+		return session.isCurrent(auth) && deliveryGeneration() == generation;
 	}
 
 	private boolean anyInFlight()

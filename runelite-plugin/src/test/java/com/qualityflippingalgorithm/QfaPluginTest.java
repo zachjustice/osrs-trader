@@ -286,7 +286,7 @@ public class QfaPluginTest
 
 		assertNotNull(alpha);
 		assertFalse(alpha.equals(sameAccountOtherDevice));
-		assertEquals("a pause keeps the Account's numbers on screen", alpha, paused);
+		assertNull("a paused Account needs authorization before showing personal numbers", paused);
 	}
 
 	@Test

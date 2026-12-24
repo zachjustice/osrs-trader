@@ -323,7 +323,6 @@ public class QfaPlugin extends Plugin
 	// must never stay on screen). EDT-only.
 	private String shownBinding;
 	private boolean shownFirstSessionView;
-	private boolean sessionWasConnected;
 	private SessionView.Phase sessionPhase = SessionView.Phase.DISCONNECTED;
 	// Serializes the Offer Tracker's binding with the session's check.
 	private final Object characterCheckLock = new Object();
@@ -723,7 +722,6 @@ public class QfaPlugin extends Plugin
 			connections, "RuneLite", sessionListener());
 		shownBinding = null;
 		shownFirstSessionView = false;
-		sessionWasConnected = false;
 		sessionPhase = SessionView.Phase.DISCONNECTED;
 		startPersonalRecommendations();
 		startPersonalQuotes();
@@ -1178,9 +1176,22 @@ public class QfaPlugin extends Plugin
 	private void startCharacterDetector()
 	{
 		characterDetector = new CharacterDetector(apiClient, pluginSession, SwingUtilities::invokeLater,
-			Scheduler.of(sessionExecutor), (detection, checkedBinding) -> {
-			shownDetection = detection;
-			shownDetectionBinding = checkedBinding;
+			Scheduler.of(sessionExecutor), new CharacterDetector.Listener()
+		{
+			@Override
+			public void beforeDetection(CharacterDetection detection)
+			{
+				if (panel != null)
+				{
+					retireChangedDetection(detection);
+				}
+			}
+
+			@Override
+			public void onDetection(@Nullable CharacterDetection detection, @Nullable String checkedBinding)
+			{
+				shownDetection = detection;
+				shownDetectionBinding = checkedBinding;
 				if (panel != null)
 				{
 					panel.showCharacter(detection);
@@ -1204,7 +1215,8 @@ public class QfaPlugin extends Plugin
 					long check = gameSession.updateAndGet(s -> s.withResumeNeeded(true)).check();
 					clientThread.invokeLater(() -> recordIfInGame(check));
 				}
-			});
+			}
+		});
 	}
 
 	/**
@@ -1357,37 +1369,50 @@ public class QfaPlugin extends Plugin
 	}
 
 	/**
-	 * The Sidebar's Account changed, or the session moved between connected
-	 * and not: draws the connection card, and drops the showing session when the
-	 * recommendations on screen no longer belong to what is bound (another
-	 * Account, another Linked device or origin, a logout, a renewal that ended
-	 * the binding, or a cleared Server address). A Connect in progress changes
-	 * nothing yet: the Account on screen is only replaced once another one is
-	 * bound. An in-place renewal ({@link SessionView#renewing()}) keeps the
-	 * binding, the last good display, the Offer Tracker's recording and any
-	 * Decision waiting for the successor. A session that becomes connected asks
-	 * for its first Recommendation. EDT-only.
+	 * Update the Sidebar on the EDT. Only an in-place renewal can keep a
+	 * previously authorized display. A pause retains the Account identity
+	 * for recovery, but ends permission to display its personal figures.
 	 */
 	private void onSessionView(SessionView view)
 	{
-		if (view.phase() == SessionView.Phase.CONNECTED && !Objects.equals(bindingOf(view), shownBinding)
-			&& !Objects.equals(bindingOf(view), shownDetectionBinding))
+		boolean wasConnected = sessionPhase == SessionView.Phase.CONNECTED;
+		boolean connected = view.phase() == SessionView.Phase.CONNECTED;
+		String binding = bindingOf(view);
+		if (view.renewing() && !Objects.equals(binding, shownBinding))
+		{
+			// Renewal can begin from a paused session too.
+			binding = null;
+		}
+		boolean changed = !Objects.equals(binding, shownBinding);
+		if (changed && (binding == null || !binding.equals(shownDetectionBinding)))
 		{
 			shownDetection = null;
 			shownDetectionBinding = null;
 			currentAccess = null;
-			panel.showGameContext(ConnectionCard.Context.IDENTIFICATION_PENDING);
 		}
 		panel.showSession(view);
-		if (view.phase() == SessionView.Phase.CONNECTED && shownDetection == null)
+		if (connected && shownDetection == null)
 		{
 			panel.showGameContext(gameSession.get().state() == GameSession.State.UNSUPPORTED
 				? ConnectionCard.Context.UNSUPPORTED_MODE
 				: ConnectionCard.Context.IDENTIFICATION_PENDING);
 		}
+		else if (connected && changed)
+		{
+			// A verified detection may have reached the EDT ahead of the connected view.
+			panel.showCharacter(shownDetection);
+			panel.showAccess(currentAccess);
+		}
 		if (characterDetector != null)
 		{
-			characterDetector.sessionChanged();
+			if (view.phase() == SessionView.Phase.PAUSED)
+			{
+				characterDetector.paused();
+			}
+			else
+			{
+				characterDetector.sessionChanged();
+			}
 		}
 		boolean newlyConnected;
 		long check;
@@ -1411,21 +1436,11 @@ public class QfaPlugin extends Plugin
 			panel.showUnresolvedEvidence(0);
 		}
 		sessionPhase = view.phase();
-		boolean connected = view.phase() == SessionView.Phase.CONNECTED;
-		boolean wasConnected = sessionWasConnected;
-		sessionWasConnected = connected;
 		if (connected && personal != null && personalAllowed())
 		{
 			personal.resumePending();
 		}
-		if (view.phase() == SessionView.Phase.AWAITING_BROWSER || view.phase() == SessionView.Phase.FINISHING
-			|| view.phase() == SessionView.Phase.RESUMING)
-		{
-			return;
-		}
-		String binding = bindingOf(view);
 		boolean first = !shownFirstSessionView;
-		boolean changed = !Objects.equals(binding, shownBinding);
 		shownFirstSessionView = true;
 		shownBinding = binding;
 		if (changed)
@@ -1465,20 +1480,12 @@ public class QfaPlugin extends Plugin
 		renderStats();
 	}
 
-	/** Who the recommendations belong to while {@code view} is showing; null when no one. Static so a test can read it. */
+	/** The identity allowed to keep a personal display, including in-place renewal. */
+	@Nullable
 	static String bindingOf(SessionView view)
 	{
-		switch (view.phase())
-		{
-			case CONNECTED:
-			case PAUSED:
-				return view.origin() + "|" + view.accountId() + "|" + view.deviceId();
-			case RESUMING:
-			case UNREACHABLE:
-				return view.renewing() ? view.origin() + "|" + view.accountId() + "|" + view.deviceId() : null;
-			default:
-				return null;
-		}
+		return view.canRetainDisplay()
+			? view.origin() + "|" + view.accountId() + "|" + view.deviceId() : null;
 	}
 
 	/**
@@ -1590,7 +1597,8 @@ public class QfaPlugin extends Plugin
 				StatsWindow window = statsWindow;
 				long startMs = window.startMs(System.currentTimeMillis(), sessionStartMs);
 				PersonalPortfolio portfolio = personalPortfolio;
-				StatsLedger ledger = portfolio == null ? StatsLedger.empty() : portfolio.ledger();
+				StatsLedger ledger = portfolio != null && shownBinding != null && personalAllowed()
+					? portfolio.ledger() : StatsLedger.empty();
 				StatsView view = ledger.slice(startMs);
 				panel.showStats(window, view);
 			}
@@ -1803,6 +1811,41 @@ public class QfaPlugin extends Plugin
 		}
 	}
 
+	/** A website refresh can unlink or replace the Character without a game logout. EDT only. */
+	private void retireChangedDetection(CharacterDetection detection)
+	{
+		String next = detection.character() == null ? null : detection.character().characterId();
+		// Detection can change while the first partition is still opening.
+		String previous = shownDetection != null && shownDetection.character() != null
+			? shownDetection.character().characterId() : shownCharacter;
+		if (previous == null || previous.equals(next))
+		{
+			return;
+		}
+		// Close the personal gate now. Retire the old recording on the client
+		// thread before recordIfInGame opens the new Character's partition.
+		long check = gameSession.updateAndGet(GameSession::characterUnchecked).check();
+		clientThread.invokeLater(() -> {
+			if (check == gameSession.get().check())
+			{
+				offerTracker.characterLogout();
+			}
+		});
+		resetCharacterDisplay();
+	}
+
+	private void resetCharacterDisplay()
+	{
+		shownCharacter = null;
+		gameSession.updateAndGet(s -> s.withResumeNeeded(true));
+		invalidatePersonalContext();
+		resetShownRecommendations();
+		resetPortfolio();
+		showSuggestedSearchItem();
+		panel.setShortlistAge(lastGeneratedAt);
+		renderStaleness();
+	}
+
 	/**
 	 * EDT. A passed check asks again for whatever a new connection or detection
 	 * held back. A check for another Character than the one the Sidebar's
@@ -1822,14 +1865,7 @@ public class QfaPlugin extends Plugin
 		String character = detected == null ? null : detected.characterId();
 		if (shownCharacter != null && !shownCharacter.equals(character))
 		{
-			gameSession.updateAndGet(s -> s.withResumeNeeded(true));
-			invalidatePersonalContext();
-			resetShownRecommendations();
-			resetPortfolio();
-			renderCurrentCandidate();
-			showSuggestedSearchItem();
-			panel.setShortlistAge(lastGeneratedAt);
-			renderStaleness();
+			resetCharacterDisplay();
 		}
 		shownCharacter = character;
 		if (shownDetection == null && panel != null)
@@ -2973,7 +3009,7 @@ public class QfaPlugin extends Plugin
 			// currently visible (another RuneLite panel is active, or the
 			// whole sidebar is collapsed) -- the hotkey must not fire then,
 			// since there's no on-screen item for it to act on.
-			if (!panel.isShowing())
+			if (!panel.isShowing() || !panel.isTradeVisible())
 			{
 				return;
 			}
@@ -3015,7 +3051,7 @@ public class QfaPlugin extends Plugin
 	private void renderCurrentCandidate()
 	{
 		panel.showBillingNotice(null);
-		if (pluginSession != null && sessionPhase != SessionView.Phase.CONNECTED)
+		if (pluginSession != null && shownBinding == null)
 		{
 			panel.showNotConnected();
 			return;
@@ -3092,7 +3128,7 @@ public class QfaPlugin extends Plugin
 		RecommendationSession.Pin pinned = session.pin();
 		if (pinned == null)
 		{
-			if (sessionPhase != SessionView.Phase.CONNECTED)
+			if (sessionPhase != SessionView.Phase.CONNECTED && shownBinding == null)
 			{
 				panel.showNotConnected();
 				return;

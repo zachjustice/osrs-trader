@@ -1,11 +1,14 @@
 package com.qualityflippingalgorithm.ui;
 
 import java.awt.Color;
+import java.awt.Cursor;
 import java.awt.Font;
 import java.awt.font.TextAttribute;
 import java.util.Collections;
 import javax.swing.BorderFactory;
+import javax.swing.JButton;
 import javax.swing.border.Border;
+import javax.swing.plaf.basic.BasicButtonUI;
 import net.runelite.client.ui.FontManager;
 import net.runelite.client.util.QuantityFormatter;
 
@@ -31,14 +34,14 @@ import net.runelite.client.util.QuantityFormatter;
  * 2. Gold is money the operator is being asked to commit; green/red is money
  *    the model expects them to make or lose. Keep those two apart.
  *
- * Fonts pair deliberately: the game's own pixel face carries every name and
- * number (it is the vernacular of the subject, and it is what the numbers
- * look like on the other side of the screen), while a small sans face is
- * used ONLY for the uppercase section eyebrows and row labels, where the
- * pixel face turns to mush at this size.
+ * Use the game font for names and figures. Use the client sans face for
+ * instructions, labels and controls that must stay clear at small sizes.
  */
 final class PanelTheme
 {
+	/** Inset of the shared label and amount columns from the edge of a section. */
+	static final int GUTTER_PX = 10;
+
 	/** Panel ground, behind the cards. Darker than the cards so they lift. */
 	static final Color INK = new Color(0x141416);
 	/** Card ground. */
@@ -62,18 +65,21 @@ final class PanelTheme
 	static final Color EVEN = new Color(0xFFC800);
 
 	/** Primary reading colour for values. */
-	static final Color TEXT = new Color(0xDEDEE2);
+	static final Color TEXT = new Color(0xE7E8EB);
 	/** Labels, eyebrows, and anything the eye should skip. */
-	static final Color DIM = new Color(0x85858C);
+	static final Color DIM = new Color(0xB3B3BC);
 	/** Placeholder values that are not wired to data yet. */
 	static final Color TBD = new Color(0x5E5E66);
 
-	static final Font HERO = FontManager.getRunescapeBoldFont().deriveFont(16f);
+	static final Font HERO = FontManager.getRunescapeBoldFont().deriveFont(18f);
+	static final Font AMOUNT = FontManager.getRunescapeBoldFont().deriveFont(20f);
+	static final Font CONTROL = FontManager.getDefaultFont().deriveFont(Font.BOLD, 12f);
+	static final Font BODY = FontManager.getDefaultFont().deriveFont(12f);
 	static final Font VALUE = FontManager.getRunescapeFont();
 	static final Font VALUE_BOLD = FontManager.getRunescapeBoldFont();
 	static final Font SMALL = FontManager.getRunescapeSmallFont();
-	static final Font LABEL = tracked(FontManager.getDefaultFont().deriveFont(Font.BOLD, 10f), 0.08f);
-	static final Font EYEBROW = tracked(FontManager.getDefaultFont().deriveFont(Font.BOLD, 9f), 0.16f);
+	static final Font LABEL = BODY;
+	static final Font EYEBROW = tracked(FontManager.getDefaultFont().deriveFont(Font.BOLD, 10f), 0.07f);
 
 	private PanelTheme()
 	{
@@ -90,6 +96,27 @@ final class PanelTheme
 	static Border pad(int top, int left, int bottom, int right)
 	{
 		return BorderFactory.createEmptyBorder(top, left, bottom, right);
+	}
+
+	/** The native button fill can hide the theme, especially with the macOS look and feel. */
+	static JButton button(String text, String help)
+	{
+		JButton button = new JButton(text);
+		button.setUI(new BasicButtonUI());
+		button.setFont(CONTROL);
+		button.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+		button.setBackground(RAISED);
+		button.setForeground(TEXT);
+		button.setBorder(BorderFactory.createCompoundBorder(
+			BorderFactory.createLineBorder(EDGE), pad(6, 6, 6, 6)));
+		button.setRolloverEnabled(true);
+		button.getModel().addChangeListener(e -> {
+			boolean active = button.getModel().isRollover() || button.getModel().isPressed();
+			button.setBackground(active ? EDGE : RAISED);
+			button.setForeground(active ? GOLD : TEXT);
+		});
+		button.setToolTipText(tooltip(help));
+		return button;
 	}
 
 	@SuppressWarnings("unchecked")
@@ -109,10 +136,22 @@ final class PanelTheme
 		return "<html>" + help.trim().replace(". ", ".<br>") + "</html>";
 	}
 
+	/** Escape dynamic text before including it in Swing HTML. */
+	static String escape(String text)
+	{
+		return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;");
+	}
+
 	/** "1,232" -- exact, for prices the operator will type into a prompt. */
 	static String exact(long value)
 	{
 		return String.format("%,d", value);
+	}
+
+	/** Show the sign on gains and losses. Zero is a result in its own right. */
+	static String signedGp(long value)
+	{
+		return (value > 0 ? "+" : "") + exact(value) + " gp";
 	}
 
 	/**

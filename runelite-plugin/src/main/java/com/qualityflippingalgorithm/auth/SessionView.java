@@ -194,6 +194,12 @@ public final class SessionView
 		return (phase == Phase.RESUMING || phase == Phase.UNREACHABLE) && identity != null;
 	}
 
+	/** Only a connection or an in-place renewal may keep a previously authorized display. */
+	public boolean canRetainDisplay()
+	{
+		return phase == Phase.CONNECTED || renewing();
+	}
+
 	/** This installation's remembered Linked device ID, on {@link Phase#DEVICE_CHANGED} only. */
 	public String previousDeviceId()
 	{

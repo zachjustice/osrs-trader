@@ -5,6 +5,7 @@ import static com.qualityflippingalgorithm.auth.SessionHarness.me;
 import static net.runelite.http.api.RuneLiteAPI.GSON;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import com.qualityflippingalgorithm.QfaConfig;
@@ -405,6 +406,98 @@ public class CharacterChangeTest
 		assertTrue(tracker.characterVerified());
 	}
 
+	private CharacterDetection linkedCharacter() throws IOException
+	{
+		try (InputStreamReader fixture = new InputStreamReader(
+			getClass().getResourceAsStream("/contract/character-detection-response.json"), StandardCharsets.UTF_8))
+		{
+			return new Gson().fromJson(fixture, CharacterDetection.class);
+		}
+	}
+
+	private CharacterDetection connectWithDetection() throws Exception
+	{
+		api.clearDetectedCharacter();
+		call("startCharacterDetector");
+		connectAccount(1, "Op Alpha", SessionHarness.DEVICE_A);
+		for (int tick = 0; tick < QfaPlugin.CHARACTER_NAME_WAIT_TICKS; tick++)
+		{
+			call("detectCharacterIfPending");
+		}
+		CharacterDetection answer = linkedCharacter();
+		detectionReplies.get(0).onSuccess(answer);
+		flushEdt();
+		flushEdt(); // The partition check queues the resume after the detection callback.
+		SwingUtilities.invokeAndWait(() -> assertTrue(panel.isTradeVisible()));
+		return answer;
+	}
+
+	@Test
+	public void automaticRenewalAfterAPauseReopensTradeOnlyAfterFreshDetection() throws Exception
+	{
+		CharacterDetection answer = connectWithDetection();
+		h.session.reportForbidden(h.session.authorization());
+		h.until(Phase.PAUSED);
+		feedViews();
+		SwingUtilities.invokeAndWait(() -> assertFalse(panel.isTradeVisible()));
+
+		h.clock.now += SessionHarness.LIFETIME_SECONDS * 1000 - 60_000;
+		h.scheduler.fireLast();
+		h.until(v -> v.phase() == Phase.CONNECTED && h.refreshes.get() == 1);
+		feedViews();
+		assertFalse("the old detection cannot authorize personal reads", gameSession().adviceAllowed());
+		assertEquals("the same device still needs a new detection after a pause", 2, detections.size());
+		detectionReplies.get(1).onSuccess(answer);
+		flushEdt();
+		flushEdt();
+		SwingUtilities.invokeAndWait(() -> assertTrue(panel.isTradeVisible()));
+		assertTrue(gameSession().adviceAllowed());
+	}
+
+	@Test
+	public void aReplacementCharacterCannotInheritThePreviousBuyPriceDuringOneLogin() throws Exception
+	{
+		CharacterDetection answer = connectWithDetection();
+		deliverEmptySlots();
+		offerArrives(0, GrandExchangeOfferState.BOUGHT, 555);
+		offerArrives(0, GrandExchangeOfferState.EMPTY, 0);
+		assertEquals(Long.valueOf(100), tracker.heldBuyPrice(555));
+
+		holdClientChecks = true;
+		call("refreshCharacter");
+		Gson gson = new Gson();
+		CharacterDetection replacement = gson.fromJson(gson.toJson(answer)
+			.replace(answer.character().characterId(), CHARACTER_B.characterId()), CharacterDetection.class);
+		detectionReplies.get(1).onSuccess(replacement);
+		flushEdt();
+		asked.clear();
+		askForAdvice();
+		assertEquals("wait for the new partition", 0, count("recommendations"));
+
+		holdClientChecks = false;
+		runClientChecks();
+		flushEdt();
+		assertTrue("the new partition can request advice", count("recommendations") > 0);
+		assertNull("the Sidebar must not use the previous basis for break-even", tracker.heldBuyPrice(555));
+	}
+
+	@Test
+	public void pausedAccessCannotRestoreOldAdviceOrStatsAfterRecheck() throws Exception
+	{
+		connectAccount(1, "Op Alpha", SessionHarness.DEVICE_A);
+		pinARecommendationAndALedger();
+		h.session.reportForbidden(h.session.authorization());
+		h.until(Phase.PAUSED);
+		feedViews();
+
+		// The same Account and device can pass the recheck, before either fresh response arrives.
+		h.session.recheck();
+		h.until(Phase.CONNECTED);
+		feedViews();
+		assertEquals(NO_ITEM, pinnedItemId());
+		assertEquals(0, portfolioProfit());
+	}
+
 	@Test
 	public void renewalDecisionWaitsWhileTheTrackerHasStoppedRecording() throws Exception
 	{
@@ -667,12 +760,7 @@ public class CharacterChangeTest
 		assertEquals("recovery reports even the same settled membership", 2, detections.size());
 		assertEquals(CharacterDetectionRequest.MEMBER, detections.get(1).membership());
 
-		CharacterDetection answer;
-		try (InputStreamReader fixture = new InputStreamReader(
-			getClass().getResourceAsStream("/contract/character-detection-response.json"), StandardCharsets.UTF_8))
-		{
-			answer = new Gson().fromJson(fixture, CharacterDetection.class);
-		}
+		CharacterDetection answer = linkedCharacter();
 		detectionReplies.get(0).onSuccess(answer);
 		flushEdt();
 		assertEquals(GameSession.State.VALIDATED, gameSession().state());
@@ -1152,10 +1240,10 @@ public class CharacterChangeTest
 				{
 					case "getState": return state;
 					case "getItemId": return itemId;
-					case "getQuantitySold": return 0;
+					case "getQuantitySold": return state == GrandExchangeOfferState.BOUGHT ? 10 : 0;
 					case "getTotalQuantity": return state == GrandExchangeOfferState.EMPTY ? 0 : 10;
 					case "getPrice": return 100L;
-					case "getSpent": return 0L;
+					case "getSpent": return state == GrandExchangeOfferState.BOUGHT ? 1000L : 0L;
 					default: return null;
 				}
 			});
