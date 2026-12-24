@@ -12,11 +12,17 @@ import java.awt.event.MouseEvent;
 import java.awt.geom.Path2D;
 import java.awt.geom.Point2D;
 import java.time.ZoneId;
+import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import javax.inject.Inject;
 import javax.inject.Singleton;
 import net.runelite.api.Client;
+import net.runelite.api.Menu;
+import net.runelite.api.MenuEntry;
 import net.runelite.client.input.MouseAdapter;
+import net.runelite.client.input.MouseManager;
 import net.runelite.client.ui.FontManager;
 import net.runelite.client.ui.overlay.Overlay;
 import net.runelite.client.ui.overlay.OverlayLayer;
@@ -27,8 +33,11 @@ import net.runelite.client.ui.overlay.OverlayPosition;
  * It never touches a widget, so native titles and Suggestion lines are
  * untouched; it only draws while no prompt is open. Hovering shows the
  * nearest interval's time and both prices in place of the legend, keeping
- * the full plot visible. Mouse presses inside the graph are consumed, so
- * a click there can never reach anything that changes an offer.
+ * the full plot visible. Native menus and submenus keep the release
+ * and click even if a selection closes the menu on press.
+ * Other mouse presses inside the graph are consumed.
+ * The input guard lives only while the graph is visible. Client ticks
+ * release it even when a prompt opens between rendered frames.
  */
 @Singleton
 public class PriceHistoryOverlay extends Overlay
@@ -36,7 +45,7 @@ public class PriceHistoryOverlay extends Overlay
 	static final String NO_TRADES = "No trades";
 	static final String UNAVAILABLE = "History unavailable";
 
-	private static final Color BACKGROUND = new Color(0x2B, 0x25, 0x1C, 235);
+	private static final Color BACKGROUND = new Color(0x2B, 0x25, 0x1C);
 	private static final Color GRID = new Color(255, 255, 255, 40);
 	private static final Color TEXT = new Color(0xFF, 0x98, 0x1F);
 	private static final Color MUTED = new Color(0xC8, 0xC8, 0xC8);
@@ -48,23 +57,29 @@ public class PriceHistoryOverlay extends Overlay
 	private final ChatboxPriceHistory history;
 	// The area drawn last frame, read by the mouse listener on the AWT thread.
 	private volatile Controls drawn;
+	private MouseManager mouse;
+	private MouseAdapter clickGuard;
 
-	private final MouseAdapter clickGuard = new MouseAdapter()
+	private final class ClickGuard extends MouseAdapter
 	{
+		// AWT only. A drag can omit the click, so each press replaces the previous owner.
+		private final Set<Integer> graphPresses = new HashSet<>();
+
 		@Override
 		public MouseEvent mousePressed(MouseEvent event)
 		{
+			int button = event.getButton();
+			graphPresses.remove(button);
 			Controls controls = drawn;
-			consumeInside(event, controls);
-			if (controls != null && event.getButton() == MouseEvent.BUTTON1)
+			java.awt.Point point = event.getPoint();
+			if (!event.isConsumed() && controls != null && controls.frame.area.contains(point)
+				&& !controls.onMenu(point))
 			{
-				for (PriceHistoryRange range : PriceHistoryRange.values())
+				graphPresses.add(button);
+				event.consume();
+				if (button == MouseEvent.BUTTON1)
 				{
-					if (controls.button(range).contains(event.getPoint()))
-					{
-						history.selectRange(controls.frame, range);
-						break;
-					}
+					selectRange(controls, point);
 				}
 			}
 			return event;
@@ -73,15 +88,26 @@ public class PriceHistoryOverlay extends Overlay
 		@Override
 		public MouseEvent mouseReleased(MouseEvent event)
 		{
-			return consumeInside(event, drawn);
+			return finish(event, graphPresses.contains(event.getButton()));
 		}
 
 		@Override
 		public MouseEvent mouseClicked(MouseEvent event)
 		{
-			return consumeInside(event, drawn);
+			return finish(event, graphPresses.remove(event.getButton()));
 		}
-	};
+
+		private MouseEvent finish(MouseEvent event, boolean graphPress)
+		{
+			// A press before registration belongs to the game even if the chart now covers it.
+			Controls controls = drawn;
+			if (graphPress && controls != null && controls.frame.area.contains(event.getPoint()))
+			{
+				event.consume();
+			}
+			return event;
+		}
+	}
 
 	@Inject
 	public PriceHistoryOverlay(Client client, ChatboxPriceHistory history)
@@ -92,19 +118,72 @@ public class PriceHistoryOverlay extends Overlay
 		setLayer(OverlayLayer.ABOVE_WIDGETS);
 	}
 
-	/** Register with MouseManager while the overlay is added. */
-	public MouseAdapter clickGuard()
+	public void checkSelection()
 	{
-		return clickGuard;
+		if (drawn == null)
+		{
+			history.checkSelection();
+		}
+		else if (history.frame() == null)
+		{
+			show(null);
+		}
 	}
 
-	private static MouseEvent consumeInside(MouseEvent event, Controls controls)
+	public synchronized void start(MouseManager mouse)
 	{
-		if (controls != null && controls.frame.area.contains(event.getPoint()))
+		this.mouse = mouse;
+	}
+
+	public synchronized void stop()
+	{
+		show(null);
+		mouse = null;
+	}
+
+	private synchronized boolean show(Controls controls)
+	{
+		if (mouse == null)
 		{
-			event.consume();
+			return false;
 		}
-		return event;
+		if (drawn == null && controls != null)
+		{
+			clickGuard = new ClickGuard();
+			mouse.registerMouseListener(clickGuard);
+		}
+		else if (drawn != null && controls == null)
+		{
+			mouse.unregisterMouseListener(clickGuard);
+			clickGuard = null;
+		}
+		drawn = controls;
+		return controls != null;
+	}
+
+	private void selectRange(Controls controls, java.awt.Point point)
+	{
+		for (PriceHistoryRange range : PriceHistoryRange.values())
+		{
+			if (controls.button(range).contains(point))
+			{
+				history.selectRange(controls.frame, range);
+				break;
+			}
+		}
+	}
+
+	private static void collectMenus(Menu menu, List<Rectangle> bounds)
+	{
+		if (menu == null || menu.getMenuWidth() <= 0 || menu.getMenuHeight() <= 0)
+		{
+			return;
+		}
+		bounds.add(new Rectangle(menu.getMenuX(), menu.getMenuY(), menu.getMenuWidth(), menu.getMenuHeight()));
+		for (MenuEntry entry : menu.getMenuEntries())
+		{
+			collectMenus(entry.getSubMenu(), bounds);
+		}
 	}
 
 	@Override
@@ -113,18 +192,27 @@ public class PriceHistoryOverlay extends Overlay
 		ChatboxPriceHistory.Frame frame = history.frame();
 		if (frame == null)
 		{
-			drawn = null;
+			show(null);
 			return null;
 		}
 		Rectangle area = frame.area;
 		graphics.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
 		graphics.setFont(FontManager.getRunescapeSmallFont());
-		graphics.setColor(BACKGROUND);
-		graphics.fill(area);
 		FontMetrics metrics = graphics.getFontMetrics();
 		int line = metrics.getHeight();
-		Controls controls = new Controls(frame, line + PAD);
-		drawn = controls;
+		List<Rectangle> menus = List.of();
+		if (client.isMenuOpen())
+		{
+			menus = new ArrayList<>();
+			collectMenus(client.getMenu(), menus);
+		}
+		Controls controls = new Controls(frame, line + PAD, menus);
+		if (!show(controls))
+		{
+			return null;
+		}
+		graphics.setColor(BACKGROUND);
+		graphics.fill(frame.area);
 		for (PriceHistoryRange range : PriceHistoryRange.values())
 		{
 			Rectangle button = controls.button(range);
@@ -241,11 +329,18 @@ public class PriceHistoryOverlay extends Overlay
 	{
 		final ChatboxPriceHistory.Frame frame;
 		final int height;
+		final List<Rectangle> menus;
 
-		Controls(ChatboxPriceHistory.Frame frame, int height)
+		Controls(ChatboxPriceHistory.Frame frame, int height, List<Rectangle> menus)
 		{
 			this.frame = frame;
 			this.height = height;
+			this.menus = menus;
+		}
+
+		boolean onMenu(java.awt.Point point)
+		{
+			return menus.stream().anyMatch(menu -> menu.contains(point));
 		}
 
 		Rectangle button(PriceHistoryRange range)

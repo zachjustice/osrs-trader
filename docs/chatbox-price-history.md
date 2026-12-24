@@ -9,22 +9,17 @@ on the GE Overview and outside the GE. Restore it when eligible again.
 Public market history is available for any GE item, even without a QFA
 connection, a paid plan or remaining free suggestions. Fetch it
 [directly from the Wiki](adr/0022-public-chatbox-price-history.md)
-when QFA can show the graph, without a first-use prompt. Off and Auto
-while yielding make no history requests.
+when QFA can show the graph, without a first-use prompt. Disabling page
+charts or yielding to another graph sends no history requests.
 
-One RuneLite setting selects Off, Auto or Override. Start in Auto on first
-install and remember the player's choice. Auto yields to another
-price graph. A disabled graph leaves the Chatbox available. Override gives
-QFA priority only while the graph belongs on screen.
-
-Support Flipping Utilities explicitly. In Auto, yield when it is running
-with Offer page charts enabled. In Override, cover its chart and intercept
-mouse presses inside QFA's graph without changing the other plugin's
-settings. Other graph plugins get best-effort support. If a detected
-conflict prevents safe input handling, yield and explain why.
+Enable page charts is on by default and remembers the player's choice. QFA
+yields to Flipping Utilities while its offer page chart is enabled or still
+visible, and detects other offer graphs by overlay name. To use QFA's graph,
+disable Flipping Utilities → Charts → Offer page charts. QFA does not change
+other plugins' settings.
 
 Hovering shows the time and both prices in GP per item. Clicking the plot
-must never change an offer, including through a graph underneath it.
+must never change an offer.
 
 Start at 1d. Remember the last selected range across items and RuneLite
 restarts.

@@ -10,6 +10,7 @@ import java.util.function.Supplier;
 import javax.annotation.Nullable;
 import javax.inject.Inject;
 import javax.inject.Singleton;
+import net.runelite.api.ChatMessageType;
 import net.runelite.api.Client;
 import net.runelite.client.callback.ClientThread;
 import net.runelite.client.config.ConfigManager;
@@ -20,38 +21,40 @@ import net.runelite.client.config.ConfigManager;
  * may show. Prompts and Item Search hide the graph but keep its snapshots.
  * Client ticks and rendered frames also discard the view on item or slot change
  * or exit, so a quick reopen cannot reuse an earlier reply. Game ticks
- * close the view on Off or when yielding to another graph.
+ * close the view when disabled or yielding to another graph.
+ * Ticks and frames explain a conflict once until a check finds it clear.
  * Replies apply on the client thread only to the requesting view.
  */
 @Singleton
 public class ChatboxPriceHistory
 {
 	private final Client client;
-	private final Supplier<PriceHistoryMode> mode;
-	private final BooleanSupplier otherGraphShowing;
+	private final BooleanSupplier enabled;
+	private final BooleanSupplier conflict;
 	private final PriceHistorySource source;
 	private final Executor clientThread;
 	private final LongSupplier nowSec;
 	private final Supplier<PriceHistoryRange> selectedRange;
 	private final Consumer<PriceHistoryRange> saveRange;
+	private boolean warned;
 	private PriceHistoryView view = PriceHistoryView.initial();
 
 	@Inject
 	public ChatboxPriceHistory(Client client, QfaConfig config, OtherPriceGraphs otherGraphs,
 		WikiPriceHistory source, ClientThread clientThread, ConfigManager configManager)
 	{
-		this(client, config::priceHistoryMode, otherGraphs::showing, source, clientThread::invokeLater,
+		this(client, config::enablePageCharts, otherGraphs::conflict, source, clientThread::invokeLater,
 			() -> System.currentTimeMillis() / 1000, config::priceHistoryRange,
 			range -> configManager.setConfiguration(QfaConfig.GROUP, "priceHistoryRange", range));
 	}
 
-	ChatboxPriceHistory(Client client, Supplier<PriceHistoryMode> mode, BooleanSupplier otherGraphShowing,
+	ChatboxPriceHistory(Client client, BooleanSupplier enabled, BooleanSupplier conflict,
 		PriceHistorySource source, Executor clientThread, LongSupplier nowSec,
 		Supplier<PriceHistoryRange> selectedRange, Consumer<PriceHistoryRange> saveRange)
 	{
 		this.client = client;
-		this.mode = mode;
-		this.otherGraphShowing = otherGraphShowing;
+		this.enabled = enabled;
+		this.conflict = conflict;
 		this.source = source;
 		this.clientThread = clientThread;
 		this.nowSec = nowSec;
@@ -63,7 +66,7 @@ public class ChatboxPriceHistory
 	public void update()
 	{
 		OfferScreen screen = OfferScreen.read(client);
-		if (screen == OfferScreen.NONE || mode.get() != PriceHistoryMode.AUTO)
+		if (screen == OfferScreen.NONE || !enabled.getAsBoolean())
 		{
 			close();
 			return;
@@ -73,13 +76,29 @@ public class ChatboxPriceHistory
 		{
 			return;
 		}
-		if (otherGraphShowing.getAsBoolean())
+		if (yields())
 		{
 			close();
 			return;
 		}
 		view = view.open(screen);
 		request(selectedRange.get());
+	}
+
+	private boolean yields()
+	{
+		if (conflict.getAsBoolean())
+		{
+			if (!warned)
+			{
+				client.addChatMessage(ChatMessageType.GAMEMESSAGE, "",
+					"Flip hid price history because another offer graph is enabled or still visible.", null);
+				warned = true;
+			}
+			return true;
+		}
+		warned = false;
+		return false;
 	}
 
 	/** Observe exits between game ticks even when the overlay skips a frame. */
@@ -123,7 +142,7 @@ public class ChatboxPriceHistory
 	{
 		clientThread.execute(() -> {
 			Frame current = frame();
-			if (current != null && current.generation == drawn.generation && !otherGraphShowing.getAsBoolean())
+			if (current != null && current.generation == drawn.generation)
 			{
 				saveRange.accept(range);
 				request(range);
@@ -138,7 +157,7 @@ public class ChatboxPriceHistory
 	@Nullable
 	Frame frame()
 	{
-		if (view.isClosed() || mode.get() != PriceHistoryMode.AUTO)
+		if (view.isClosed() || !enabled.getAsBoolean())
 		{
 			return null;
 		}
@@ -149,11 +168,14 @@ public class ChatboxPriceHistory
 		{
 			return null;
 		}
+		if (yields())
+		{
+			return null;
+		}
 		PriceHistoryRange range = selectedRange.get();
 		return new Frame(area, view.generation, range, view.snapshot(range));
 	}
 
-	/** The Chatbox area and the snapshot, null while loading. */
 	static final class Frame
 	{
 		final Rectangle area;
@@ -162,7 +184,8 @@ public class ChatboxPriceHistory
 		@Nullable
 		final PriceSnapshot snapshot;
 
-		Frame(Rectangle area, long generation, PriceHistoryRange range, @Nullable PriceSnapshot snapshot)
+		Frame(Rectangle area, long generation, PriceHistoryRange range,
+			@Nullable PriceSnapshot snapshot)
 		{
 			this.area = area;
 			this.generation = generation;

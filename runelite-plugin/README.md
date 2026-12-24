@@ -49,8 +49,10 @@ After you choose an item in a buy or sell offer, the chatbox shows OSRS Wiki
 insta-buy and insta-sell averages. Choose 1d, 1wk, 1mo or 1yr above
 the graph. The last choice is remembered across items and client restarts. It works without a
 connection or plan. The Wiki sees your IP address and the item. Set
-**Price history** to Off to hide it and stop those requests. Auto gives way
-to Flipping Utilities while its offer chart is on.
+**Enable page charts** off to hide it and stop those requests. Flip yields
+to other offer graphs. To use Flip's graph with Flipping Utilities, disable
+**Flipping Utilities → Charts → Offer page charts**. Flip detects other offer
+graphs by overlay name and leaves them in place.
 
 ## For reviewers
 
@@ -60,7 +62,7 @@ For a development client, check out that revision in the main repository,
 enter `runelite-plugin` and run `./gradlew clean build runClient` with JDK 11.
 The mirror contains only the source for the Hub's standard build.
 
-1. Start with a blank server address. Check price history with Auto and Off.
+1. Start with a blank server address. Check price history with page charts enabled and disabled.
    Configure a trusted server. Cancel Connect, then approve it. Check that
    the callback closes both times. Restart to check saved authorization.
 2. With a free Character, request advice, skip it and check the allowance.

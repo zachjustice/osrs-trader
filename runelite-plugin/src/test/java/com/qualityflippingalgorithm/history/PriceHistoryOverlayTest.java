@@ -1,15 +1,24 @@
 package com.qualityflippingalgorithm.history;
 
+import com.flippingutilities.ui.widgets.OfferGraphChartOverlay;
 import java.awt.Canvas;
 import java.awt.FontMetrics;
 import java.awt.Graphics2D;
 import java.awt.Rectangle;
 import java.awt.event.MouseEvent;
 import java.awt.image.BufferedImage;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
 import net.runelite.api.Point;
+import net.runelite.client.config.RuneLiteConfig;
+import net.runelite.client.input.MouseManager;
+import net.runelite.client.ui.overlay.Overlay;
+import net.runelite.client.ui.overlay.OverlayLayer;
+import org.junit.Before;
 import org.junit.Test;
 
+import static com.qualityflippingalgorithm.history.OfferScreenFixture.menu;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
@@ -23,11 +32,148 @@ public class PriceHistoryOverlayTest
 	private PriceSnapshot reply = PriceSnapshot.of(NOW - 86_400, NOW, 300, Arrays.asList(
 		new PricePoint(NOW - 600, 120, 100), new PricePoint(NOW - 300, null, 105), new PricePoint(NOW, 130, null)));
 	private PriceHistoryRange range = PriceHistoryRange.DAY;
-	private final ChatboxPriceHistory history = new ChatboxPriceHistory(screen.client, () -> PriceHistoryMode.AUTO,
-		() -> false, (itemId, selected, start, end, done) -> done.accept(reply), Runnable::run, () -> NOW,
+	private boolean enabled = true;
+	private boolean chartsEnabled = true;
+	private final List<Overlay> competitors = new ArrayList<>();
+	private final ChatboxPriceHistory history = new ChatboxPriceHistory(screen.client, () -> enabled,
+		() -> OtherPriceGraphs.detect(chartsEnabled && competitors.stream().anyMatch(OfferGraphChartOverlay.class::isInstance),
+			predicate -> competitors.stream().anyMatch(predicate)),
+		(itemId, selected, start, end, done) -> {
+			if (reply != null)
+			{
+				done.accept(reply);
+			}
+		}, Runnable::run, () -> NOW,
 		() -> range, selected -> range = selected);
 	private final PriceHistoryOverlay overlay = new PriceHistoryOverlay(screen.client, history);
 	private final BufferedImage canvas = new BufferedImage(800, 600, BufferedImage.TYPE_INT_ARGB);
+
+	private MouseManager mouse;
+
+	@Before
+	public void start() throws Exception
+	{
+		java.lang.reflect.Constructor<MouseManager> constructor =
+			MouseManager.class.getDeclaredConstructor(RuneLiteConfig.class);
+		constructor.setAccessible(true);
+		mouse = constructor.newInstance(new RuneLiteConfig() {});
+		overlay.start(mouse);
+	}
+
+	@Test
+	public void nativeMenuOverRangeButtonOwnsTheClick()
+	{
+		history.update();
+		render();
+		screen.menu = menu(new Rectangle(150, 300, 110, 60));
+		render();
+		assertFalse(mouse.processMousePressed(press(200, 345)).isConsumed());
+		assertEquals(PriceHistoryRange.DAY, range);
+		screen.menu = null;
+		render();
+		assertFalse(mouse.processMouseReleased(release(200, 345)).isConsumed());
+		assertFalse(mouse.processMouseClicked(click(200, 345)).isConsumed());
+		assertTrue(mouse.processMousePressed(press(200, 345)).isConsumed());
+	}
+
+	@Test
+	public void graphAppearingMidPressLeavesTheGameClickAlone()
+	{
+		assertFalse(mouse.processMousePressed(press(200, 400)).isConsumed());
+		history.update();
+		render();
+		assertFalse(mouse.processMouseReleased(release(200, 400)).isConsumed());
+		assertFalse(mouse.processMouseClicked(click(200, 400)).isConsumed());
+		assertTrue(mouse.processMousePressed(press(200, 400)).isConsumed());
+	}
+
+	@Test
+	public void stopReleasesInputEvenIfAnotherFrameRenders()
+	{
+		history.update();
+		render();
+		assertTrue(mouse.processMousePressed(press(200, 400)).isConsumed());
+		overlay.stop();
+		render();
+		assertFalse(mouse.processMouseReleased(release(200, 400)).isConsumed());
+		assertFalse(mouse.processMousePressed(press(200, 400)).isConsumed());
+	}
+
+	@Test
+	public void nestedMenuOutsideRootOwnsRangeButtonClick()
+	{
+		history.update();
+		screen.menu = menu(new Rectangle(0, 240, 90, 90),
+			menu(new Rectangle(90, 270, 90, 90), menu(new Rectangle(180, 300, 90, 90))));
+		render();
+		assertFalse(mouse.processMousePressed(press(200, 345)).isConsumed());
+		assertEquals(PriceHistoryRange.DAY, range);
+		assertTrue(mouse.processMousePressed(press(100, 370)).isConsumed());
+	}
+
+	@Test
+	public void flippingUtilitiesChartKeepsItsInputUntilItDisappears()
+	{
+		OfferGraphChartOverlay chart = new OfferGraphChartOverlay();
+		competitors.add(chart);
+		chart.getBounds().setSize(509, 165);
+		history.update();
+		render();
+		assertEquals(0, canvas.getRGB(200, 400));
+		assertFalse(mouse.processMousePressed(press(200, 400)).isConsumed());
+
+		chartsEnabled = false;
+		history.update();
+		render();
+		assertFalse(mouse.processMousePressed(press(200, 400)).isConsumed());
+
+		chart.getBounds().setSize(0, 0);
+		history.update();
+		render();
+		assertTrue(mouse.processMousePressed(press(200, 400)).isConsumed());
+	}
+
+	@Test
+	public void explainsConflicts()
+	{
+		competitors.add(new ChatboxPriceGraphOverlay());
+		history.update();
+		assertEquals(1, screen.messages);
+	}
+
+	@Test
+	public void graphAppearingBetweenTicksReleasesInputAndExplainsOnce()
+	{
+		history.update();
+		render();
+		assertTrue(mouse.processMousePressed(press(200, 400)).isConsumed());
+		competitors.add(new ChatboxPriceGraphOverlay());
+		canvas.setRGB(200, 400, 0);
+		render();
+		assertEquals(0, canvas.getRGB(200, 400));
+		assertFalse(mouse.processMousePressed(press(200, 400)).isConsumed());
+		history.update();
+		history.update();
+		assertEquals(1, screen.messages);
+		competitors.clear();
+		history.update();
+		render();
+		assertTrue(mouse.processMousePressed(press(200, 400)).isConsumed());
+	}
+
+	private static final class ChatboxPriceGraphOverlay extends Overlay
+	{
+		ChatboxPriceGraphOverlay()
+		{
+			setLayer(OverlayLayer.ALWAYS_ON_TOP);
+		}
+
+		@Override
+		public java.awt.Dimension render(Graphics2D graphics)
+		{
+			return null;
+		}
+	}
 
 	private FontMetrics render()
 	{
@@ -46,6 +192,16 @@ public class PriceHistoryOverlayTest
 	private static MouseEvent press(int x, int y)
 	{
 		return new MouseEvent(new Canvas(), MouseEvent.MOUSE_PRESSED, 0, 0, x, y, 1, false, MouseEvent.BUTTON1);
+	}
+
+	private static MouseEvent release(int x, int y)
+	{
+		return new MouseEvent(new Canvas(), MouseEvent.MOUSE_RELEASED, 0, 0, x, y, 1, false, MouseEvent.BUTTON1);
+	}
+
+	private static MouseEvent click(int x, int y)
+	{
+		return new MouseEvent(new Canvas(), MouseEvent.MOUSE_CLICKED, 0, 0, x, y, 1, false, MouseEvent.BUTTON1);
 	}
 
 	@Test
@@ -116,10 +272,10 @@ public class PriceHistoryOverlayTest
 		reply = PriceSnapshot.unavailable(NOW - 86400, NOW, 300);
 		history.update();
 		render();
-		assertTrue(overlay.clickGuard().mousePressed(press(200, 345)).isConsumed());
+		assertTrue(mouse.processMousePressed(press(200, 345)).isConsumed());
 		assertEquals(PriceHistoryRange.WEEK, range);
 		render();
-		assertTrue(overlay.clickGuard().mousePressed(press(470, 345)).isConsumed());
+		assertTrue(mouse.processMousePressed(press(470, 345)).isConsumed());
 		assertEquals(PriceHistoryRange.YEAR, range);
 	}
 
@@ -130,10 +286,11 @@ public class PriceHistoryOverlayTest
 		screen.mouse = new Point(200, 400);
 		render();
 
-		assertTrue(overlay.clickGuard().mousePressed(press(200, 400)).isConsumed());
-		assertTrue(overlay.clickGuard().mouseReleased(press(200, 400)).isConsumed());
-		assertFalse("the chat tab buttons stay clickable", overlay.clickGuard().mousePressed(press(200, 495)).isConsumed());
-		assertFalse("the GE interface above stays clickable", overlay.clickGuard().mousePressed(press(200, 300)).isConsumed());
+		assertTrue(mouse.processMousePressed(press(200, 400)).isConsumed());
+		assertTrue(mouse.processMouseReleased(release(200, 400)).isConsumed());
+		assertTrue(mouse.processMouseClicked(click(200, 400)).isConsumed());
+		assertFalse("the chat tab buttons stay clickable", mouse.processMousePressed(press(200, 495)).isConsumed());
+		assertFalse("the GE interface above stays clickable", mouse.processMousePressed(press(200, 300)).isConsumed());
 	}
 
 	@Test
@@ -142,9 +299,9 @@ public class PriceHistoryOverlayTest
 		history.update();
 		render();
 		screen.openPricePrompt();
-		render();
+		overlay.checkSelection();
 
-		assertFalse(overlay.clickGuard().mousePressed(press(200, 400)).isConsumed());
+		assertFalse(mouse.processMousePressed(press(200, 400)).isConsumed());
 	}
 
 	@Test

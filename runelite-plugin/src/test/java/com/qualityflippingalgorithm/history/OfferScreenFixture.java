@@ -5,6 +5,8 @@ import java.lang.reflect.Proxy;
 import net.runelite.api.Client;
 import net.runelite.api.GrandExchangeOffer;
 import net.runelite.api.GrandExchangeOfferState;
+import net.runelite.api.Menu;
+import net.runelite.api.MenuEntry;
 import net.runelite.api.Point;
 import net.runelite.api.widgets.Widget;
 
@@ -18,6 +20,8 @@ final class OfferScreenFixture
 	private Screen screen = Screen.SETUP;
 	private final GrandExchangeOffer[] offers = new GrandExchangeOffer[8];
 	int selectedSlot;
+	int messages;
+	Menu menu;
 	String offerType = "Buy offer";
 	int itemId = 4151;
 	int chatboxState;
@@ -30,10 +34,37 @@ final class OfferScreenFixture
 	private final Widget offer = widget(() -> "", () -> screen != Screen.SETUP, typeLabel, null);
 	private final Widget chatbox = widget(() -> "", () -> !chatboxVisible, null, this);
 
+	static Menu menu(Rectangle bounds, Menu... children)
+	{
+		MenuEntry[] entries = new MenuEntry[children.length];
+		for (int i = 0; i < children.length; i++)
+		{
+			Menu child = children[i];
+			entries[i] = (MenuEntry) Proxy.newProxyInstance(OfferScreenFixture.class.getClassLoader(),
+				new Class<?>[] {MenuEntry.class}, (proxy, method, args) ->
+					method.getName().equals("getSubMenu") ? child : defaultValue(method.getReturnType()));
+		}
+		return (Menu) Proxy.newProxyInstance(OfferScreenFixture.class.getClassLoader(),
+			new Class<?>[] {Menu.class}, (proxy, method, args) -> {
+				switch (method.getName())
+				{
+					case "getMenuEntries": return entries;
+					case "getMenuX": return bounds.x;
+					case "getMenuY": return bounds.y;
+					case "getMenuWidth": return bounds.width;
+					case "getMenuHeight": return bounds.height;
+					default: return defaultValue(method.getReturnType());
+				}
+			});
+	}
+
 	final Client client = (Client) Proxy.newProxyInstance(OfferScreenFixture.class.getClassLoader(),
 		new Class<?>[] {Client.class}, (proxy, method, args) -> {
 			switch (method.getName())
 			{
+				case "isMenuOpen": return menu != null;
+				case "getMenu": return menu;
+				case "addChatMessage": messages++; return null;
 				case "getWidget":
 					if (args.length == 1 && (Integer) args[0] == (465 << 16 | 15))
 					{

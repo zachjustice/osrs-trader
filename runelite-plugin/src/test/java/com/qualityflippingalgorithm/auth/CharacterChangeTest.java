@@ -219,6 +219,18 @@ public class CharacterChangeTest
 	}
 
 	@Test
+	public void pageChartsRespectAnExistingOptOutUntilExplicitlyEnabled() throws Exception
+	{
+		ConfigManager manager = configFrom(new File(temp.getRoot(), "chart.properties"));
+		manager.setConfiguration(QfaConfig.GROUP, "priceHistoryMode", "OFF");
+		QfaConfig config = manager.getConfig(QfaConfig.class);
+		manager.setDefaultConfiguration(config, false);
+		assertFalse(config.enablePageCharts());
+		manager.setConfiguration(QfaConfig.GROUP, "enablePageCharts", true);
+		assertTrue(config.enablePageCharts());
+	}
+
+	@Test
 	public void sidebarStartsAtEightHoursAndRestoresTheLocalChoice() throws Exception
 	{
 		File settings = temp.getRoot().toPath().resolve("settings.properties").toFile();
