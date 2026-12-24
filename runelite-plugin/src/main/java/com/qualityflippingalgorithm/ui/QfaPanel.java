@@ -52,7 +52,7 @@ import net.runelite.client.ui.PluginPanel;
  *
  * All rendering and navigation runs on the EDT. Background updates reach
  * the corresponding page even while it is hidden. An outage preserves that
- * binding's last good figures. Losing the binding retires both pages together.
+ * binding's last good figures. Losing the binding retires all personal pages together.
  */
 public class QfaPanel extends PluginPanel
 {
@@ -80,7 +80,7 @@ public class QfaPanel extends PluginPanel
 	private final JPanel tradePage = new JPanel();
 	private final OfferRows offerRows;
 	private final JPanel offerStatus = new JPanel(new BorderLayout());
-	private final StatsCard statsPage;
+	private final PortfolioPage portfolio;
 	private SidebarPage page = SidebarPage.CONNECTION;
 	@Nullable
 	private String displayedCharacterId;
@@ -197,9 +197,7 @@ public class QfaPanel extends PluginPanel
 	 *                       item instead of holding the one already on
 	 *                       screen.
 	 * @param onWindowChanged fired when the operator picks a range in the Stats
-	 *                       card. The panel holds no flip data of its own, so
-	 *                       the plugin answers by slicing its ledger and
-	 *                       calling {@link #showStats} back.
+	 *                       card. History and Stats share one local snapshot.
 	 * @param onTierChanged  fired when the operator picks a trade horizon in
 	 *                       the actions row. Unlike the Stats range this costs
 	 *                       a request: the shortlist is priced per tier, so
@@ -279,7 +277,7 @@ public class QfaPanel extends PluginPanel
 		tradePage.add(row(body));
 		tradePage.add(Box.createVerticalStrut(6));
 		tradePage.add(buildActions(onTierChanged));
-		statsPage = new StatsCard(onWindowChanged);
+		portfolio = new PortfolioPage(onWindowChanged, this::openHistory, itemManager);
 
 		body.setOpaque(false);
 		body.setAlignmentX(Component.LEFT_ALIGNMENT);
@@ -592,23 +590,38 @@ public class QfaPanel extends PluginPanel
 		decisionNotice.setToolTipText(null);
 	}
 
+	/** A redraw never selects a tab or edits the current query. */
+	public void showLedger(StatsWindow window, StatsLedger ledger, long nowMs, long sessionStartMs)
+	{
+		portfolio.showLedger(window, ledger, nowMs, sessionStartMs);
+	}
+
+	void openHistory(int itemId, String name)
+	{
+		if (displayedCharacterId != null)
+		{
+			portfolio.openHistory(itemId, name);
+			navigate(SidebarPage.HISTORY);
+			getScrollPane().getVerticalScrollBar().setValue(0);
+		}
+	}
+
 	/** Redraw the selected period without leaving Trade. Null while the first ledger is pending. */
 	public void showStats(StatsWindow window, @Nullable StatsView view)
 	{
-		statsPage.showStats(window, view);
+		portfolio.showStats(window, view);
 	}
 
 	/** The first Flips read failed, so even the matched count is unknown. */
 	public void showStatsUnavailable(StatsWindow window)
 	{
-		statsPage.setStatsRange(window);
-		statsPage.setStatsUnavailable();
+		portfolio.unavailable(window);
 	}
 
 	/** Restore the saved period without reporting a new selection. */
 	public void setStatsRange(StatsWindow window)
 	{
-		statsPage.setStatsRange(window);
+		portfolio.setStatsRange(window);
 	}
 
 	/**
@@ -681,7 +694,7 @@ public class QfaPanel extends PluginPanel
 			clearQuoteUnreachable();
 			clearPortfolioUnreachable();
 			showIdentificationPending();
-			statsPage.setStatsPending();
+			portfolio.reset();
 			navigate(SidebarPage.TRADE);
 			return;
 		}
@@ -706,10 +719,11 @@ public class QfaPanel extends PluginPanel
 		if (page != next)
 		{
 			page = next;
+			portfolio.display(page);
 			tradeWarning.setVisible(page == SidebarPage.TRADE);
 			removeAll();
-			add(page == SidebarPage.TRADE ? tradePage : page == SidebarPage.STATS ? statsPage : connectionCard,
-				BorderLayout.NORTH);
+			JPanel content = page == SidebarPage.STATS || page == SidebarPage.HISTORY ? portfolio : connectionCard;
+			add(page == SidebarPage.TRADE ? tradePage : content, BorderLayout.NORTH);
 			getScrollPane().getVerticalScrollBar().setValue(0);
 			revalidate();
 			repaint();

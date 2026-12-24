@@ -6,19 +6,9 @@ import java.util.List;
 import javax.annotation.Nullable;
 
 /**
- * Mirrors GET /api/flips: every FIFO-matched lot the
- * server derived from the account's offer history, grouped by item.
- *
- * Only the three per-lot figures the Stats card needs are declared -- Gson
- * drops the rest of each lot (prices, uuids, standing time) on the floor.
- * The server's own `totals` block is deliberately NOT read: it covers the
- * whole response, and the card slices the lots into its own time windows
- * locally (see {@link com.qualityflippingalgorithm.ui.StatsLedger}), so a totals field
- * here would only ever be a second, disagreeing source for "All".
- *
- * Matched lots are the whole point: a sell with no buy to pair against (loot
- * the operator offloaded) never becomes a lot, so reading this endpoint is
- * what makes the card count flips and nothing else.
+ * Character-scoped Flips. The server matches lots and reports exact money.
+ * History and Stats derive local totals from those lots. Outstanding purchases
+ * are separate and never contribute to realized results.
  */
 public class FlipStats
 {
@@ -55,6 +45,27 @@ public class FlipStats
 	/** One buy quantity paired against one sell quantity. */
 	public static class Lot
 	{
+		@SerializedName("item_id")
+		private int itemId;
+		@SerializedName("item_name")
+		private String itemName;
+		private long qty;
+		@SerializedName("buy_price")
+		private long buyPrice;
+		@SerializedName("sell_price")
+		private long sellPrice;
+		@SerializedName("buy_completed_at_ms")
+		@Nullable private Long buyCompletedAtMs;
+		private long tax;
+
+		public int getItemId() { return itemId; }
+		public String getItemName() { return itemName == null || itemName.isBlank() ? "Item #" + itemId : itemName; }
+		public long getQty() { return qty; }
+		public long getBuyPrice() { return buyPrice; }
+		public long getSellPrice() { return sellPrice; }
+		@Nullable public Long getBuyCompletedAtMs() { return buyCompletedAtMs; }
+		public long getTax() { return tax; }
+
 		/**
 		 * When the sell side finished -- the moment the server recognizes the
 		 * profit, and so the timestamp every window filters on. Null when the

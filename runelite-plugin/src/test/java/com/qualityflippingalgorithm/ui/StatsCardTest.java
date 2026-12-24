@@ -51,13 +51,13 @@ public class StatsCardTest
 			Container root = panel.getWrappedPanel();
 			button(root, "Stats").doClick(0);
 			assertSelected(panel, "7d");
-			assertEquals(6, visible(panel, AbstractButton.class).size());
 
 			pick(panel, picks, history, "Session", "-480 gp", "1", "-6.0%");
 			pick(panel, picks, history, "1h", "—", "0", "—");
 			pick(panel, picks, history, "12h", "0 gp", "2", "0.0%");
 			pick(panel, picks, history, "24h", "+1,500 gp", "3", "+5.0%");
 			pick(panel, picks, history, "7d", "+2,000 gp", "4", "+4.0%");
+			pick(panel, picks, history, "30d", "-600 gp", "5", "-1.0%");
 			pick(panel, picks, history, "All", "-600 gp", "5", "-1.0%");
 
 			button(root, "Trade").doClick(0);

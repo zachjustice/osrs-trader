@@ -375,7 +375,7 @@ public class QfaPlugin extends Plugin
 	private final Object taxConfigLock = new Object();
 	// Guarded by taxConfigLock; taxConfigCache mirrors its rules.
 	private TaxRules taxRules = TaxRules.INITIAL;
-	private volatile StatsWindow statsWindow = StatsWindow.SESSION;
+	private volatile StatsWindow statsWindow = StatsWindow.W1;
 
 	// The round trip every request is priced under, in minutes. Written on
 	// the EDT (the picker, and startUp's restore of the saved pick) and read
@@ -621,7 +621,7 @@ public class QfaPlugin extends Plugin
 		// in a later build cannot break startup. The null check is only for
 		// the case where that fallback itself is bypassed.
 		StatsWindow saved = config.statsWindow();
-		statsWindow = saved != null ? saved : StatsWindow.SESSION;
+		statsWindow = saved != null ? saved : StatsWindow.W1;
 		// Same fallback rule as the stats range above: a tier dropped in a
 		// later build resolves back to the interface default rather than
 		// breaking startup.
@@ -1536,6 +1536,7 @@ public class QfaPlugin extends Plugin
 	 */
 	private void resetPortfolio()
 	{
+		statsWindow = StatsWindow.W1;
 		lastBuyPriceCache.clear();
 		if (panel != null)
 		{
@@ -1644,7 +1645,7 @@ public class QfaPlugin extends Plugin
 			if (panel != null)
 			{
 				StatsWindow window = statsWindow;
-				long startMs = window.startMs(System.currentTimeMillis(), sessionStartMs);
+				long nowMs = System.currentTimeMillis();
 				PersonalPortfolio portfolio = personalPortfolio;
 				if (portfolio == null || shownBinding == null || !hasCheckedCharacter())
 				{
@@ -1671,7 +1672,7 @@ public class QfaPlugin extends Plugin
 						break;
 					case CURRENT:
 					case STALE:
-						panel.showStats(window, snapshot.ledger.slice(startMs));
+						panel.showLedger(window, snapshot.ledger, nowMs, sessionStartMs);
 						break;
 				}
 			}

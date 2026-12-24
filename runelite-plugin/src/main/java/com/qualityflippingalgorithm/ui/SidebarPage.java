@@ -5,6 +5,7 @@ enum SidebarPage
 {
 	CONNECTION,
 	TRADE,
+	HISTORY,
 	STATS,
 	ACCOUNT
 }

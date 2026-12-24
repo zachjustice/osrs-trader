@@ -308,6 +308,19 @@ public class PanelPreview
 			panel.showUnresolvedEvidence(2);
 			showBuy(panel, item);
 		}
+		else if (mode.startsWith("history"))
+		{
+			panel.showLedger(StatsWindow.W1, HistorySample.ledger(), HistorySample.NOW, HistorySample.NOW);
+			panel.navigate(SidebarPage.HISTORY);
+			if ("history-item".equals(mode))
+			{
+				panel.openHistory(12, "Rune arrow");
+			}
+			else if ("history-trades".equals(mode))
+			{
+				SidebarFixture.button(panel, "Trades").doClick(0);
+			}
+		}
 		else if ("stats".equals(mode) || mode.startsWith("stats-"))
 		{
 			showBuy(panel, item);
@@ -357,7 +370,12 @@ public class PanelPreview
 
 		// Lay out the same scroll pane and pinned header RuneLite mounts, even in headless CI.
 		Container content = panel.getWrappedPanel();
-		if (details)
+		if (details && mode.startsWith("history"))
+		{
+			SidebarFixture.visible(panel, javax.swing.AbstractButton.class).stream()
+				.filter(b -> b.getText().endsWith("Details")).findFirst().orElseThrow().doClick(0);
+		}
+		else if (details)
 		{
 			SidebarFixture.button(content, "More details").doClick(0);
 		}

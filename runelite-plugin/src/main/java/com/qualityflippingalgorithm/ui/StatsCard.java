@@ -1,26 +1,13 @@
 package com.qualityflippingalgorithm.ui;
 
 import java.awt.BorderLayout;
-import java.awt.GridBagConstraints;
-import java.awt.GridBagLayout;
-import java.util.EnumMap;
-import java.util.List;
-import java.util.Map;
-import java.util.function.Consumer;
 import javax.annotation.Nullable;
-import javax.swing.ButtonGroup;
 import javax.swing.JLabel;
 import javax.swing.JPanel;
-import javax.swing.JToggleButton;
 
-/**
- * The Stats tab renders one slice of the current Character's ledger. Only a
- * click reports a new period. Restoring a preference or redrawing the results
- * selects the matching control without sending another action.
- */
+/** Realized totals of the current filter. */
 final class StatsCard extends JPanel
 {
-	private final Map<StatsWindow, JToggleButton> periods = new EnumMap<>(StatsWindow.class);
 	private final StatRow profit = new StatRow("Realized profit",
 		"This is the gold you made or lost after tax. Only matched sales in this period count.", PanelTheme.AMOUNT);
 	private final StatRow matched = new StatRow("Matched flips",
@@ -31,12 +18,10 @@ final class StatsCard extends JPanel
 			+ "You need a buy cost above zero to calculate this value.", PanelTheme.VALUE_BOLD);
 	private final JLabel note = new JLabel();
 
-	StatsCard(Consumer<StatsWindow> onWindowChanged)
+	StatsCard()
 	{
 		super(new BorderLayout());
 		setBackground(PanelTheme.CARD);
-		add(periodPicker(onWindowChanged), BorderLayout.NORTH);
-		setStatsRange(StatsWindow.SESSION);
 
 		JPanel summary = new JPanel(new BorderLayout());
 		summary.setOpaque(false);
@@ -51,11 +36,6 @@ final class StatsCard extends JPanel
 		note.setBorder(PanelTheme.pad(0, PanelTheme.GUTTER_PX, 10, PanelTheme.GUTTER_PX));
 		add(note, BorderLayout.SOUTH);
 		setStatsPending();
-	}
-
-	void setStatsRange(StatsWindow window)
-	{
-		periods.get(window).setSelected(true);
 	}
 
 	void setStatsPending()
@@ -76,9 +56,8 @@ final class StatsCard extends JPanel
 		setNote(reason);
 	}
 
-	void showStats(StatsWindow window, @Nullable StatsView view)
+	void showStats(@Nullable StatsView view)
 	{
-		setStatsRange(window);
 		if (view == null)
 		{
 			setStatsPending();
@@ -105,34 +84,5 @@ final class StatsCard extends JPanel
 		note.setText(text);
 		note.setToolTipText(text == null ? null : PanelTheme.tooltip(text));
 		note.setVisible(text != null);
-	}
-
-	private JPanel periodPicker(Consumer<StatsWindow> onWindowChanged)
-	{
-		JPanel picker = new JPanel(new GridBagLayout());
-		picker.setBackground(PanelTheme.RAISED);
-		GridBagConstraints cell = new GridBagConstraints();
-		cell.fill = GridBagConstraints.HORIZONTAL;
-		cell.weightx = 1;
-		ButtonGroup group = new ButtonGroup();
-		for (StatsWindow window : List.of(StatsWindow.SESSION, StatsWindow.H1, StatsWindow.H12,
-			StatsWindow.H24, StatsWindow.W1, StatsWindow.ALL))
-		{
-			JToggleButton button = PanelTheme.toggle(window.label(), window.help());
-			periods.put(window, button);
-			button.setBorder(PanelTheme.pad(7, 0, 7, 0));
-			button.setBackground(PanelTheme.RAISED);
-			button.setOpaque(true);
-			button.getModel().addChangeListener(e -> {
-				boolean selected = button.isSelected();
-				button.setForeground(selected ? PanelTheme.INK : PanelTheme.TEXT);
-				button.setBackground(selected ? PanelTheme.GOLD
-					: button.getModel().isRollover() ? PanelTheme.EDGE : PanelTheme.RAISED);
-			});
-			button.addActionListener(e -> onWindowChanged.accept(window));
-			group.add(button);
-			picker.add(button, cell);
-		}
-		return picker;
 	}
 }

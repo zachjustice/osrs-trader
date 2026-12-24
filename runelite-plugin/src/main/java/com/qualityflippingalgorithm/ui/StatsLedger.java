@@ -1,29 +1,20 @@
 package com.qualityflippingalgorithm.ui;
 
 import com.qualityflippingalgorithm.api.FlipStats;
+import com.qualityflippingalgorithm.api.HeldBuy;
+import javax.annotation.Nullable;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 
 /**
- * Every flip the server has matched, arranged so any time range is a lookup
- * rather than a scan.
- *
- * The Stats card offers six ranges and the operator flips between them
- * freely, so re-asking the server per range would be six requests for data
- * that never changed. Instead one GET /api/flips is folded into this: lots
- * sorted by sell-completion time, with running totals beside them. A range
- * is then a binary search for its first lot plus two subtractions -- O(log
- * n), no allocation, and no network. A refetch only happens when a flip
- * actually closes.
- *
- * Immutable once built; the plugin swaps the whole ledger on each fetch,
- * which is what lets the client thread build one while the EDT still reads
- * the old one.
+ * Immutable Character snapshot. Keep the server lots in sell-completion
+ * order for local History and Stats filters. Held purchases stay separate,
+ * including when a Character has yet to sell anything.
  */
 public class StatsLedger
 {
-	private static final StatsLedger EMPTY = new StatsLedger(new long[0], new long[1], new long[1]);
+	private static final StatsLedger EMPTY = new StatsLedger(List.of(), null, new long[0], new long[1], new long[1]);
 
 	/** Sell-completion times, ascending. */
 	private final long[] times;
@@ -33,8 +24,20 @@ public class StatsLedger
 
 	private final long[] costPrefix;
 
-	private StatsLedger(long[] times, long[] profitPrefix, long[] costPrefix)
+	private final List<FlipStats.Lot> sales;
+	@Nullable private final List<HeldBuy> held;
+
+	@Nullable
+	public List<HeldBuy> heldBuys()
 	{
+		return held;
+	}
+
+	private StatsLedger(List<FlipStats.Lot> sales, @Nullable List<HeldBuy> held,
+		long[] times, long[] profitPrefix, long[] costPrefix)
+	{
+		this.sales = List.copyOf(sales);
+		this.held = held == null ? null : List.copyOf(held);
 		this.times = times;
 		this.profitPrefix = profitPrefix;
 		this.costPrefix = costPrefix;
@@ -65,7 +68,7 @@ public class StatsLedger
 				}
 			}
 		}
-		if (lots.isEmpty())
+		if (lots.isEmpty() && stats.getHeldBuys() == null)
 		{
 			return EMPTY;
 		}
@@ -82,7 +85,12 @@ public class StatsLedger
 			profitPrefix[i + 1] = profitPrefix[i] + lot.getProfit();
 			costPrefix[i + 1] = costPrefix[i] + lot.getBuyCost();
 		}
-		return new StatsLedger(times, profitPrefix, costPrefix);
+		return new StatsLedger(lots, stats.getHeldBuys(), times, profitPrefix, costPrefix);
+	}
+
+	HistoryResults results(long startMs, ItemFilter filter, HistoryResults.Sort sort)
+	{
+		return new HistoryResults(sales.subList(lowerBound(startMs), sales.size()), filter, sort);
 	}
 
 	/** Every flip that closed at or after {@code startMs}. */
