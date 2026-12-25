@@ -21,9 +21,13 @@ package accounts
 
 import (
 	"errors"
+	"time"
 
 	"github.com/zachjustice/quality-flipping-algorithm/internal/auth"
 )
+
+// SignupResendWindow runs from each registration, independent of link expiry.
+const SignupResendWindow = 7 * 24 * time.Hour
 
 // RegistrationRequest is one submitted registration, exactly as it arrived:
 // three strings, none of them normalized, validated, or trusted.

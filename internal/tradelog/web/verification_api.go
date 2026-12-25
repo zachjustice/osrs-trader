@@ -103,10 +103,8 @@ func (s *Server) handleRequestVerification(w http.ResponseWriter, r *http.Reques
 	// message is sent to comes back out of the transaction, so no submitted
 	// spelling can redirect one.
 	var requester journal.VerificationRequester
-	if cookie, err := r.Cookie(signupCookie); err == nil {
-		if token, err := auth.ParseActionToken(cookie.Value); err == nil {
-			requester.ResendKey = token.Hash()
-		}
+	if token := signupBrowserToken(r); token != "" {
+		requester.ResendKey = token.Hash()
 	}
 	user, err := s.authenticateBrowser(r.Context())
 	if err != nil {

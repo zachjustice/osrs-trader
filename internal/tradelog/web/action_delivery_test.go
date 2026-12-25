@@ -505,12 +505,16 @@ func TestSignupBrowserCanResendAfterRegistrationDeliveryFails(t *testing.T) {
 		t.Fatal("expected a failed signup delivery")
 	}
 	sink.Err, sink.Observe = nil, nil
+	rr = browser.postJSONCSRF("/api/auth/register", registerBody("another@example.com", registerPassword, "Another"))
+	if rr.Code != http.StatusAccepted || len(sink.Messages()) != 1 {
+		t.Fatal("expected a second signup in the same browser")
+	}
 	rr = browser.postJSONCSRF("/api/auth/email/verification", verificationBody(registerNewAddress))
 	delivered := sink.Messages()
-	if rr.Code != http.StatusAccepted || len(delivered) != 1 {
+	if rr.Code != http.StatusAccepted || len(delivered) != 2 || delivered[1].To != registerNewAddress {
 		t.Fatal("signup browser could not replace the undelivered link")
 	}
-	if got := verifyEmail(t, s, tokenFrom(t, delivered[0].Link)); got.Code != http.StatusOK {
+	if got := verifyEmail(t, s, tokenFrom(t, delivered[1].Link)); got.Code != http.StatusOK {
 		t.Fatalf("verify replacement = %d", got.Code)
 	}
 }

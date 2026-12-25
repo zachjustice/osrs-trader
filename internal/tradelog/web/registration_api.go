@@ -56,6 +56,15 @@ const registerBodyMalformedDetail = `Body must be exactly {"email":string,"passw
 
 const signupCookie = "__Host-flip_signup"
 
+func signupBrowserToken(r *http.Request) auth.ActionToken {
+	cookie, err := r.Cookie(signupCookie)
+	if err != nil {
+		return ""
+	}
+	token, _ := auth.ParseActionToken(cookie.Value)
+	return token
+}
+
 // registrationAcceptedMessage is the ONE answer this route gives every
 // submission it accepted, whether an Account was created, an existing pending
 // Account was sent a fresh link, or an address somebody already holds was
@@ -159,10 +168,14 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "could not complete registration")
 		return
 	}
-	resend, err := auth.NewActionToken()
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "could not complete registration")
-		return
+	// Refresh the browser cookie without displacing earlier signups.
+	resend := signupBrowserToken(r)
+	if resend == "" {
+		resend, err = auth.NewActionToken()
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "could not complete registration")
+			return
+		}
 	}
 	write.ResendKey = resend.Hash()
 	registration, err := j.Accounts().Register(r.Context(), write)
@@ -174,7 +187,7 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 	// Every accepted submission gets the same cookie shape. It can only
 	// request a replacement email, never redeem a link or create a session.
 	http.SetCookie(w, &http.Cookie{Name: signupCookie, Value: string(resend), Secure: true,
-		HttpOnly: true, Path: "/", SameSite: http.SameSiteLaxMode, MaxAge: 7 * 24 * 60 * 60})
+		HttpOnly: true, Path: "/", SameSite: http.SameSiteLaxMode, MaxAge: int(accounts.SignupResendWindow / time.Second)})
 	if registration.Verification != nil {
 		s.queueMail(j, mailJob{issued: registration.Verification, to: registration.Address})
 	}

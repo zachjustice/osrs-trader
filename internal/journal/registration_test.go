@@ -362,15 +362,35 @@ func TestRegisterResendsForAPendingAccountWithoutChangingIt(t *testing.T) {
 	}
 }
 
+func TestSignupBrowserResendWindow(t *testing.T) {
+	j := newTestJournal(t)
+	ctx := t.Context()
+	write := registrationWrite(t, "pending@example.com", "Pending", 1234)
+	write.ResendKey = "browser"
+	if _, err := j.Accounts().Register(ctx, write); err != nil {
+		t.Fatal(err)
+	}
+	requester := VerificationRequester{ResendKey: write.ResendKey}
+	cutoff := write.NowMS + 7*day
+	before, err := j.Accounts().RequestVerification(ctx, write.Email.Key, requester, cutoff-1)
+	if err != nil || before.Outcome != RegistrationResent {
+		t.Fatalf("one millisecond before cutoff: %v, %v", before.Outcome, err)
+	}
+	at, err := j.Accounts().RequestVerification(ctx, write.Email.Key, requester, cutoff)
+	if err != nil || at.Outcome != RegistrationIgnored {
+		t.Fatalf("at cutoff after a successful resend: %v, %v", at.Outcome, err)
+	}
+}
+
 func TestVerificationResendKeepsTheLastDeliveredSignupPassword(t *testing.T) {
 	j := newTestJournal(t)
 	ctx := t.Context()
 	first := registrationWrite(t, "owner@example.com", "Owner", 1000)
+	first.ResendKey = "browser"
 	if _, err := j.Accounts().Register(ctx, first); err != nil {
 		t.Fatal(err)
 	}
 	retry := first
-	retry.ResendKey = "browser"
 	retry.Hash, retry.NowMS = "second", 2000
 	if _, err := j.Accounts().Register(ctx, retry); err != nil {
 		t.Fatal(err)
