@@ -35,7 +35,7 @@ func TestLoginRejectsSupersededCredentialsAtCommit(t *testing.T) {
 	}
 	originalHash, newHash := hashPassword(authTestPassword), hashPassword(replacement)
 
-	for _, change := range []string{"password reset", "password change", "email change", "disabled", "deactivated", "activation", "eligibility only", "Test Account rotation"} {
+	for _, change := range []string{"password reset", "password change", "email change", "disabled", "deactivated", "activation", "Test Account rotation"} {
 		t.Run(change, func(t *testing.T) {
 			s := secureTestServer(t)
 			other := openJournal(t, s.journalPath)
@@ -48,7 +48,7 @@ func TestLoginRejectsSupersededCredentialsAtCommit(t *testing.T) {
 					t.Fatal(err)
 				}
 				email, id = batch[0].Email, batch[0].UserID
-			case "activation", "eligibility only":
+			case "activation":
 				seedCredential(t, s.journalPath, id, email, authTestPassword, "pending", false)
 			default:
 				seedCredential(t, s.journalPath, id, email, authTestPassword, "active", true)
@@ -112,12 +112,7 @@ func TestLoginRejectsSupersededCredentialsAtCommit(t *testing.T) {
 						t.Fatal(normalizeErr)
 					}
 					token := issue(auth.ActionVerifyEmail, &target)
-					_, err = actions.Redeem(ctx, auth.ActionVerifyEmail, token, now, journal.ActivateVerifiedAccount{Hash: newHash})
-					currentPassword = replacement
-				case "eligibility only":
-					// Isolate eligibility from password replacement. A proof
-					// obtained while pending cannot start an active session.
-					_, err = openJournalFile(t, s.journalPath).Exec("UPDATE users SET status='active', email_verified_at_ms=? WHERE user_id=?", now, string(id))
+					_, err = actions.Redeem(ctx, auth.ActionVerifyEmail, token, now, journal.ActivateVerifiedAccount{})
 				case "Test Account rotation":
 					_, err = other.Accounts().ProvisionTestAccounts(ctx, 1, []auth.EncodedHash{newHash}, now)
 					currentPassword = replacement

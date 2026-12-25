@@ -39,7 +39,7 @@ var kindPolicies = map[Kind]kindPolicy{
 		path:        pathVerifyEmail,
 		subject:     "Verify your email address",
 		carriesLink: true,
-		bodyTemplate: "Use this link to verify your email address and set your password.\n\n%s\n\n" +
+		bodyTemplate: "Only open this link if you signed up for QFA. It confirms your email and activates your account with the password you chose at signup.\n\n%s\n\n" +
 			"This link expires in 24 hours. If you did not create this account, you can ignore this message.",
 	},
 	KindResetPassword: {

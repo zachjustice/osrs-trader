@@ -65,8 +65,8 @@ export function Register({
           {sent}
         </Notice>
         <p className="page-intro">
-          Open the verification link in this browser to set your password, then
-          sign in.
+          Open the link in your email to activate your account. Then sign in
+          with the password you just chose.
           {connecting &&
             ' Your RuneLite connection request will be waiting for your approval.'}
         </p>
@@ -160,10 +160,7 @@ export function Register({
           name="password"
           autoComplete="new-password"
           required
-          help={
-            passwordRule +
-            ' This password is for pending access. You’ll choose your Account password when you verify your email.'
-          }
+          help={passwordRule}
           value={password}
           onChange={(event) => setPassword(event.target.value)}
           error={errors.password}

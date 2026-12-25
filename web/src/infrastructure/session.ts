@@ -402,11 +402,14 @@ export class Session {
     this.http.assertCurrent(lease, signal)
     this.retire('anonymous')
   }
-  verifyEmail(token: string, newPassword: string, signal?: AbortSignal) {
+  // The server asks for a password only when signups compete for the address.
+  verifyEmail(token: string, newPassword?: string, signal?: AbortSignal) {
     return this.redeem(
       '/api/auth/email/verify',
       messageSchema,
-      { token, new_password: newPassword },
+      newPassword === undefined
+        ? { token }
+        : { token, new_password: newPassword },
       signal,
     )
   }

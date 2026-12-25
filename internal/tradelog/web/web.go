@@ -506,12 +506,11 @@ func (s *Server) routes() {
 	// request beyond the address it is asked to mail, and creates no session.
 	s.register("POST /api/auth/register", PolicyPublic, wrapHandlerFunc(s.csrf, s.handleRegister))
 	// The standalone resend (verification_api.go), public for the
-	// same reason and with the same CSRF requirement: it names an address
-	// rather than a caller, and the only thing it can produce is a message to
-	// the address a pending Account already holds.
+	// same reason and with the same CSRF requirement. A signup cookie or
+	// pending session decides whether mail follows, never what is answered,
+	// and mail only goes to the address a pending Account already holds.
 	s.register("POST /api/auth/email/verification", PolicyPublic, wrapHandlerFunc(s.csrf, s.handleRequestVerification))
-	// The verification link identifies the pending Account whose credentials
-	// must be replaced before sign-in.
+	// The verification link is the whole proof; no session is needed or made.
 	s.register("POST /api/auth/email/verify", PolicyPublic, wrapHandlerFunc(s.csrf, s.handleVerifyEmail))
 	// The bearer authentication: POST /api/auth/logout additionally
 	// accepts a Plugin bearer token (PolicyBrowserOrPlugin, any scope --

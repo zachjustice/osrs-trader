@@ -149,8 +149,14 @@ func TestWebRecoveryPagesResendVerification(t *testing.T) {
 	csrf := mustGet(t, proc, "/api/auth/csrf")
 	live.record(t, "csrf", csrf.StatusCode, readAndClose(t, csrf))
 
+	browser := independentWebClient(t)
+	login := e2eLoginClient(t, browser, proc.BaseURL, recoveryPendingEmail, loginFixturePassword)
+	if body := readAndClose(t, login); login.StatusCode != http.StatusOK {
+		t.Fatalf("pending sign-in = %d: %s", login.StatusCode, body)
+	}
 	known := func() (int, http.Header, string) {
-		return postRecovery(t, proc, "/api/auth/email/verification", resetRequestBody(recoveryPendingEmail))
+		resp := e2ePostJSON(t, browser, proc.BaseURL, "/api/auth/email/verification", resetRequestBody(recoveryPendingEmail))
+		return resp.StatusCode, resp.Header, readAndClose(t, resp)
 	}
 	status, _, pending := known()
 	if status != http.StatusAccepted {
@@ -173,9 +179,25 @@ func TestWebRecoveryPagesResendVerification(t *testing.T) {
 	if status != http.StatusTooManyRequests || headers.Get("Retry-After") == "" {
 		t.Fatalf("fourth resend = %d %v %s, want 429 with Retry-After", status, headers, limited)
 	}
+	// A second browser's signup leaves only the mailbox owner able to say
+	// which password to activate. The server sends nothing more this hour,
+	// so mark the Account as that signup would.
+	func() {
+		db := harness.OpenJournalDB(t, w.JournalPath())
+		defer db.Close()
+		if _, err := db.Exec(`UPDATE users SET activation_needs_password = 1 WHERE user_id = ?`, recoveryPendingID); err != nil {
+			t.Fatal(err)
+		}
+	}()
+	newest := smtp.WaitForMessages(2)[1]
+	status, _, needsPassword := postRecovery(t, proc, "/api/auth/email/verify", verifyRequestBody(tokenFromLink(t, newest.Links()[0])))
+	if status != http.StatusUnprocessableEntity || !strings.Contains(needsPassword, `"code":"password_required"`) {
+		t.Fatalf("verify = %d %s, want 422 password_required", status, needsPassword)
+	}
+	live.record(t, "verify_password_required", status, needsPassword)
 	live.record(t, "verification_resend", http.StatusAccepted, pending)
 	live.record(t, "verification_resend_invalid", http.StatusUnprocessableEntity, body)
 	// Retry-After counts down in real time, so the recorded 429 omits it.
-	live.record(t, "verification_resend_limited", status, limited)
+	live.record(t, "verification_resend_limited", http.StatusTooManyRequests, limited)
 	live.require(t)
 }

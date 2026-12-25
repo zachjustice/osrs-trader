@@ -458,7 +458,7 @@ const docTemplate = `{
         },
         "/api/auth/email/verification": {
             "post": {
-                "description": "Public, requires X-CSRF-Token. No query parameters. Body exactly {\"email\": string}. A pending Account holding that address is mailed a fresh single-use verification link valid 24 hours, which supersedes its older verification links; every other address -- unregistered, or held by an active, deactivated or disabled Account -- is left alone and mailed nothing. The response is the same generic 202 in all cases, no Account is created or changed, and no session is created. Unavailable with 503 when this deployment has no mail transport configured.",
+                "description": "Public, requires X-CSRF-Token. No query parameters. Body exactly {\"email\": string}. The signup browser or a signed-in pending Account can request a fresh single-use verification link valid 24 hours, which supersedes its older verification links. Other requests send nothing. The response is the same generic 202 in all cases, no Account is created or changed, and no session is created. Unavailable with 503 when this deployment has no mail transport configured.",
                 "consumes": [
                     "application/json"
                 ],
@@ -541,7 +541,7 @@ const docTemplate = `{
         },
         "/api/auth/email/verify": {
             "post": {
-                "description": "Public, requires X-CSRF-Token. No query parameters. Body exactly {\"token\": string, \"new_password\": string}. The verification link fragment proves control of the pending Account's current email address. Set the password for the active Account (15-128 Unicode characters, including spaces), consume the link and revoke existing sessions and actions together. Success expires any presented Browser cookie and requires a fresh sign-in. Unusable tokens return 422 invalid_action.",
+                "description": "Public, requires X-CSRF-Token. No query parameters. Body {\"token\": string}, with an optional \"new_password\" (15-128 Unicode characters, including spaces). Consume the single-use verification link, activate the Account and revoke existing sessions and actions together. The Account keeps its signup password unless new_password replaces it. When more than one browser signed up for the address, new_password is required: omitting it returns 422 password_required and leaves the link usable. Success expires any presented Browser cookie and requires a fresh sign-in. Unusable tokens return 422 invalid_action.",
                 "consumes": [
                     "application/json"
                 ],
@@ -561,7 +561,7 @@ const docTemplate = `{
                         "required": true
                     },
                     {
-                        "description": "token from the verification link and new_password",
+                        "description": "token from the verification link, and new_password when required",
                         "name": "body",
                         "in": "body",
                         "required": true,
@@ -885,7 +885,7 @@ const docTemplate = `{
         },
         "/api/auth/register": {
             "post": {
-                "description": "Public, requires X-CSRF-Token. No query parameters. Body exactly {\"email\": string, \"password\": string, \"display_name\": string}. Passwords are 15-128 Unicode characters and are stored byte for byte; display names are 1-80 characters with no control characters. A new Account is created pending and is mailed a single-use verification link valid 24 hours; no session is created and no login cookie is set. The response is the same generic 202 whether or not the address is already registered, and an address an existing Account holds is never overwritten. Unavailable with 503 when this deployment has no mail transport configured.",
+                "description": "Public, requires X-CSRF-Token. No query parameters. Body exactly {\"email\": string, \"password\": string, \"display_name\": string}. Passwords are 15-128 Unicode characters and are stored byte for byte; display names are 1-80 characters with no control characters. A new Account is created pending and is mailed a single-use verification link valid 24 hours; a secure HttpOnly cookie allows resending from this browser for seven days. No session is created. The response is the same generic 202 whether or not the address is already registered, and an address an existing Account holds is never overwritten. Unavailable with 503 when this deployment has no mail transport configured.",
                 "consumes": [
                     "application/json"
                 ],
@@ -7501,7 +7501,6 @@ const docTemplate = `{
         "web.verifyEmailRequest": {
             "type": "object",
             "required": [
-                "new_password",
                 "token"
             ],
             "properties": {

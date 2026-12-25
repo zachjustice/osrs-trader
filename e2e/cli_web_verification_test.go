@@ -66,9 +66,9 @@ func TestWebVerificationResendSupersedesAcrossARestart(t *testing.T) {
 	proc.Stop()
 	proc = w.StartWeb(t, smtp.MailEnv(mailOrigin))
 
-	// A DIFFERENT, unauthenticated client asks, in the address's stored
+	// The original signup browser asks, in the address's stored
 	// spelling re-cased: the resend is matched on the normalized key.
-	resendClient := independentWebClient(t)
+	resendClient := client
 	status, body := requestVerificationAt(t, resendClient, proc.BaseURL, strings.ToUpper(newAddress))
 	if status != http.StatusAccepted {
 		t.Fatalf("POST /api/auth/email/verification = %d, want 202: %s", status, body)
@@ -163,7 +163,7 @@ func TestWebVerificationResendSupersedesAcrossARestart(t *testing.T) {
 	if resp, body := e2eGetJSON(t, signedIn, proc.BaseURL, "/api/me"); resp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("pending session survived activation = %d: %s", resp.StatusCode, body)
 	}
-	loginResp = e2eLoginClient(t, signedIn, proc.BaseURL, newAddress, verifiedPassword)
+	loginResp = e2eLoginClient(t, signedIn, proc.BaseURL, newAddress, registerPassword)
 	if body := readAndClose(t, loginResp); loginResp.StatusCode != http.StatusOK {
 		t.Fatalf("login after verification = %d: %s", loginResp.StatusCode, body)
 	}
@@ -292,9 +292,10 @@ func TestWebVerificationIsUnavailableWithoutMailConfiguration(t *testing.T) {
 
 // -- redemption: POST /api/auth/email/verify --------------------------------
 
-const verifiedPassword = "the mailbox owner chose this password"
-
-func verifyRequestBody(token string) []byte { return resetBody(token, verifiedPassword) }
+func verifyRequestBody(token string) []byte {
+	b, _ := json.Marshal(map[string]string{"token": token})
+	return b
+}
 
 // verifyAt redeems one token through client and returns the status and body.
 func verifyAt(t *testing.T, client *http.Client, baseURL, token string) (int, string) {
@@ -305,7 +306,7 @@ func verifyAt(t *testing.T, client *http.Client, baseURL, token string) (int, st
 
 // A pending sign-in may belong to a different person than the mailbox.
 // Repeat registration in the mailbox owner's browser, restart the process
-// and prove only the password chosen with the emailed proof grants access.
+// and prove only the password chosen from the mailbox grants access.
 func TestWebVerifyGivesOnlyTheMailboxOwnerAccess(t *testing.T) {
 	t.Parallel()
 	w := seedRegistrationWorkdir(t)
@@ -358,8 +359,13 @@ func TestWebVerifyGivesOnlyTheMailboxOwnerAccess(t *testing.T) {
 	}
 
 	status, body := verifyAt(t, opener, proc.BaseURL, token)
-	if status != http.StatusOK {
-		t.Fatalf("POST /api/auth/email/verify = %d, want 200: %s", status, body)
+	if status != http.StatusUnprocessableEntity || !contains(body, `"code":"password_required"`) {
+		t.Fatalf("verifying competing signups = %d %s, want 422 password_required", status, body)
+	}
+	const chosen = "password chosen from the mailbox"
+	verify := e2ePostJSON(t, opener, proc.BaseURL, "/api/auth/email/verify", resetBody(token, chosen))
+	if body = readAndClose(t, verify); verify.StatusCode != http.StatusOK {
+		t.Fatalf("POST /api/auth/email/verify = %d, want 200: %s", verify.StatusCode, body)
 	}
 	var verified struct {
 		Message string `json:"message"`
@@ -398,18 +404,18 @@ func TestWebVerifyGivesOnlyTheMailboxOwnerAccess(t *testing.T) {
 			t.Errorf("before fresh sign-in = %d, want 401: %s", resp.StatusCode, body)
 		}
 	}
-	for path, stale := range map[string]string{
-		"/api/auth/email/verify":   token,
-		"/api/auth/password/reset": resetToken,
+	for path, payload := range map[string][]byte{
+		"/api/auth/email/verify":   verifyRequestBody(token),
+		"/api/auth/password/reset": resetBody(resetToken, registerPassword),
 	} {
-		resp := e2ePostJSON(t, pending, proc.BaseURL, path, resetBody(stale, registerPassword))
+		resp := e2ePostJSON(t, pending, proc.BaseURL, path, payload)
 		if body := readAndClose(t, resp); resp.StatusCode != http.StatusUnprocessableEntity || !contains(body, `"code":"invalid_action"`) {
 			t.Errorf("%s with an earlier link = %d %s, want 422 invalid_action", path, resp.StatusCode, body)
 		}
 	}
 	login(pending, registerPassword, http.StatusUnauthorized)
 	login(opener, repeated, http.StatusUnauthorized)
-	login(opener, verifiedPassword, http.StatusOK)
+	login(opener, chosen, http.StatusOK)
 	if resp, body := e2eGetJSON(t, opener, proc.BaseURL, "/api/offers"); resp.StatusCode != http.StatusNotFound {
 		t.Errorf("GET /api/offers before connecting a Character = %d, want 404: %s", resp.StatusCode, body)
 	}
@@ -468,10 +474,10 @@ func TestWebVerifyRefusesEveryUnusableTokenIdentically(t *testing.T) {
 		{"the token as a query parameter", "/api/auth/email/verify?token=" + token,
 			nil, http.StatusUnprocessableEntity},
 		{"an unknown member", "/api/auth/email/verify",
-			[]byte(`{"token":"` + token + `","new_password":"` + verifiedPassword + `","user_id":"` + registerExistingUser + `"}`),
+			[]byte(`{"token":"` + token + `","user_id":"` + registerExistingUser + `"}`),
 			http.StatusUnprocessableEntity},
-		{"the former token-only request", "/api/auth/email/verify",
-			[]byte(`{"token":"` + token + `"}`),
+		{"a short password", "/api/auth/email/verify",
+			resetBody(token, "too short"),
 			http.StatusUnprocessableEntity},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

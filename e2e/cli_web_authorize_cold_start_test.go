@@ -299,7 +299,7 @@ func TestWebAuthorizeColdStartCompletesTheLoopbackApproval(t *testing.T) {
 
 	// -- sign in again and review the request ------------------------------
 	visit(loginPage, http.StatusOK)
-	resp = e2eLoginClient(t, browser, proc.BaseURL, coldStartEmail, verifiedPassword)
+	resp = e2eLoginClient(t, browser, proc.BaseURL, coldStartEmail, registerPassword)
 	body = readAndClose(t, resp)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("login = %d: %s", resp.StatusCode, body)

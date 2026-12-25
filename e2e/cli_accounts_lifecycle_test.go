@@ -77,7 +77,7 @@ func TestCompiledMultiAccountLifecycleThroughDeletionAndRestore(t *testing.T) {
 			t.Fatalf("verify %s = %d: %s", acct.email, status, body)
 		}
 		acct.browser = followingWebClient(t)
-		resp := e2eLoginClient(t, acct.browser, proc.BaseURL, acct.email, verifiedPassword)
+		resp := e2eLoginClient(t, acct.browser, proc.BaseURL, acct.email, registerPassword)
 		if body := readAndClose(t, resp); resp.StatusCode != http.StatusOK {
 			t.Fatalf("login %s = %d: %s", acct.email, resp.StatusCode, body)
 		}
@@ -251,12 +251,12 @@ func TestCompiledMultiAccountLifecycleThroughDeletionAndRestore(t *testing.T) {
 			t.Errorf("%s pre-restore refresh token = %d %s", acct.email, status, body)
 		}
 	}
-	if resp := e2eLoginClient(t, independentWebClient(t), proc.BaseURL, a.email, verifiedPassword); resp.StatusCode == http.StatusOK {
+	if resp := e2eLoginClient(t, independentWebClient(t), proc.BaseURL, a.email, registerPassword); resp.StatusCode == http.StatusOK {
 		t.Error("the deleted Account signed in to the restored copy")
 	} else {
 		readAndClose(t, resp)
 	}
-	b.browser = recoverRestoredAccount(t, proc, recoveryMail, b.email, verifiedPassword)
+	b.browser = recoverRestoredAccount(t, proc, recoveryMail, b.email, registerPassword)
 	assertLifecycleRecord(t, proc.BaseURL, b)
 	status, raw, _ = recommendationsCall{client: b.browser, baseURL: proc.BaseURL, path: b.path("/decisions"), body: b.decision}.send(t)
 	wantRecordedE2E(t, status, raw, false)

@@ -47,7 +47,8 @@ func requestVerification(t *testing.T, s *Server, email string) *httptest.Respon
 // it.
 func TestRequestVerificationResendsToAPendingAccountWithoutChangingIt(t *testing.T) {
 	s, sink := mailServer(t)
-	if rr := register(t, s, registerNewAddress, registerPassword, "New Person"); rr.Code != http.StatusAccepted {
+	c := newAuthClient(t, s)
+	if rr := c.postJSONCSRF("/api/auth/register", registerBody(registerNewAddress, registerPassword, "New Person")); rr.Code != http.StatusAccepted {
 		t.Fatalf("seeding a pending Account = %d: %s", rr.Code, rr.Body.String())
 	}
 	before := readUser(t, s, strings.ToLower(registerNewAddress))
@@ -56,7 +57,9 @@ func TestRequestVerificationResendsToAPendingAccountWithoutChangingIt(t *testing
 	// The submitted spelling differs from the stored one: the resend is
 	// matched on the normalized key, and the message must still go to the
 	// address on file.
-	c := newAuthClient(t, s)
+	if rr := requestVerification(t, s, registerNewAddress); rr.Code != http.StatusAccepted || len(sink.Messages()) != 1 {
+		t.Fatal("an unrelated browser triggered a verification for another person's signup")
+	}
 	rr := c.postJSONCSRF("/api/auth/email/verification", verificationBody(strings.ToUpper(registerNewAddress)))
 	if rr.Code != http.StatusAccepted {
 		t.Fatalf("POST /api/auth/email/verification = %d, want 202: %s", rr.Code, rr.Body.String())
@@ -131,7 +134,8 @@ func TestRequestVerificationRevealsNothingAboutAnyAddress(t *testing.T) {
 		seedCredential(t, s.journalPath, acct.userID, acct.email, authTestPassword, acct.status, true)
 	}
 	const pendingAddress = "verify-pending@example.com"
-	if rr := register(t, s, pendingAddress, registerPassword, "Pending Person"); rr.Code != http.StatusAccepted {
+	browser := newAuthClient(t, s)
+	if rr := browser.postJSONCSRF("/api/auth/register", registerBody(pendingAddress, registerPassword, "Pending Person")); rr.Code != http.StatusAccepted {
 		t.Fatalf("seeding a pending Account = %d: %s", rr.Code, rr.Body.String())
 	}
 	sentAfterPending := len(sink.Messages())
@@ -143,7 +147,7 @@ func TestRequestVerificationRevealsNothingAboutAnyAddress(t *testing.T) {
 		t.Fatalf("an address nobody holds = %d, want 202: %s", absent.Code, absentBody)
 	}
 
-	pending := requestVerification(t, s, pendingAddress)
+	pending := browser.postJSONCSRF("/api/auth/email/verification", verificationBody(pendingAddress))
 	if pending.Code != absent.Code || pending.Body.String() != absentBody {
 		t.Errorf("a pending Account's address answers %d %s, want the unknown address's %d %s",
 			pending.Code, pending.Body.String(), absent.Code, absentBody)
@@ -349,9 +353,10 @@ func TestRequestVerificationRefusesEverythingOutsideItsGrammar(t *testing.T) {
 // unusable case against each other, and the caller's session cookie against
 // itself.
 
-const activationPassword = "  a new mailbox owner password 🔑  "
-
-func verifyBody(token string) []byte { return resetBody(token, activationPassword) }
+func verifyBody(token string) []byte {
+	b, _ := json.Marshal(verifyEmailRequest{Token: token})
+	return b
+}
 
 // verifyEmail submits one redemption from its own client address, so the
 // per-address redemption budget of one call never charges another's.
@@ -467,11 +472,8 @@ func TestVerifyEmailActivatesTheAccountItsLinkWasSentTo(t *testing.T) {
 			len(sink.Messages()), sentByRegistration)
 	}
 
-	// Only the password submitted with the mailbox proof works, byte for byte.
-	assertLogin(t, s, registerNewAddress, registerPassword, http.StatusUnauthorized)
-	assertLogin(t, s, registerNewAddress, strings.TrimSpace(activationPassword), http.StatusUnauthorized)
 	verified := newAuthClient(t, s)
-	if rr := verified.postCSRF("/api/auth/login", loginBody(registerNewAddress, activationPassword)); rr.Code != http.StatusOK {
+	if rr := verified.postCSRF("/api/auth/login", loginBody(registerNewAddress, registerPassword)); rr.Code != http.StatusOK {
 		t.Fatalf("login after verifying = %d, want 200: %s", rr.Code, rr.Body.String())
 	}
 	me := verified.do(http.MethodGet, "/api/me", nil, nil)
@@ -549,7 +551,11 @@ func TestVerifyEmailTreatsThePendingAdministratorLikeAnybodyElse(t *testing.T) {
 	}
 
 	// It gets its link the same way anybody else does: by asking for one.
-	if rr := requestVerification(t, s, adminEmail); rr.Code != http.StatusAccepted {
+	browser := newAuthClient(t, s)
+	if rr := browser.postCSRF("/api/auth/login", loginBody(adminEmail, authTestPassword)); rr.Code != http.StatusOK {
+		t.Fatal("pending administrator could not sign in")
+	}
+	if rr := browser.postJSONCSRF("/api/auth/email/verification", verificationBody(adminEmail)); rr.Code != http.StatusAccepted {
 		t.Fatalf("POST /api/auth/email/verification = %d, want 202: %s", rr.Code, rr.Body.String())
 	}
 	msgs := sink.Messages()
@@ -622,7 +628,7 @@ func TestVerifyEmailRefusesEveryUnusableTokenIdentically(t *testing.T) {
 		{"a link superseded by a newer one", func(t *testing.T) string {
 			const email = "verify-superseded@example.com"
 			token := registerAndToken(t, s, sink, email, "Superseded")
-			if rr := requestVerification(t, s, email); rr.Code != http.StatusAccepted {
+			if rr := register(t, s, email, registerPassword, "Retry"); rr.Code != http.StatusAccepted {
 				t.Fatalf("resend = %d: %s", rr.Code, rr.Body.String())
 			}
 			return token
@@ -714,7 +720,6 @@ func TestVerifyEmailRefusesEveryUnusableTokenIdentically(t *testing.T) {
 				want.emailKey, got, want.status, want.verified, want.live, want.used, want.events)
 		}
 	}
-	assertLogin(t, s, "verify-expired@example.com", activationPassword, http.StatusUnauthorized)
 	assertLogin(t, s, "verify-expired@example.com", registerPassword, http.StatusOK)
 }
 
@@ -799,25 +804,18 @@ func TestVerifyEmailRefusesEverythingOutsideItsGrammar(t *testing.T) {
 			valid, http.StatusUnprocessableEntity},
 		{"any query parameter", "/api/auth/email/verify?token=" + token, nil, http.StatusUnprocessableEntity},
 		{"an unknown member", "/api/auth/email/verify",
-			[]byte(`{"token":"` + token + `","new_password":"new password long enough","user_id":"` + string(testOwnerID) + `"}`),
-			http.StatusUnprocessableEntity},
-		{"the former token-only request", "/api/auth/email/verify", []byte(`{"token":"` + token + `"}`), http.StatusUnprocessableEntity},
-		{"a missing token", "/api/auth/email/verify", []byte(`{"new_password":"new password long enough"}`), http.StatusUnprocessableEntity},
-		{"a duplicate password", "/api/auth/email/verify",
-			[]byte(`{"token":"` + token + `","new_password":"other long password","new_password":"new password long enough"}`), http.StatusUnprocessableEntity},
-		{"an unpaired surrogate", "/api/auth/email/verify",
-			[]byte(`{"token":"` + token + `","new_password":"new password long enough\ud800"}`), http.StatusUnprocessableEntity},
+			[]byte(`{"token":"` + token + `","user_id":"` + string(testOwnerID) + `"}`), http.StatusUnprocessableEntity},
 		{"a short password", "/api/auth/email/verify", resetBody(token, "short"), http.StatusUnprocessableEntity},
-		{"a long password", "/api/auth/email/verify", resetBody(token, strings.Repeat("x", 129)), http.StatusUnprocessableEntity},
-		{"a non-string token", "/api/auth/email/verify", []byte(`{"token":42,"new_password":"new password long enough"}`), http.StatusUnprocessableEntity},
-		{"a null token", "/api/auth/email/verify", []byte(`{"token":null,"new_password":"new password long enough"}`), http.StatusUnprocessableEntity},
-		{"a non-string password", "/api/auth/email/verify", []byte(`{"token":"` + token + `","new_password":42}`), http.StatusUnprocessableEntity},
 		{"a null password", "/api/auth/email/verify", []byte(`{"token":"` + token + `","new_password":null}`), http.StatusUnprocessableEntity},
+		{"a missing token", "/api/auth/email/verify", []byte(`{}`), http.StatusUnprocessableEntity},
+		{"a duplicate token", "/api/auth/email/verify", []byte(`{"token":"` + token + `","token":"` + token + `"}`), http.StatusUnprocessableEntity},
+		{"a non-string token", "/api/auth/email/verify", []byte(`{"token":42}`), http.StatusUnprocessableEntity},
+		{"a null token", "/api/auth/email/verify", []byte(`{"token":null}`), http.StatusUnprocessableEntity},
 		{"a JSON array", "/api/auth/email/verify", []byte(`["` + token + `"]`), http.StatusUnprocessableEntity},
 		{"trailing content", "/api/auth/email/verify",
 			append(append([]byte{}, valid...), []byte(`{}`)...), http.StatusUnprocessableEntity},
 		{"an oversized body", "/api/auth/email/verify",
-			verifyBody(strings.Repeat("x", maxPasswordResetBodyBytes)), http.StatusRequestEntityTooLarge},
+			verifyBody(strings.Repeat("x", maxVerificationBodyBytes)), http.StatusRequestEntityTooLarge},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			// A fresh client per case: the redemption budget is keyed by

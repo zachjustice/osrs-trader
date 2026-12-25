@@ -362,6 +362,160 @@ func TestRegisterResendsForAPendingAccountWithoutChangingIt(t *testing.T) {
 	}
 }
 
+func TestSignupBrowserResendWindow(t *testing.T) {
+	j := newTestJournal(t)
+	ctx := t.Context()
+	write := registrationWrite(t, "pending@example.com", "Pending", 1234)
+	write.ResendKey = "browser"
+	if _, err := j.Accounts().Register(ctx, write); err != nil {
+		t.Fatal(err)
+	}
+	requester := VerificationRequester{ResendKey: write.ResendKey}
+	cutoff := write.NowMS + 7*day
+	before, err := j.Accounts().RequestVerification(ctx, write.Email.Key, requester, cutoff-1)
+	if err != nil || before.Outcome != RegistrationResent {
+		t.Fatalf("one millisecond before cutoff: %v, %v", before.Outcome, err)
+	}
+	at, err := j.Accounts().RequestVerification(ctx, write.Email.Key, requester, cutoff)
+	if err != nil || at.Outcome != RegistrationIgnored {
+		t.Fatalf("at cutoff after a successful resend: %v, %v", at.Outcome, err)
+	}
+}
+
+func TestCleanupKeepsASignupsResendKeyForItsWindow(t *testing.T) {
+	j := newTestJournal(t)
+	ctx := t.Context()
+	write := registrationWrite(t, "pending@example.com", "Pending", 1234)
+	write.ResendKey = "browser"
+	if _, err := j.Accounts().Register(ctx, write); err != nil {
+		t.Fatal(err)
+	}
+	cutoff := write.NowMS + 7*day
+	for _, tc := range []struct{ nowMS, removed int64 }{{cutoff - 1, 0}, {cutoff, 1}} {
+		counts, err := cleanupAuthenticationForTest(t, j, tc.nowMS)
+		if err != nil || counts["account_actions"] != tc.removed {
+			t.Errorf("cleanup at %d removed %d signup links, want %d: %v", tc.nowMS, counts["account_actions"], tc.removed, err)
+		}
+	}
+}
+
+func cleanupAuthenticationForTest(t *testing.T, j *Journal, nowMS int64) (counts map[string]int64, err error) {
+	t.Helper()
+	err = withImmediateTx(t.Context(), j.db, func(ctx context.Context, conn *sql.Conn) error {
+		counts, err = cleanupAuthentication(ctx, conn, nowMS, true)
+		return err
+	})
+	return counts, err
+}
+
+func TestSignupBrowserRetryActivatesItsLatestPassword(t *testing.T) {
+	j := newTestJournal(t)
+	ctx := t.Context()
+	first := registrationWrite(t, "owner@example.com", "Owner", 1000)
+	first.ResendKey = "browser"
+	if _, err := j.Accounts().Register(ctx, first); err != nil {
+		t.Fatal(err)
+	}
+	retry := first
+	retry.Hash, retry.NowMS = "second", 2000
+	refused, err := j.Accounts().Register(ctx, retry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := j.AccountActions().WithdrawUndelivered(ctx, refused.Verification.Action, 3000); err != nil {
+		t.Fatal(err)
+	}
+	resent, err := j.Accounts().RequestVerification(ctx, first.Email.Key, VerificationRequester{ResendKey: "browser"}, day+5000)
+	if err != nil || resent.Verification == nil {
+		t.Fatalf("resend after a refused retry: %v", err)
+	}
+	if _, err := j.AccountActions().Redeem(ctx, auth.ActionVerifyEmail, string(resent.Verification.Token), day+6000, ActivateVerifiedAccount{}); err != nil {
+		t.Fatal(err)
+	}
+	if got := passwordHash(t, j, first.UserID); got != "second" {
+		t.Fatalf("activated password = %q, want the browser's latest signup", got)
+	}
+}
+
+// Whoever opens the mail owns the address, but once two browsers have signed
+// up for it no link shows which of their passwords the owner knows.
+func TestCompetingSignupsNeedAPasswordFromTheMailbox(t *testing.T) {
+	for name, lastLink := range map[string]func(t *testing.T, j *Journal, first, second Registration, id auth.UserID, key string) IssuedAction{
+		"the later signup's link": func(_ *testing.T, _ *Journal, _, second Registration, _ auth.UserID, _ string) IssuedAction {
+			return *second.Verification
+		},
+		"the first link, restored when the later mail is refused": func(t *testing.T, j *Journal, first, second Registration, _ auth.UserID, _ string) IssuedAction {
+			if err := j.AccountActions().WithdrawUndelivered(t.Context(), second.Verification.Action, 3000); err != nil {
+				t.Fatal(err)
+			}
+			return *first.Verification
+		},
+		"a resend from the first browser": func(t *testing.T, j *Journal, _, _ Registration, _ auth.UserID, key string) IssuedAction {
+			return mustResend(t, j, key, VerificationRequester{ResendKey: "first"}, 3000)
+		},
+		"a resend from the first registrant's session": func(t *testing.T, j *Journal, _, _ Registration, id auth.UserID, key string) IssuedAction {
+			return mustResend(t, j, key, VerificationRequester{UserID: id}, 3000)
+		},
+		"the first browser signing up again after expired links were cleaned up": func(t *testing.T, j *Journal, _, _ Registration, id auth.UserID, key string) IssuedAction {
+			if _, err := j.db.Exec(`DELETE FROM account_actions WHERE user_id = ?`, string(id)); err != nil {
+				t.Fatal(err)
+			}
+			again := registrationWrite(t, key, "Again", 3000)
+			again.ResendKey = "first"
+			if _, err := j.Accounts().Register(t.Context(), again); err != nil {
+				t.Fatal(err)
+			}
+			again.NowMS = 3100
+			got, err := j.Accounts().Register(t.Context(), again)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return *got.Verification
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			j := newTestJournal(t)
+			ctx := t.Context()
+			write := registrationWrite(t, "owner@example.com", "First", 1000)
+			write.ResendKey = "first"
+			first, err := j.Accounts().Register(ctx, write)
+			if err != nil {
+				t.Fatal(err)
+			}
+			other := registrationWrite(t, "owner@example.com", "Second", 2000)
+			other.ResendKey, other.Hash = "second", "second"
+			second, err := j.Accounts().Register(ctx, other)
+			if err != nil {
+				t.Fatal(err)
+			}
+			link := lastLink(t, j, first, second, write.UserID, write.Email.Key)
+
+			redeem := func(m ActivateVerifiedAccount) error {
+				_, err := j.AccountActions().Redeem(ctx, auth.ActionVerifyEmail, string(link.Token), 4000, m)
+				return err
+			}
+			if err := redeem(ActivateVerifiedAccount{}); !errors.Is(err, ErrActivationPasswordRequired) {
+				t.Fatalf("activation without a password = %v, want ErrActivationPasswordRequired", err)
+			}
+			if err := redeem(ActivateVerifiedAccount{Hash: "chosen"}); err != nil {
+				t.Fatalf("the refusal spent the link: %v", err)
+			}
+			if got := passwordHash(t, j, write.UserID); got != "chosen" {
+				t.Errorf("activated password = %q, want the one chosen from the mailbox", got)
+			}
+		})
+	}
+}
+
+func mustResend(t *testing.T, j *Journal, emailKey string, requester VerificationRequester, nowMS int64) IssuedAction {
+	t.Helper()
+	got, err := j.Accounts().RequestVerification(t.Context(), emailKey, requester, nowMS)
+	if err != nil || got.Verification == nil {
+		t.Fatalf("resend = %v, %v", got.Outcome, err)
+	}
+	return *got.Verification
+}
+
 // TestRegisterIgnoresAnAddressAnIneligibleAccountHolds is criterion 3's other
 // half: active, deactivated, and disabled Accounts are indistinguishable from
 // each other and unchanged, and no action is minted for any of them.
@@ -449,7 +603,7 @@ func TestRequestVerificationResendsForAPendingAccountWithoutChangingIt(t *testin
 	before := readAccountState(t, j, string(write.UserID))
 
 	const later = now + 3_600_000
-	got, err := j.Accounts().RequestVerification(context.Background(), write.Email.Key, later)
+	got, err := j.Accounts().RequestVerification(context.Background(), write.Email.Key, VerificationRequester{UserID: write.UserID}, later)
 	if err != nil {
 		t.Fatalf("RequestVerification: %v", err)
 	}
@@ -519,7 +673,7 @@ func TestRequestVerificationWritesNothingForAnyOtherAddress(t *testing.T) {
 			seedUser(t, j, "held-1", held, "Holder", status, "user", 1)
 			before := readAccountState(t, j, "held-1")
 
-			got, err := j.Accounts().RequestVerification(context.Background(), held, 2_000)
+			got, err := j.Accounts().RequestVerification(context.Background(), held, VerificationRequester{UserID: "held-1"}, 2_000)
 			if err != nil {
 				t.Fatalf("RequestVerification: %v", err)
 			}
@@ -545,7 +699,7 @@ func TestRequestVerificationWritesNothingForAnyOtherAddress(t *testing.T) {
 
 	t.Run("absent", func(t *testing.T) {
 		j := newTestJournal(t)
-		got, err := j.Accounts().RequestVerification(context.Background(), "nobody@example.com", 2_000)
+		got, err := j.Accounts().RequestVerification(context.Background(), "nobody@example.com", VerificationRequester{}, 2_000)
 		if err != nil {
 			t.Fatalf("RequestVerification: %v", err)
 		}
@@ -578,7 +732,7 @@ func TestRequestVerificationTreatsThePendingAdministratorLikeAnyPendingAccount(t
 	seedUser(t, j, "admin-1", adminEmail, "Operator", "pending", "admin", 1)
 	before := readAccountState(t, j, "admin-1")
 
-	got, err := j.Accounts().RequestVerification(context.Background(), adminEmail, 5_000)
+	got, err := j.Accounts().RequestVerification(context.Background(), adminEmail, VerificationRequester{UserID: "admin-1"}, 5_000)
 	if err != nil {
 		t.Fatalf("RequestVerification: %v", err)
 	}
@@ -606,10 +760,37 @@ func TestRequestVerificationTreatsThePendingAdministratorLikeAnyPendingAccount(t
 // clock reading.
 func TestRequestVerificationRefusesACallerBug(t *testing.T) {
 	j := newTestJournal(t)
-	if _, err := j.Accounts().RequestVerification(context.Background(), "   ", 1_000); !errors.Is(err, ErrRegistrationIncomplete) {
+	if _, err := j.Accounts().RequestVerification(context.Background(), "   ", VerificationRequester{}, 1_000); !errors.Is(err, ErrRegistrationIncomplete) {
 		t.Errorf("an empty address key = %v, want ErrRegistrationIncomplete", err)
 	}
-	if _, err := j.Accounts().RequestVerification(context.Background(), "a@example.com", -1); !errors.Is(err, ErrActionTimeOutOfRange) {
+	if _, err := j.Accounts().RequestVerification(context.Background(), "a@example.com", VerificationRequester{}, -1); !errors.Is(err, ErrActionTimeOutOfRange) {
 		t.Errorf("a negative clock reading = %v, want ErrActionTimeOutOfRange", err)
+	}
+}
+
+func TestSignedInResendKeepsPendingPassword(t *testing.T) {
+	j := newTestJournal(t)
+	ctx := t.Context()
+	first := registrationWrite(t, "owner@example.com", "Owner", 1000)
+	first.ResendKey = "browser"
+	if _, err := j.Accounts().Register(ctx, first); err != nil {
+		t.Fatal(err)
+	}
+	retry := first
+	retry.Hash, retry.NowMS = "second", 2000
+	if _, err := j.Accounts().Register(ctx, retry); err != nil {
+		t.Fatal(err)
+	}
+	requester := VerificationRequester{UserID: first.UserID, ResendKey: first.ResendKey}
+	resent, err := j.Accounts().RequestVerification(ctx, first.Email.Key, requester, 3000)
+	if err != nil || resent.Verification == nil {
+		t.Fatalf("expected signed-in resend, err = %v", err)
+	}
+	if _, err := j.AccountActions().Redeem(ctx, auth.ActionVerifyEmail, string(resent.Verification.Token), 4000, ActivateVerifiedAccount{}); err != nil {
+		t.Fatal(err)
+	}
+	credential, err := j.Accounts().LookupCredentialByUserID(first.UserID)
+	if err != nil || credential == nil || credential.Hash != first.Hash {
+		t.Fatalf("signed-in resend failed to preserve the pending password, err = %v", err)
 	}
 }

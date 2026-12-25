@@ -101,9 +101,9 @@ export function ForgotPassword({
 }
 
 export function ResetPassword({ session }: { session: AccountSession }) {
-  const action = useEmailedPassword('/reset-password')
-  const { token, state } = action
-  if (state === 'accepted')
+  const [token] = useState(() => emailedToken('/reset-password'))
+  const submission = useEmailedPassword()
+  if (submission.outcome === 'accepted')
     return (
       <Page title="Password changed" eyebrow="ACCOUNT RECOVERY">
         <Notice tone="success" focusOnMount>
@@ -115,7 +115,7 @@ export function ResetPassword({ session }: { session: AccountSession }) {
         </div>
       </Page>
     )
-  if (state === 'unusable')
+  if (!token || submission.outcome === 'unusable')
     return (
       <Page title="Choose a new password" eyebrow="ACCOUNT RECOVERY">
         <Notice tone={token ? 'error' : 'info'} focusOnMount={!!token}>
@@ -138,7 +138,14 @@ export function ResetPassword({ session }: { session: AccountSession }) {
       <p className="page-intro">
         Changing your password signs out every Browser session for your Account.
       </p>
-      <EmailedPasswordForm action={action} session={session} />
+      <EmailedPasswordForm
+        submission={submission}
+        redeem={(password, signal) =>
+          session.resetPassword(token, password, signal)
+        }
+        action="Change password"
+        busy="Changing password…"
+      />
     </Page>
   )
 }

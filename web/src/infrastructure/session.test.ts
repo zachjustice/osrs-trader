@@ -1049,9 +1049,9 @@ describe('public Account actions', () => {
       queueMicrotask(() => session.retire())
       return true
     })
-    await expect(
-      session.verifyEmail('emailed-token', 'a new long password'),
-    ).rejects.toMatchObject({ kind: 'cancelled' })
+    await expect(session.verifyEmail('emailed-token')).rejects.toMatchObject({
+      kind: 'cancelled',
+    })
     expect(session.getSnapshot().status).toBe('unknown')
   })
 
@@ -1063,11 +1063,10 @@ describe('public Account actions', () => {
     await session.resolveIdentity()
     expect(session.getSnapshot().status).toBe('pending')
     session.queryClient.setQueryData(['personal', 'record'], 'private')
-    await session.verifyEmail('emailed-token', 'a new long password')
+    await session.verifyEmail('emailed-token')
     expect(bodies).toEqual({
       '/api/auth/email/verify': {
         token: 'emailed-token',
-        new_password: 'a new long password',
       },
     })
     expect(session.getSnapshot().status).toBe('anonymous')

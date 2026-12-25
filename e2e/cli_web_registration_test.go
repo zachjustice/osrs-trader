@@ -200,8 +200,7 @@ func TestWebRegistrationCreatesAPendingAccountProvenByMail(t *testing.T) {
 	proc.Stop()
 	proc = w.StartWeb(t, smtp.MailEnv(mailOrigin))
 
-	retryClient := independentWebClient(t)
-	retryStatus, retryBody := registerAt(t, retryClient, proc.BaseURL, newAddress, registerPassword, "New Registrant")
+	retryStatus, retryBody := registerAt(t, client, proc.BaseURL, newAddress, registerPassword, "New Registrant")
 	if retryStatus != http.StatusAccepted {
 		t.Fatalf("a retry after the restart = %d, want 202: %s", retryStatus, retryBody)
 	}

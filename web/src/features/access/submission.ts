@@ -23,6 +23,10 @@ export function isUnusableLink(error: unknown) {
   return error instanceof ApiError && error.code === 'invalid_action'
 }
 
+export function needsPassword(error: unknown) {
+  return error instanceof ApiError && error.code === 'password_required'
+}
+
 // One submission at a time, cancelled when its form unmounts. Failures are
 // presented as safe copy; `attempt` remounts the focused error summary so a
 // repeated failure is announced again. A resolved action's `outcome` is

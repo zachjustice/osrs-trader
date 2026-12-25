@@ -108,6 +108,7 @@ var upgradeSteps = []upgradeStep{
 	{from: 55, run: upgradeV55ToV56},
 	{from: 56, run: upgradeV56ToV57},
 	{from: 57, run: upgradeV57ToV58},
+	{from: 58, run: upgradeV58ToV59},
 }
 
 // upgradeNotice and upgradeClock are test seams: package variables rather than
@@ -279,4 +280,16 @@ func copiedAtOtherVersion(path string, inspected int) (bool, error) {
 		return false, err
 	}
 	return got != inspected, nil
+}
+
+// Existing signups recorded neither their browser nor a retry's password, so
+// nothing shows whose password a pending Account holds. Their links still
+// work, and ask for a password as the emails that carried them said.
+func upgradeV58ToV59(ctx context.Context, conn *sql.Conn, _ upgradeEnv) error {
+	_, err := conn.ExecContext(ctx, `
+		ALTER TABLE account_actions ADD COLUMN resend_key TEXT CHECK (resend_key IS NULL OR purpose = 'verify_email');
+		ALTER TABLE account_actions ADD COLUMN registration_hash TEXT CHECK (registration_hash IS NULL OR purpose = 'verify_email');
+		ALTER TABLE users ADD COLUMN activation_needs_password INTEGER NOT NULL DEFAULT 0 CHECK (activation_needs_password IN (0, 1));
+		UPDATE users SET activation_needs_password = 1 WHERE status = 'pending';`)
+	return err
 }

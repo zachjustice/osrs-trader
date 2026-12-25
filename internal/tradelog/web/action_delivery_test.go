@@ -80,7 +80,18 @@ func assertSamePublicReply(t *testing.T, existing, unknown *httptest.ResponseRec
 	if existing.Body.String() != unknown.Body.String() {
 		t.Errorf("bodies differ:\nexisting %q\nunknown  %q", existing.Body.String(), unknown.Body.String())
 	}
-	if !reflect.DeepEqual(existing.Result().Header, unknown.Result().Header) {
+	// Registration sets a fresh random resend cookie on every outcome.
+	headers := func(rr *httptest.ResponseRecorder) http.Header {
+		h := rr.Result().Header.Clone()
+		for i, line := range h["Set-Cookie"] {
+			if strings.HasPrefix(line, signupCookiePrefix) {
+				_, attrs, _ := strings.Cut(line, ";")
+				h["Set-Cookie"][i] = signupCookiePrefix + "=;" + attrs
+			}
+		}
+		return h
+	}
+	if !reflect.DeepEqual(headers(existing), headers(unknown)) {
 		t.Error("delivery changed the response headers")
 	}
 }
@@ -106,7 +117,7 @@ func (f deliveryFlow) prepare(t *testing.T, s *Server) (*authClient, string, str
 		return newAuthClient(t, s), target, emailChangeOwner
 	case "/api/auth/email/verification":
 		seedCredential(t, s.journalPath, "pending", target, authTestPassword, "pending", false)
-		return newAuthClient(t, s), target, emailChangeOwner
+		return loggedIn(t, s, target), target, emailChangeOwner
 	case "/api/auth/password/reset-request":
 		return newAuthClient(t, s), emailChangeOwner, target
 	default:
@@ -418,7 +429,11 @@ func TestRequestVerificationKeepsAUsableLinkWhenDeliveryFails(t *testing.T) {
 			earlier := registerAndToken(t, s, sink, registerNewAddress, "New Person")
 
 			refused := failNextSend(t, sink, tc.err)
-			existing := requestVerification(t, s, registerNewAddress)
+			browser := newAuthClient(t, s)
+			if rr := browser.postCSRF("/api/auth/login", loginBody(registerNewAddress, registerPassword)); rr.Code != http.StatusOK {
+				t.Fatal("pending login failed")
+			}
+			existing := browser.postJSONCSRF("/api/auth/email/verification", verificationBody(registerNewAddress))
 			unknown := requestVerification(t, s, "verify-nobody@example.com")
 			assertSamePublicReply(t, existing, unknown)
 			s.mailQueue.workers.Wait()
@@ -451,10 +466,13 @@ func TestRegisterRetryKeepsAUsableLinkWhenDeliveryFails(t *testing.T) {
 	for _, tc := range replacementFailures {
 		t.Run(tc.name, func(t *testing.T) {
 			s, sink := mailServer(t)
-			earlier := registerAndToken(t, s, sink, registerNewAddress, "New Person")
+			browser := newAuthClient(t, s)
+			signup := registerBody(registerNewAddress, registerPassword, "New Person")
+			browser.postJSONCSRF("/api/auth/register", signup)
+			earlier := tokenFrom(t, sink.Messages()[0].Link)
 
 			refused := failNextSend(t, sink, tc.err)
-			existing := register(t, s, registerNewAddress, registerPassword, "New Person")
+			existing := browser.postJSONCSRF("/api/auth/register", signup)
 			fresh := register(t, s, "register-fresh@example.com", registerPassword, "Fresh Person")
 			assertSamePublicReply(t, existing, fresh)
 			s.mailQueue.workers.Wait()
@@ -477,5 +495,55 @@ func TestRegisterRetryKeepsAUsableLinkWhenDeliveryFails(t *testing.T) {
 				t.Errorf("the usable link a second time = %d, want 422", got)
 			}
 		})
+	}
+}
+
+func TestSignupBrowserCanResendAfterRegistrationDeliveryFails(t *testing.T) {
+	s, sink := mailServer(t)
+	browser := newAuthClient(t, s)
+	refused := failNextSend(t, sink, mail.ErrMailUnavailable)
+	rr := browser.postJSONCSRF("/api/auth/register", registerBody(registerNewAddress, registerPassword, "Signup"))
+	s.mailQueue.workers.Wait()
+	if rr.Code != http.StatusAccepted || len(*refused) != 1 {
+		t.Fatal("expected a failed signup delivery")
+	}
+	sink.Err, sink.Observe = nil, nil
+	rr = browser.postJSONCSRF("/api/auth/register", registerBody("another@example.com", registerPassword, "Another"))
+	if rr.Code != http.StatusAccepted || len(sink.Messages()) != 1 {
+		t.Fatal("expected a second signup in the same browser")
+	}
+	rr = browser.postJSONCSRF("/api/auth/email/verification", verificationBody(registerNewAddress))
+	delivered := sink.Messages()
+	if rr.Code != http.StatusAccepted || len(delivered) != 2 || delivered[1].To != registerNewAddress {
+		t.Fatal("signup browser could not replace the undelivered link")
+	}
+	if got := verifyEmail(t, s, tokenFrom(t, delivered[1].Link)); got.Code != http.StatusOK {
+		t.Fatalf("verify replacement = %d", got.Code)
+	}
+}
+
+func TestConcurrentFirstSignupsRetainBothResends(t *testing.T) {
+	s, sink := mailServer(t)
+	browser := newAuthClient(t, s)
+	addresses := []string{registerNewAddress, "another@example.com"}
+	// Both tabs submit before either receives a signup cookie. Apply the
+	// responses to the shared jar in a deterministic order.
+	for _, address := range addresses {
+		tab := newAuthClient(t, s)
+		rr := tab.postJSONCSRF("/api/auth/register", registerBody(address, registerPassword, "Signup"))
+		if rr.Code != http.StatusAccepted {
+			t.Fatalf("register = %d", rr.Code)
+		}
+		for _, cookie := range rr.Result().Cookies() {
+			browser.cookies[cookie.Name] = cookie
+		}
+	}
+	for _, address := range addresses {
+		before := len(sink.Messages())
+		rr := browser.postJSONCSRF("/api/auth/email/verification", verificationBody(address))
+		delivered := sink.Messages()
+		if rr.Code != http.StatusAccepted || len(delivered) != before+1 || delivered[before].To != address {
+			t.Errorf("missing resend for %s, status %d", address, rr.Code)
+		}
 	}
 }

@@ -11,6 +11,9 @@ owns server responses; loaders resolve Query without retaining personal
 records in route context or loader data. Query reads refresh on entry, stale
 tab return and reconnect, with explicit freshness and transient-read retries.
 Writes require explicit actions and never get generic retries or offline queues.
+One write is exempt: opening a verification link is itself the action, so
+`/verify-email` redeems its token once on mount. A failure waits for an
+explicit retry.
 
 Zod validates unknown success and error bodies in one fetch client and infers
 wire types. The client owns cookies, CSRF, cancellation and safe errors.

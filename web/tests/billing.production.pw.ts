@@ -59,7 +59,7 @@ test('signup keeps a purchase choice; declined and pending payments grant no cap
   await expect(
     page.getByRole('form', { name: 'Choose Character capacity' }),
   ).toHaveCount(0)
-  await activateAndSignIn(page, email, 'purchase chosen password')
+  await activateAndSignIn(page, email, password)
   await expect(page.getByText('$20.00 each year')).toBeVisible()
   await expect(page.getByLabel('3 Characters')).toBeChecked()
   await expect(page.getByLabel('Annual · pay for 10 months')).toBeChecked()
@@ -220,7 +220,7 @@ test('monthly pack preview and failed invoice leave the original slots usable', 
   await expect(
     page.getByRole('heading', { name: 'Check your email' }),
   ).toBeVisible()
-  await activateAndSignIn(page, email, 'monthly chosen password')
+  await activateAndSignIn(page, email, password)
   await page
     .getByRole('button', { name: 'Review purchase', exact: true })
     .click()

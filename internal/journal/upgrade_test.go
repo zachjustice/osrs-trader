@@ -496,6 +496,7 @@ var upgradeFixtures = map[int]func(t *testing.T, db *sql.DB){
 	56: seedV53Rows,
 	57: seedV57Rows,
 	58: seedV57Rows,
+	59: seedV57Rows,
 }
 
 func seedV57Rows(t *testing.T, db *sql.DB) {
@@ -1383,7 +1384,8 @@ func TestStepMayRebuildAParentTableWithoutCascadingToChildren(t *testing.T) {
 				status TEXT NOT NULL CHECK (status IN ('pending', 'active', 'deactivated', 'disabled')),
 				role TEXT NOT NULL CHECK (role IN ('user', 'admin')),
 				email_verified_at_ms INTEGER, created_at_ms INTEGER NOT NULL, updated_at_ms INTEGER NOT NULL,
-				live_mode INTEGER NOT NULL DEFAULT 1 CHECK (live_mode IN (0, 1)))`,
+				live_mode INTEGER NOT NULL DEFAULT 1 CHECK (live_mode IN (0, 1)),
+				activation_needs_password INTEGER NOT NULL DEFAULT 0 CHECK (activation_needs_password IN (0, 1)))`,
 			`INSERT INTO users_new SELECT * FROM users`,
 			`DROP TABLE users`,
 			`ALTER TABLE users_new RENAME TO users`,
@@ -2497,5 +2499,49 @@ func TestUpgradeToV57KeepsHistoryButRejectsUnboundReplay(t *testing.T) {
 	saved, err := pf.GetRecommendation(1)
 	if err != nil || saved == nil || saved.ResponseJSON == nil || *saved.ResponseJSON != `{"recommendation_id":1}` {
 		t.Fatalf("legacy Recommendation = %+v, %v; want the original response retained in history", saved, err)
+	}
+}
+
+func TestUpgradeAsksForAPasswordOnLinksIssuedBeforeSignupsWereBound(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "journal.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	link, err := auth.NewActionToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(string(readFile(t, goldenPath(58))) + `
+		PRAGMA user_version=58;
+		INSERT INTO users(user_id,email,email_key,display_name,status,role,created_at_ms,updated_at_ms)
+		VALUES('u1','a@example.com','a@example.com','A','pending','user',1,1);
+		INSERT INTO password_credentials(user_id,password_hash,changed_at_ms) VALUES('u1','first registrant',1);`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO account_actions(action_id,user_id,token_hash,purpose,target_email,target_email_key,created_at_ms,expires_at_ms)
+		VALUES('a1','u1',?,'verify_email','a@example.com','a@example.com',2,100)`, string(link.Hash())); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	j, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer j.Close()
+	redeem := func(m ActivateVerifiedAccount) error {
+		_, err := j.AccountActions().Redeem(t.Context(), auth.ActionVerifyEmail, string(link), 3, m)
+		return err
+	}
+	if err := redeem(ActivateVerifiedAccount{}); !errors.Is(err, ErrActivationPasswordRequired) {
+		t.Fatalf("legacy link without a password = %v, want ErrActivationPasswordRequired", err)
+	}
+	if err := redeem(ActivateVerifiedAccount{Hash: "chosen"}); err != nil {
+		t.Fatalf("legacy link with a password: %v", err)
+	}
+	if got := passwordHash(t, j, "u1"); got != "chosen" {
+		t.Errorf("activated password = %q, want the chosen one", got)
 	}
 }

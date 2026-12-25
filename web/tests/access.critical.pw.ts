@@ -64,19 +64,10 @@ test('a Plugin request started before an Account survives registration and verif
     await page.evaluate(() => JSON.stringify(history.state)),
   ).not.toContain(token)
   await accessible(page)
-  const activation = page.getByLabel('New password', { exact: true })
-  await expect(activation).toHaveValue('')
-  await activation.press('Enter')
-  await expect(page.getByRole('alert')).toBeFocused()
-  expect(verified).toEqual([])
-  await activation.fill('a new mailbox owner password')
-  await page.getByRole('button', { name: 'Verify email' }).click()
   await expect(
     page.getByRole('heading', { name: 'Email verified' }),
   ).toBeVisible()
-  expect(verified).toEqual([
-    { token, new_password: 'a new mailbox owner password' },
-  ])
+  expect(verified).toEqual([{ token }])
   await page.getByRole('link', { name: 'Continue to sign in' }).click()
   await Promise.all([
     page.waitForRequest(

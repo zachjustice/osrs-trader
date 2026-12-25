@@ -1,7 +1,9 @@
-import { useState, useSyncExternalStore } from 'react'
+import { useRef, useState, useSyncExternalStore } from 'react'
 import { z } from 'zod'
 import type { AccountSession } from '../../infrastructure/session'
 import {
+  emailedToken,
+  spendEmailedToken,
   pendingPluginContext,
   returnSearch,
 } from '../../infrastructure/navigation'
@@ -9,27 +11,66 @@ import { ActionLink, Button } from '../../ui/Button'
 import { Field } from '../../ui/Field'
 import { Notice } from '../../ui/Notice'
 import { Page } from '../../ui/Page'
+import { safeMessage } from '../../infrastructure/api'
 import { EmailedPasswordForm, useEmailedPassword } from './EmailedPasswordForm'
-import { emailSchema, useSubmission } from './submission'
+import {
+  emailSchema,
+  isUnusableLink,
+  needsPassword,
+  useSubmission,
+} from './submission'
 
-// Verification is redeemed by an explicit action: opening the page alone
-// spends nothing, and the credential never leaves memory.
+type Verification =
+  | { step: 'missing' | 'checking' | 'password' | 'accepted' | 'unusable' }
+  | { step: 'failed'; message: string }
+
 export function VerifyEmail({ session }: { session: AccountSession }) {
   const identity = useSyncExternalStore(session.subscribe, session.getSnapshot)
-  const action = useEmailedPassword('/verify-email')
-  const { token, state } = action
+  const [token] = useState(() => emailedToken('/verify-email'))
+  const [opened, setState] = useState<Verification>({
+    step: token ? 'checking' : 'missing',
+  })
+  const choice = useEmailedPassword()
+  const state: Verification = choice.outcome ? { step: choice.outcome } : opened
+  const started = useRef(false)
+
+  function verify() {
+    if (!token || started.current) return
+    // React can attach the ref twice. A single-use link gets one request,
+    // even if the first response is still in flight.
+    started.current = true
+    setState({ step: 'checking' })
+    session.verifyEmail(token).then(
+      () => {
+        spendEmailedToken()
+        setState({ step: 'accepted' })
+      },
+      (error: unknown) => {
+        if (isUnusableLink(error)) {
+          spendEmailedToken()
+          setState({ step: 'unusable' })
+        } else if (needsPassword(error)) {
+          setState({ step: 'password' })
+        } else {
+          setState({ step: 'failed', message: safeMessage(error) })
+        }
+      },
+    )
+  }
   const [authorization] = useState(pendingPluginContext)
   const connecting =
     authorization?.startsWith('/authorize?') ||
     authorization?.startsWith('/characters/confirm?') ||
     false
-  if (state === 'accepted') {
+  if (state.step === 'accepted') {
     return (
       <Page title="Email verified" eyebrow="ACCOUNT VERIFICATION">
         <Notice tone="success" focusOnMount>
-          Your email is verified and your new password is set.
+          Your account is active.
         </Notice>
-        <p className="page-intro">{continuation(authorization)}</p>
+        <p className="page-intro">
+          {continuation(authorization, choice.outcome === 'accepted')}
+        </p>
         <div className="page-actions">
           <ActionLink
             href={'/login' + returnSearch(authorization)}
@@ -46,23 +87,55 @@ export function VerifyEmail({ session }: { session: AccountSession }) {
       title="Verify your email"
       eyebrow={connecting ? 'CONNECT RUNELITE' : 'ACCOUNT VERIFICATION'}
     >
-      {state === 'ready' ? (
+      {state.step === 'checking' ? (
+        <p
+          ref={(node) => {
+            if (node) verify()
+          }}
+          role="status"
+        >
+          Verifying your email…
+        </p>
+      ) : state.step === 'password' && token ? (
         <>
-          <p className="page-intro">
-            Choose a password to activate your Account. This replaces the
-            registration password and signs out all pending sessions.
-          </p>
-          <EmailedPasswordForm action={action} session={session} />
+          <Notice focusOnMount>
+            Choose a password to activate your account. It replaces any password
+            entered at signup.
+          </Notice>
+          <EmailedPasswordForm
+            submission={choice}
+            redeem={(password, signal) =>
+              session.verifyEmail(token, password, signal)
+            }
+            action="Activate account"
+            busy="Activating…"
+          />
+        </>
+      ) : state.step === 'failed' ? (
+        <>
+          <Notice tone="error" focusOnMount>
+            {state.message}
+          </Notice>
+          <Button
+            onClick={() => {
+              started.current = false
+              verify()
+            }}
+          >
+            Try again
+          </Button>
         </>
       ) : (
         <Notice tone={token ? 'error' : 'info'} focusOnMount={!!token}>
           {token
             ? 'This verification link can’t be used. It may have expired, been replaced by a newer link or already been used.'
-            : 'Open the verification link from your email in this browser. Links expire after 24 hours.'}
+            : 'Open the link in your email to activate your account. Links expire after 24 hours.'}
         </Notice>
       )}
-      {state !== 'ready' && <ResendVerification session={session} />}
-      {!identity.user && (
+      {(state.step === 'missing' || state.step === 'unusable') && (
+        <ResendVerification session={session} />
+      )}
+      {state.step !== 'checking' && !identity.user && (
         <p className="form-followup">
           Already verified?{' '}
           <a href={'/login' + returnSearch(authorization)}>Sign in</a>
@@ -72,14 +145,16 @@ export function VerifyEmail({ session }: { session: AccountSession }) {
   )
 }
 
-function continuation(authorization: string | null) {
+function continuation(authorization: string | null, chosen: boolean) {
   if (authorization?.startsWith('/billing?purchase_context='))
     return 'Sign in to continue your Character capacity purchase.'
   if (authorization?.startsWith('/characters/confirm?'))
     return 'Sign in to confirm the Character the RuneLite Plugin found.'
   if (authorization)
     return 'Sign in to review the RuneLite connection request you started.'
-  return 'Sign in with your email address and new password.'
+  return chosen
+    ? 'Sign in with your email address and new password.'
+    : 'Sign in with your email address and the password you chose at signup.'
 }
 
 // The server answers every address alike, so the acknowledgement never says
@@ -104,9 +179,17 @@ export function ResendVerification({
   } = useSubmission<string>()
   if (sent !== undefined)
     return (
-      <Notice tone="success" focusOnMount>
-        {sent}
-      </Notice>
+      <>
+        <Notice tone="success" focusOnMount>
+          {sent}
+        </Notice>
+        {!own && (
+          <p className="form-followup">
+            Still no email? Check your spam folder or{' '}
+            <a href="/register">sign up again</a>.
+          </p>
+        )}
+      </>
     )
   return (
     <form
@@ -128,6 +211,16 @@ export function ResendVerification({
       }}
     >
       <h2>Need a new link?</h2>
+      {!own && (
+        <p className="field-help">
+          Request a link from the browser you used to sign up. If you switched
+          browsers or cleared cookies,{' '}
+          <a className="text-action" href="/register">
+            sign up again
+          </a>
+          .
+        </p>
+      )}
       {(failure || error) && (
         <Notice key={attempt} tone="error" focusOnMount>
           {failure || error}
@@ -173,8 +266,8 @@ export function VerificationRequired({
         RuneLite. Account stays available while you wait.
       </Notice>
       <p className="page-intro">
-        Open the verification link sent to <strong>{email}</strong> to set your
-        password. Then sign in again.
+        Open the verification link sent to <strong>{email}</strong> to activate
+        your account. Then sign in again.
       </p>
       <div className="page-actions">
         <Button onClick={onCheck}>I’ve verified my email</Button>

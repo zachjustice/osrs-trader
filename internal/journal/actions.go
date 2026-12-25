@@ -134,6 +134,12 @@ var ErrActionMutationUnauthorized = errors.New("journal: this account action doe
 // ErrActionMutationUnauthorized it names a caller bug.
 var ErrActionMutationIncomplete = errors.New("journal: the requested account mutation is missing a required value")
 
+// ErrActivationPasswordRequired refuses a usable verification link whose
+// Account needs a password from the mailbox owner (activation_needs_password).
+// The link stays unspent. Only its bearer can see this, so it reveals nothing
+// about an address to anyone else.
+var ErrActivationPasswordRequired = errors.New("journal: activating this account needs a new password")
+
 // actionStage names a boundary inside one of this file's transactions, for
 // actionStageHook.
 type actionStage string
@@ -544,8 +550,9 @@ func (a *AccountActions) RevokeAll(ctx context.Context, userID auth.UserID, nowM
 // cannot later restore one.
 func retireActions(ctx context.Context, conn *sql.Conn, userID auth.UserID, purpose *auth.ActionPurpose) error {
 	query := `UPDATE account_actions
-		SET expires_at_ms = created_at_ms
-		WHERE user_id = ? AND consumed_at_ms IS NULL AND expires_at_ms > created_at_ms`
+		SET expires_at_ms = created_at_ms, registration_hash = NULL, resend_key = NULL
+		WHERE user_id = ? AND consumed_at_ms IS NULL
+		  AND (expires_at_ms > created_at_ms OR resend_key IS NOT NULL OR registration_hash IS NOT NULL)`
 	args := []any{string(userID)}
 	if purpose != nil {
 		query += ` AND purpose = ?`
@@ -605,9 +612,10 @@ func (ConsumeOnly) authorizedBy(auth.ActionPurpose) bool { return true }
 
 func (ConsumeOnly) apply(context.Context, *sql.Conn, Action, int64) error { return nil }
 
-// ActivateVerifiedAccount establishes the password the mailbox owner chose
-// with their proof. The initial registrant may be a different person, so no
-// pending credential or recovery link can survive this transition.
+// ActivateVerifiedAccount installs Hash when the mailbox owner chose a
+// password with their proof. Without one it keeps the signup password, or
+// installs the one this link's repeat signup submitted, unless competing
+// signups make a chosen password mandatory.
 type ActivateVerifiedAccount struct {
 	Hash auth.EncodedHash
 }
@@ -619,9 +627,6 @@ func (ActivateVerifiedAccount) authorizedBy(purpose auth.ActionPurpose) bool {
 func (m ActivateVerifiedAccount) apply(ctx context.Context, conn *sql.Conn, action Action, nowMs int64) error {
 	if action.Target == nil {
 		return fmt.Errorf("%w: no verified address", ErrActionMutationIncomplete)
-	}
-	if m.Hash == "" {
-		return fmt.Errorf("%w: no activation password hash", ErrActionMutationIncomplete)
 	}
 	result, err := conn.ExecContext(ctx, `UPDATE users
 		SET status = ?, email_verified_at_ms = ?, updated_at_ms = ?
@@ -635,8 +640,25 @@ func (m ActivateVerifiedAccount) apply(ctx context.Context, conn *sql.Conn, acti
 	if err := requireOneRow(result, "journal: activate verified account"); err != nil {
 		return err
 	}
-	if err := storeActionPassword(ctx, conn, action.UserID, m.Hash, nowMs); err != nil {
-		return err
+	hash := m.Hash
+	if hash == "" {
+		var needsPassword bool
+		if err := conn.QueryRowContext(ctx, `SELECT COALESCE(a.registration_hash, ''), u.activation_needs_password
+			FROM account_actions a JOIN users u ON u.user_id = a.user_id WHERE a.action_id = ?`,
+			action.ID).Scan(&hash, &needsPassword); err != nil {
+			return fmt.Errorf("journal: read registration credential: %w", err)
+		}
+		if needsPassword {
+			return ErrActivationPasswordRequired
+		}
+	}
+	if hash != "" {
+		if err := storeActionPassword(ctx, conn, action.UserID, hash, nowMs); err != nil {
+			return err
+		}
+	}
+	if _, err := conn.ExecContext(ctx, `UPDATE account_actions SET registration_hash = NULL, resend_key = NULL WHERE action_id = ?`, action.ID); err != nil {
+		return fmt.Errorf("journal: clear registration credential: %w", err)
 	}
 	revoked, err := revokeAccountAccess(ctx, conn, action.UserID, nowMs)
 	if err != nil {

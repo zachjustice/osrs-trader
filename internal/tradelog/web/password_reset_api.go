@@ -204,22 +204,10 @@ func (s *Server) handleResetPassword(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// Activation and password reset both require an emailed proof and a newly
-// chosen password. Bound the request and decode both strings strictly before
+// Bound the request and decode both strings strictly before
 // spending an Argon2id slot, outside the write transaction.
 func (s *Server) preparePasswordAction(w http.ResponseWriter, r *http.Request) (string, auth.EncodedHash, bool) {
-	if !hasJSONContentType(r) {
-		writeErrorCode(w, http.StatusUnsupportedMediaType, "unsupported_media_type", "Content-Type must be application/json.")
-		return "", "", false
-	}
-
-	clientAddr, ok := s.security.resolveClientAddr(r.RemoteAddr, r.Header.Get("X-Forwarded-For"))
-	if !ok {
-		writeErrorCode(w, http.StatusBadRequest, "invalid_forwarding", "Request forwarding information is malformed.")
-		return "", "", false
-	}
-	if res := s.limits.actionRedeem.Take(clientAddr.String(), time.Now()); !res.Allowed {
-		writeRetryAfter(w, res.RetryAfter)
+	if !s.allowActionRedemption(w, r) {
 		return "", "", false
 	}
 
@@ -234,24 +222,49 @@ func (s *Server) preparePasswordAction(w http.ResponseWriter, r *http.Request) (
 		writeError(w, http.StatusUnprocessableEntity, passwordResetBodyMalformedDetail)
 		return "", "", false
 	}
-	if err := auth.ValidatePassword(newPassword); err != nil {
-		writeError(w, http.StatusUnprocessableEntity, newPasswordErrorDetail(err))
-		return "", "", false
-	}
-	if _, err := auth.ParseActionToken(tokenStr); err != nil {
-		writeErrorCode(w, http.StatusUnprocessableEntity, "invalid_action", invalidActionDetail)
-		return "", "", false
-	}
+	newHash, ok := s.hashActionPassword(w, tokenStr, newPassword)
+	return tokenStr, newHash, ok
+}
 
-	newHash, err := auth.HashPassword([]byte(newPassword))
+// hashActionPassword spends an Argon2id slot only on an acceptable password
+// submitted with a well-formed token.
+func (s *Server) hashActionPassword(w http.ResponseWriter, token, password string) (auth.EncodedHash, bool) {
+	if err := auth.ValidatePassword(password); err != nil {
+		writeError(w, http.StatusUnprocessableEntity, newPasswordErrorDetail(err))
+		return "", false
+	}
+	if _, err := auth.ParseActionToken(token); err != nil {
+		writeErrorCode(w, http.StatusUnprocessableEntity, "invalid_action", invalidActionDetail)
+		return "", false
+	}
+	hash, err := auth.HashPassword([]byte(password))
 	if err != nil {
 		if errors.Is(err, auth.ErrPasswordHashBusy) {
 			writeRetryAfter(w, time.Second)
-			return "", "", false
+			return "", false
 		}
 		s.logger.Printf("flip web: hash password for emailed action: %v", err)
 		writeError(w, http.StatusInternalServerError, "could not set password")
-		return "", "", false
+		return "", false
 	}
-	return tokenStr, newHash, true
+	return hash, true
+}
+
+func (s *Server) allowActionRedemption(w http.ResponseWriter, r *http.Request) bool {
+	if !hasJSONContentType(r) {
+		writeErrorCode(w, http.StatusUnsupportedMediaType, "unsupported_media_type", "Content-Type must be application/json.")
+		return false
+	}
+
+	clientAddr, ok := s.security.resolveClientAddr(r.RemoteAddr, r.Header.Get("X-Forwarded-For"))
+	if !ok {
+		writeErrorCode(w, http.StatusBadRequest, "invalid_forwarding", "Request forwarding information is malformed.")
+		return false
+	}
+	if res := s.limits.actionRedeem.Take(clientAddr.String(), time.Now()); !res.Allowed {
+		writeRetryAfter(w, res.RetryAfter)
+		return false
+	}
+
+	return true
 }

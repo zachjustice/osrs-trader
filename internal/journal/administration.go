@@ -8,12 +8,14 @@ import (
 	"fmt"
 	"net/url"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"modernc.org/sqlite"
 
+	"github.com/zachjustice/quality-flipping-algorithm/internal/accounts"
 	"github.com/zachjustice/quality-flipping-algorithm/internal/auth"
 )
 
@@ -265,8 +267,10 @@ func cleanupAuthentication(ctx context.Context, conn *sql.Conn, nowMs int64, app
 	}{
 		{"security_events", "occurred_at_ms < ?1", nowMs - 90*86_400_000},
 		// A refused replacement can still connect an earlier delivered link
-		// to one awaiting delivery. Collect expired chains oldest first.
-		{"account_actions", `expires_at_ms <= ?1 AND NOT EXISTS (
+		// to one awaiting delivery. Collect expired chains oldest first. A
+		// signup's resend key outlives its link.
+		{"account_actions", `expires_at_ms <= ?1 AND (resend_key IS NULL OR created_at_ms <= ?1 - ` +
+			strconv.FormatInt(accounts.SignupResendWindow.Milliseconds(), 10) + `) AND NOT EXISTS (
 			SELECT 1 FROM account_actions earlier
 			WHERE earlier.user_id = account_actions.user_id AND earlier.purpose = account_actions.purpose
 				AND earlier.superseded_by_action_id = account_actions.action_id)`, nowMs},

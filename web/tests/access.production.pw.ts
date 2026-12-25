@@ -10,7 +10,6 @@ import { activateAndSignIn, mailedLink, pluginRequest } from './qa'
 // one registration, one reset and one email change.
 const email = 'access-production@example.com'
 const changed = 'access-production-new@example.com'
-const temporary = 'temporary registration password'
 const first = 'first production access password'
 const second = 'second production access password'
 const device = 'RuneLite (production access journey)'
@@ -152,7 +151,7 @@ test('a Plugin connection, recovery and return destinations survive the real Acc
       await expect(page.getByRole('alert')).toBeFocused()
       await page.getByLabel('Display name').fill('Access Journey')
       await page.getByLabel('Email address').fill(email)
-      await page.getByLabel('Password', { exact: true }).fill(temporary)
+      await page.getByLabel('Password', { exact: true }).fill(first)
       await page.getByRole('button', { name: 'Create Account' }).click()
       await page.getByRole('link', { name: 'Go to sign in' }).click()
       await expect(page).toHaveURL(
@@ -162,7 +161,7 @@ test('a Plugin connection, recovery and return destinations survive the real Acc
     })
 
     await test.step('a pending Account resumes the request and keeps Account access', async () => {
-      await signIn(page, email, temporary)
+      await signIn(page, email, first)
       await expect(page).toHaveURL('/authorize?request_id=' + handle)
       await expect(heading(page, 'Verify your email')).toBeVisible()
       await expect(page.getByRole('main')).toContainText(email)
