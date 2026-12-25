@@ -411,8 +411,8 @@ operator-controlled Account:
    address bar must show no certificate warning. Sign in, open a personal page
    such as History, then sign out. Chrome's DevTools Security panel should
    show TLS 1.3, `X25519MLKEM768` and ECDSA.
-2. **RuneLite linking.** With the Plugin's **Server address** set to
-   `https://HOST`, press **Connect**, approve in the browser and confirm the
+2. **RuneLite linking.** For production, press **Connect**, approve in the
+   browser and confirm the
    Sidebar reads personal data and a new entry appears under Linked devices
    (`/account/devices`). Close and reopen RuneLite: it reconnects without
    approval. Then revoke that Linked device and confirm the Plugin shows
@@ -538,8 +538,8 @@ requests show the runtime's ClientHello:
    ```
 
    `X25519MLKEM768` is hybrid. `x25519`, `secp256r1` and the other groups are
-   classical. To see the handshake with `flip`, set the Plugin's Server address
-   before step 3 and press Connect. You do not need to approve.
+   classical. To see the production handshake with `flip`, press Connect in
+   the Plugin. You do not need to approve.
 5. Delete `~/runelite-tls.log`. Record the runtime version, taken from the
    [JRE check](local-https-runelite.md#identify-runelites-process-and-actual-jvm-home-operator-step)
    (`"$JRE/bin/java" -version`).

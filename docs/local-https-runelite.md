@@ -11,7 +11,7 @@ it opens, where an agent cannot act.
 ## 1. Pick one hostname
 
 The hostname must be identical in the certificate's subject alternative name
-(SAN), `FLIP_WEB_ORIGIN`, `FLIP_MAIL_ORIGIN` and the Plugin's Server address.
+(SAN), `FLIP_WEB_ORIGIN`, `FLIP_MAIL_ORIGIN` and the origin in the development Plugin build.
 The examples use `localhost` and port `8443`; a custom name (for example
 `flip.home.lan`) also needs an `/etc/hosts` entry or DNS. An IP address works
 only if it is in the SAN as `IP:`.
@@ -218,14 +218,12 @@ automate this; modifying a trust store is the operator's decision. To rehearse
 without touching RuneLite, import into a copy (`cp cacerts /tmp/cacerts-copy`)
 and use it with a test client, as in step 6.
 
-## 5. Point the Plugin at the origin (*operator step*)
+## 5. Build the Plugin for the local origin
 
-In RuneLite's QFA settings set **Server address** to exactly
-`https://localhost:8443` (the `serverOrigin` setting; scheme, host and port
-only, no path or credentials, and plain `http` is accepted only for
-`127.0.0.1`/`[::1]`). Restart RuneLite after the keystore import so the JVM
-re-reads it. Confirm the browser-trust check in step 4 has passed, then use the
-Plugin's Connect flow.
+In a local checkout, set `QfaPlugin.SERVER_ORIGIN` to `https://localhost:8443`
+and run `./gradlew runClient` from `runelite-plugin` with the trusted JVM.
+Keep this source change local. Confirm the browser-trust check in step 4 has
+passed, then use the development Plugin's Connect flow.
 
 After the first approval, closing and reopening RuneLite reconnects silently
 for up to 30 days without use (90 days at most after the approval). One case is
@@ -281,8 +279,8 @@ checks the store's contents, not which JVM RuneLite uses; step 4 does that.)
 | Symptom | Cause | Fix |
 | --- | --- | --- |
 | `PKIX path building failed … unable to find valid certification path` (Java), `unable to get local issuer certificate` (curl) | The client does not trust the CA: not imported into **RuneLite's** JVM, or RuneLite not restarted or its JRE was replaced | Re-identify the JVM, re-import, restart |
-| `No subject alternative names matching …` (Java), `no alternative certificate subject name matches target` (curl) | Hostname in the Server address is not in the certificate SAN (for instance `127.0.0.1` against a `DNS:localhost` cert) | Use the SAN name, or re-issue with the right SAN |
-| `Request does not match this deployment's canonical origin.` (`origin_mismatch`) | TLS works but the Host/scheme/port differs from `FLIP_WEB_ORIGIN` | Make the Server address and `FLIP_WEB_ORIGIN` identical |
+| `No subject alternative names matching …` (Java), `no alternative certificate subject name matches target` (curl) | Hostname in the Plugin build’s origin is not in the certificate SAN (for instance `127.0.0.1` against a `DNS:localhost` cert) | Use the SAN name, or re-issue with the right SAN |
+| `Request does not match this deployment's canonical origin.` (`origin_mismatch`) | TLS works but the Host/scheme/port differs from `FLIP_WEB_ORIGIN` | Make the Plugin build’s origin and `FLIP_WEB_ORIGIN` identical |
 | `invalid deployment configuration for FLIP_WEB_TLS_CERT_FILE/FLIP_WEB_TLS_KEY_FILE: could not load as a matching certificate/key pair` | Wrong path, wrong file (e.g. `ca.key`), or key not for this cert | Point both at `server.pem` and its `server.key` |
 | `bind: address already in use` | Another listener on the port | Free it or change `FLIP_WEB_ADDR` and the origin together |
 | Expired certificate | `server.pem` (397 days) or CA (825) expired | Re-issue |

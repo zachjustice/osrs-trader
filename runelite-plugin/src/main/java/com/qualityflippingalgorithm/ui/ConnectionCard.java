@@ -261,7 +261,7 @@ public final class ConnectionCard extends JPanel
 			case DISCONNECTED:
 				if (view.origin() == null)
 				{
-					return content("Not connected", "Set the Server address in the plugin settings, then connect.",
+					return content("Not connected", "The connection is unavailable. Restart the plugin and try again.",
 						view, List.of());
 				}
 				return content("Not connected", outcomeOr(view,
@@ -291,7 +291,7 @@ public final class ConnectionCard extends JPanel
 				if (view.outcome() == SessionView.Outcome.INCOMPATIBLE_SERVER)
 				{
 					return content("Server refused the renewal",
-						"The server did not accept the renewal request. Check the Server address in the settings. Check that the plugin and the server versions match. The saved connection is kept.",
+						"The server did not accept the renewal request. Check that your plugin is up to date. The saved connection is kept.",
 						view, List.of(Action.CHECK_AGAIN, Action.LOG_OUT));
 				}
 				if (view.outcome() == SessionView.Outcome.AUTHENTICATION_FAILED)
