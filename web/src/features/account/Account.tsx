@@ -1,3 +1,4 @@
+import { PolicyLinks } from '../../ui/PolicyLinks'
 import { useQuery } from '@tanstack/react-query'
 import { useCallback, useRef, useState } from 'react'
 import { z } from 'zod'
@@ -1333,12 +1334,11 @@ export function Account({
           <p className="field-help">
             Email{' '}
             <a href="mailto:contact@zachjustice.dev">contact@zachjustice.dev</a>{' '}
-            from {user.email}. Requests are handled by hand and may need you to
-            confirm that you own this Account. Never send your password or a
-            link from one of our emails.
+            from {user.email}. We may ask you to confirm that you own this
+            Account. Never send your password or a link from one of our emails.
           </p>
           <p className="field-help">
-            <a href="/#account-requests">How Account requests work</a>
+            <a href="/#account-requests">Account Requests</a> · <PolicyLinks />
           </p>
         </section>
       </div>

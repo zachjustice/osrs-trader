@@ -125,8 +125,23 @@ test('Home works through the compiled HTTPS deployment', async ({
     pricing.getByRole('link', { name: 'Choose membership' }),
   ).toHaveAttribute('href', '/billing')
   const install = page.locator('#install')
-  await expect(install.getByRole('link')).toHaveCount(0)
+  await expect(
+    install.locator('a[href]:not([href="/terms"]):not([href="/privacy"])'),
+  ).toHaveCount(0)
   await expect(page.locator('#help')).toBeVisible()
+  const footer = page.getByRole('contentinfo')
+  for (const name of ['Terms of Service', 'Privacy Notice']) {
+    await footer.getByRole('link', { name }).click()
+    const heading = page.getByRole('heading', { level: 1, name })
+    await expect(heading).toBeVisible()
+    await page.reload()
+    await expect(heading).toBeVisible()
+    expect(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth <= window.innerWidth,
+      ),
+    ).toBe(true)
+  }
   expect(errors).toEqual([])
 })
 

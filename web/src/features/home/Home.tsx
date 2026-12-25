@@ -1,3 +1,4 @@
+import { PolicyLinks } from '../../ui/PolicyLinks'
 import type { ReactNode } from 'react'
 import { OpportunityShowcase } from './OpportunityShowcase'
 
@@ -60,9 +61,9 @@ const questions: { id?: string; question: string; answer: ReactNode }[] = [
         <p>
           Email <a href={'mailto:' + supportAddress}>{supportAddress}</a> from
           the email address registered to your Account and say whether you want
-          the Account deleted or a copy of your personal data. Requests are
-          handled by hand and take time. We may ask you to confirm that you own
-          the Account before we change or send anything.
+          the Account deleted or a full export of your personal data. We may ask
+          you to confirm that you own the Account before we change or send
+          anything.
         </p>
         <p>
           Deleting your Account ends any remaining Paid access, and any
@@ -175,6 +176,9 @@ export function Home() {
           so there is no install link here. One will be added when an official
           distribution is confirmed.
         </div>
+        <p>
+          Before setup, read the <PolicyLinks />.
+        </p>
         <h3>How it is installed today</h3>
         <ol className="list-decimal pl-6 grid gap-2 text-sm">
           <li>

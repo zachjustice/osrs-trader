@@ -235,7 +235,12 @@ it('does not offer an install link without a confirmed distribution', async () =
   await renderHome('me_anonymous')
   const install = document.getElementById('install')
   if (!install) throw new Error('missing install section')
-  expect(within(install).queryAllByRole('link')).toHaveLength(0)
+  expect(
+    within(install)
+      .getAllByRole('link')
+      .map((link) => link.getAttribute('href'))
+      .sort(),
+  ).toEqual(['/privacy', '/terms'])
 })
 
 async function renderAt(path: string, fixture: 'me' | 'me_anonymous') {
