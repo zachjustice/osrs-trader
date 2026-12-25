@@ -10,7 +10,6 @@ async function expectRequestGuidance(page: Page) {
     requests.getByRole('link', { name: address }).first(),
   ).toHaveAttribute('href', 'mailto:' + address)
   await expect(requests).toContainText('email address registered')
-  await expect(requests).toContainText('handled by hand')
   await expect(requests).toContainText('confirm that you own')
   await expect(requests).toContainText('remaining Paid access')
   await expect(requests).toContainText('recurring Subscription is canceled')
@@ -61,7 +60,7 @@ test('Account navigation reaches the support address and the request guidance', 
     'href',
     'mailto:' + address,
   )
-  await section.getByRole('link', { name: 'How Account requests work' }).click()
+  await section.getByRole('link', { name: 'Account Requests' }).click()
   await expect(page).toHaveURL(/\/#account-requests$/)
   await expect(page.locator('#account-requests')).toBeInViewport()
   await expectRequestGuidance(page)

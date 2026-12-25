@@ -178,7 +178,7 @@ export function Register({
           <a href="/privacy" target="_blank" rel="noopener noreferrer">
             Privacy Notice
           </a>{' '}
-          to learn how we use your trades to improve recommendations.
+          to learn how we use and protect your data.
         </p>
         <Button type="submit" pending={pending}>
           {pending ? 'Creating Account…' : 'Create Account'}
