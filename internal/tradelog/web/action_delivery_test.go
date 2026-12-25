@@ -84,9 +84,9 @@ func assertSamePublicReply(t *testing.T, existing, unknown *httptest.ResponseRec
 	headers := func(rr *httptest.ResponseRecorder) http.Header {
 		h := rr.Result().Header.Clone()
 		for i, line := range h["Set-Cookie"] {
-			if strings.HasPrefix(line, signupCookie+"=") {
+			if strings.HasPrefix(line, signupCookiePrefix) {
 				_, attrs, _ := strings.Cut(line, ";")
-				h["Set-Cookie"][i] = signupCookie + "=;" + attrs
+				h["Set-Cookie"][i] = signupCookiePrefix + "=;" + attrs
 			}
 		}
 		return h
@@ -516,5 +516,31 @@ func TestSignupBrowserCanResendAfterRegistrationDeliveryFails(t *testing.T) {
 	}
 	if got := verifyEmail(t, s, tokenFrom(t, delivered[1].Link)); got.Code != http.StatusOK {
 		t.Fatalf("verify replacement = %d", got.Code)
+	}
+}
+
+func TestConcurrentFirstSignupsRetainBothResends(t *testing.T) {
+	s, sink := mailServer(t)
+	browser := newAuthClient(t, s)
+	addresses := []string{registerNewAddress, "another@example.com"}
+	// Both tabs submit before either receives a signup cookie. Apply the
+	// responses to the shared jar in a deterministic order.
+	for _, address := range addresses {
+		tab := newAuthClient(t, s)
+		rr := tab.postJSONCSRF("/api/auth/register", registerBody(address, registerPassword, "Signup"))
+		if rr.Code != http.StatusAccepted {
+			t.Fatalf("register = %d", rr.Code)
+		}
+		for _, cookie := range rr.Result().Cookies() {
+			browser.cookies[cookie.Name] = cookie
+		}
+	}
+	for _, address := range addresses {
+		before := len(sink.Messages())
+		rr := browser.postJSONCSRF("/api/auth/email/verification", verificationBody(address))
+		delivered := sink.Messages()
+		if rr.Code != http.StatusAccepted || len(delivered) != before+1 || delivered[before].To != address {
+			t.Errorf("missing resend for %s, status %d", address, rr.Code)
+		}
 	}
 }

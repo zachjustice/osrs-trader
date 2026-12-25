@@ -286,10 +286,13 @@ func requestVerificationOnConn(ctx context.Context, conn *sql.Conn, emailKey str
 	// original browser can still request a fresh one for its own password.
 	// Account-wide revocation clears the resend key itself.
 	var hash auth.EncodedHash
-	matched := false
-	// A browser may submit several passwords for one address. Use its
-	// latest registration, breaking millisecond ties by insertion order.
-	if requester.ResendKey != "" {
+	// A matching Principal confirms the current pending password even
+	// when the browser also carries a later signup attempt.
+	if string(requester.UserID) != existingID {
+		if requester.ResendKey == "" {
+			return Registration{Outcome: RegistrationIgnored}, nil
+		}
+		// Use the browser's latest signup, breaking ties by insertion order.
 		err = conn.QueryRowContext(ctx, `SELECT COALESCE(registration_hash, '') FROM account_actions
 			WHERE user_id = ? AND purpose = 'verify_email' AND target_email_key = ?
 			AND resend_key = ? AND consumed_at_ms IS NULL
@@ -297,13 +300,12 @@ func requestVerificationOnConn(ctx context.Context, conn *sql.Conn, emailKey str
 			ORDER BY created_at_ms DESC, rowid DESC LIMIT 1`,
 			existingID, emailKey, string(requester.ResendKey),
 			nowMS-accounts.SignupResendWindow.Milliseconds(), nowMS).Scan(&hash)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		if errors.Is(err, sql.ErrNoRows) {
+			return Registration{Outcome: RegistrationIgnored}, nil
+		}
+		if err != nil {
 			return Registration{}, fmt.Errorf("journal: find registration credential: %w", err)
 		}
-		matched = err == nil
-	}
-	if !matched && string(requester.UserID) != existingID {
-		return Registration{Outcome: RegistrationIgnored}, nil
 	}
 	return resendVerification(ctx, conn, auth.UserID(existingID),
 		auth.NormalizedEmail{Display: existingEmail, Key: emailKey}, nowMS, SourceVerificationRequest, hash, "")

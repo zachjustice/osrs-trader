@@ -4,6 +4,9 @@ package web
 // before looking up the address, even when no verification can follow.
 
 import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -54,10 +57,18 @@ const maxRegisterBodyBytes = 16 << 10
 
 const registerBodyMalformedDetail = `Body must be exactly {"email":string,"password":string,"display_name":string}.`
 
-const signupCookie = "__Host-flip_signup"
+const signupCookiePrefix = "__Host-flip_signup_"
 
-func signupBrowserToken(r *http.Request) auth.ActionToken {
-	cookie, err := r.Cookie(signupCookie)
+// Separate cookie names let simultaneous first signups coexist. Keep the
+// normalized address out of the cookie header.
+func (s *Server) signupCookieName(emailKey string) string {
+	mac := hmac.New(sha256.New, s.security.CSRFKey)
+	mac.Write([]byte("signup-cookie\x00" + emailKey))
+	return signupCookiePrefix + base64.RawURLEncoding.EncodeToString(mac.Sum(nil)[:16])
+}
+
+func signupBrowserToken(r *http.Request, name string) auth.ActionToken {
+	cookie, err := r.Cookie(name)
 	if err != nil {
 		return ""
 	}
@@ -168,8 +179,8 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "could not complete registration")
 		return
 	}
-	// Refresh the browser cookie without displacing earlier signups.
-	resend := signupBrowserToken(r)
+	cookieName := s.signupCookieName(valid.Email.Key)
+	resend := signupBrowserToken(r, cookieName)
 	if resend == "" {
 		resend, err = auth.NewActionToken()
 		if err != nil {
@@ -186,7 +197,7 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 	}
 	// Every accepted submission gets the same cookie shape. It can only
 	// request a replacement email, never redeem a link or create a session.
-	http.SetCookie(w, &http.Cookie{Name: signupCookie, Value: string(resend), Secure: true,
+	http.SetCookie(w, &http.Cookie{Name: cookieName, Value: string(resend), Secure: true,
 		HttpOnly: true, Path: "/", SameSite: http.SameSiteLaxMode, MaxAge: int(accounts.SignupResendWindow / time.Second)})
 	if registration.Verification != nil {
 		s.queueMail(j, mailJob{issued: registration.Verification, to: registration.Address})

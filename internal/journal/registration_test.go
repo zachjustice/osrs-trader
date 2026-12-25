@@ -668,3 +668,30 @@ func TestRequestVerificationRefusesACallerBug(t *testing.T) {
 		t.Errorf("a negative clock reading = %v, want ErrActionTimeOutOfRange", err)
 	}
 }
+
+func TestSignedInResendKeepsPendingPassword(t *testing.T) {
+	j := newTestJournal(t)
+	ctx := t.Context()
+	first := registrationWrite(t, "owner@example.com", "Owner", 1000)
+	first.ResendKey = "browser"
+	if _, err := j.Accounts().Register(ctx, first); err != nil {
+		t.Fatal(err)
+	}
+	retry := first
+	retry.Hash, retry.NowMS = "second", 2000
+	if _, err := j.Accounts().Register(ctx, retry); err != nil {
+		t.Fatal(err)
+	}
+	requester := VerificationRequester{UserID: first.UserID, ResendKey: first.ResendKey}
+	resent, err := j.Accounts().RequestVerification(ctx, first.Email.Key, requester, 3000)
+	if err != nil || resent.Verification == nil {
+		t.Fatalf("expected signed-in resend, err = %v", err)
+	}
+	if _, err := j.AccountActions().Redeem(ctx, auth.ActionVerifyEmail, string(resent.Verification.Token), 4000, ActivateVerifiedAccount{}); err != nil {
+		t.Fatal(err)
+	}
+	credential, err := j.Accounts().LookupCredentialByUserID(first.UserID)
+	if err != nil || credential == nil || credential.Hash != first.Hash {
+		t.Fatalf("signed-in resend failed to preserve the pending password, err = %v", err)
+	}
+}
