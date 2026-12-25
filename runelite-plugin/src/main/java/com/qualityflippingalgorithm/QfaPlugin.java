@@ -147,8 +147,6 @@ public class QfaPlugin extends Plugin
 	// highlighters need a successful tax rules response before they can render.
 	private static final int TAX_CONFIG_POLL_SECONDS = 60;
 
-	private static final ServerOrigin SERVER_ORIGIN = ServerOrigin.parse("https://qfaplugin.online");
-
 	private static final String WIKI_ITEM_URL_PREFIX = "https://prices.runescape.wiki/osrs/item/";
 
 	static final int NO_ITEM = -1;
@@ -170,6 +168,12 @@ public class QfaPlugin extends Plugin
 	// this property; a released plugin never has it, so the F9 widget dump
 	// below is unreachable for end users.
 	private static final boolean DEV_BUILD = Boolean.getBoolean("qfa.devBuild");
+
+	// A released plugin always talks to production. Only the dev client
+	// (`./gradlew runClient -PserverOrigin=...`) may name a local server.
+	// Declared after DEV_BUILD, which it reads during class initialization.
+	static final ServerOrigin SERVER_ORIGIN = ServerOrigin.parse(
+		DEV_BUILD ? System.getProperty("qfa.serverOrigin", "https://qfaplugin.online") : "https://qfaplugin.online");
 
 	private static final int VARC_CHATBOX_STATE_NUMERIC_PROMPT = 7;
 	// The GE price prompt reports 30 since a client update (live-captured via
@@ -369,7 +373,7 @@ public class QfaPlugin extends Plugin
 	private boolean repaintSearchSuggestionNextTick;
 	private final Object taxConfigLock = new Object();
 	// Guarded by taxConfigLock; taxConfigCache mirrors its rules.
-	private TaxRules taxRules = TaxRules.INITIAL.forOrigin(SERVER_ORIGIN.toString());
+	private TaxRules taxRules = TaxRules.INITIAL;
 	private volatile StatsWindow statsWindow = StatsWindow.W1;
 
 	// The round trip every request is priced under, in minutes. Written on
@@ -624,6 +628,8 @@ public class QfaPlugin extends Plugin
 		Filepath directory = getPluginDirectory();
 		evidenceRoot = directory.joinSegment("offers");
 		sessionStartMs = System.currentTimeMillis();
+		// The removed Server address setting; nothing reads it any more.
+		configManager.unsetConfiguration(QfaConfig.GROUP, "serverOrigin");
 		initializeSidebar();
 		offerTracker.configureAuthenticated(evidenceRoot);
 		startPluginSession(directory.joinSegment("connections"));
@@ -711,7 +717,7 @@ public class QfaPlugin extends Plugin
 		startPersonalPortfolio();
 		startCharacterDetector();
 		installSessionActions();
-		pluginSession.configure(SERVER_ORIGIN.toString());
+		pluginSession.configure(SERVER_ORIGIN);
 	}
 
 	/** Connects the connection card's buttons to the Plugin session and the Browser. */

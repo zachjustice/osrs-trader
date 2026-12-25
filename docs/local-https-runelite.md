@@ -218,12 +218,14 @@ automate this; modifying a trust store is the operator's decision. To rehearse
 without touching RuneLite, import into a copy (`cp cacerts /tmp/cacerts-copy`)
 and use it with a test client, as in step 6.
 
-## 5. Build the Plugin for the local origin
+## 5. Run the development Plugin against the local origin
 
-In a local checkout, set `QfaPlugin.SERVER_ORIGIN` to `https://localhost:8443`
-and run `./gradlew runClient` from `runelite-plugin` with the trusted JVM.
-Keep this source change local. Confirm the browser-trust check in step 4 has
-passed, then use the development Plugin's Connect flow.
+From `runelite-plugin`, run
+`./gradlew runClient -PserverOrigin=https://localhost:8443`. The development
+client runs on Gradle's JDK, so that JDK's trust store must hold the CA, as in
+step 4. Released builds ignore `serverOrigin` and always use production.
+Confirm the browser-trust check in step 4 has passed, then use the development
+Plugin's Connect flow.
 
 After the first approval, closing and reopening RuneLite reconnects silently
 for up to 30 days without use (90 days at most after the approval). One case is

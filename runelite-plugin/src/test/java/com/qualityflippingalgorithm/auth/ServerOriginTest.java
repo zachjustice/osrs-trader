@@ -68,16 +68,6 @@ public class ServerOriginTest
 	}
 
 	@Test
-	public void anEmptySettingIsNoOrigin()
-	{
-		assertTrue(ServerOrigin.isUnset(null));
-		assertTrue(ServerOrigin.isUnset(""));
-		assertTrue(ServerOrigin.isUnset("   "));
-		assertFalse(ServerOrigin.isUnset("https://flip.example"));
-		assertFalse(ServerOrigin.isUnset("not a url"));
-	}
-
-	@Test
 	public void sameOriginComparesSchemeHostAndEffectivePortOnly()
 	{
 		ServerOrigin origin = ServerOrigin.parse("https://flip.example");

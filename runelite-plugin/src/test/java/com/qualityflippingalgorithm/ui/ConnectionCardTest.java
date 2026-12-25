@@ -34,7 +34,7 @@ public class ConnectionCardTest
 	private static final String OLD_DEVICE = "0b9e5d1c-3f2a-4c7d-8e61-5a4b3c2d1e0f";
 
 	@Test
-	public void withoutAServerTheCardHasNoActions()
+	public void beforeTheSessionHasAnOriginTheCardHasNoActions()
 	{
 		Content content = ConnectionCard.describe(SessionViews.noOrigin());
 		assertTrue(content.visible);
@@ -197,21 +197,21 @@ public class ConnectionCardTest
 		CharacterDetection assigned = detection("character-detection-response.json");
 		SwingUtilities.invokeAndWait(() -> {
 			ConnectionCard card = new ConnectionCard();
-			String error = "Check <server> & port. Try again.";
-			SessionView invalid = SessionViews.invalid(error);
-			card.show(invalid);
+			String problem = "Read denied <home> & private directory";
+			card.show(SessionViews.storageFailed(Phase.UNREACHABLE, problem));
 			JLabel body = SidebarFixture.visible(card, JLabel.class).stream()
-				.filter(label -> error.equals(label.getAccessibleContext().getAccessibleName()))
-				.findFirst().orElseThrow(() -> new AssertionError("the address error is literal text"));
+				.filter(label -> label.getAccessibleContext().getAccessibleName() != null
+					&& label.getAccessibleContext().getAccessibleName().startsWith(problem))
+				.findFirst().orElseThrow(() -> new AssertionError("the storage problem is literal text"));
 			List<SessionView> snapshots = List.of(
-				invalid, SessionViews.noOrigin(),
+				SessionViews.noOrigin(),
 				SessionViews.awaiting(null), SessionViews.awaiting("https://flip.example/approve"),
 				SessionViews.of(Phase.FINISHING, Outcome.NONE), SessionViews.of(Phase.RESUMING, Outcome.NONE),
 				SessionViews.of(Phase.UNREACHABLE, Outcome.NONE),
 				SessionViews.of(Phase.UNREACHABLE, Outcome.PROTOCOL_FAILED),
 				SessionViews.of(Phase.UNREACHABLE, Outcome.INCOMPATIBLE_SERVER),
 				SessionViews.of(Phase.UNREACHABLE, Outcome.AUTHENTICATION_FAILED),
-				SessionViews.storageFailed(Phase.UNREACHABLE, "Read denied <home> & private directory"),
+				SessionViews.storageFailed(Phase.UNREACHABLE, problem),
 				SessionViews.storageFailed(Phase.CONNECTED, "Write denied"),
 				SessionViews.bound(Phase.CONNECTED, "Op", AccountStatus.ACTIVE, DEVICE, null),
 				SessionViews.bound(Phase.DEVICE_CHANGED, "Op", AccountStatus.ACTIVE, DEVICE, OLD_DEVICE),
@@ -483,7 +483,7 @@ public class ConnectionCardTest
 		CharacterDetection assigned = detection("character-detection-response.json");
 		for (Phase phase : Phase.values())
 		{
-			if (phase == Phase.CONNECTED || phase == Phase.INVALID_ORIGIN)
+			if (phase == Phase.CONNECTED)
 			{
 				continue;
 			}

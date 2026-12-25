@@ -162,7 +162,6 @@ public final class PluginSession
 	private final BrowserAuthorization authorization;
 
 	private ServerOrigin origin;
-	private String originError;
 	private SessionView.Phase phase = SessionView.Phase.DISCONNECTED;
 	private SessionView.Outcome outcome = SessionView.Outcome.NONE;
 	private long generation;
@@ -256,12 +255,17 @@ public final class PluginSession
 			status -> parts.work.execute(() -> onStatus(status)));
 	}
 
-	// -- operator actions (EDT or config thread; the work runs on `work`) ----
+	// -- operator actions (any thread; the work runs on `work`) --------------
 
-	/** Applies the server-origin setting: empty leaves the session disconnected, anything else must be an accepted origin. */
-	public void configure(String rawOrigin)
+	/**
+	 * Binds the session to {@code origin} and resumes its saved connection, if
+	 * any. A different origin drops the current binding first; the plugin calls
+	 * this once at startup, and tests use it to switch servers.
+	 */
+	public void configure(ServerOrigin origin)
 	{
-		parts.work.execute(() -> applyOrigin(rawOrigin));
+		Objects.requireNonNull(origin, "origin");
+		parts.work.execute(() -> applyOrigin(origin));
 	}
 
 	/** Connect, or Reconnect: starts a Browser authorization against the configured origin. */
@@ -493,24 +497,11 @@ public final class PluginSession
 
 	// -- transitions (on `work`, under the lock) -----------------------------
 
-	private void applyOrigin(String raw)
+	private void applyOrigin(ServerOrigin next)
 	{
-		ServerOrigin next = null;
-		String error = null;
-		if (!ServerOrigin.isUnset(raw))
-		{
-			try
-			{
-				next = ServerOrigin.parse(raw);
-			}
-			catch (IllegalArgumentException e)
-			{
-				error = e.getMessage();
-			}
-		}
 		synchronized (lock)
 		{
-			if (stopped() || (Objects.equals(next, origin) && Objects.equals(error, originError)))
+			if (stopped() || next.equals(origin))
 			{
 				return;
 			}
@@ -521,11 +512,10 @@ public final class PluginSession
 			resetUnauthorized();
 			generation++;
 			origin = next;
-			originError = error;
 			outcome = SessionView.Outcome.NONE;
 			phase = restingPhase();
 			log.debug("plugin session origin changed to {}", origin);
-			if (origin != null && parts.connections != null && parts.connections.exists(origin))
+			if (parts.connections != null && parts.connections.exists(origin))
 			{
 				startResume();
 				return;
@@ -1444,7 +1434,7 @@ public final class PluginSession
 	{
 		if (origin == null)
 		{
-			return originError != null ? SessionView.Phase.INVALID_ORIGIN : SessionView.Phase.DISCONNECTED;
+			return SessionView.Phase.DISCONNECTED;
 		}
 		return parts.hints.hint(hintKey()) != null
 			? SessionView.Phase.RECONNECT_REQUIRED : SessionView.Phase.DISCONNECTED;
@@ -1491,7 +1481,6 @@ public final class PluginSession
 		// An in-place renewal still names the binding it verified; a startup resume has none yet.
 		boolean renewing = phase == SessionView.Phase.RESUMING || phase == SessionView.Phase.UNREACHABLE;
 		return new SessionView(phase, outcome, origin == null ? null : origin.toString(),
-			phase == SessionView.Phase.INVALID_ORIGIN ? originError : null,
 			phase == SessionView.Phase.AWAITING_BROWSER ? copyableUrl : null,
 			showsIdentity ? identity : renewing ? renewalIdentity : null,
 			phase == SessionView.Phase.DEVICE_CHANGED ? offeredHint : null,

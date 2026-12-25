@@ -49,7 +49,7 @@ public class PanelPreview
 			"long-account", "not-connected", "offline", "overview", "pending", "quote-loading",
 			"quote-not-askable", "quote-offline", "quote-refused", "recommendations-pending",
 			"sell-offline", "sell-previous", "session-approve", "session-connect", "session-device",
-			"session-finishing", "session-invalid", "session-missing", "session-paused",
+			"session-finishing", "session-missing", "session-paused",
 			"session-preparing", "session-protocol", "session-reconnect", "session-resuming",
 			"session-signed-out", "session-storage", "session-unreachable", "slots-active", "slots-filled",
 			"slots-member", "slots-open", "stale-empty", "stale-sell", "stats", "stats-empty",
@@ -564,8 +564,6 @@ public class PanelPreview
 		{
 			case "missing":
 				return SessionViews.noOrigin();
-			case "invalid":
-				return SessionViews.invalid("Use an https:// server address.");
 			case "preparing":
 				return SessionViews.awaiting(null);
 			case "finishing":

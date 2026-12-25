@@ -381,7 +381,7 @@ public class SavedConnectionSessionTest
 		{
 			other.byDefault(OkHttpIdentityCheck.ME_PATH, new Reply(200, me("u-9", "Op Other", "active", DEVICE_B)));
 			other.respond(OkHttpTokenExchange.TOKEN_PATH, other::token);
-			h.session.configure(other.origin());
+			h.session.configure(ServerOrigin.parse(other.origin()));
 			h.settle();
 			assertEquals("nothing saved for the other origin", Phase.DISCONNECTED, h.last().phase());
 			assertTrue(other.seen.isEmpty());
@@ -390,7 +390,7 @@ public class SavedConnectionSessionTest
 			assertEquals(DEVICE_B, h.saved(other.origin()).deviceId());
 			assertEquals("the first origin's connection is untouched", first, h.saved(h.origin()).refreshToken());
 
-			h.session.configure(h.origin());
+			h.session.configure(ServerOrigin.parse(h.origin()));
 			h.until(Phase.CONNECTED);
 			for (Seen sent : refreshes(other))
 			{
@@ -409,7 +409,7 @@ public class SavedConnectionSessionTest
 		{
 			h.start();
 			// The resume for the first origin is queued on storage; switch before it runs.
-			h.session.configure(other.origin());
+			h.session.configure(ServerOrigin.parse(other.origin()));
 			h.work.runAll();
 			h.settle();
 			assertEquals(Phase.DISCONNECTED, h.last().phase());

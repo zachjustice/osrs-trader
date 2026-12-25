@@ -106,7 +106,7 @@ public final class OkHttpTokenRefresh implements TokenRefresher
 	/**
 	 * A client error that waiting cannot cure: anything 4xx but a timeout (408) or a rate limit (429).
 	 * Only invalid_grant ends the saved credential, so this keeps it and asks the operator to check
-	 * the server address or the versions.
+	 * that the plugin and server versions match.
 	 */
 	static boolean isIncompatible(int status)
 	{

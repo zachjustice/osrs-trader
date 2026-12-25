@@ -55,7 +55,7 @@ import static org.junit.Assert.assertTrue;
 public class QfaPluginTest
 {
 	@Test
-	public void productionTaxRepliesOutOfOrderNeverRollTheRulesBack() throws Exception
+	public void taxRepliesOutOfOrderNeverRollTheRulesBack() throws Exception
 	{
 		QfaPlugin plugin = new QfaPlugin();
 		TaxConfigCache cache = new TaxConfigCache();
@@ -68,7 +68,6 @@ public class QfaPluginTest
 			@Override
 			public void fetchTaxConfig(HttpUrl origin, TaxConfigCallback callback)
 			{
-				assertEquals(HttpUrl.get("https://qfaplugin.online"), origin);
 				replies.add(callback);
 			}
 		});

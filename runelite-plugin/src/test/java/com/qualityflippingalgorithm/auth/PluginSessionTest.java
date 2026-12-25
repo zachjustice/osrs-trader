@@ -734,7 +734,7 @@ public class PluginSessionTest
 
 		try (ScriptedServer other = new ScriptedServer())
 		{
-			h.session.configure(other.origin());
+			h.session.configure(ServerOrigin.parse(other.origin()));
 			h.settle();
 
 			SessionView view = h.last();
@@ -747,7 +747,7 @@ public class PluginSessionTest
 			assertNull("the other origin has no device of its own yet", h.hintFor(other.origin()));
 			assertEquals("the first origin's device is kept for it", DEVICE_A, h.hintFor(h.origin()));
 
-			h.session.configure(h.origin());
+			h.session.configure(ServerOrigin.parse(h.origin()));
 			SessionView back = h.until(Phase.CONNECTED);
 			assertEquals("back on the first origin, its saved connection resumes", DEVICE_A, back.deviceId());
 			assertEquals("without the Browser", 1, h.browser.opened.size());
@@ -763,35 +763,12 @@ public class PluginSessionTest
 		SessionAuthorization auth = h.session.authorization();
 		int views = h.views.size();
 
-		h.session.configure(" HTTP://127.0.0.1:" + h.server.server.getAddress().getPort() + "/ ");
+		h.session.configure(ServerOrigin.parse(" HTTP://127.0.0.1:" + h.server.server.getAddress().getPort() + "/ "));
 		h.settle();
 
 		assertEquals(views, h.views.size());
 		assertTrue(h.session.isCurrent(auth));
 		assertNotNull(h.session.authorization());
-	}
-
-	@Test
-	public void anInvalidOriginRefusesConnectAndAnEmptyOneIsDisconnectedWithNoOrigin() throws Exception
-	{
-		h.start("http://flip.example");
-		assertEquals(Phase.INVALID_ORIGIN, h.last().phase());
-		assertNotNull(h.last().originError());
-		assertFalse(h.last().originError().contains("flip.example"));
-
-		h.session.connect();
-		h.settle();
-		assertTrue(h.bound.isEmpty());
-		assertTrue(h.browser.opened.isEmpty());
-
-		h.session.configure("");
-		h.settle();
-		assertEquals(Phase.DISCONNECTED, h.last().phase());
-		assertNull(h.last().origin());
-		h.session.connect();
-		h.settle();
-		assertTrue(h.browser.opened.isEmpty());
-		assertNull(h.session.authorization());
 	}
 
 	@Test

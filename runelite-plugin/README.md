@@ -17,12 +17,12 @@ Each additional $1 monthly or $10 annually adds two Characters, up to seven.
 In the QFA sidebar, choose **Connect**, sign in through your browser and
 approve the device.
 
-Upgrading from a development build that used
-`.runelite/plugin-data/flip-copilot`? Before upgrading, let all queued offers
-upload and confirm their receipt in History. If uploads remain, use the previous
-build and original server to finish syncing. Then log out of QFA, install the
-new build and choose **Connect**. The new build leaves the previous folder
-untouched. Keep saved credentials and queued offers on their original server.
+Upgrading from a build with a **Server address** setting, or one that used
+`.runelite/plugin-data/flip-copilot`? First let that build upload all queued
+offers and confirm them in History. This build talks only to
+https://qfaplugin.online and cannot upload offers queued for another server.
+Then log out of QFA, install this build and choose **Connect**. It leaves
+the previous folder and other servers' saved data untouched.
 
 QFA checks tax rules with https://qfaplugin.online even before you connect.
 The server sees your IP address. During Connect, a temporary listener on
@@ -66,6 +66,8 @@ graphs by overlay name and leaves them in place.
 The Hub mirror contains only build sources. Check out its recorded revision
 in the [main repository](https://github.com/zachjustice/quality-flipping-algorithm).
 Run `./gradlew clean build runClient` in `runelite-plugin` with JDK 11.
+To run against a local server instead of production, follow
+[Local HTTPS for RuneLite](https://github.com/zachjustice/quality-flipping-algorithm/blob/main/docs/local-https-runelite.md).
 
 1. Check price history with page charts enabled and disabled.
    Cancel Connect, then approve it. Check that
