@@ -108,7 +108,7 @@ public class CrossProcessConnectionTest
 			{
 				command.add(arg);
 			}
-			process = new ProcessBuilder(command).redirectErrorStream(true).start();
+			process = new ProcessBuilder(command).redirectError(ProcessBuilder.Redirect.INHERIT).start();
 			started.add(process);
 			// A reader thread, so a peer that hangs fails the wait instead of blocking the build.
 			BufferedReader out = new BufferedReader(new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8));
@@ -508,22 +508,12 @@ public class CrossProcessConnectionTest
 	public void aHeldFailingOrInsecureLockNeverPermitsARefresh() throws Exception
 	{
 		seed("family-1", 1);
-		Path java = Paths.get(System.getProperty("java.home"), "bin", "java");
-		Process holder = new ProcessBuilder(java.toString(), "-cp", System.getProperty("java.class.path"),
-			ConnectionLockHolder.class.getName(), dir.toString(), origin.toString()).redirectErrorStream(true).start();
-		started.add(holder);
-		BufferedReader held = new BufferedReader(new InputStreamReader(holder.getInputStream(), StandardCharsets.UTF_8));
-		String line;
-		while ((line = held.readLine()) != null && !line.equals("LOCKED"))
+		try (HeldLock ignored = HeldLock.start(ConnectionLockHolder.class, dir.toString(), origin.toString()))
 		{
-			// skip anything the JVM printed first
+			Peer busy = new Peer("resume", "--lock-wait=200");
+			assertEquals("RESUME UNAVAILABLE", busy.line("RESUME"));
+			assertEquals(0, busy.exit());
 		}
-		assertEquals("LOCKED", line);
-		Peer busy = new Peer("resume", "--lock-wait=200");
-		assertEquals("RESUME UNAVAILABLE", busy.line("RESUME"));
-		assertEquals(0, busy.exit());
-		holder.getOutputStream().close();
-		assertTrue(holder.waitFor(WAIT.toMillis(), TimeUnit.MILLISECONDS));
 
 		Peer failing = new Peer("resume", "--fail=lock");
 		assertEquals("RESUME STORAGE IO", failing.line("RESUME"));

@@ -505,6 +505,8 @@ public class QfaPluginTest
 		};
 		assertNotNull("the same inputs keep their Quote", pricing.invoke(plugin));
 		SwingUtilities.invokeAndWait(redraw);
+		assertNotNull("redrawing cannot change the price", pricing.invoke(plugin));
+		viewing.set(viewing.get().publish(asked, null, PersonalQuotes.Failure.UNREACHABLE));
 		assertNull("a failed refresh leaves reference prices only", pricing.invoke(plugin));
 		viewing.set(ViewingQuote.CLOSED.open(asked).publish(asked, quote, null));
 		assertFalse("Pricing item #999".equals(displayed.get()));

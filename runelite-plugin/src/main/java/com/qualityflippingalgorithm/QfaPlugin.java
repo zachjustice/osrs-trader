@@ -952,23 +952,26 @@ public class QfaPlugin extends Plugin
 			&& session.isCurrent(status.authorization()))
 		{
 			panel.showUnresolvedEvidence(status.unresolved());
-			if (status.acceptedChanges())
+		}
+		// A bearer renewal can land while verified history waits on the EDT.
+		// The new bearer still shares this binding's holdings and buy limits.
+		if (status.acceptedChanges() && session != null && session.isCurrentBinding(status.authorization()))
+		{
+			invalidatePersonalContext();
+			recheckCapacity();
+			adviceRefreshPending.set(true);
+			if (panel != null)
 			{
-				// The server's holdings and buy-limit estimate may have moved.
-				invalidatePersonalContext();
-				recheckCapacity();
-				adviceRefreshPending.set(true);
 				onPersonalQuoteChanged();
 			}
 		}
-		// A bearer renewal can land while this notification waits on the EDT.
 		PersonalPortfolio portfolio = personalPortfolio;
 		if (portfolio != null && status.acceptedChanges() && status.authorization() != null)
 		{
 			portfolio.evidenceAccepted(status.authorization());
 			if (panel != null && geContext.isSale())
 			{
-				renderCurrentCandidate(false);
+				renderCurrentCandidate();
 			}
 		}
 	}
@@ -1043,6 +1046,8 @@ public class QfaPlugin extends Plugin
 					applyAccess(set.currentAccess());
 					if (set.isExhausted())
 					{
+						// This list replaces any sale price still waiting for a Quote retry.
+						closeViewingQuote();
 						renderCurrentCandidate();
 						return;
 					}
@@ -1055,6 +1060,8 @@ public class QfaPlugin extends Plugin
 					if (panel != null)
 					{
 						panel.showPersonalUnreachable();
+						// A failed list cannot leave an unlisted Offer waiting for its price.
+						onPersonalQuoteChanged();
 					}
 				}
 
@@ -1180,20 +1187,15 @@ public class QfaPlugin extends Plugin
 			@Nullable
 			public ItemQuote quote(int itemId, int horizonMinutes)
 			{
-				return personalQuote(itemId, horizonMinutes);
+				// Only Trade may retain a previous Quote for reference.
+				ItemQuote quote = personalQuote(itemId, horizonMinutes);
+				return quote != null && currentQuote(quote) ? quote : null;
 			}
 
 			@Override
 			public void clear()
 			{
-				synchronized (personalContextLock)
-				{
-					PersonalQuotes quotes = personalQuotes;
-					if (quotes != null)
-					{
-						quotes.reset();
-					}
-				}
+				retireQuotes();
 			}
 		});
 	}
@@ -1283,7 +1285,7 @@ public class QfaPlugin extends Plugin
 					renderStats();
 					if (panel != null && geContext.isSale())
 					{
-						renderCurrentCandidate(false);
+						renderCurrentCandidate();
 					}
 				}
 
@@ -1408,9 +1410,23 @@ public class QfaPlugin extends Plugin
 		synchronized (personalContextLock)
 		{
 			personalContextRevision.incrementAndGet();
+			retireQuotes();
+		}
+	}
+
+	/**
+	 * Retire the published Offer price together with the shared cache, pending
+	 * deliveries and retries. Even returning to the same gold cannot revive it.
+	 * The triggering event owns the next lookup. A balance change requests none.
+	 */
+	private void retireQuotes()
+	{
+		synchronized (personalContextLock)
+		{
+			closeViewingQuote();
 			if (personalQuotes != null)
 			{
-				personalQuotes.reset();
+				personalQuotes.retireContext();
 			}
 		}
 	}
@@ -1424,7 +1440,24 @@ public class QfaPlugin extends Plugin
 		}
 		if (geContext.itemId != NO_ITEM)
 		{
+			refreshOpenOffer();
 			renderCurrentCandidate();
+		}
+	}
+
+	/** A poll, a resumed session or a Quote retry may need to price the open Offer. EDT only. */
+	private void refreshOpenOffer()
+	{
+		GeContext screen = geContext;
+		AdviceMode advice = adviceMode;
+		// An Account limit can defer an open lookup without marking the sale unverified.
+		// PersonalQuotes checks freshness even when the view still holds an expired fallback.
+		boolean retrySale = screen.isSale() && advice.allocatedSale(screen.itemId) != null
+			&& (advice.unverifiedSale(screen.itemId) || viewingQuote.get().phase() != ViewingQuote.Phase.CLOSED);
+		if (screen.itemId != NO_ITEM && findCandidateByItemId(screen.itemId) == null
+			&& blockedTrade(screen) == null && (advice.kind() == AdviceMode.Kind.BUY || retrySale))
+		{
+			refreshPersonalViewingQuote(screen.itemId);
 		}
 	}
 
@@ -1599,6 +1632,7 @@ public class QfaPlugin extends Plugin
 
 		resetShownRecommendations(adviceMode.withoutPrices());
 
+		refreshOpenOffer();
 		renderCurrentCandidate();
 		showSuggestedSearchItem();
 		fetchRecommendations();
@@ -1744,10 +1778,6 @@ public class QfaPlugin extends Plugin
 		if (apiClient != null)
 		{
 			apiClient.cancelPendingPersonalReads();
-		}
-		if (personalQuotes != null)
-		{
-			personalQuotes.reset();
 		}
 		if (personalPortfolio != null)
 		{
@@ -1944,6 +1974,7 @@ public class QfaPlugin extends Plugin
 		{
 			panel.showGameContext(ConnectionCard.Context.RESOLVED);
 		}
+		refreshOpenOffer();
 		renderCurrentCandidate();
 		if (!gameSession.getAndUpdate(s -> s.withResumeNeeded(false)).resumeNeeded())
 		{
@@ -2224,6 +2255,7 @@ public class QfaPlugin extends Plugin
 			applyPersonalPinQuote(session.pinnedItemId());
 		}
 
+		refreshOpenOffer();
 		renderCurrentCandidate();
 		showSuggestedSearchItem();
 		if (outcome == RecommendationSession.Outcome.UPDATED_IN_PLACE)
@@ -2299,10 +2331,7 @@ public class QfaPlugin extends Plugin
 			{
 				session.deactivate();
 				dropHeldAdvice();
-				if (personalQuotes != null)
-				{
-					personalQuotes.reset();
-				}
+				retireQuotes();
 			}
 		}
 		else
@@ -2362,25 +2391,19 @@ public class QfaPlugin extends Plugin
 		SwingUtilities.invokeLater(this::fetchRecommendations);
 	}
 
-	/**
-	 * "The operator clicks Refresh" -- fired by the Sidebar's Refresh button.
-	 * Unlike {@link #onPanelOpened()}'s plain re-poll, this clears the pin
-	 * first: the operator asking for a full refresh wants to see the
-	 * server's current top item, not have the "never remove the pin"
-	 * rule hold the same item on screen through a request they explicitly
-	 * triggered. The skip set is left untouched -- Refresh is not a way to
-	 * un-skip items. Button clicks already arrive on the EDT, but hops via
-	 * invokeLater anyway to match every other fetchRecommendations call
-	 * site's style.
-	 */
+	/** Release the Decision pin in the button's EDT turn. Keep the price for reference until the poll returns. */
 	private void refresh()
 	{
-		SwingUtilities.invokeLater(() -> {
-			session.clearPin();
-			showSuggestedSearchItem();
-			panel.setSkipTarget(null);
-			fetchRecommendations();
-		});
+		// A reply queued behind this click could repin the buy before the next poll starts.
+		if (personal != null)
+		{
+			personal.reset();
+		}
+		shortlist = shortlist.releaseAllocations();
+		session.clearPin();
+		showSuggestedSearchItem();
+		renderCurrentCandidate();
+		SwingUtilities.invokeLater(this::fetchRecommendations);
 	}
 
 	/** Reprice after a membership change or crossing the last free Slot. Keep the Decision pin. */
@@ -2392,7 +2415,7 @@ public class QfaPlugin extends Plugin
 		personalPinQuoteItem = NO_ITEM;
 		if (panel != null)
 		{
-			renderCurrentCandidate(false);
+			renderCurrentCandidate();
 		}
 	}
 
@@ -2439,7 +2462,7 @@ public class QfaPlugin extends Plugin
 	 */
 	private void doSkip()
 	{
-		if (geContext.isSale() || skipTarget(visibleShortlist()) == null)
+		if (tradeDisplay().skip == null || !personalAllowed())
 		{
 			// The shortcut shares the button's target. Refresh may have left only reference prices.
 			return;
@@ -2456,7 +2479,7 @@ public class QfaPlugin extends Plugin
 	{
 		if (shortlist.buy != null)
 		{
-			shortlist = ShortlistDisplay.PENDING;
+			shortlist = shortlist.retireBuy();
 			panel.setSkipTarget(null);
 			if (geContext.itemId == NO_ITEM)
 			{
@@ -2707,11 +2730,10 @@ public class QfaPlugin extends Plugin
 				renderCurrentCandidate();
 			}
 		});
-		if (itemId != previous.itemId && itemId != NO_ITEM && findCandidateByItemId(itemId) == null)
+		// Sell highlighting reads the last buy price. Recheck the Quote on sell
+		// screen and prompt transitions even when the item stays the same.
+		if ((itemId != previous.itemId || next.isSale()) && itemId != NO_ITEM && findCandidateByItemId(itemId) == null)
 		{
-			// Not one of the current shortlist candidates -- fetch an
-			// on-demand quote so the sidebar/prompt suggestion can still
-			// show a price for it (see viewingQuote's field comment).
 			fetchViewingItemQuote(itemId);
 		}
 	}
@@ -2939,9 +2961,8 @@ public class QfaPlugin extends Plugin
 	/**
 	 * Takes the Viewing item's Quote from the Plugin session: the fresh one, the
 	 * last good one while it refreshes or after a failure, or "failed" when
-	 * nothing good is known. Asking again is cheap: the session answers from its
-	 * 60-second cache, so each redraw may call this and a shown view still
-	 * refreshes at most once a minute. Safe from the client thread and the EDT.
+	 * nothing good is known. Only Offer and refresh events ask. Redraws read
+	 * the published result. Safe from the client thread and the EDT.
 	 */
 	private void refreshPersonalViewingQuote(int itemId)
 	{
@@ -3018,16 +3039,15 @@ public class QfaPlugin extends Plugin
 			{
 				return null;
 			}
-			for (SellGuidance sale : advice.guidance())
-			{
-				if (sale.itemId() == screen.itemId && sale.units() > 0 && sale.sell() != null)
-				{
-					return new ViewingPricing(0, sale.sell(), saleQuantity(screen.itemId, sale.units()));
-				}
-			}
-			return null;
+			SellGuidance sale = advice.allocatedSale(screen.itemId);
+			return sale == null || sale.sell() == null ? null
+				: new ViewingPricing(0, sale.sell(), saleQuantity(screen.itemId, sale.units()));
 		}
 		ShortlistItem matched = findCandidateByItemId(screen.itemId);
+		if (matched != null && shortlist.referenceOnly(screen))
+		{
+			return null;
+		}
 		if (matched != null && !isStale(shortlistScoreTime, priceClock.millis()))
 		{
 			return new ViewingPricing(matched.getBuy(), matched.getSell(),
@@ -3119,9 +3139,9 @@ public class QfaPlugin extends Plugin
 		synchronized (personalContextLock)
 		{
 			changed = coins != currentGoldCount;
-			if (changed && personalQuotes != null)
+			if (changed)
 			{
-				personalQuotes.balanceChanged();
+				retireQuotes();
 			}
 			currentGoldCount = coins;
 		}
@@ -3195,7 +3215,7 @@ public class QfaPlugin extends Plugin
 				List<ShortlistItem> remaining = new ArrayList<>(currentItems);
 				remaining.removeIf(item -> item.getItemId() == itemId);
 				currentItems = remaining;
-				renderCurrentCandidate(false);
+				renderCurrentCandidate();
 			}
 			if (buyOffer && shortlist.buy != null && shortlist.buy.itemId == itemId)
 			{
@@ -3228,50 +3248,14 @@ public class QfaPlugin extends Plugin
 		});
 	}
 
-	/**
-	 * The item id of whatever the sidebar is actually showing right now --
-	 * mirrors renderCurrentCandidate()'s own precedence (an open "Set up
-	 * offer" screen's item wins over the pinned candidate) so hotkeys that
-	 * act on "the displayed item" (openWiki) never disagree with what's on
-	 * screen. EDT-only, like every other read of geContext.itemId/session's
-	 * state.
-	 */
 	private int displayedItemId()
 	{
-		if (adviceMode.kind() == AdviceMode.Kind.SELL_ONLY)
-		{
-			return NO_ITEM;
-		}
-		if (geContext.itemId != NO_ITEM)
-		{
-			return geContext.itemId;
-		}
-		RecommendationSession.Pin buy = visibleShortlist().buy;
-		return buy == null ? NO_ITEM : buy.itemId;
+		return tradeDisplay().wikiItem;
 	}
 
 	private ShortlistDisplay visibleShortlist()
 	{
 		return shortlist.withCapacity(clientFreeSlots);
-	}
-
-	@Nullable
-	private ShortlistItem skipTarget(ShortlistDisplay display)
-	{
-		RecommendationSession.Pin target = session.pin();
-		return target != null && display.buy != null && display.buy.itemId == target.itemId && personalAllowed()
-			? target.item : null;
-	}
-
-	// The single render path for the sidebar's main label -- called after
-	// every event that could change what it should show (a recommendations
-	// response, skip, offer screen opened/closed). Checking geContext.itemId
-	// first keeps a recommendations response landing mid-"Set up offer" from
-	// clobbering the "Viewing" display back to the recommendations view (see
-	// the field comment on geContext.itemId above).
-	private void renderCurrentCandidate()
-	{
-		renderCurrentCandidate(true);
 	}
 
 	/**
@@ -3286,7 +3270,7 @@ public class QfaPlugin extends Plugin
 			? buy != null && buy.quote != null : findCandidateByItemId(geContext.itemId) == null;
 		if (panel != null && quoted)
 		{
-			renderCurrentCandidate(false);
+			renderCurrentCandidate();
 		}
 	}
 
@@ -3297,157 +3281,113 @@ public class QfaPlugin extends Plugin
 		panel.setOffers(overview ? occupiedSlots : List.of(), Integer.valueOf(0).equals(clientFreeSlots));
 	}
 
-	private void renderCurrentCandidate(boolean requestQuote)
+	private TradeDisplay.Card blockedTrade(GeContext screen)
+	{
+		boolean disconnected = shownBinding == null && (pluginSession != null ||
+			(screen.itemId == NO_ITEM && sessionPhase != SessionView.Phase.CONNECTED));
+		return TradeDisplay.blocked(disconnected, pluginSession != null && gameSession.get().state() == GameSession.State.UNSUPPORTED,
+			shownDetection, currentAccess, pluginSession != null && !personalAllowed());
+	}
+
+	private TradeDisplay tradeDisplay(GeContext screen, ItemQuote quote, PersonalQuotes.Failure failure)
+	{
+		return TradeDisplay.choose(blockedTrade(screen), adviceMode, screen, visibleShortlist(),
+			session.pin(), session.previewing(), currentItems, shortlistScoreTime, quote, failure,
+			this::currentQuote, priceClock.millis());
+	}
+
+	private TradeDisplay tradeDisplay()
+	{
+		GeContext screen = geContext;
+		ViewingQuote.Key key = currentViewingKey();
+		ViewingQuote view = viewingQuote.get();
+		return tradeDisplay(screen, view.quoteFor(key), view.failureFor(key));
+	}
+
+	private void renderCurrentCandidate()
 	{
 		renderOccupiedSlots();
-		ShortlistDisplay display = visibleShortlist();
-		displayedScoreTime = showCurrentAdvice(display, requestQuote);
-		panel.setSkipTarget(geContext.isSale() ? null : skipTarget(display));
 		GeContext screen = geContext;
+		ShortlistItem matched = findCandidateByItemId(screen.itemId);
+		ViewingQuote.Key key = currentViewingKey();
+		ViewingQuote view = viewingQuote.get();
+		ItemQuote quote = view.quoteFor(key);
+		PersonalQuotes.Failure failure = view.failureFor(key);
+		TradeDisplay frame = tradeDisplay(screen, quote, failure);
+		showCurrentAdvice(frame, screen, matched, quote, failure);
+		displayedScoreTime = frame.scoredAt;
+		panel.setSkipTarget(frame.skip);
 		panel.setPrompt(screen.kind == GeContext.Kind.BUY && screen.prompt != GeContext.Prompt.NONE
 			&& promptValue(screen) > 0 ? screen.prompt : GeContext.Prompt.NONE);
 		renderStaleness();
 	}
 
-	/** Draw the current Trade state and return the score time of exactly those figures. */
-	@Nullable
-	private Double showCurrentAdvice(ShortlistDisplay display, boolean requestQuote)
+	private void showCurrentAdvice(TradeDisplay frame, GeContext screen, ShortlistItem matched,
+		ItemQuote quote, PersonalQuotes.Failure failure)
 	{
-		panel.showBillingNotice(null);
-		if (pluginSession != null && shownBinding == null)
-		{
-			panel.showNotConnected();
-			return null;
-		}
-		if (pluginSession != null && gameSession.get().state() == GameSession.State.UNSUPPORTED)
-		{
-			panel.showUnsupportedMode();
-			return null;
-		}
-		if (shownDetection != null && CharacterDetection.CONFIRMATION_NEEDED.equals(shownDetection.outcome()))
-		{
-			panel.showConfirmationNeeded();
-			return null;
-		}
 		CharacterAccess access = currentAccess;
-		if (access != null && access.inactive())
-		{
-			panel.showAccessGuide(AccessGuide.inactive(access));
-			return null;
-		}
-		if (access == null && shownDetection != null && CharacterDetection.INACTIVE.equals(shownDetection.outcome()))
-		{
-			panel.showInactiveCharacter();
-			return null;
-		}
-		if (pluginSession != null && !personalAllowed())
-		{
-			panel.showIdentificationPending();
-			return null;
-		}
 		AdviceMode advice = adviceMode;
-		boolean sellOnly = advice.kind() == AdviceMode.Kind.SELL_ONLY;
-		List<SellGuidance> sales = sellOnly ? advice.guidance() : Collections.emptyList();
-		GeContext screen = geContext;
-		if (screen.isSale())
+		panel.showBillingNotice(null);
+		switch (frame.card)
 		{
-			panel.showBillingNotice(access == null ? null : AccessGuide.notice(access));
-			return showSale(screen, advice, requestQuote);
-		}
-		if (sellOnly && sales.isEmpty())
-		{
-			// The upgrade card says what the billing notice would.
-			panel.showAccessGuide(AccessGuide.exhausted(advice.resetAtMs(), access == null ? null : access.notice()));
-			return null;
-		}
-		panel.showBillingNotice(access == null ? null : AccessGuide.notice(access));
-		if (sellOnly)
-		{
-			panel.showSellGuidance(sales, advice::unverifiedSale);
-			return advice.oldestSaleScore();
-		}
-		if (screen.itemId != NO_ITEM)
-		{
-			ShortlistItem matched = findCandidateByItemId(screen.itemId);
-			if (matched == null && requestQuote)
-			{
-				refreshPersonalViewingQuote(screen.itemId);
-			}
-			ViewingQuote.Key key = currentViewingKey();
-			ViewingQuote view = viewingQuote.get();
-			ItemQuote quote = view.quoteFor(key);
-			PersonalQuotes.Failure failure = view.failureFor(key);
-			if (screen.kind == GeContext.Kind.BUY && matched != null && isStale(shortlistScoreTime, priceClock.millis()))
-			{
-				panel.showViewingQuoteLoading(screen.itemId);
-				return shortlistScoreTime;
-			}
-			if (matched != null)
-			{
-				panel.showViewingCandidate(matched);
-				return shortlistScoreTime;
-			}
-			else if (quote != null && quote.getItemId() == screen.itemId)
-			{
-				if (screen.kind == GeContext.Kind.BUY && (!currentQuote(quote)
-					|| isStale(quote.scoredAt(), priceClock.millis())))
+			case DISCONNECTED: panel.showNotConnected(); return;
+			case UNSUPPORTED: panel.showUnsupportedMode(); return;
+			case CONFIRM: panel.showConfirmationNeeded(); return;
+			case INACTIVE:
+				if (access == null)
 				{
-					panel.showViewingQuoteLoading(screen.itemId);
-				}
-				else if (currentQuote(quote))
-				{
-					panel.showViewingQuote(quote);
+					panel.showInactiveCharacter();
 				}
 				else
 				{
-					panel.showPreviousViewingQuote(quote, lastQuoteFailure(quote.getItemId()));
+					panel.showAccessGuide(AccessGuide.inactive(access));
 				}
-				return quote.scoredAt();
-			}
-			else if (failure != null)
-			{
-				panel.showViewingQuoteUnavailable(screen.itemId, failure);
-			}
-			else
-			{
-				panel.showViewingQuoteLoading(screen.itemId);
-			}
-			return null;
+				return;
+			case IDENTIFYING: panel.showIdentificationPending(); return;
+			case EXHAUSTED:
+				panel.showAccessGuide(AccessGuide.exhausted(advice.resetAtMs(), access == null ? null : access.notice()));
+				return;
 		}
-		if (sessionPhase != SessionView.Phase.CONNECTED && shownBinding == null)
+		panel.showBillingNotice(access == null ? null : AccessGuide.notice(access));
+		ShortlistDisplay display = shortlist;
+		RecommendationSession.Pin buy = display.buy;
+		switch (frame.card)
 		{
-			panel.showNotConnected();
-			return null;
+			case ALLOCATED_SALE:
+			case SALE:
+			case SALE_PENDING: showSale(frame, screen, matched, quote); return;
+			case GUIDANCE: panel.showSellGuidance(advice.guidance(), advice::unverifiedSale); return;
+			case LOADING: panel.showViewingQuoteLoading(screen.itemId); return;
+			case UNAVAILABLE: panel.showViewingQuoteUnavailable(screen.itemId, failure); return;
+			case VIEW_ITEM: panel.showViewingCandidate(matched); return;
+			case VIEW_PREVIOUS_ITEM: panel.showDroppedCandidate(matched, null); return;
+			case VIEW_QUOTE: panel.showViewingQuote(quote); return;
+			case VIEW_PREVIOUS: panel.showPreviousViewingQuote(quote, lastQuoteFailure(screen.itemId)); return;
+			case PENDING: panel.showRecommendationsPending(); return;
+			case FULL: panel.showAllSlotsFilled(); return;
+			case EMPTY: panel.showNoCandidates(); return;
+			case SEARCH: panel.showSearch(buy.item, currentItems, this::previewAlternative); return;
+			case ALTERNATIVES: panel.showAlternatives(currentItems, buy.itemId, this::previewAlternative); return;
+			case BUY: panel.showCandidate(buy.item); break;
+			case PREVIOUS: panel.showDroppedCandidate(buy.item, display.failure); break;
+			case QUOTE: panel.showCandidateFromQuote(buy.quote); break;
+			case PREVIOUS_QUOTE: panel.showPreviousQuote(buy.quote, display.failure); break;
+			default: throw new IllegalStateException(frame.card.name());
 		}
-		if (display.buy != null && !currentItems.isEmpty() && session.pin() != null)
+		if (frame.skip != null && !currentItems.isEmpty())
 		{
-			if (geContext.kind == GeContext.Kind.SEARCH)
+			if (screen.kind == GeContext.Kind.SEARCH)
 			{
-				if (display.buy.stage == RecommendationSession.Pin.Stage.LISTED)
-				{
-					panel.showSearch(display.buy.item, currentItems, this::previewAlternative);
-					return shortlistScoreTime;
-				}
-				Double score = display.show(panel, this::currentQuote);
 				panel.showOtherBuys(currentItems, this::previewAlternative);
-				return score;
 			}
-			if (!session.previewing() && (currentItems.size() > 1 || display.buy.stage != RecommendationSession.Pin.Stage.LISTED))
-			{
-				panel.showAlternatives(currentItems, display.buy.itemId, this::previewAlternative);
-				return shortlistScoreTime;
-			}
-			Double score = display.show(panel, this::currentQuote);
-			if (currentItems.size() > 1 || display.buy.stage != RecommendationSession.Pin.Stage.LISTED)
+			else if (currentItems.size() > 1 || buy.stage != RecommendationSession.Pin.Stage.LISTED)
 			{
 				panel.allowReturn(() -> {
 					session.closePreview();
-					renderCurrentCandidate(false);
+					renderCurrentCandidate();
 				});
 			}
-			return score;
 		}
-		return display.show(panel, this::currentQuote);
 	}
 
 	/** EDT only. A preview changes no game input and sends no Decision or request. */
@@ -3465,13 +3405,12 @@ public class QfaPlugin extends Plugin
 			session.closePreview();
 			showSuggestedSearchItem();
 		}
-		renderCurrentCandidate(false);
+		renderCurrentCandidate();
 		panel.revealTrade();
 	}
 
 	/** A price may be missing while the purchase evidence is already available. */
-	@Nullable
-	private Double showSale(GeContext screen, AdviceMode advice, boolean requestQuote)
+	private void showSale(TradeDisplay frame, GeContext screen, ShortlistItem item, ItemQuote quote)
 	{
 		int id = screen.itemId;
 		PersonalPortfolio portfolio = personalPortfolio;
@@ -3488,37 +3427,25 @@ public class QfaPlugin extends Plugin
 				}
 			}
 		}
-		if (advice.kind() == AdviceMode.Kind.SELL_ONLY)
+		SellGuidance sale = frame.sale;
+		if (sale != null)
 		{
-			SellGuidance sale = advice.guidance().stream().filter(row -> row.itemId() == id).findFirst().orElse(null);
-			if (sale == null || sale.units() == 0)
-			{
-				panel.showAccessGuide(AccessGuide.exhausted(advice.resetAtMs(),
-					currentAccess == null ? null : currentAccess.notice()));
-				return null;
-			}
-			panel.showSale(id, sale.name(), advice.unverifiedSale(id) || isStale(advice.oldestSaleScore(), priceClock.millis()) ? null : sale.sell(), held,
-				salePrompt(screen), saleQuantity(id, sale.units()));
-			return advice.oldestSaleScore();
+			panel.showSale(id, sale.name(), adviceMode.unverifiedSale(id) || isStale(frame.scoredAt, priceClock.millis()) ? null : sale.sell(),
+				held, salePrompt(screen), saleQuantity(id, sale.units()));
+			return;
 		}
-		ShortlistItem item = findCandidateByItemId(id);
 		if (item != null)
 		{
-			panel.showSale(id, item.getName(), isStale(shortlistScoreTime, priceClock.millis()) ? null : item.getSell(), held, salePrompt(screen));
-			return shortlistScoreTime;
+			panel.showSale(id, item.getName(), frame.card == TradeDisplay.Card.SALE ? item.getSell() : null, held, salePrompt(screen));
 		}
-		if (requestQuote)
-		{
-			refreshPersonalViewingQuote(id);
-		}
-		ItemQuote quote = viewingQuote.get().quoteFor(currentViewingKey());
-		if (quote != null && quote.getItemId() == id && currentQuote(quote) && !isStale(quote.scoredAt(), priceClock.millis()))
+		else if (frame.card == TradeDisplay.Card.SALE)
 		{
 			panel.showSale(id, quote.getName(), quote.getSell(), held, salePrompt(screen));
-			return quote.scoredAt();
 		}
-		panel.showSale(id, name, null, held, salePrompt(screen));
-		return null;
+		else
+		{
+			panel.showSale(id, name, null, held, salePrompt(screen));
+		}
 	}
 
 	private GeContext.Prompt salePrompt(GeContext screen)
@@ -3559,11 +3486,8 @@ public class QfaPlugin extends Plugin
 			characterDetector.logout();
 			characterDetector = null;
 		}
-		if (personalQuotes != null)
-		{
-			personalQuotes.reset();
-			personalQuotes = null;
-		}
+		retireQuotes();
+		personalQuotes = null;
 		offerTracker.setEvidenceDelivery(null);
 		offerTracker.setSlotReader(null);
 		slotReader = null;

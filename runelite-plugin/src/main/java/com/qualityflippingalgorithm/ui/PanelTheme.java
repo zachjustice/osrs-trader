@@ -119,13 +119,18 @@ final class PanelTheme
 		return button;
 	}
 
+	static Border buttonBorder(int horizontal)
+	{
+		return BorderFactory.createCompoundBorder(
+			BorderFactory.createLineBorder(EDGE), pad(6, horizontal, 6, horizontal));
+	}
+
 	static JButton button(String text, String help)
 	{
 		JButton button = new JButton(text);
 		styleControl(button, help);
 		button.setBackground(RAISED);
-		button.setBorder(BorderFactory.createCompoundBorder(
-			BorderFactory.createLineBorder(EDGE), pad(6, 6, 6, 6)));
+		button.setBorder(buttonBorder(6));
 		button.getModel().addChangeListener(e -> {
 			boolean active = button.getModel().isRollover() || button.getModel().isPressed();
 			button.setBackground(active ? EDGE : RAISED);

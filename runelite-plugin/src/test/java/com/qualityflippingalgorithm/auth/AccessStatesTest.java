@@ -1249,9 +1249,7 @@ public class AccessStatesTest
 
 		void viewOffer(int itemId) throws Exception
 		{
-			Method track = QfaPlugin.class.getDeclaredMethod("trackViewingItem", int.class);
-			track.setAccessible(true);
-			track.invoke(plugin, itemId);
+			OfferSetup.view(plugin, itemId);
 			flushEdt();
 		}
 

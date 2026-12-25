@@ -1,8 +1,11 @@
 # Only the trusted driver supplies manifests. Never run ticket code online.
+FROM eclipse-temurin:11-jdk-jammy@sha256:729bc043eee2726a4e7fb2e14e31eabc153d8fee0b6072bedcedc4a260216159 AS jdk
 FROM golang:1.26.12-bookworm@sha256:3b99e9aac875be108f84977411858dff8155b1ee26f154a4c025139f7b3353ff
 # Account administration records the operator via os/user.Current in e2e.
 RUN groupadd -g 10001 worker && useradd -u 10001 -g 10001 -M -d /tmp/home -s /usr/sbin/nologin worker
-COPY . /opt/deps/
+COPY go.mod go.sum /opt/deps/
+COPY e2e/ /opt/deps/e2e/
+COPY web/ /opt/deps/web/
 RUN set -eu; cd /opt/deps; \
   case "$(uname -m)" in \
     aarch64) arch=arm64; digest=c43161714546e5d65752727747aa2cec49248b03429bc26d406a8c1b097cee85 ;; \
@@ -78,3 +81,12 @@ RUN set -eu; cd /opt/deps/web; \
     'rm -rf node_modules' \
     'exec tar -xf /opt/web.tar' > /opt/agent/bin/agent-web-install; \
   chmod 755 /opt/agent/bin/npm /opt/agent/bin/npx /opt/agent/bin/agent-npm-cache /opt/agent/bin/agent-web-install
+
+COPY --from=jdk /opt/java/openjdk /opt/jdk
+RUN apt-get update && apt-get install -y --no-install-recommends fontconfig fonts-dejavu-core && \
+  rm -rf /var/lib/apt/lists/* && ln -s /opt/jdk/bin/javac /usr/local/bin/javac
+COPY runelite-plugin/ /opt/deps/runelite-plugin/
+RUN set -eu; cd /opt/deps/runelite-plugin; \
+  JAVA_HOME=/opt/jdk GRADLE_USER_HOME=/opt/gradle ./gradlew --no-daemon prepareOffline
+COPY worker-java.sh /usr/local/bin/java
+RUN chmod 755 /usr/local/bin/java

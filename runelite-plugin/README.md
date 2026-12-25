@@ -40,14 +40,15 @@ GE slots, offers, transactions, item lookups and trading decisions. RuneLite
 does not control this server. QFA detects your Character when you log in.
 QFA saves a refresh credential per server and queues offer records on disk.
 After restart it can resume automatically and detect other Characters.
-Queued records can upload even at the game login screen. Log out of the
-plugin to disconnect. To remove local data, close
-all RuneLite windows and remove only `.runelite/plugin-data/quality-flipping-algorithm`.
+Queued records can upload even at the game login screen. Select your Character
+name → **Sign out on this device**. To remove local data, close all RuneLite
+windows and remove only `.runelite/plugin-data/quality-flipping-algorithm`.
 This removes saved connections and queued offers for all users of that folder.
 
 ## Place an offer
 
-Open a buy slot yourself. Click the suggested item in the native GE search
+In **Trade**, Refresh releases the pinned buy immediately. Any price left
+visible is for reference. Open a buy slot. Click the suggested item in the GE search
 row or search normally. Open the price or quantity prompt and click the
 suggestion in the chatbox to fill in the number. Check the value, press
 Enter to accept it and confirm the offer yourself. For a sale, select
@@ -66,11 +67,9 @@ graphs by overlay name and leaves them in place.
 
 ## For reviewers
 
-The [main repository](https://github.com/zachjustice/quality-flipping-algorithm)
-is the source of truth. Each mirror commit names its source revision.
-For a development client, check out that revision in the main repository,
-enter `runelite-plugin` and run `./gradlew clean build runClient` with JDK 11.
-The mirror contains only the source for the Hub's standard build.
+The Hub mirror contains only build sources. Check out its recorded revision
+in the [main repository](https://github.com/zachjustice/quality-flipping-algorithm).
+Run `./gradlew clean build runClient` in `runelite-plugin` with JDK 11.
 
 1. Start with a blank server address. Check price history with page charts enabled and disabled.
    Configure a trusted server. Cancel Connect, then approve it. Check that
@@ -81,7 +80,7 @@ The mirror contains only the source for the Hub's standard build.
 3. Ask the maintainer for capped and paid test accounts. Verify continued
    sell advice at the cap and unrestricted buys for a paid Character.
    Billing opens in the browser. No purchase is needed with test access.
-4. Log out of QFA, restart and check that personal advice stays disconnected.
+4. Sign out, restart and check that advice stays disconnected.
    Review `auth/ConnectionStore` for private file handling via
    `Filepath.Unchecked`, `auth/CallbackListener` for loopback handling and
    `offers/` for queued uploads.

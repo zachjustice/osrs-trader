@@ -7,14 +7,11 @@ import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 import static org.junit.Assume.assumeTrue;
 
-import java.io.BufferedReader;
 import java.io.IOException;
-import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
-import java.nio.file.Paths;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.nio.file.attribute.UserPrincipal;
 import java.time.Duration;
@@ -315,28 +312,11 @@ public class ConnectionStoreTest
 	public void theLockExcludesAnotherProcess() throws Exception
 	{
 		SessionHarness.store(dir).locked(origin, WAIT, ConnectionStore.Locked::read);
-		Path java = Paths.get(System.getProperty("java.home"), "bin", "java");
-		Process other = new ProcessBuilder(java.toString(), "-cp", System.getProperty("java.class.path"),
-			ConnectionLockHolder.class.getName(), dir.toString(), origin.toString())
-			.redirectErrorStream(true).start();
-		try
+		try (HeldLock ignored = HeldLock.start(ConnectionLockHolder.class, dir.toString(), origin.toString()))
 		{
-			BufferedReader output = new BufferedReader(new InputStreamReader(other.getInputStream(), StandardCharsets.UTF_8));
-			String line;
-			while ((line = output.readLine()) != null && !line.equals("LOCKED"))
-			{
-				// skip anything the JVM printed first
-			}
-			assertEquals("LOCKED", line);
 			expect(ConnectionStore.Failure.BUSY, ConnectionStore.Locked::read);
-			other.getOutputStream().close();
-			assertTrue(other.waitFor(10, TimeUnit.SECONDS));
-			assertNull("free once the other process released it", read(SessionHarness.store(dir)));
 		}
-		finally
-		{
-			other.destroyForcibly();
-		}
+		assertNull("free once the other process released it", read(SessionHarness.store(dir)));
 	}
 
 	@Test
