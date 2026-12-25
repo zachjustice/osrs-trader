@@ -24,5 +24,12 @@
       "code": "rate_limited",
       "detail": "Too many attempts. Try again later."
     }
+  },
+  "verify_password_required": {
+    "status": 422,
+    "body": {
+      "code": "password_required",
+      "detail": "Choose a password to activate this account."
+    }
   }
 }

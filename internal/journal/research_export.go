@@ -234,9 +234,10 @@ var researchExcludedTables = []string{
 
 // researchExcludedColumns are columns of exported tables left out: names,
 // free text a client supplied, request idempotency state whose stored
-// response repeats production ids, and offer_revision, a cache key the
-// export's own Offer inserts advance.
+// response repeats production ids, sign-up state, and offer_revision, a
+// cache key the export's own Offer inserts advance.
 var researchExcludedColumns = map[string][]string{
+	"users":                 {"activation_needs_password"},
 	"characters":            {"display_name", "offer_revision"},
 	"plugin_devices":        {"last_seen_at_ms", "revoked_at_ms"},
 	"recommendations":       {"request_key", "request_hash", "response_json", "served_assignment_id"},

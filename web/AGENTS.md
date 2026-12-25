@@ -70,7 +70,8 @@ ESLint enforces this.
 
 Keep render pure: derive in render, update in event handlers, load through
 Query/router, focus via callback refs, subscribe via `useSyncExternalStore`
-(examples: `SignIn`, `Notice`, `useIdentity`).
+(examples: `SignIn`, `Notice`, `useIdentity`). `VerifyEmail` alone sends a
+write from a callback ref (ADR 0013); do not copy it.
 
 Effects (including aliases, namespace/default access, destructuring) are
 allowed only in `infrastructure/BrowserLifecycle.tsx`, which syncs

@@ -1,10 +1,6 @@
 import { useState } from 'react'
 import { z } from 'zod'
-import type { AccountSession } from '../../infrastructure/session'
-import {
-  emailedToken,
-  spendEmailedToken,
-} from '../../infrastructure/navigation'
+import { spendEmailedToken } from '../../infrastructure/navigation'
 import { Button } from '../../ui/Button'
 import { Field } from '../../ui/Field'
 import { Notice } from '../../ui/Notice'
@@ -16,20 +12,20 @@ import {
 } from './submission'
 
 export function useEmailedPassword() {
-  const [token] = useState(() => emailedToken('/reset-password'))
-  const submission = useSubmission<'unusable' | 'accepted'>()
-  const state = submission.outcome ?? (token ? 'ready' : 'unusable')
-  return { token, state, submission }
+  return useSubmission<'unusable' | 'accepted'>()
 }
 
 export function EmailedPasswordForm({
+  submission,
+  redeem,
   action,
-  session,
+  busy,
 }: {
-  action: ReturnType<typeof useEmailedPassword>
-  session: AccountSession
+  submission: ReturnType<typeof useEmailedPassword>
+  redeem: (password: string, signal: AbortSignal) => Promise<void>
+  action: string
+  busy: string
 }) {
-  const { token, submission } = action
   const { formRef, pending, failure, attempt, submit, invalid } = submission
   const [password, setPassword] = useState('')
   const [error, setError] = useState('')
@@ -42,7 +38,6 @@ export function EmailedPasswordForm({
       aria-busy={pending}
       onSubmit={(event) => {
         event.preventDefault()
-        if (!token) return
         const result = newPasswordSchema.safeParse(password)
         if (!result.success) {
           setError(z.flattenError(result.error).formErrors[0] ?? '')
@@ -52,7 +47,7 @@ export function EmailedPasswordForm({
         setError('')
         submit(async (signal) => {
           try {
-            await session.resetPassword(token, result.data, signal)
+            await redeem(result.data, signal)
             spendEmailedToken()
             return 'accepted'
           } catch (refusal) {
@@ -85,7 +80,7 @@ export function EmailedPasswordForm({
         readOnly={pending}
       />
       <Button type="submit" pending={pending}>
-        {pending ? 'Changing password…' : 'Change password'}
+        {pending ? busy : action}
       </Button>
     </form>
   )

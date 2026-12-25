@@ -23,6 +23,7 @@ var expectedIdentityColumns = map[string][]columnSpec{
 		{"created_at_ms", "INTEGER", 1, 0},
 		{"updated_at_ms", "INTEGER", 1, 0},
 		{"live_mode", "INTEGER", 1, 0},
+		{"activation_needs_password", "INTEGER", 1, 0},
 	},
 	"password_credentials": {
 		{"user_id", "TEXT", 1, 1},

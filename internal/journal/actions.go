@@ -134,6 +134,12 @@ var ErrActionMutationUnauthorized = errors.New("journal: this account action doe
 // ErrActionMutationUnauthorized it names a caller bug.
 var ErrActionMutationIncomplete = errors.New("journal: the requested account mutation is missing a required value")
 
+// ErrActivationPasswordRequired refuses a usable verification link whose
+// Account needs a password from the mailbox owner (activation_needs_password).
+// The link stays unspent. Only its bearer can see this, so it reveals nothing
+// about an address to anyone else.
+var ErrActivationPasswordRequired = errors.New("journal: activating this account needs a new password")
+
 // actionStage names a boundary inside one of this file's transactions, for
 // actionStageHook.
 type actionStage string
@@ -606,15 +612,19 @@ func (ConsumeOnly) authorizedBy(auth.ActionPurpose) bool { return true }
 
 func (ConsumeOnly) apply(context.Context, *sql.Conn, Action, int64) error { return nil }
 
-// ActivateVerifiedAccount keeps the pending password unless this specific
-// link confirms a subsequent registration with its own password.
-type ActivateVerifiedAccount struct{}
+// ActivateVerifiedAccount installs Hash when the mailbox owner chose a
+// password with their proof. Without one it keeps the signup password, or
+// installs the one this link's repeat signup submitted, unless competing
+// signups make a chosen password mandatory.
+type ActivateVerifiedAccount struct {
+	Hash auth.EncodedHash
+}
 
 func (ActivateVerifiedAccount) authorizedBy(purpose auth.ActionPurpose) bool {
 	return purpose == auth.ActionVerifyEmail
 }
 
-func (ActivateVerifiedAccount) apply(ctx context.Context, conn *sql.Conn, action Action, nowMs int64) error {
+func (m ActivateVerifiedAccount) apply(ctx context.Context, conn *sql.Conn, action Action, nowMs int64) error {
 	if action.Target == nil {
 		return fmt.Errorf("%w: no verified address", ErrActionMutationIncomplete)
 	}
@@ -630,12 +640,20 @@ func (ActivateVerifiedAccount) apply(ctx context.Context, conn *sql.Conn, action
 	if err := requireOneRow(result, "journal: activate verified account"); err != nil {
 		return err
 	}
-	var hash sql.NullString
-	if err := conn.QueryRowContext(ctx, `SELECT registration_hash FROM account_actions WHERE action_id = ?`, action.ID).Scan(&hash); err != nil {
-		return fmt.Errorf("journal: read registration credential: %w", err)
+	hash := m.Hash
+	if hash == "" {
+		var needsPassword bool
+		if err := conn.QueryRowContext(ctx, `SELECT COALESCE(a.registration_hash, ''), u.activation_needs_password
+			FROM account_actions a JOIN users u ON u.user_id = a.user_id WHERE a.action_id = ?`,
+			action.ID).Scan(&hash, &needsPassword); err != nil {
+			return fmt.Errorf("journal: read registration credential: %w", err)
+		}
+		if needsPassword {
+			return ErrActivationPasswordRequired
+		}
 	}
-	if hash.Valid {
-		if err := storeActionPassword(ctx, conn, action.UserID, auth.EncodedHash(hash.String), nowMs); err != nil {
+	if hash != "" {
+		if err := storeActionPassword(ctx, conn, action.UserID, hash, nowMs); err != nil {
 			return err
 		}
 	}

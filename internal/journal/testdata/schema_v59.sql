@@ -12,7 +12,8 @@ CREATE TABLE users (
     email_verified_at_ms INTEGER,
     created_at_ms        INTEGER NOT NULL,
     updated_at_ms        INTEGER NOT NULL,
-    live_mode            INTEGER NOT NULL DEFAULT 1 CHECK (live_mode IN (0, 1))
+    live_mode            INTEGER NOT NULL DEFAULT 1 CHECK (live_mode IN (0, 1)),
+    activation_needs_password INTEGER NOT NULL DEFAULT 0 CHECK (activation_needs_password IN (0, 1))
 );
 
 CREATE TABLE password_credentials (

@@ -252,7 +252,7 @@ export async function registerPending(
 }
 
 // Opening the email never signs in, even in the pending browser. Finish
-// with the password chosen at verification and follow the saved return.
+// with the password chosen at signup and follow the saved return.
 export async function activateAndSignIn(
   page: Page,
   email: string,

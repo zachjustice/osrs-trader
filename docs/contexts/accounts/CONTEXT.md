@@ -135,6 +135,12 @@ forgotten password, adopting a proposed address. It has one purpose and
 authorizes nothing else, it can be redeemed at most once, and it expires.
 _Avoid_: token, session, invitation
 
+**Competing signups**:
+Registrations of one pending address from more than one browser. The service
+cannot tell which password is the mailbox owner's, so activation asks whoever
+opens the link to choose one.
+_Avoid_: duplicate Account, conflict
+
 **Supersession**:
 What issuing a replacement Account action does to the Account's older live
 actions of the same purpose: it ends them. A person who asks for a second

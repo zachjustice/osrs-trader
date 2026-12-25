@@ -466,10 +466,13 @@ func TestRegisterRetryKeepsAUsableLinkWhenDeliveryFails(t *testing.T) {
 	for _, tc := range replacementFailures {
 		t.Run(tc.name, func(t *testing.T) {
 			s, sink := mailServer(t)
-			earlier := registerAndToken(t, s, sink, registerNewAddress, "New Person")
+			browser := newAuthClient(t, s)
+			signup := registerBody(registerNewAddress, registerPassword, "New Person")
+			browser.postJSONCSRF("/api/auth/register", signup)
+			earlier := tokenFrom(t, sink.Messages()[0].Link)
 
 			refused := failNextSend(t, sink, tc.err)
-			existing := register(t, s, registerNewAddress, registerPassword, "New Person")
+			existing := browser.postJSONCSRF("/api/auth/register", signup)
 			fresh := register(t, s, "register-fresh@example.com", registerPassword, "Fresh Person")
 			assertSamePublicReply(t, existing, fresh)
 			s.mailQueue.workers.Wait()

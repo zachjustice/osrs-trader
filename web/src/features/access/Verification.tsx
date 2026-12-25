@@ -12,18 +12,26 @@ import { Field } from '../../ui/Field'
 import { Notice } from '../../ui/Notice'
 import { Page } from '../../ui/Page'
 import { safeMessage } from '../../infrastructure/api'
-import { emailSchema, isUnusableLink, useSubmission } from './submission'
+import { EmailedPasswordForm, useEmailedPassword } from './EmailedPasswordForm'
+import {
+  emailSchema,
+  isUnusableLink,
+  needsPassword,
+  useSubmission,
+} from './submission'
 
 type Verification =
-  | { step: 'missing' | 'checking' | 'accepted' | 'unusable' }
+  | { step: 'missing' | 'checking' | 'password' | 'accepted' | 'unusable' }
   | { step: 'failed'; message: string }
 
 export function VerifyEmail({ session }: { session: AccountSession }) {
   const identity = useSyncExternalStore(session.subscribe, session.getSnapshot)
   const [token] = useState(() => emailedToken('/verify-email'))
-  const [state, setState] = useState<Verification>({
+  const [opened, setState] = useState<Verification>({
     step: token ? 'checking' : 'missing',
   })
+  const choice = useEmailedPassword()
+  const state: Verification = choice.outcome ? { step: choice.outcome } : opened
   const started = useRef(false)
 
   function verify() {
@@ -41,6 +49,8 @@ export function VerifyEmail({ session }: { session: AccountSession }) {
         if (isUnusableLink(error)) {
           spendEmailedToken()
           setState({ step: 'unusable' })
+        } else if (needsPassword(error)) {
+          setState({ step: 'password' })
         } else {
           setState({ step: 'failed', message: safeMessage(error) })
         }
@@ -58,7 +68,9 @@ export function VerifyEmail({ session }: { session: AccountSession }) {
         <Notice tone="success" focusOnMount>
           Your account is active.
         </Notice>
-        <p className="page-intro">{continuation(authorization)}</p>
+        <p className="page-intro">
+          {continuation(authorization, choice.outcome === 'accepted')}
+        </p>
         <div className="page-actions">
           <ActionLink
             href={'/login' + returnSearch(authorization)}
@@ -84,6 +96,21 @@ export function VerifyEmail({ session }: { session: AccountSession }) {
         >
           Verifying your email…
         </p>
+      ) : state.step === 'password' && token ? (
+        <>
+          <Notice focusOnMount>
+            Choose a password to activate your account. It replaces any password
+            entered at signup.
+          </Notice>
+          <EmailedPasswordForm
+            submission={choice}
+            redeem={(password, signal) =>
+              session.verifyEmail(token, password, signal)
+            }
+            action="Activate account"
+            busy="Activating…"
+          />
+        </>
       ) : state.step === 'failed' ? (
         <>
           <Notice tone="error" focusOnMount>
@@ -118,14 +145,16 @@ export function VerifyEmail({ session }: { session: AccountSession }) {
   )
 }
 
-function continuation(authorization: string | null) {
+function continuation(authorization: string | null, chosen: boolean) {
   if (authorization?.startsWith('/billing?purchase_context='))
     return 'Sign in to continue your Character capacity purchase.'
   if (authorization?.startsWith('/characters/confirm?'))
     return 'Sign in to confirm the Character the RuneLite Plugin found.'
   if (authorization)
     return 'Sign in to review the RuneLite connection request you started.'
-  return 'Sign in with your email address and the password you chose at signup.'
+  return chosen
+    ? 'Sign in with your email address and new password.'
+    : 'Sign in with your email address and the password you chose at signup.'
 }
 
 // The server answers every address alike, so the acknowledgement never says

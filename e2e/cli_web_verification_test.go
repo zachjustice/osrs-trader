@@ -306,7 +306,7 @@ func verifyAt(t *testing.T, client *http.Client, baseURL, token string) (int, st
 
 // A pending sign-in may belong to a different person than the mailbox.
 // Repeat registration in the mailbox owner's browser, restart the process
-// and prove only the password of the confirmed signup grants access.
+// and prove only the password chosen from the mailbox grants access.
 func TestWebVerifyGivesOnlyTheMailboxOwnerAccess(t *testing.T) {
 	t.Parallel()
 	w := seedRegistrationWorkdir(t)
@@ -359,8 +359,13 @@ func TestWebVerifyGivesOnlyTheMailboxOwnerAccess(t *testing.T) {
 	}
 
 	status, body := verifyAt(t, opener, proc.BaseURL, token)
-	if status != http.StatusOK {
-		t.Fatalf("POST /api/auth/email/verify = %d, want 200: %s", status, body)
+	if status != http.StatusUnprocessableEntity || !contains(body, `"code":"password_required"`) {
+		t.Fatalf("verifying competing signups = %d %s, want 422 password_required", status, body)
+	}
+	const chosen = "password chosen from the mailbox"
+	verify := e2ePostJSON(t, opener, proc.BaseURL, "/api/auth/email/verify", resetBody(token, chosen))
+	if body = readAndClose(t, verify); verify.StatusCode != http.StatusOK {
+		t.Fatalf("POST /api/auth/email/verify = %d, want 200: %s", verify.StatusCode, body)
 	}
 	var verified struct {
 		Message string `json:"message"`
@@ -409,7 +414,8 @@ func TestWebVerifyGivesOnlyTheMailboxOwnerAccess(t *testing.T) {
 		}
 	}
 	login(pending, registerPassword, http.StatusUnauthorized)
-	login(opener, repeated, http.StatusOK)
+	login(opener, repeated, http.StatusUnauthorized)
+	login(opener, chosen, http.StatusOK)
 	if resp, body := e2eGetJSON(t, opener, proc.BaseURL, "/api/offers"); resp.StatusCode != http.StatusNotFound {
 		t.Errorf("GET /api/offers before connecting a Character = %d, want 404: %s", resp.StatusCode, body)
 	}
@@ -470,8 +476,8 @@ func TestWebVerifyRefusesEveryUnusableTokenIdentically(t *testing.T) {
 		{"an unknown member", "/api/auth/email/verify",
 			[]byte(`{"token":"` + token + `","user_id":"` + registerExistingUser + `"}`),
 			http.StatusUnprocessableEntity},
-		{"a password", "/api/auth/email/verify",
-			resetBody(token, registerPassword),
+		{"a short password", "/api/auth/email/verify",
+			resetBody(token, "too short"),
 			http.StatusUnprocessableEntity},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

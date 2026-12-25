@@ -160,10 +160,7 @@ export function Register({
           name="password"
           autoComplete="new-password"
           required
-          help={
-            passwordRule +
-            ' This password is for pending access. You’ll choose your Account password when you verify your email.'
-          }
+          help={passwordRule}
           value={password}
           onChange={(event) => setPassword(event.target.value)}
           error={errors.password}

@@ -443,7 +443,9 @@ func TestRegisterRecoversFromAFailedFirstDelivery(t *testing.T) {
 	s, sink := mailServer(t)
 	sink.Err = mail.ErrMailUnavailable
 
-	rr := register(t, s, registerNewAddress, registerPassword, "New Person")
+	browser := newAuthClient(t, s)
+	signup := registerBody(registerNewAddress, registerPassword, "New Person")
+	rr := browser.postJSONCSRF("/api/auth/register", signup)
 	if rr.Code != http.StatusAccepted {
 		t.Fatalf("a failed delivery = %d, want 202: %s", rr.Code, rr.Body.String())
 	}
@@ -461,7 +463,7 @@ func TestRegisterRecoversFromAFailedFirstDelivery(t *testing.T) {
 	}
 
 	sink.Err = nil
-	retry := register(t, s, registerNewAddress, registerPassword, "New Person")
+	retry := browser.postJSONCSRF("/api/auth/register", signup)
 	if retry.Code != http.StatusAccepted {
 		t.Fatalf("the retry once the transport recovered = %d, want 202: %s", retry.Code, retry.Body.String())
 	}

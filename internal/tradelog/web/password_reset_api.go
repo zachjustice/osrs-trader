@@ -222,26 +222,32 @@ func (s *Server) preparePasswordAction(w http.ResponseWriter, r *http.Request) (
 		writeError(w, http.StatusUnprocessableEntity, passwordResetBodyMalformedDetail)
 		return "", "", false
 	}
-	if err := auth.ValidatePassword(newPassword); err != nil {
-		writeError(w, http.StatusUnprocessableEntity, newPasswordErrorDetail(err))
-		return "", "", false
-	}
-	if _, err := auth.ParseActionToken(tokenStr); err != nil {
-		writeErrorCode(w, http.StatusUnprocessableEntity, "invalid_action", invalidActionDetail)
-		return "", "", false
-	}
+	newHash, ok := s.hashActionPassword(w, tokenStr, newPassword)
+	return tokenStr, newHash, ok
+}
 
-	newHash, err := auth.HashPassword([]byte(newPassword))
+// hashActionPassword spends an Argon2id slot only on an acceptable password
+// submitted with a well-formed token.
+func (s *Server) hashActionPassword(w http.ResponseWriter, token, password string) (auth.EncodedHash, bool) {
+	if err := auth.ValidatePassword(password); err != nil {
+		writeError(w, http.StatusUnprocessableEntity, newPasswordErrorDetail(err))
+		return "", false
+	}
+	if _, err := auth.ParseActionToken(token); err != nil {
+		writeErrorCode(w, http.StatusUnprocessableEntity, "invalid_action", invalidActionDetail)
+		return "", false
+	}
+	hash, err := auth.HashPassword([]byte(password))
 	if err != nil {
 		if errors.Is(err, auth.ErrPasswordHashBusy) {
 			writeRetryAfter(w, time.Second)
-			return "", "", false
+			return "", false
 		}
 		s.logger.Printf("flip web: hash password for emailed action: %v", err)
 		writeError(w, http.StatusInternalServerError, "could not set password")
-		return "", "", false
+		return "", false
 	}
-	return tokenStr, newHash, true
+	return hash, true
 }
 
 func (s *Server) allowActionRedemption(w http.ResponseWriter, r *http.Request) bool {

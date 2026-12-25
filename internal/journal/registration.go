@@ -21,18 +21,21 @@ package journal
 //   - nobody holds the address: a pending, user-role Account, its password
 //     credential, its first 24-hour verify_email action, and the
 //     account.registered event, in one transaction.
-//   - a PENDING Account holds it: nothing about that Account changes -- not
-//     its password, display name, role, status, or authoritative address --
-//     and it gets a fresh verification action that supersedes its older ones,
-//     plus the account.verification_requested event. This is how somebody who
-//     lost the first message finishes registering, with the retry password bound to the new link.
+//   - a PENDING Account holds it: its password, display name, role, status
+//     and authoritative address stay as they are, and it gets a fresh
+//     verification action that supersedes its older ones, plus the
+//     account.verification_requested event. This is how somebody who lost the
+//     first message finishes registering. A retry from the same browser binds
+//     its password to the new link. One from any other browser might be a
+//     stranger's, before or after the owner's, so from then on activation
+//     needs a password chosen by whoever opens the mail.
 //   - an active, deactivated, or disabled Account holds it: nothing is
 //     written and nothing is sent. A stranger who guessed a registered
 //     address gets an Account they cannot touch and a response identical to
 //     everyone else's.
 //
 // A resend requires the signup browser or a pending session for that
-// Account. An address alone cannot identify which password to activate.
+// Account. An address alone cannot identify which signup to confirm.
 
 import (
 	"context"
@@ -121,12 +124,14 @@ const (
 	// first verification action, and the creation event were committed.
 	RegistrationCreated RegistrationOutcome = iota + 1
 	// RegistrationResent means an eligible pending Account already held the
-	// address and was issued a fresh verification action; nothing about that
-	// Account changed.
+	// address and was issued a fresh verification action; its credential and
+	// identity did not change.
 	RegistrationResent
 	// RegistrationIgnored means the address is one no pending Account holds
 	// -- an active, deactivated, or disabled Account's, or, for
-	// RequestVerification, nobody's at all. Nothing was written.
+	// RequestVerification, nobody's at all -- or that a resend came from
+	// neither a signup browser nor a session of its pending Account.
+	// Nothing was written.
 	RegistrationIgnored
 )
 
@@ -228,11 +233,26 @@ func registerOnConn(ctx context.Context, conn *sql.Conn, write accounts.Registra
 		return Registration{Outcome: RegistrationIgnored}, nil
 	}
 
-	// A retry may come from the real owner of a pre-registered address.
-	// Stage its password only on its own link until the mailbox confirms it.
+	// Matching any earlier signup is enough: a different browser set the flag
+	// when it arrived, and nothing clears it. A key lost to cleanup or
+	// revocation costs its owner one password prompt.
+	if _, err := conn.ExecContext(ctx, `UPDATE users SET activation_needs_password = 1
+		WHERE user_id = ?1 AND NOT EXISTS (SELECT 1 FROM account_actions
+			WHERE user_id = ?1 AND purpose = 'verify_email' AND resend_key = ?2)`,
+		existingID, string(write.ResendKey)); err != nil {
+		return Registration{}, fmt.Errorf("journal: compare signup browsers: %w", err)
+	}
 	return resendVerification(ctx, conn, auth.UserID(existingID),
 		auth.NormalizedEmail{Display: existingEmail, Key: write.Email.Key},
-		write.NowMS, SourceRegistration, write.Hash, write.ResendKey)
+		write.NowMS, SourceRegistration, signupBinding{hash: write.Hash, resendKey: write.ResendKey})
+}
+
+// signupBinding ties a verification link to the signup it confirms. An empty
+// hash confirms the Account's stored password; an empty resendKey marks a
+// resend, which never extends the browser's window.
+type signupBinding struct {
+	hash      auth.EncodedHash
+	resendKey auth.ActionTokenHash
 }
 
 // VerificationRequester identifies the signup browser or the Principal
@@ -308,7 +328,7 @@ func requestVerificationOnConn(ctx context.Context, conn *sql.Conn, emailKey str
 		}
 	}
 	return resendVerification(ctx, conn, auth.UserID(existingID),
-		auth.NormalizedEmail{Display: existingEmail, Key: emailKey}, nowMS, SourceVerificationRequest, hash, "")
+		auth.NormalizedEmail{Display: existingEmail, Key: emailKey}, nowMS, SourceVerificationRequest, signupBinding{hash: hash})
 }
 
 // resendVerification issues a fresh verification for an existing pending
@@ -328,10 +348,9 @@ func resendVerification(
 	target auth.NormalizedEmail,
 	nowMS int64,
 	source registrationSource,
-	hash auth.EncodedHash,
-	resendKey auth.ActionTokenHash,
+	signup signupBinding,
 ) (Registration, error) {
-	issued, err := issueVerification(ctx, conn, userID, target, nowMS, hash, resendKey)
+	issued, err := issueVerification(ctx, conn, userID, target, nowMS, signup)
 	if err != nil {
 		return Registration{}, err
 	}
@@ -373,7 +392,7 @@ func createAccount(ctx context.Context, conn *sql.Conn, write accounts.Registrat
 	); err != nil {
 		return Registration{}, &StorageError{Op: StorageOpStoreCredential}
 	}
-	issued, err := issueVerification(ctx, conn, write.UserID, write.Email, write.NowMS, "", write.ResendKey)
+	issued, err := issueVerification(ctx, conn, write.UserID, write.Email, write.NowMS, signupBinding{resendKey: write.ResendKey})
 	if err != nil {
 		return Registration{}, err
 	}
@@ -409,7 +428,7 @@ func issueVerification(
 	userID auth.UserID,
 	target auth.NormalizedEmail,
 	nowMs int64,
-	hash auth.EncodedHash, resendKey auth.ActionTokenHash,
+	signup signupBinding,
 ) (IssuedAction, error) {
 	actionID, err := uuid.NewRandom()
 	if err != nil {
@@ -433,8 +452,8 @@ func issueVerification(
 	if err := writeIssuedAction(ctx, conn, issued); err != nil {
 		return IssuedAction{}, err
 	}
-	if hash != "" || resendKey != "" {
-		if _, err := conn.ExecContext(ctx, `UPDATE account_actions SET registration_hash = NULLIF(?, ''), resend_key = NULLIF(?, '') WHERE action_id = ?`, string(hash), string(resendKey), issued.ID); err != nil {
+	if signup != (signupBinding{}) {
+		if _, err := conn.ExecContext(ctx, `UPDATE account_actions SET registration_hash = NULLIF(?, ''), resend_key = NULLIF(?, '') WHERE action_id = ?`, string(signup.hash), string(signup.resendKey), issued.ID); err != nil {
 			return IssuedAction{}, fmt.Errorf("journal: bind signup to verification: %w", err)
 		}
 	}

@@ -142,6 +142,12 @@ const MaxSafeInteger int64 = 9007199254740991
 // operator's Test Account. ProvisionTestAccounts selects the Accounts it
 // rotates by it, never by address, and `flip accounts list` shows it.
 //
+// activation_needs_password is 1 once a pending address has been signed up
+// for by more than one browser. No stored password can then be attributed to
+// the mailbox owner, so every verification link asks for one. It lives here
+// rather than on an action because cleanup deletes expired actions, and it
+// means nothing after activation.
+//
 // security_events.metadata_json is allowlisted structured context a caller
 // chooses to record (never raw request bodies, email addresses, credential
 // material, or IP/cookie values -- see the schema contract) and so is
@@ -157,7 +163,8 @@ CREATE TABLE IF NOT EXISTS users (
     email_verified_at_ms INTEGER,
     created_at_ms        INTEGER NOT NULL,
     updated_at_ms        INTEGER NOT NULL,
-    live_mode            INTEGER NOT NULL DEFAULT 1 CHECK (live_mode IN (0, 1))
+    live_mode            INTEGER NOT NULL DEFAULT 1 CHECK (live_mode IN (0, 1)),
+    activation_needs_password INTEGER NOT NULL DEFAULT 0 CHECK (activation_needs_password IN (0, 1))
 );
 
 -- An active Account is a verified one, so status = 'active' alone is the
@@ -616,6 +623,12 @@ CREATE INDEX IF NOT EXISTS browser_sessions_expiry
 //     thing -- a bearer redeemed this -- and redemption treats expired,
 //     superseded and revoked identically, so a submitter cannot tell them
 //     apart.
+//   - resend_key is the hash of the signup browser's cookie, on the actions
+//     that browser's registrations issued. It authorizes another email, never
+//     a redemption, and outlives the link (accounts.SignupResendWindow).
+//   - registration_hash is the password of a repeat signup, held here because
+//     only that signup's link may install it in password_credentials.
+//     Activation and revocation clear both columns.
 //   - A consumption lies inside [created_at_ms, expires_at_ms), the same
 //     interval Redeem checks, so a stored redemption cannot predate its
 //     action or land at or after its end; and no later end may collapse

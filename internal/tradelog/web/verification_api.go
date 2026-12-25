@@ -127,24 +127,25 @@ func (s *Server) handleRequestVerification(w http.ResponseWriter, r *http.Reques
 }
 
 type verifyEmailRequest struct {
-	Token string `json:"token" binding:"required"`
+	Token       string `json:"token" binding:"required"`
+	NewPassword string `json:"new_password,omitempty"`
 }
 
-type verifyEmailWire struct{ Token json.RawMessage }
+type verifyEmailWire struct{ Token, NewPassword json.RawMessage }
 
 func (wire *verifyEmailWire) UnmarshalJSON(data []byte) error {
-	return decodeClosedObject(data, map[string]*json.RawMessage{"token": &wire.Token})
+	return decodeClosedObject(data, map[string]*json.RawMessage{"token": &wire.Token, "new_password": &wire.NewPassword})
 }
 
 const verifiedMessage = "Your email address is verified and your account is active. Sign in to continue."
 
 // @Summary      Verify an Account's email address
-// @Description  Public, requires X-CSRF-Token. No query parameters. Body exactly {"token": string}. Consume the single-use verification link, activate the Account with its signup password and revoke existing sessions and actions together. Success expires any presented Browser cookie and requires a fresh sign-in. Unusable tokens return 422 invalid_action.
+// @Description  Public, requires X-CSRF-Token. No query parameters. Body {"token": string}, with an optional "new_password" (15-128 Unicode characters, including spaces). Consume the single-use verification link, activate the Account and revoke existing sessions and actions together. The Account keeps its signup password unless new_password replaces it. When more than one browser signed up for the address, new_password is required: omitting it returns 422 password_required and leaves the link usable. Success expires any presented Browser cookie and requires a fresh sign-in. Unusable tokens return 422 invalid_action.
 // @Tags         auth
 // @Accept       json
 // @Produce      json
 // @Param        X-CSRF-Token  header  string              true  "token issued by GET /api/auth/csrf"
-// @Param        body          body    verifyEmailRequest  true  "token from the verification link"
+// @Param        body          body    verifyEmailRequest  true  "token from the verification link, and new_password when required"
 // @Success      200   {object}  messageResponse
 // @Failure      400   {object}  errorBody
 // @Failure      413   {object}  errorBody
@@ -161,7 +162,7 @@ func (s *Server) handleVerifyEmail(w http.ResponseWriter, r *http.Request) {
 	if !s.allowActionRedemption(w, r) {
 		return
 	}
-	const malformed = `Body must be exactly {"token":string}.`
+	const malformed = `Body must be {"token":string}, optionally with "new_password":string.`
 	var wire verifyEmailWire
 	if !decodeExactJSONObject(w, r, maxVerificationBodyBytes, malformed, &wire) {
 		return
@@ -171,6 +172,17 @@ func (s *Server) handleVerifyEmail(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnprocessableEntity, malformed)
 		return
 	}
+	var activation journal.ActivateVerifiedAccount
+	if wire.NewPassword != nil {
+		password, ok := decodeStrictJSONString(wire.NewPassword)
+		if !ok {
+			writeError(w, http.StatusUnprocessableEntity, malformed)
+			return
+		}
+		if activation.Hash, ok = s.hashActionPassword(w, token, password); !ok {
+			return
+		}
+	}
 
 	j, err := s.rawJournal()
 	if err != nil {
@@ -179,13 +191,17 @@ func (s *Server) handleVerifyEmail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, err := j.AccountActions().Redeem(r.Context(), auth.ActionVerifyEmail, token,
-		nowMS(), journal.ActivateVerifiedAccount{}); err != nil {
+		nowMS(), activation); err != nil {
 		if errors.Is(err, journal.ErrInvalidAction) {
 			// Every unusable case, collapsed: malformed, unknown, expired,
 			// consumed, superseded, issued for another purpose, lost to a
 			// concurrent redemption, and issued for an Account that is no
 			// longer pending or no longer holds that address.
 			writeErrorCode(w, http.StatusUnprocessableEntity, "invalid_action", invalidActionDetail)
+			return
+		}
+		if errors.Is(err, journal.ErrActivationPasswordRequired) {
+			writeErrorCode(w, http.StatusUnprocessableEntity, "password_required", "Choose a password to activate this account.")
 			return
 		}
 		s.logger.Printf("flip web: verify email address: %v", err)

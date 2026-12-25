@@ -134,6 +134,50 @@ it('waits for an explicit retry after a temporary verification failure', async (
   expect(sent.at(-1)).toEqual({ path, body: { token } })
 })
 
+it('asks for a password when signups compete and activates with it', async () => {
+  open('/verify-email')
+  const path = '/api/auth/email/verify'
+  const answers = {
+    [path]: getFixture(resendFixtures, 'verify_password_required'),
+  }
+  const { sent, session } = server(answers)
+  render(<VerifyEmail session={session} />)
+  const user = userEvent.setup()
+  const field = await screen.findByLabelText('New password')
+  await user.type(field, 'too short')
+  await user.click(screen.getByRole('button', { name: 'Activate account' }))
+  expect(document.activeElement).toBe(screen.getByRole('alert'))
+  expect(sent).toHaveLength(1)
+  answers[path] = getFixture(authorizationFixtures, 'verify')
+  await user.clear(field)
+  await user.type(field, '  chosen from the mailbox  ')
+  await user.click(screen.getByRole('button', { name: 'Activate account' }))
+  await screen.findByRole('heading', { name: 'Email verified' })
+  expect(sent.at(-1)).toEqual({
+    path,
+    body: { token, new_password: '  chosen from the mailbox  ' },
+  })
+})
+
+it('offers a new link when the one awaiting a password stops working', async () => {
+  open('/verify-email')
+  const path = '/api/auth/email/verify'
+  const answers = {
+    [path]: getFixture(resendFixtures, 'verify_password_required'),
+  }
+  const { session } = server(answers)
+  render(<VerifyEmail session={session} />)
+  const user = userEvent.setup()
+  await user.type(
+    await screen.findByLabelText('New password'),
+    'a password long enough',
+  )
+  answers[path] = getFixture(recoveryFixtures, 'reset_invalid_action')
+  await user.click(screen.getByRole('button', { name: 'Activate account' }))
+  await screen.findByRole('button', { name: 'Send a new verification link' })
+  expect(screen.queryByLabelText('New password')).toBeNull()
+})
+
 it('retires the pending identity and resumes the request through sign-in', async () => {
   rememberAuthorization('opaque-274')
   open('/verify-email')
