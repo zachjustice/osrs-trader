@@ -692,6 +692,18 @@ function BillingChoices({
                 your free Character slot. Access starts after payment
                 confirmation.
               </p>
+              <p>
+                Renews automatically in USD. Cancel renewal in Billing before
+                the next charge. For cancellation and refund details, see the{' '}
+                <a
+                  href="/terms#billing"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  billing terms
+                </a>
+                .
+              </p>
               {failure ? <Notice tone="error">{failure}</Notice> : null}
               <Button type="submit" pending={pending}>
                 Continue to Stripe Checkout

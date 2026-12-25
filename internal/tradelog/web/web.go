@@ -565,6 +565,8 @@ func (s *Server) routes() {
 	// data-free shell as a 404 (serveNotFoundShell) so the client
 	// renders its not-found view; that reaches no handler and never answers
 	// an /api path.
+	s.registerPage("/terms", PolicyPublic)
+	s.registerPage("/privacy", PolicyPublic)
 	s.registerPage("/login", PolicyPublic)
 	s.registerPage("/register", PolicyPublic)
 	s.registerPage("/verify-email", PolicyPublic)

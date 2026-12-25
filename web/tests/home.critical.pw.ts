@@ -253,7 +253,9 @@ test('pricing leads to purchase and install offers no download link', async ({
     pricing.getByRole('link', { name: 'Choose membership' }),
   ).toHaveAttribute('href', '/billing')
   const install = page.locator('#install')
-  await expect(install.getByRole('link')).toHaveCount(0)
+  await expect(
+    install.locator('a[href]:not([href="/terms"]):not([href="/privacy"])'),
+  ).toHaveCount(0)
   await expect(page.locator('#help')).toBeVisible()
 })
 

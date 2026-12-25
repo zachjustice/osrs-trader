@@ -22,6 +22,7 @@ import {
   signInDestination,
 } from '../infrastructure/navigation'
 import { SignIn } from '../features/sign-in/SignIn'
+import { Terms, Privacy } from '../features/policies/Policies'
 import { Home } from '../features/home/Home'
 import { NotFound, Reactivate } from '../features/access/Unavailable'
 import { Register } from '../features/access/Register'
@@ -79,6 +80,16 @@ export function createAppRouter(
     getParentRoute: () => root,
     path: '/',
     component: Home,
+  })
+  const terms = createRoute({
+    getParentRoute: () => root,
+    path: '/terms',
+    component: Terms,
+  })
+  const privacy = createRoute({
+    getParentRoute: () => root,
+    path: '/privacy',
+    component: Privacy,
   })
   const login = createRoute({
     getParentRoute: () => root,
@@ -302,6 +313,8 @@ export function createAppRouter(
   return createRouter({
     routeTree: root.addChildren([
       home,
+      terms,
+      privacy,
       login,
       history,
       account,

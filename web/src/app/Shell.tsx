@@ -163,6 +163,14 @@ export function Shell() {
         <span>Quality Flipping Algorithm (QFA)</span>
         <span>Manual offers only</span>
         <span>No automated play</span>
+        <nav aria-label="Policies" className="flex flex-wrap gap-4 sm:ml-auto">
+          <a href="/terms" rel="noreferrer">
+            Terms of Service
+          </a>
+          <a href="/privacy" rel="noreferrer">
+            Privacy Notice
+          </a>
+        </nav>
       </footer>
     </div>
   )
