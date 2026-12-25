@@ -240,10 +240,20 @@ public class AdviceDecisionTest
 	public void skipIdentifiesTheRecommendationWhileAnotherOfferIsOpen() throws Exception
 	{
 		showWaterRune();
-		viewItem(554);
-		SwingUtilities.invokeAndWait(() -> {
-			assertTrue(SidebarFixture.showsValue(panel.getWrappedPanel(), "Fire rune"));
-			JButton skip = SidebarFixture.visible(panel.getWrappedPanel(), JButton.class).stream()
+		OfferSetup.buy(plugin, 554);
+		OfferSetup.inspect(panel, root -> assertTrue(SidebarFixture.showsValue(root, "Fire rune")));
+		OfferSetup.buy(plugin, 555);
+		OfferSetup.inspect(panel, root -> assertTrue(SidebarFixture.showsValue(root, "Water rune")));
+		viewItem(NO_ITEM);
+		OfferSetup.inspect(panel, root -> {
+			assertTrue(SidebarFixture.showsValue(root, "Water rune"));
+			assertTrue(SidebarFixture.skipVisibleFor(root, "Water rune"));
+		});
+		OfferSetup.buy(plugin, 554);
+		assertEquals("Wiki target", 554, call("displayedItemId"));
+		OfferSetup.inspect(panel, root -> {
+			assertTrue(SidebarFixture.showsValue(root, "Fire rune"));
+			JButton skip = SidebarFixture.visible(root, JButton.class).stream()
 				.filter(b -> b.getToolTipText() != null && b.getToolTipText().contains("Water rune"))
 				.findFirst().orElseThrow();
 			skip.doClick(0);
@@ -257,9 +267,7 @@ public class AdviceDecisionTest
 
 	private void viewItem(int item) throws Exception
 	{
-		Method track = QfaPlugin.class.getDeclaredMethod("trackViewingItem", int.class);
-		track.setAccessible(true);
-		track.invoke(plugin, item);
+		OfferSetup.view(plugin, item);
 		flushEdt();
 	}
 
@@ -267,7 +275,20 @@ public class AdviceDecisionTest
 	public void buyingDuringRefreshRetiresOnlyTheMatchingDisplayWithoutADecision() throws Exception
 	{
 		showWaterRune();
-		SwingUtilities.invokeAndWait(() -> SidebarFixture.button(panel.getWrappedPanel(), "Refresh").doClick(0));
+		OfferSetup.inspect(panel, root -> {
+			assertTrue(SidebarFixture.skipVisibleFor(root, "Water rune"));
+			SidebarFixture.button(root, "Refresh").doClick(0);
+			assertFalse(SidebarFixture.skipVisibleFor(root, "Water rune"));
+			assertTrue(SidebarFixture.showsValue(root, "Water rune"));
+			try
+			{
+				assertEquals(NO_ITEM, pinnedItemId());
+			}
+			catch (Exception e)
+			{
+				throw new AssertionError(e);
+			}
+		});
 		flushEdt();
 		offerArrives(1, GrandExchangeOfferState.BUYING, 554);
 		viewItem(554);
@@ -694,11 +715,11 @@ public class AdviceDecisionTest
 		});
 	}
 
-	private void call(String name) throws Exception
+	private Object call(String name) throws Exception
 	{
 		Method method = QfaPlugin.class.getDeclaredMethod(name);
 		method.setAccessible(true);
-		method.invoke(plugin);
+		return method.invoke(plugin);
 	}
 
 	private Object get(String name) throws Exception

@@ -14,21 +14,17 @@ Each additional $1 monthly or $10 annually adds two Characters, up to seven.
 
 ## Connect
 
-The server starts blank. Set **Server address** to
-`https://qfaplugin.online` or a trusted development server. Choose
-**Connect**, sign in through your browser and approve the device.
+In the QFA sidebar, choose **Connect**, sign in through your browser and
+approve the device.
 
-Changing servers or upgrading from a development build that used
-`.runelite/plugin-data/flip-copilot`? Before upgrading, let all
-queued offers upload and confirm their receipt in History. If any are
-missing, keep the connection and queue intact until resolved. Then log out
-of QFA in the sidebar, install the new build if needed, change **Server address** as above and choose
-**Connect**. Sign in again and approve the same account. Never copy saved
-credentials or move queued offers between servers. The new build leaves
-the previous folder untouched. If uploads remain there, use the previous
-build and original server to finish syncing before continuing.
+Upgrading from a build with a **Server address** setting, or one that used
+`.runelite/plugin-data/flip-copilot`? First let that build upload all queued
+offers and confirm them in History. This build talks only to
+https://qfaplugin.online and cannot upload offers queued for another server.
+Then log out of QFA, install this build and choose **Connect**. It leaves
+the previous folder and other servers' saved data untouched.
 
-QFA checks tax rules with the configured server even before you connect.
+QFA checks tax rules with https://qfaplugin.online even before you connect.
 The server sees your IP address. During Connect, a temporary listener on
 your computer (127.0.0.1 or ::1, random port) receives the browser's reply.
 QFA exchanges the code using PKCE and closes the listener. This authorizes
@@ -40,14 +36,15 @@ GE slots, offers, transactions, item lookups and trading decisions. RuneLite
 does not control this server. QFA detects your Character when you log in.
 QFA saves a refresh credential per server and queues offer records on disk.
 After restart it can resume automatically and detect other Characters.
-Queued records can upload even at the game login screen. Log out of the
-plugin to disconnect. To remove local data, close
-all RuneLite windows and remove only `.runelite/plugin-data/quality-flipping-algorithm`.
+Queued records can upload even at the game login screen. Select your Character
+name → **Sign out on this device**. To remove local data, close all RuneLite
+windows and remove only `.runelite/plugin-data/quality-flipping-algorithm`.
 This removes saved connections and queued offers for all users of that folder.
 
 ## Place an offer
 
-Open a buy slot yourself. Click the suggested item in the native GE search
+In **Trade**, Refresh releases the pinned buy immediately. Any price left
+visible is for reference. Open a buy slot. Click the suggested item in the GE search
 row or search normally. Open the price or quantity prompt and click the
 suggestion in the chatbox to fill in the number. Check the value, press
 Enter to accept it and confirm the offer yourself. For a sale, select
@@ -66,14 +63,14 @@ graphs by overlay name and leaves them in place.
 
 ## For reviewers
 
-The [main repository](https://github.com/zachjustice/quality-flipping-algorithm)
-is the source of truth. Each mirror commit names its source revision.
-For a development client, check out that revision in the main repository,
-enter `runelite-plugin` and run `./gradlew clean build runClient` with JDK 11.
-The mirror contains only the source for the Hub's standard build.
+The Hub mirror contains only build sources. Check out its recorded revision
+in the [main repository](https://github.com/zachjustice/quality-flipping-algorithm).
+Run `./gradlew clean build runClient` in `runelite-plugin` with JDK 11.
+To run against a local server instead of production, follow
+[Local HTTPS for RuneLite](https://github.com/zachjustice/quality-flipping-algorithm/blob/main/docs/local-https-runelite.md).
 
-1. Start with a blank server address. Check price history with page charts enabled and disabled.
-   Configure a trusted server. Cancel Connect, then approve it. Check that
+1. Check price history with page charts enabled and disabled.
+   Cancel Connect, then approve it. Check that
    the callback closes both times. Restart to check saved authorization.
 2. With a free Character, request advice, skip it and check the allowance.
    Place a suggested buy. Verify one use and test the search and Fill
@@ -81,7 +78,7 @@ The mirror contains only the source for the Hub's standard build.
 3. Ask the maintainer for capped and paid test accounts. Verify continued
    sell advice at the cap and unrestricted buys for a paid Character.
    Billing opens in the browser. No purchase is needed with test access.
-4. Log out of QFA, restart and check that personal advice stays disconnected.
+4. Sign out, restart and check that advice stays disconnected.
    Review `auth/ConnectionStore` for private file handling via
    `Filepath.Unchecked`, `auth/CallbackListener` for loopback handling and
    `offers/` for queued uploads.

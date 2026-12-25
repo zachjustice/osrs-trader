@@ -9,11 +9,9 @@ public final class SessionView
 {
 	public enum Phase
 	{
-		/** The server-origin setting is not an accepted origin; Connect is unavailable. */
-		INVALID_ORIGIN,
 		/**
-		 * No Plugin session. With no server-origin setting at all ({@link #origin()} is null) Connect is
-		 * unavailable; otherwise this installation was never linked to the origin.
+		 * No Plugin session: this installation was never linked to the origin, or the session has not
+		 * been given its origin yet ({@link #origin()} is null) and Connect is unavailable.
 		 */
 		DISCONNECTED,
 		/** The Browser is open on the authorization page; Cancel and the copyable URL apply. */
@@ -85,8 +83,8 @@ public final class SessionView
 		/** A renewed bearer received an unusable identity answer; the saved connection is kept. */
 		PROTOCOL_FAILED,
 		/**
-		 * The refresh was refused with a client error other than {@code invalid_grant}: the server address
-		 * or the server's version does not fit this plugin. The saved connection and its pending request are kept.
+		 * The refresh was refused with a client error other than {@code invalid_grant}: the server's
+		 * version does not fit this plugin. The saved connection and its pending request are kept.
 		 */
 		INCOMPATIBLE_SERVER,
 		/**
@@ -99,27 +97,25 @@ public final class SessionView
 	private final Phase phase;
 	private final Outcome outcome;
 	private final String origin;
-	private final String originError;
 	private final String copyableUrl;
 	private final PluginIdentity identity;
 	private final String previousDeviceId;
 	private final long generation;
 	private final String storageProblem;
 
-	SessionView(Phase phase, Outcome outcome, String origin, String originError, String copyableUrl,
+	SessionView(Phase phase, Outcome outcome, String origin, String copyableUrl,
 		PluginIdentity identity, String previousDeviceId, long generation)
 	{
-		this(phase, outcome, origin, originError, copyableUrl, identity, previousDeviceId, generation, null);
+		this(phase, outcome, origin, copyableUrl, identity, previousDeviceId, generation, null);
 	}
 
-	SessionView(Phase phase, Outcome outcome, String origin, String originError, String copyableUrl,
+	SessionView(Phase phase, Outcome outcome, String origin, String copyableUrl,
 		PluginIdentity identity, String previousDeviceId, long generation, String storageProblem)
 	{
 		this.storageProblem = storageProblem;
 		this.phase = phase;
 		this.outcome = outcome;
 		this.origin = origin;
-		this.originError = originError;
 		this.copyableUrl = copyableUrl;
 		this.identity = identity;
 		this.previousDeviceId = previousDeviceId;
@@ -136,16 +132,10 @@ public final class SessionView
 		return outcome;
 	}
 
-	/** The normalized origin for display, or null with no setting or an invalid one. */
+	/** The normalized origin for display, or null before the session is given one. */
 	public String origin()
 	{
 		return origin;
-	}
-
-	/** Why the setting was refused, on {@link Phase#INVALID_ORIGIN} only. Plain words, no input echoed. */
-	public String originError()
-	{
-		return originError;
 	}
 
 	/** The authorization URL, on {@link Phase#AWAITING_BROWSER} only. */

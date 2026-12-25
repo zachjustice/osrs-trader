@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"net/url"
 	"os"
 	"os/exec"
@@ -759,8 +760,10 @@ func TestCaddyCarriesRequestsAcrossAFlipWebRestart(t *testing.T) {
 		{method: http.MethodGet, path: "/api/me"},
 	}
 	var keys atomic.Int64
-	send := func(client *http.Client, c call) (int, string, error) {
-		req, err := http.NewRequest(c.method, baseURL+c.path, strings.NewReader(c.body))
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	send := func(ctx context.Context, client *http.Client, c call) (int, string, error) {
+		req, err := http.NewRequestWithContext(ctx, c.method, baseURL+c.path, strings.NewReader(c.body))
 		if err != nil {
 			return 0, "", err
 		}
@@ -771,6 +774,9 @@ func TestCaddyCarriesRequestsAcrossAFlipWebRestart(t *testing.T) {
 			req.Header.Set("Content-Type", "application/json")
 			req.Header.Set("Idempotency-Key", fmt.Sprintf("00000000-0000-4000-8000-%012d", keys.Add(1)))
 		}
+		if httptrace.ContextClientTrace(ctx) != nil {
+			req.Header.Set("Expect", "100-continue")
+		}
 		resp, err := client.Do(req)
 		if err != nil {
 			return 0, "", err
@@ -779,12 +785,14 @@ func TestCaddyCarriesRequestsAcrossAFlipWebRestart(t *testing.T) {
 		resp.Body.Close()
 		return resp.StatusCode, string(body), err
 	}
+	probe := px.newClient(false)
+	defer probe.CloseIdleConnections()
 	// The whole mix answers 200 before the restart, once the first
 	// generation is in.
 	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(100 * time.Millisecond) {
 		ready := true
 		for _, c := range append(reads, recommend) {
-			if status, body, err := send(px.newClient(false), c); err != nil || status != http.StatusOK {
+			if status, body, err := send(ctx, probe, c); err != nil || status != http.StatusOK {
 				ready = false
 				if time.Now().After(deadline) {
 					t.Fatalf("%s %s before the restart = %d, %v; want 200: %s", c.method, c.path, status, err, body)
@@ -801,24 +809,27 @@ func TestCaddyCarriesRequestsAcrossAFlipWebRestart(t *testing.T) {
 		mu       sync.Mutex
 		failures []string
 		sent     int
-		started  atomic.Int64
 	)
 	stop := make(chan struct{})
 	var clients sync.WaitGroup
+	defer func() { cancel(); clients.Wait(); px.client.CloseIdleConnections() }()
 	run := func(calls []call, every time.Duration) {
 		clients.Add(1)
 		go func() {
 			defer clients.Done()
 			client := px.newClient(false)
+			defer client.CloseIdleConnections()
 			for n := 0; ; n++ {
 				select {
+				case <-ctx.Done():
+					return
 				case <-stop:
 					return
 				case <-time.After(every):
 				}
 				c := calls[n%len(calls)]
-				started.Add(1)
-				status, body, err := send(client, c)
+
+				status, body, err := send(ctx, client, c)
 				mu.Lock()
 				sent++
 				switch {
@@ -836,11 +847,37 @@ func TestCaddyCarriesRequestsAcrossAFlipWebRestart(t *testing.T) {
 	}
 	run([]call{recommend}, 300*time.Millisecond)
 	time.Sleep(500 * time.Millisecond)
-	for range 2 {
-		before := started.Load()
-		web = web.Restart(t)
-		if started.Load() == before {
-			t.Error("no request was sent while flip web restarted")
+	for n := 1; n <= 2; n++ {
+		// Caddy acknowledges the headers when it starts buffering the body.
+		// A client-side write alone would not prove the proxy received it.
+		received := make(chan struct{})
+		result := make(chan error, 1)
+		web = web.RestartDuring(t, func() {
+			trace := &httptrace.ClientTrace{Got100Continue: sync.OnceFunc(func() { close(received) })}
+			clients.Add(1)
+			go func() {
+				defer clients.Done()
+				status, body, err := send(httptrace.WithClientTrace(ctx, trace), probe, recommend)
+				if err == nil && status != http.StatusOK {
+					err = fmt.Errorf("POST recommendations = %d: %s", status, body)
+				}
+				result <- err
+			}()
+			select {
+			case <-received:
+			case err := <-result:
+				t.Fatalf("restart %d: POST finished before Caddy acknowledged headers: %v", n, err)
+			case <-time.After(5 * time.Second):
+				t.Fatalf("restart %d: waiting for Caddy's 100 Continue", n)
+			}
+		})
+		select {
+		case err := <-result:
+			if err != nil {
+				t.Fatalf("restart %d: held POST: %v", n, err)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatalf("restart %d: waiting for held POST after startup", n)
 		}
 		time.Sleep(500 * time.Millisecond)
 	}

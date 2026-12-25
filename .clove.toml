@@ -24,10 +24,16 @@ tool = "go"
 
 [[step]]
 name = "gradle-runelite-plugin"
-warm = "cd runelite-plugin && ./gradlew --no-daemon --quiet dependencies"
+warm = "cd runelite-plugin && ./gradlew --no-daemon --quiet prepareOffline"
+setup = "cd runelite-plugin && ./gradlew --no-daemon --quiet prepareOffline"
 watch = [
-    "runelite-plugin/gradle/libs.versions.toml",
-    "runelite-plugin/*.gradle*",
+    "runelite-plugin/build.gradle",
+    "runelite-plugin/settings.gradle",
+    "runelite-plugin/gradle.lockfile",
+    "runelite-plugin/gradle/verification-metadata.xml",
+    "runelite-plugin/gradlew",
+    "runelite-plugin/gradlew.bat",
+    "runelite-plugin/gradle/wrapper/gradle-wrapper.jar",
     "runelite-plugin/gradle/wrapper/gradle-wrapper.properties",
 ]
 tool = "gradle"

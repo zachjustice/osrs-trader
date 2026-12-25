@@ -187,7 +187,7 @@ public class SharedConnectionTest
 		a.storage.held = true;
 		a.session.connect();
 		a.work.runAll();
-		a.session.configure("https://other.example");
+		a.session.configure(ServerOrigin.parse("https://other.example"));
 		a.work.runAll();
 		a.storage.held = false;
 		a.settle();
@@ -274,7 +274,7 @@ public class SharedConnectionTest
 		a.approve("code-1");
 		runUntilSaveQueued(a);
 
-		a.session.configure("https://other.example");
+		a.session.configure(ServerOrigin.parse("https://other.example"));
 		a.work.runAll();
 		a.storage.held = false;
 		a.settle();
@@ -294,7 +294,7 @@ public class SharedConnectionTest
 			if (stage.equals("replaced"))
 			{
 				// The atomic replacement has happened, but save has not returned.
-				a.session.configure("https://other.example");
+				a.session.configure(ServerOrigin.parse("https://other.example"));
 				a.work.runAll();
 			}
 		};

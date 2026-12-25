@@ -16,12 +16,16 @@ import com.google.gson.Gson;
 import java.awt.Container;
 import java.awt.Graphics2D;
 import java.awt.image.BufferedImage;
-import java.io.File;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.FutureTask;
 import javax.imageio.ImageIO;
 import javax.swing.JScrollPane;
+import javax.swing.LookAndFeel;
 import javax.swing.SwingUtilities;
 import javax.swing.UIManager;
 import net.runelite.client.ui.laf.RuneLiteLAF;
@@ -35,13 +39,92 @@ public class PanelPreview
 	private static final int WIDTH = 242;
 	private static final int HEIGHT = 600;
 
+	static final List<String> MODES = modes();
+
+	private static List<String> modes()
+	{
+		List<String> states = new ArrayList<>(List.of(
+			"access-inactive", "account", "account-offline", "character-offline", "confirm", "empty",
+			"exhausted-sell", "exhausted-sell-long", "exhausted-upgrade", "history", "holding",
+			"long-account", "not-connected", "offline", "overview", "pending", "quote-loading",
+			"quote-not-askable", "quote-offline", "quote-refused", "recommendations-pending",
+			"sell-offline", "sell-previous", "session-approve", "session-connect", "session-device",
+			"session-finishing", "session-missing", "session-paused",
+			"session-preparing", "session-protocol", "session-reconnect", "session-resuming",
+			"session-signed-out", "session-storage", "session-unreachable", "slots-active", "slots-filled",
+			"slots-member", "slots-open", "stale-empty", "stale-sell", "stats", "stats-empty",
+			"stats-even", "stats-large", "stats-loss", "stats-no-cost", "stats-offline", "stats-pending",
+			"stats-unavailable", "stats-volume", "unsupported"));
+		for (String expandable : List.of(
+			"billing-grace", "candidate", "candidate-dropped", "check-offline", "collection",
+			"decision-refused", "dropped-pending", "dropped-refused", "history-held", "history-item",
+			"history-trades", "large-order", "long-shortcut", "offline-session", "offline-stale", "price",
+			"quantity", "quote", "quote-capped", "quote-loss", "quote-previous", "quote-unpriced", "renew",
+			"requote-pending", "search", "session-connected", "stale", "stale-dropped", "unresolved"))
+		{
+			states.add(expandable);
+			states.add(expandable + "-details");
+		}
+		List<String> modes = new ArrayList<>();
+		for (String state : states)
+		{
+			modes.add(state);
+			modes.add(state + "-bottom");
+		}
+		return List.copyOf(modes);
+	}
+
 	public static void main(String[] args) throws Exception
 	{
+		Path out = Path.of(args[0]);
 		String mode = args.length > 1 ? args[1] : "candidate";
-		FutureTask<BufferedImage> task = new FutureTask<>(() -> render(mode));
+		if ("list".equals(mode))
+		{
+			MODES.forEach(System.out::println);
+			return;
+		}
+		boolean all = "all".equals(mode);
+		if (!all && !MODES.contains(mode))
+		{
+			throw new IllegalArgumentException("Unknown Sidebar mode '" + mode + "'. Use -Pmode=list.");
+		}
+		if (all)
+		{
+			Files.createDirectories(out);
+		}
+		onEdt(() -> {
+			for (String name : all ? MODES : List.of(mode))
+			{
+				Path target = all ? out.resolve(name + ".png") : out;
+				ImageIO.write(paint(layout(name)), "png", target.toFile());
+			}
+		});
+		System.out.println("wrote " + out);
+	}
+
+	@FunctionalInterface
+	interface PreviewAction
+	{
+		void run() throws Exception;
+	}
+
+	static void onEdt(PreviewAction action) throws Exception
+	{
+		FutureTask<Void> task = new FutureTask<>(() -> {
+			LookAndFeel previous = UIManager.getLookAndFeel();
+			try
+			{
+				UIManager.setLookAndFeel(new RuneLiteLAF());
+				action.run();
+				return null;
+			}
+			finally
+			{
+				UIManager.setLookAndFeel(previous);
+			}
+		});
 		SwingUtilities.invokeAndWait(task);
-		ImageIO.write(task.get(), "png", new File(args[0]));
-		System.out.println("wrote " + args[0]);
+		task.get();
 	}
 
 	static java.util.List<ShortlistItem> options()
@@ -60,9 +143,8 @@ public class PanelPreview
 			+ "\"remaining_buy_limit\":15000,\"slot_hours\":" + hours + "}", ShortlistItem.class);
 	}
 
-	private static BufferedImage render(String mode) throws Exception
+	static Container layout(String mode) throws Exception
 	{
-		UIManager.setLookAndFeel(new RuneLiteLAF());
 		boolean bottom = mode.endsWith("-bottom");
 		if (bottom)
 		{
@@ -100,7 +182,7 @@ public class PanelPreview
 
 		// Two lots an hour apart, so the "stats" mode exercises a range that
 		// holds some of the log rather than all of it.
-		long now = System.currentTimeMillis();
+		long now = HistorySample.NOW;
 		FlipStats stats = gson.fromJson("{\"items\":[{\"lots\":["
 			+ "{\"sell_completed_at_ms\":" + (now - 600_000L) + ",\"profit\":8640,\"buy_cost\":194600},"
 			+ "{\"sell_completed_at_ms\":" + (now - 7_200_000L) + ",\"profit\":-1200,\"buy_cost\":80000}"
@@ -380,9 +462,13 @@ public class PanelPreview
 			panel.setSkipTarget(gson.fromJson("{\"item_id\":1965,\"name\":\"Cabbage\"}", ShortlistItem.class));
 			panel.setStale("stale-dropped".equals(mode));
 		}
-		else
+		else if ("candidate".equals(mode) || "long-shortcut".equals(mode))
 		{
 			showBuy(panel, item);
+		}
+		else
+		{
+			throw new IllegalArgumentException("No preview for " + mode);
 		}
 
 		// The open offer can differ from the buy that Skip still targets.
@@ -396,7 +482,7 @@ public class PanelPreview
 		if (details && mode.startsWith("history"))
 		{
 			SidebarFixture.visible(panel, javax.swing.AbstractButton.class).stream()
-				.filter(b -> b.getText().endsWith("Details")).findFirst().orElseThrow().doClick(0);
+				.filter(b -> String.valueOf(b.getText()).endsWith("Details")).findFirst().orElseThrow().doClick(0);
 		}
 		else if (details)
 		{
@@ -411,6 +497,11 @@ public class PanelPreview
 			SidebarFixture.layout(content);
 		}
 
+		return content;
+	}
+
+	private static BufferedImage paint(Container content)
+	{
 		BufferedImage image = new BufferedImage(WIDTH, HEIGHT, BufferedImage.TYPE_INT_ARGB);
 		Graphics2D g = image.createGraphics();
 		try
@@ -473,8 +564,6 @@ public class PanelPreview
 		{
 			case "missing":
 				return SessionViews.noOrigin();
-			case "invalid":
-				return SessionViews.invalid("Use an https:// server address.");
 			case "preparing":
 				return SessionViews.awaiting(null);
 			case "finishing":

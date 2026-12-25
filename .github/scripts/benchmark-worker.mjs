@@ -103,7 +103,10 @@ for (let pair = 0; pair <= rounds; pair++) {
       instrument(resolve(spec.driver, ".github/scripts"), dir);
       for (const [name, script] of Object.entries(spec.tasks)) {
         const revision = name === "first" || name === "repeat" ? base : head;
-        if (git("rev-parse", "HEAD") !== revision) git("checkout", "-q", "--detach", revision);
+        if (git("rev-parse", "HEAD") !== revision) {
+          if (spec.readOnly) throw Error("HEAD changed during the worker check");
+          git("checkout", "-q", "--detach", revision);
+        }
         const job = { ticket: "793", phase: "review", head: revision, base, baseBranch: "main", image: spec.image };
         writeFileSync(join(dir, "agent-task.json"), JSON.stringify(job));
         writeFileSync(join(dir, "prompt"), script);

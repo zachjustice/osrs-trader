@@ -48,6 +48,17 @@ processResources {
 	}
 }
 
+// Resolve artifacts without compiling or running any plugin source. The
+// offline worker image receives only the trusted Gradle inputs.
+tasks.register('prepareOffline') {
+	doLast {
+		['compileClasspath', 'annotationProcessor', 'runtimeClasspath',
+		 'testCompileClasspath', 'testAnnotationProcessor', 'testRuntimeClasspath'].each {
+			configurations.getByName(it).resolve()
+		}
+	}
+}
+
 test {
 	useJUnit()
 	// Two forks, not one per core: the suite mostly waits on loopback servers,
@@ -77,6 +88,12 @@ task runClient(type: JavaExec) {
 	mainClass = 'com.qualityflippingalgorithm.QfaPluginTest'
 	classpath = sourceSets.test.runtimeClasspath
 	jvmArgs = ['-ea']
+	// `-PserverOrigin=https://localhost:8443` points the dev client at a local
+	// server; see docs/local-https-runelite.md. Released builds ignore it.
+	def serverOrigin = providers.gradleProperty('serverOrigin').orNull
+	if (serverOrigin) {
+		systemProperty 'qfa.serverOrigin', serverOrigin
+	}
 }
 
 // Dev-only: renders the Sidebar to a PNG for layout review. See PanelPreview.
@@ -84,5 +101,8 @@ task panelPreview(type: JavaExec) {
 	group = 'application'
 	mainClass = 'com.qualityflippingalgorithm.ui.PanelPreview'
 	classpath = sourceSets.test.runtimeClasspath
-	args = [project.findProperty('out') ?: 'panel-preview.png', project.findProperty('mode') ?: 'candidate']
+	systemProperty 'java.awt.headless', 'true'
+	systemProperty 'user.timezone', 'UTC'
+	def mode = project.findProperty('mode') ?: 'candidate'
+	args = [project.findProperty('out') ?: (mode == 'all' ? 'build/panel-previews' : 'panel-preview.png'), mode]
 }

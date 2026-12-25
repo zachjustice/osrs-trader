@@ -1,27 +1,31 @@
 # Agent guide: RuneLite plugin
 
-QFA is the plugin half of `flip` (ADR 0019). It reports Grand Exchange
-state and Offer Observations to the server and shows the server's
-Recommendations. The server owns scoring, flip matching and access.
-
-Vocabulary: root `CONTEXT.md` (plugin UI), `docs/contexts/portfolio/CONTEXT.md`
-(Offer evidence), `docs/contexts/accounts/CONTEXT.md` (Plugin session, Linked
-device, Character).
-
-Class behavior (retries, status handling, caching, cadence) lives in each
-class's doc comment; Plugin session invariants in `auth/package-info.java`.
-Read them before a change and record new behavior there.
+QFA reports GE state and Offer Observations. The server scores, matches flips
+and controls access (ADR 0019). Read class comments and `auth/package-info.java`
+for invariants. See root and portfolio/accounts CONTEXT files for terms.
 
 ## Commands
 
+In `runelite-plugin`, use JDK 11 (Homebrew export below). Warm once online.
+During edits, check risky transitions first using `OfferSetup`, `CharacterHarness`
+and `LateReplyTest` for held callbacks and queued Swing work.
+
 ```sh
-./gradlew build                                       # what CI runs (JDK 11)
-./gradlew runClient                                   # dev client with the plugin sideloaded
-./gradlew panelPreview -Pout=panel.png -Pmode=quote   # Sidebar to PNG; modes in ui/PanelPreview.java
+export JAVA_HOME="$(brew --prefix openjdk@11)/libexec/openjdk.jdk/Contents/Home"
+"$JAVA_HOME/bin/java" -version
+./gradlew prepareOffline
+./gradlew --offline panelPreview -Pmode=quote -Pout=build/quote.png
+./gradlew --offline test --tests '*.ui.*' --tests '*TradeDisplayTest' --tests '*LateReplyTest' --tests '*AdviceDecisionTest' --tests '*QuoteRequestTest'
+./gradlew --offline panelPreview -Pmode=list
+./gradlew --offline panelPreview -Pmode=all -Pout=build/previews
+./gradlew runClient
 ```
 
-- After a client update moves a widget id or varc, open the screen in
-  `runClient` and press F9 to log the GE and chatbox widget trees as `[DUMP]`.
+Inspect affected PNGs at 242 × 600, including details and scroll ends.
+Use `runClient` for manual checks. [Before integration](../CONTRIBUTING.md#verify)
+run `./gradlew build`, `(cd .. && runelite-plugin/hub/test.sh)` and `bash verify-inputs.test.sh`.
+
+- Press F9 in `runClient` to log GE and chatbox widget trees as `[DUMP]`.
 - `runClient` uses the Jagex session in `~/.runelite/credentials.properties`.
   "Try again" or a 401 in `client.log` means it expired. Set the client
   argument `--insecure-write-credentials` (`RuneLite --configure`), delete the
@@ -33,14 +37,13 @@ Read them before a change and record new behavior there.
   `com.jagex.launcher` defaults at it.
 - Local `flip web`: [`docs/local-https-runelite.md`](../docs/local-https-runelite.md).
 
+From the repository root, `python3 runelite-plugin/check-offline.py` checks Clove watch paths and a fresh cache (Python 3.11+, JDK 11). Run `bash .github/scripts/check-worker.sh` from a trusted revision for isolated Docker checks.
+
 ## Updating build inputs
 
-The default build uses JDK 11, the checked-in Gradle wrapper and the
-RuneLite client release pinned in `build.gradle`. `gradle.lockfile` fixes
-transitive versions and `gradle/verification-metadata.xml` checks the
-downloaded artifacts and their metadata. Use `-PuseLocalRuneLite=true`
-only for a deliberate local Maven lookup of `net.runelite`. Locks and
-verification still apply. Leave this flag off in CI and when refreshing pins.
+Use the pinned wrapper, client, lockfile and verification metadata.
+`-PuseLocalRuneLite=true` enables local Maven lookup only for `net.runelite`.
+Keep it off for CI and pin updates.
 
 1. Check the target RuneLite release and API changes against the plugin's
    widget IDs, varcs and event callbacks. Update `runeLiteVersion` once
@@ -63,9 +66,8 @@ verification still apply. Leave this flag off in CI and when refreshing pins.
    the RuneLite repository or Maven Central. Remove obsolete entries.
    Investigate a changed digest at the same version before accepting it.
    A generated digest alone provides no independent verification.
-4. Run the checks below on the reviewed files. Use a new Gradle home to
-   exercise the wrapper download. The negative tests use disposable files
-   and reuse the build's dependencies offline.
+4. Check the reviewed inputs from a fresh Gradle home. Negative tests reuse
+   cached dependencies offline.
 
    ```sh
    export GRADLE_USER_HOME="$(mktemp -d)"
@@ -146,5 +148,5 @@ placeholders. A slot is real only after a live callback while `LOGGED_IN`
 
 ## Tests
 
-Script time and threads; never sleep. Use `SessionHarness` for anything through
-the Plugin session and `AuthorizationHarness` for Browser authorization.
+Script time and threads. Never sleep. Use `SessionHarness` for Plugin sessions
+and `AuthorizationHarness` for Browser authorization.

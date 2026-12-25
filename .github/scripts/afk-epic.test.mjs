@@ -28,7 +28,10 @@ function epic(t, tickets) {
     cpSync(new URL("../../" + path, import.meta.url), join(repo, path), { recursive: true });
   }
   cpSync(join(scripts, "fixtures/afk-epic-worker.mjs"), join(scripts, "agent-worker.mjs"));
-  for (const name of ["go.mod", "go.sum", "web/package.json", "web/package-lock.json", "e2e/go.mod", "e2e/go.sum"]) {
+  for (const name of ["go.mod", "go.sum", "web/package.json", "web/package-lock.json", "e2e/go.mod", "e2e/go.sum",
+    "runelite-plugin/build.gradle", "runelite-plugin/settings.gradle", "runelite-plugin/gradlew",
+    "runelite-plugin/gradle.lockfile", "runelite-plugin/gradle/verification-metadata.xml",
+    "runelite-plugin/gradle/wrapper/gradle-wrapper.jar", "runelite-plugin/gradle/wrapper/gradle-wrapper.properties"]) {
     cpSync(new URL("../../" + name, import.meta.url), join(repo, name));
   }
   writeFileSync(join(repo, ".gitignore"), ".scratch/\n");
@@ -66,7 +69,11 @@ function epic(t, tickets) {
     case "$1" in
       info) [ -e "$HOME/no-memory" ] && echo linux 2 2054451712 || echo linux 2 4094451712 ;;
       image) [ "$2" = inspect ] ;;
-      build) echo "sha256:${"a".repeat(64)}" > "$3" ;;
+      build)
+        test ! -e "$4/runelite-plugin/src" || exit 1
+        test ! -e "$4/runelite-plugin/gradle.properties" || exit 1
+        echo built >> "$HOME/builds"
+        echo "sha256:${"a".repeat(64)}" > "$3" ;;
       run) [ ! -e "$HOME/no-isolation" ] ;;
       *) exit 1 ;;
     esac
@@ -137,7 +144,11 @@ exec "$REAL_GIT" "$@"
     const index = git("-C", wt, "rev-parse", "--path-format=absolute", "--git-path", "index");
     return createHash("sha256").update(readFileSync(index)).digest("hex");
   }
-  return { state, run, advance, renameSharedOnMain, indexHash,
+  return { state, run, advance, renameSharedOnMain, indexHash, repo,
+    prepare: () => {
+      execFileSync("bash", [join(scripts, "agent-setup.sh")], { cwd: repo, env });
+      return read(join(dir, "builds")).trim().split("\n").length;
+    },
     touchTracked: number => utimesSync(join(dir, "worktrees", "osrs-ticket-" + number, "internal/rehearsal/shared.txt"), 1700000000, 1700000000),
     advanceOnFetch: () => writeFileSync(join(dir, "advance-on-fetch"), ""),
     fetchAdvanced: () => existsSync(join(dir, "fetch-advanced")),
@@ -159,6 +170,22 @@ function assertMerged(t, diagnostics) {
   assert.equal(t.checks.at(-1)?.conclusion, "success");
   assert.doesNotMatch(JSON.stringify([t.pr, t.comments, t.notice]), /Private diagnostic/);
 }
+
+test("worker image preparation follows trusted Gradle inputs and excludes local source and properties", context => {
+  const { repo, prepare } = epic(context, []);
+  const plugin = join(repo, "runelite-plugin");
+  mkdirSync(join(plugin, "src"));
+  writeFileSync(join(plugin, "gradle.properties"), "local=true");
+  assert.equal(prepare(), 1);
+  writeFileSync(join(plugin, "src/Fixture.java"), "class Fixture {}");
+  assert.equal(prepare(), 1);
+  let builds = 1;
+  for (const input of ["build.gradle", "settings.gradle", "gradle.lockfile", "gradle/verification-metadata.xml",
+    "gradlew", "gradle/wrapper/gradle-wrapper.jar", "gradle/wrapper/gradle-wrapper.properties"]) {
+    writeFileSync(join(plugin, input), "changed");
+    assert.equal(prepare(), ++builds, input);
+  }
+});
 
 test("the unattended driver reviews repairs and merges only the verified commit", context => {
   const f = epic(context, [{ number: 1, reviewFix: true, ciFailure: true }]);

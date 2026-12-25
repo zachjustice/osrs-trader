@@ -106,6 +106,14 @@ public final class AdviceMode
 			.collect(Collectors.toUnmodifiableList());
 	}
 
+	/** A standing buy alone does not allocate units to sell. */
+	@Nullable
+	SellGuidance allocatedSale(int itemId)
+	{
+		Sale sale = sales.get(itemId);
+		return sale != null && sale.guidance != null && sale.guidance.units() > 0 ? sale.guidance : null;
+	}
+
 	@Nullable
 	Double oldestSaleScore()
 	{
