@@ -165,7 +165,7 @@ public final class ConnectionPeer
 		});
 		PluginSession session = new PluginSession(new OkHttpClient(), work, Runnable::run, hints,
 			SessionHarness.pluginPath(connections), "Window", view -> { });
-		session.configure(origin.toString());
+		session.configure(origin);
 		long deadline = System.nanoTime() + Duration.ofSeconds(15).toNanos();
 		while (session.view().phase() != SessionView.Phase.CONNECTED && System.nanoTime() < deadline)
 		{

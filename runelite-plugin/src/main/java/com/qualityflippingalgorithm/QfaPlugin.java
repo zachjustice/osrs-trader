@@ -66,7 +66,6 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
-import java.util.function.Supplier;
 import javax.annotation.Nullable;
 import javax.inject.Inject;
 import javax.swing.SwingUtilities;
@@ -96,7 +95,6 @@ import net.runelite.client.config.Keybind;
 import net.runelite.client.config.RuneScapeProfileType;
 import net.runelite.client.eventbus.EventBus;
 import net.runelite.client.eventbus.Subscribe;
-import net.runelite.client.events.ConfigChanged;
 import net.runelite.client.game.ItemManager;
 import net.runelite.client.input.KeyListener;
 import net.runelite.client.input.KeyManager;
@@ -145,14 +143,8 @@ public class QfaPlugin extends Plugin
 	// short enough that a stale figure is never worth noticing.
 	private static final int STATS_REDRAW_SECONDS = 30;
 
-	// fetchTaxConfig()'s startup call can lose a race against the server
-	// being reachable (or the Server address not being set yet), in which case
-	// taxConfigCache stays null and
-	// all three break-even highlighters (SellOfferHighlighter, BuyOfferHighlighter,
-	// GeOverviewHighlighter) silently stop coloring anything for the rest of the session -- see
-	// TaxConfigCache's own doc comment, which already promises this "periodic
-	// refresh" retry. Short interval since, until the first fetch lands,
-	// there is no highlighting at all.
+	// Retry soon if the server is unreachable at startup. The break-even
+	// highlighters need a successful tax rules response before they can render.
 	private static final int TAX_CONFIG_POLL_SECONDS = 60;
 
 	private static final String WIKI_ITEM_URL_PREFIX = "https://prices.runescape.wiki/osrs/item/";
@@ -176,6 +168,12 @@ public class QfaPlugin extends Plugin
 	// this property; a released plugin never has it, so the F9 widget dump
 	// below is unreachable for end users.
 	private static final boolean DEV_BUILD = Boolean.getBoolean("qfa.devBuild");
+
+	// A released plugin always talks to production. Only the dev client
+	// (`./gradlew runClient -PserverOrigin=...`) may name a local server.
+	// Declared after DEV_BUILD, which it reads during class initialization.
+	static final ServerOrigin SERVER_ORIGIN = ServerOrigin.parse(
+		DEV_BUILD ? System.getProperty("qfa.serverOrigin", "https://qfaplugin.online") : "https://qfaplugin.online");
 
 	private static final int VARC_CHATBOX_STATE_NUMERIC_PROMPT = 7;
 	// The GE price prompt reports 30 since a client update (live-captured via
@@ -276,9 +274,8 @@ public class QfaPlugin extends Plugin
 	private OkHttpClient okHttpClient;
 
 	// The one owner of the website Account credential and its Linked device
-	// (auth/PluginSession). With a Server address set, the Sidebar's
-	// Recommendations and the operator's Decisions go through it
-	// (PersonalRecommendations).
+	// (auth/PluginSession). The Sidebar's Recommendations and the operator's
+	// Decisions go through it (PersonalRecommendations).
 	private PluginSession pluginSession;
 	private ScheduledExecutorService sessionExecutor;
 	private Filepath evidenceRoot;
@@ -631,6 +628,8 @@ public class QfaPlugin extends Plugin
 		Filepath directory = getPluginDirectory();
 		evidenceRoot = directory.joinSegment("offers");
 		sessionStartMs = System.currentTimeMillis();
+		// The removed Server address setting; nothing reads it any more.
+		configManager.unsetConfiguration(QfaConfig.GROUP, "serverOrigin");
 		initializeSidebar();
 		offerTracker.configureAuthenticated(evidenceRoot);
 		startPluginSession(directory.joinSegment("connections"));
@@ -696,9 +695,8 @@ public class QfaPlugin extends Plugin
 	}
 
 	/**
-	 * Builds the Plugin session on its own background thread and applies the
-	 * server-address setting. Browser, HTTP and hint-file work run on that
-	 * thread; the card is redrawn on the EDT.
+	 * Starts the Plugin session for the QFA server. Browser, HTTP and
+	 * hint-file work run on the session thread. The card redraws on the EDT.
 	 */
 	private void startPluginSession(Filepath connections)
 	{
@@ -719,7 +717,7 @@ public class QfaPlugin extends Plugin
 		startPersonalPortfolio();
 		startCharacterDetector();
 		installSessionActions();
-		pluginSession.configure(config.serverOrigin());
+		pluginSession.configure(SERVER_ORIGIN);
 	}
 
 	/** Connects the connection card's buttons to the Plugin session and the Browser. */
@@ -973,18 +971,6 @@ public class QfaPlugin extends Plugin
 			{
 				renderCurrentCandidate();
 			}
-		}
-	}
-
-	@Subscribe
-	public void onConfigChanged(ConfigChanged event)
-	{
-		if (QfaConfig.GROUP.equals(event.getGroup())
-			&& QfaConfig.SERVER_ORIGIN_KEY.equals(event.getKey()) && pluginSession != null)
-		{
-			offerTracker.configureAuthenticated(evidenceRoot);
-			pluginSession.configure(event.getNewValue());
-			fetchTaxConfig(event.getNewValue());
 		}
 	}
 
@@ -2118,38 +2104,14 @@ public class QfaPlugin extends Plugin
 		fetchRecommendations();
 	}
 
+	/** Polls public tax rules. Overlapping replies cannot roll the rules back. */
 	private void fetchTaxConfig()
 	{
-		fetchTaxConfig(config::serverOrigin);
-	}
-
-	private void fetchTaxConfig(String rawOrigin)
-	{
-		fetchTaxConfig(() -> rawOrigin);
-	}
-
-	/**
-	 * Reads the origin under taxConfigLock: a poll that read origin A outside
-	 * the lock and then lost the race to a switch to B would otherwise put A
-	 * back and let A's reply replace B's rules. Each send is one
-	 * {@link TaxRules.Request}, so overlapping polls of one origin cannot roll
-	 * the rules back either.
-	 */
-	private void fetchTaxConfig(Supplier<String> originSource)
-	{
-		final String origin;
 		final TaxRules.Request request;
 		synchronized (taxConfigLock)
 		{
-			String rawOrigin = originSource.get();
-			origin = rawOrigin == null ? "" : rawOrigin.trim();
-			taxRules = taxRules.forOrigin(origin);
-			if (!origin.isEmpty())
-			{
-				taxRules = taxRules.send();
-			}
+			taxRules = taxRules.send();
 			request = taxRules.lastRequest();
-			taxConfigCache.set(taxRules.config());
 		}
 		FlipApiClient.TaxConfigCallback callback = new FlipApiClient.TaxConfigCallback()
 		{
@@ -2166,30 +2128,14 @@ public class QfaPlugin extends Plugin
 			@Override
 			public void onFailure(IOException e)
 			{
-				// Keeps the last good rules. No panel feedback here -- the
-				// recommendations fetch (also started at startup) reports
-				// "server unreachable" on its own cadence, so a second copy
-				// of that message would just be redundant.
+				// Keep the last good rules during a temporary failure.
 				synchronized (taxConfigLock)
 				{
 					taxRules = taxRules.failed(request);
 				}
 			}
 		};
-		if (origin.isEmpty())
-		{
-			return;
-		}
-		// The rules are public: the configured origin is asked with no
-		// credential, even while a session is connected.
-		try
-		{
-			apiClient.fetchTaxConfig(ServerOrigin.parse(origin).url(), callback);
-		}
-		catch (IllegalArgumentException e)
-		{
-			log.debug("tax config not fetched: {}", e.getMessage());
-		}
+		apiClient.fetchTaxConfig(SERVER_ORIGIN.url(), callback);
 	}
 
 	/**

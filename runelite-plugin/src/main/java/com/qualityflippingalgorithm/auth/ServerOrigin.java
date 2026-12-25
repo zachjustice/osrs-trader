@@ -4,15 +4,13 @@ import java.util.Locale;
 import okhttp3.HttpUrl;
 
 /**
- * The normalized server-origin setting: an {@code https} origin, or an
+ * A normalized server origin: an {@code https} origin, or an
  * explicit {@code http} origin on a numeric loopback address
  * ({@code 127.0.0.1} or {@code [::1]}). It never carries user info, a query,
  * a fragment or a path beyond one trailing slash, and two spellings of the
  * same scheme, host and effective port are equal, so they select the same
- * authorization, device hint and (later) local partition.
- *
- * An empty setting is not an origin: it means no server is configured
- * ({@link #isUnset}), and the Plugin session stays disconnected.
+ * authorization, device hint and local partition. The released plugin uses
+ * one fixed origin; the development client may name a local one.
  */
 public final class ServerOrigin
 {
@@ -21,12 +19,6 @@ public final class ServerOrigin
 	private ServerOrigin(HttpUrl url)
 	{
 		this.url = url;
-	}
-
-	/** True when the setting is empty: no server is configured. */
-	public static boolean isUnset(String raw)
-	{
-		return raw == null || raw.trim().isEmpty();
 	}
 
 	/**
@@ -38,13 +30,13 @@ public final class ServerOrigin
 		String trimmed = raw == null ? "" : raw.trim();
 		if (trimmed.indexOf('\\') >= 0)
 		{
-			throw new IllegalArgumentException("Use only the scheme, host and port of the server address.");
+			throw new IllegalArgumentException("Use only the scheme, host and port of the server origin.");
 		}
 		int authority = trimmed.indexOf("://");
 		String scheme = authority < 0 ? "" : trimmed.substring(0, authority).toLowerCase(Locale.ROOT);
 		if (!scheme.equals("https") && !scheme.equals("http"))
 		{
-			throw new IllegalArgumentException("Use an https:// server address.");
+			throw new IllegalArgumentException("Use an https:// server origin.");
 		}
 		// HttpUrl would quietly resolve "/./" or drop an empty query, so the raw
 		// text after the authority is checked before it gets the chance.
@@ -56,17 +48,17 @@ public final class ServerOrigin
 		String tail = trimmed.substring(rest);
 		if (trimmed.substring(authority + 3, rest).contains("@"))
 		{
-			throw new IllegalArgumentException("The server address must not contain a user name or password.");
+			throw new IllegalArgumentException("The server origin must not contain a user name or password.");
 		}
 		if (!tail.isEmpty() && !tail.equals("/"))
 		{
-			throw new IllegalArgumentException("Use only the scheme, host and port of the server address.");
+			throw new IllegalArgumentException("Use only the scheme, host and port of the server origin.");
 		}
 
 		HttpUrl url = HttpUrl.parse(trimmed);
 		if (url == null || url.host().isEmpty() || url.host().endsWith("."))
 		{
-			throw new IllegalArgumentException("The server address is not a valid URL.");
+			throw new IllegalArgumentException("The server origin is not a valid URL.");
 		}
 		if (!url.isHttps() && !isNumericLoopback(url.host()))
 		{

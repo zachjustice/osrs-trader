@@ -15,25 +15,6 @@ public interface QfaConfig extends Config
 	/** Also the key ConfigManager writes under -- see QfaPlugin.selectStatsWindow. */
 	String GROUP = "flipcopilot";
 
-	/** Watched by QfaPlugin.onConfigChanged, which hands each new value to the Plugin session. */
-	String SERVER_ORIGIN_KEY = "serverOrigin";
-
-	/**
-	 * The server to connect this RuneLite to. Empty leaves the Sidebar
-	 * disconnected: every feature that reads or writes the Account needs a
-	 * connected session on this origin.
-	 */
-	@ConfigItem(
-		keyName = SERVER_ORIGIN_KEY,
-		name = "Server address",
-		description = "https://your-server, or http://127.0.0.1:port for development. Empty leaves the plugin disconnected",
-		position = 0
-	)
-	default String serverOrigin()
-	{
-		return "";
-	}
-
 	@ConfigItem(
 		keyName = "skipHotkey",
 		name = "Skip hotkey",

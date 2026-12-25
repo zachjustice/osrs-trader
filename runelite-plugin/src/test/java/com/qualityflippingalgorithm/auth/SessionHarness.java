@@ -730,7 +730,7 @@ final class SessionHarness implements AutoCloseable
 			viewsOnUi.add(ui.running);
 			views.add(view);
 		});
-		session.configure(origin);
+		session.configure(ServerOrigin.parse(origin));
 		settle();
 		return session;
 	}

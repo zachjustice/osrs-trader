@@ -190,10 +190,6 @@ export function Home() {
             build from someone you trust.
           </li>
           <li>
-            In the Plugin’s settings, set <b>Server address</b> to{' '}
-            <code className="break-all">{window.location.origin}</code>.
-          </li>
-          <li>
             In the Sidebar, choose <b>Connect</b>, sign in here and approve the
             device.
           </li>

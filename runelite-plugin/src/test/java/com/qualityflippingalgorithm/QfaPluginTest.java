@@ -28,10 +28,7 @@ import java.lang.reflect.Method;
 import java.util.Collections;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.FutureTask;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import javax.swing.SwingUtilities;
 import javax.swing.JLabel;
@@ -58,42 +55,12 @@ import static org.junit.Assert.assertTrue;
 public class QfaPluginTest
 {
 	@Test
-	public void oldTaxConfigReplyCannotReplaceNewOriginsRules() throws Exception
-	{
-		QfaPlugin plugin = new QfaPlugin();
-		TaxConfigCache cache = new TaxConfigCache();
-		TaxConfig old = new TaxConfig(0.01, 100, 1, Collections.emptyList());
-		TaxConfig fresh = new TaxConfig(0.02, 200, 2, Collections.emptyList());
-		cache.set(old);
-		setField(plugin, "taxConfigCache", cache);
-		List<FlipApiClient.TaxConfigCallback> replies = new ArrayList<>();
-		setField(plugin, "apiClient", new FlipApiClient(null, new Gson())
-		{
-			@Override
-			public void fetchTaxConfig(HttpUrl origin, TaxConfigCallback callback)
-			{
-				replies.add(callback);
-			}
-		});
-		Method fetch = QfaPlugin.class.getDeclaredMethod("fetchTaxConfig", String.class);
-		fetch.setAccessible(true);
-		fetch.invoke(plugin, "http://127.0.0.1:1234");
-		fetch.invoke(plugin, "http://127.0.0.1:1235");
-		assertNull("origin change clears old rules immediately", cache.get());
-		assertEquals("new origin fetched immediately", 2, replies.size());
-		replies.get(1).onSuccess(fresh);
-		replies.get(0).onSuccess(old);
-		assertEquals(fresh, cache.get());
-	}
-
-	@Test
-	public void sameOriginTaxRepliesOutOfOrderNeverRollTheRulesBack() throws Exception
+	public void taxRepliesOutOfOrderNeverRollTheRulesBack() throws Exception
 	{
 		QfaPlugin plugin = new QfaPlugin();
 		TaxConfigCache cache = new TaxConfigCache();
 		TaxConfig older = new TaxConfig(0.01, 100, 1, Collections.emptyList());
 		TaxConfig newer = new TaxConfig(0.02, 200, 2, Collections.emptyList());
-		TaxConfig other = new TaxConfig(0.03, 300, 3, Collections.emptyList());
 		setField(plugin, "taxConfigCache", cache);
 		List<FlipApiClient.TaxConfigCallback> replies = new ArrayList<>();
 		setField(plugin, "apiClient", new FlipApiClient(null, new Gson())
@@ -104,112 +71,18 @@ public class QfaPluginTest
 				replies.add(callback);
 			}
 		});
-		Method fetch = QfaPlugin.class.getDeclaredMethod("fetchTaxConfig", String.class);
+		Method fetch = QfaPlugin.class.getDeclaredMethod("fetchTaxConfig");
 		fetch.setAccessible(true);
 
-		fetch.invoke(plugin, "http://127.0.0.1:1234");
-		fetch.invoke(plugin, "http://127.0.0.1:1234");
+		fetch.invoke(plugin);
+		fetch.invoke(plugin);
 		replies.get(1).onSuccess(newer);
 		replies.get(0).onSuccess(older);
 		assertEquals("the older poll's late answer is dropped", newer, cache.get());
 
-		fetch.invoke(plugin, "http://127.0.0.1:1234");
+		fetch.invoke(plugin);
 		replies.get(2).onFailure(new java.io.IOException("offline"));
 		assertEquals("a failed refresh keeps the last good rules", newer, cache.get());
-
-		fetch.invoke(plugin, "http://127.0.0.1:1235");
-		assertNull("the old origin's rules are retired", cache.get());
-		replies.get(0).onSuccess(older);
-		replies.get(1).onSuccess(newer);
-		assertNull("replies sent to the old origin never apply", cache.get());
-		replies.get(3).onSuccess(other);
-		assertEquals(other, cache.get());
-	}
-
-	@Test
-	public void withNoServerAddressNoTaxConfigIsAskedForAndOldRulesAreDropped() throws Exception
-	{
-		QfaPlugin plugin = new QfaPlugin();
-		TaxConfigCache cache = new TaxConfigCache();
-		cache.set(new TaxConfig(0.01, 100, 1, Collections.emptyList()));
-		setField(plugin, "taxConfigCache", cache);
-		AtomicInteger asked = new AtomicInteger();
-		setField(plugin, "apiClient", new FlipApiClient(null, new Gson())
-		{
-			@Override
-			public void fetchTaxConfig(HttpUrl origin, TaxConfigCallback callback)
-			{
-				asked.incrementAndGet();
-			}
-		});
-		Method fetch = QfaPlugin.class.getDeclaredMethod("fetchTaxConfig", String.class);
-		fetch.setAccessible(true);
-		fetch.invoke(plugin, "");
-		fetch.invoke(plugin, "   ");
-		assertEquals("no origin, nothing to ask", 0, asked.get());
-		assertNull("rules from a previous origin are not kept", cache.get());
-	}
-
-	@Test
-	public void pausedTaxPollCannotRestoreThePreviousOrigin() throws Exception
-	{
-		QfaPlugin plugin = new QfaPlugin();
-		TaxConfigCache cache = new TaxConfigCache();
-		TaxConfig old = new TaxConfig(0.01, 100, 1, Collections.emptyList());
-		TaxConfig fresh = new TaxConfig(0.02, 200, 2, Collections.emptyList());
-		setField(plugin, "taxConfigCache", cache);
-		AtomicReference<String> configured = new AtomicReference<>("http://127.0.0.1:1234");
-		CountDownLatch pollRead = new CountDownLatch(1);
-		CountDownLatch resumePoll = new CountDownLatch(1);
-		setField(plugin, "config", (QfaConfig) java.lang.reflect.Proxy.newProxyInstance(
-			QfaPluginTest.class.getClassLoader(), new Class<?>[] { QfaConfig.class },
-			(proxy, method, args) -> {
-				if (!"serverOrigin".equals(method.getName()))
-				{
-					return null;
-				}
-				String origin = configured.get();
-				pollRead.countDown();
-				resumePoll.await(5, TimeUnit.SECONDS);
-				return origin;
-			}));
-		List<HttpUrl> asked = Collections.synchronizedList(new ArrayList<>());
-		List<FlipApiClient.TaxConfigCallback> replies = Collections.synchronizedList(new ArrayList<>());
-		setField(plugin, "apiClient", new FlipApiClient(null, new Gson())
-		{
-			@Override
-			public void fetchTaxConfig(HttpUrl origin, TaxConfigCallback callback)
-			{
-				asked.add(origin);
-				replies.add(callback);
-			}
-		});
-		Method poll = QfaPlugin.class.getDeclaredMethod("fetchTaxConfig");
-		poll.setAccessible(true);
-		Method onChange = QfaPlugin.class.getDeclaredMethod("fetchTaxConfig", String.class);
-		onChange.setAccessible(true);
-
-		Thread poller = new Thread(() -> invoke(poll, plugin));
-		poller.start();
-		assertTrue("poll read origin A", pollRead.await(5, TimeUnit.SECONDS));
-		// The operator switches to B while the poll is paused on its read of A.
-		configured.set("http://127.0.0.1:1235");
-		Thread changer = new Thread(() -> invoke(onChange, plugin, "http://127.0.0.1:1235"));
-		changer.start();
-		long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-		while (changer.getState() != Thread.State.BLOCKED && changer.isAlive() && System.nanoTime() < deadline)
-		{
-			Thread.yield();
-		}
-		resumePoll.countDown();
-		poller.join(5000);
-		changer.join(5000);
-
-		assertEquals(2, replies.size());
-		int aIndex = asked.get(0).port() == 1234 ? 0 : 1;
-		replies.get(1 - aIndex).onSuccess(fresh);
-		replies.get(aIndex).onSuccess(old);
-		assertEquals("A's late reply must not replace B's rules", fresh, cache.get());
 	}
 
 	private static void invoke(Method method, Object target, Object... args)
@@ -339,9 +212,6 @@ public class QfaPluginTest
 		QfaPanel panel = new QfaPanel(() -> { }, window -> { }, tier -> { });
 		setField(plugin, "panel", panel);
 		setField(plugin, "offerTracker", new com.qualityflippingalgorithm.offers.OfferTracker(null, null, GSON));
-		setField(plugin, "config", (QfaConfig) java.lang.reflect.Proxy.newProxyInstance(
-			getClass().getClassLoader(), new Class<?>[] {QfaConfig.class},
-			(proxy, method, args) -> "serverOrigin".equals(method.getName()) ? "https://example.com" : null));
 		setField(plugin, "shownBinding", null);
 		Method view = QfaPlugin.class.getDeclaredMethod("onSessionView", SessionView.class);
 		view.setAccessible(true);
@@ -353,7 +223,7 @@ public class QfaPluginTest
 	public void startupWhileLoggedInReadsExistingInventoryAndWaitsIfUnavailable() throws Exception
 	{
 		QfaPlugin plugin = new QfaPlugin();
-		setField(plugin, "config", unsetOriginConfig());
+		setField(plugin, "config", stubConfig());
 		AtomicReference<ItemContainer> inventory = new AtomicReference<>();
 		setField(plugin, "client", java.lang.reflect.Proxy.newProxyInstance(getClass().getClassLoader(),
 			new Class<?>[] {net.runelite.api.Client.class}, (proxy, method, args) -> {
@@ -379,7 +249,7 @@ public class QfaPluginTest
 		QfaPlugin plugin = new QfaPlugin();
 		QfaPanel panel = new QfaPanel(() -> { }, window -> { }, tier -> { });
 		setField(plugin, "panel", panel);
-		setField(plugin, "config", unsetOriginConfig());
+		setField(plugin, "config", stubConfig());
 		setField(plugin, "sessionPhase", SessionView.Phase.CONNECTED);
 		RecommendationSession session = (RecommendationSession) getField(plugin, "session");
 		session.applyResponse(Collections.singletonList(new com.google.gson.Gson().fromJson(
@@ -399,7 +269,7 @@ public class QfaPluginTest
 			QfaPlugin plugin = new QfaPlugin();
 			QfaPanel panel = new QfaPanel(() -> { }, window -> { }, tier -> { });
 			setField(plugin, "panel", panel);
-			setField(plugin, "config", unsetOriginConfig());
+			setField(plugin, "config", stubConfig());
 			setField(plugin, "sessionPhase", SessionView.Phase.CONNECTED);
 			RecommendationSession session = (RecommendationSession) getField(plugin, "session");
 			ShortlistItem pinned = new Gson().fromJson(
@@ -480,7 +350,7 @@ public class QfaPluginTest
 		QfaPlugin plugin = new QfaPlugin();
 		QfaPanel panel = new QfaPanel(() -> { }, window -> { }, tier -> { });
 		setField(plugin, "panel", panel);
-		setField(plugin, "config", unsetOriginConfig());
+		setField(plugin, "config", stubConfig());
 		setField(plugin, "sessionPhase", SessionView.Phase.CONNECTED);
 		setField(plugin, "tradeHorizonTier", TradeHorizonTier.M480);
 		setField(plugin, "geContext", GeContext.status(999));
@@ -791,7 +661,7 @@ public class QfaPluginTest
 	private static QfaPlugin observingOffers(FakeClient client) throws Exception
 	{
 		QfaPlugin plugin = new QfaPlugin();
-		setField(plugin, "config", unsetOriginConfig());
+		setField(plugin, "config", stubConfig());
 		setField(plugin, "client", client.asClient());
 		return plugin;
 	}
@@ -852,12 +722,11 @@ public class QfaPluginTest
 		}
 	}
 
-	/** The settings of an installation with no Server address. */
-	private static QfaConfig unsetOriginConfig()
+	private static QfaConfig stubConfig()
 	{
 		return (QfaConfig) java.lang.reflect.Proxy.newProxyInstance(
 			QfaPluginTest.class.getClassLoader(), new Class<?>[] { QfaConfig.class },
-			(proxy, method, args) -> "serverOrigin".equals(method.getName()) ? "" : null);
+			(proxy, method, args) -> null);
 	}
 
 	private static Object getField(Object target, String name) throws Exception

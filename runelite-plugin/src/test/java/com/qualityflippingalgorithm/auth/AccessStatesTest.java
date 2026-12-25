@@ -1126,7 +1126,6 @@ public class AccessStatesTest
 				new Class<?>[] {QfaConfig.class}, (proxy, method, args) -> {
 					switch (method.getName())
 					{
-						case "serverOrigin": return h.origin();
 						case "tradeHorizonTier": return TradeHorizonTier.M480;
 						default: return defaultFor(method.getReturnType());
 					}

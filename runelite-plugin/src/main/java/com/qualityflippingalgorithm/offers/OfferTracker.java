@@ -43,8 +43,8 @@ import net.runelite.client.util.Filepath;
  * partition per Account and app Character, under a root the
  * plugin names with {@link #configureAuthenticated}. Nothing is recorded
  * before a Plugin session is connected and detection has resolved the
- * Character in the game, so with no Server address, no connection or an
- * unlinked Character the tracker keeps nothing and writes no file. Recording
+ * Character in the game, so without a connected session and a linked
+ * Character the tracker keeps nothing and writes no file. Recording
  * starts when the plugin hands that Character to {@link #connectedInGame},
  * after detection for a login, resumed game context or Connect made in the
  * game. Each retired context needs its own reconciliation; a delivery or a

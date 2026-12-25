@@ -88,6 +88,12 @@ task runClient(type: JavaExec) {
 	mainClass = 'com.qualityflippingalgorithm.QfaPluginTest'
 	classpath = sourceSets.test.runtimeClasspath
 	jvmArgs = ['-ea']
+	// `-PserverOrigin=https://localhost:8443` points the dev client at a local
+	// server; see docs/local-https-runelite.md. Released builds ignore it.
+	def serverOrigin = providers.gradleProperty('serverOrigin').orNull
+	if (serverOrigin) {
+		systemProperty 'qfa.serverOrigin', serverOrigin
+	}
 }
 
 // Dev-only: renders the Sidebar to a PNG for layout review. See PanelPreview.
