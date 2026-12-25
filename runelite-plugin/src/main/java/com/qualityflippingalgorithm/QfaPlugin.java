@@ -1046,6 +1046,8 @@ public class QfaPlugin extends Plugin
 					applyAccess(set.currentAccess());
 					if (set.isExhausted())
 					{
+						// This list replaces any sale price still waiting for a Quote retry.
+						closeViewingQuote();
 						renderCurrentCandidate();
 						return;
 					}
@@ -1447,8 +1449,13 @@ public class QfaPlugin extends Plugin
 	private void refreshOpenOffer()
 	{
 		GeContext screen = geContext;
+		AdviceMode advice = adviceMode;
+		// An Account limit can defer an open lookup without marking the sale unverified.
+		// PersonalQuotes checks freshness even when the view still holds an expired fallback.
+		boolean retrySale = screen.isSale() && advice.allocatedSale(screen.itemId) != null
+			&& (advice.unverifiedSale(screen.itemId) || viewingQuote.get().phase() != ViewingQuote.Phase.CLOSED);
 		if (screen.itemId != NO_ITEM && findCandidateByItemId(screen.itemId) == null
-			&& blockedTrade(screen) == null && adviceMode.kind() == AdviceMode.Kind.BUY)
+			&& blockedTrade(screen) == null && (advice.kind() == AdviceMode.Kind.BUY || retrySale))
 		{
 			refreshPersonalViewingQuote(screen.itemId);
 		}
@@ -3032,14 +3039,9 @@ public class QfaPlugin extends Plugin
 			{
 				return null;
 			}
-			for (SellGuidance sale : advice.guidance())
-			{
-				if (sale.itemId() == screen.itemId && sale.units() > 0 && sale.sell() != null)
-				{
-					return new ViewingPricing(0, sale.sell(), saleQuantity(screen.itemId, sale.units()));
-				}
-			}
-			return null;
+			SellGuidance sale = advice.allocatedSale(screen.itemId);
+			return sale == null || sale.sell() == null ? null
+				: new ViewingPricing(0, sale.sell(), saleQuantity(screen.itemId, sale.units()));
 		}
 		ShortlistItem matched = findCandidateByItemId(screen.itemId);
 		if (matched != null && shortlist.referenceOnly(screen))

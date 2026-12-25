@@ -83,18 +83,13 @@ final class TradeDisplay
 		int id = screen.itemId;
 		if (advice.kind() == AdviceMode.Kind.SELL_ONLY)
 		{
-			List<SellGuidance> sales = advice.guidance();
 			if (screen.isSale())
 			{
-				for (SellGuidance row : sales)
-				{
-					if (row.itemId() == id && row.units() > 0)
-					{
-						return new TradeDisplay(Card.ALLOCATED_SALE, NO_ITEM, null, advice.oldestSaleScore(), row);
-					}
-				}
-				return message(Card.EXHAUSTED);
+				SellGuidance sale = advice.allocatedSale(id);
+				return sale == null ? message(Card.EXHAUSTED)
+					: new TradeDisplay(Card.ALLOCATED_SALE, NO_ITEM, null, advice.oldestSaleScore(), sale);
 			}
+			List<SellGuidance> sales = advice.guidance();
 			return sales.isEmpty() ? message(Card.EXHAUSTED)
 				: new TradeDisplay(Card.GUIDANCE, NO_ITEM, null, advice.oldestSaleScore(), null);
 		}

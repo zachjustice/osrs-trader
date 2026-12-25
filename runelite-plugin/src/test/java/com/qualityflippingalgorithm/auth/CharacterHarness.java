@@ -466,11 +466,16 @@ public abstract class CharacterHarness
 		}
 	}
 
-	QuoteCache openPricedNatureRune() throws Exception
+	void useQuoteClock() throws Exception
 	{
 		Field clock = PersonalQuotes.class.getDeclaredField("clock");
 		clock.setAccessible(true);
 		clock.set(get("personalQuotes"), h.clock);
+	}
+
+	QuoteCache openPricedNatureRune() throws Exception
+	{
+		useQuoteClock();
 		openUnlistedItem();
 		quoteReplies.remove(0).onSuccess(natureRuneQuote(12_000));
 		flushEdt();

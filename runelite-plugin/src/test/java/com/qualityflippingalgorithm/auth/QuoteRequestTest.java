@@ -12,6 +12,7 @@ import java.io.IOException;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.time.Duration;
+import java.util.List;
 import javax.swing.SwingUtilities;
 import org.junit.Test;
 
@@ -140,6 +141,104 @@ public class QuoteRequestTest extends CharacterHarness
 		scheduler.setAccessible(true);
 		scheduler.set(get("personalQuotes"), timer);
 		return timer;
+	}
+
+	private AuthorizationHarness.ManualScheduler connectSellOnly() throws Exception
+	{
+		set("priceClock", java.time.Clock.fixed(java.time.Instant.ofEpochMilli(1787273010123L), java.time.ZoneOffset.UTC));
+		useQuoteClock();
+		AuthorizationHarness.ManualScheduler timer = installTimer();
+		connectSidebar();
+		pollReplies.remove(0).onSuccess(exhaustedList());
+		flushEdt();
+		return timer;
+	}
+
+	@Test
+	public void sellOnlyOfferRecoversFromAnOutage() throws Exception
+	{
+		checkSaleRecovery(new IOException("offline"), 15);
+	}
+
+	@Test
+	public void sellOnlyOfferWaitsForTheAccountDeadline() throws Exception
+	{
+		checkSaleRecovery(new TransportException(TransportException.Kind.RATE_LIMITED, 429, 27, "wait"), 27);
+	}
+
+	private void checkSaleRecovery(IOException failure, int seconds) throws Exception
+	{
+		AuthorizationHarness.ManualScheduler timer = connectSellOnly();
+		OfferSetup.sell(plugin, 555, GeContext.Prompt.PRICE);
+		Method price = plugin.getClass().getDeclaredMethod("promptValue", GeContext.class);
+		price.setAccessible(true);
+		assertEquals(7, price.invoke(plugin, get("geContext")));
+		quoteReplies.remove(0).onFailure(failure);
+		flushEdt();
+		assertEquals("withhold an unverified price", 0, price.invoke(plugin, get("geContext")));
+		assertTrue(quoteReplies.isEmpty());
+		assertEquals(List.of(Duration.ofSeconds(seconds)), timer.delays);
+
+		h.clock.now += seconds * 1000L;
+		timer.fireLast();
+		flushEdt();
+		assertEquals(1, quoteReplies.size());
+		quoteReplies.remove(0).onSuccess(waterRuneSale());
+		flushEdt();
+		assertEquals("Fill uses the new Quote", 8, price.invoke(plugin, get("geContext")));
+		assertTrue(sidebarLabels().contains("8 gp"));
+		assertTrue(pollReplies.isEmpty() && quoteReplies.isEmpty());
+	}
+
+	@Test
+	public void anExpiredSaleOpenedDuringAnotherItemsLimitRetriesAtTheDeadline() throws Exception
+	{
+		AuthorizationHarness.ManualScheduler timer = connectSellOnly();
+		OfferSetup.sell(plugin, 555, GeContext.Prompt.PRICE);
+		quoteReplies.remove(0).onSuccess(waterRuneSale());
+		flushEdt();
+		OfferSetup.view(plugin, -1);
+		h.clock.now += PersonalQuotes.TTL_MS;
+
+		((QuoteCache) get("quoteCache")).get(561);
+		quoteReplies.remove(0).onFailure(new TransportException(TransportException.Kind.RATE_LIMITED, 429, 27, "wait"));
+		flushEdt();
+		OfferSetup.sell(plugin, 555, GeContext.Prompt.PRICE);
+		assertTrue(quoteReplies.isEmpty());
+		h.clock.now += 27_000;
+		timer.fireLast();
+		flushEdt();
+		assertEquals(1, quoteReplies.size());
+	}
+
+	@Test
+	public void aNewSellListSupersedesTheFailedPriceCheck() throws Exception
+	{
+		AuthorizationHarness.ManualScheduler timer = connectSellOnly();
+		OfferSetup.sell(plugin, 555, GeContext.Prompt.PRICE);
+		quoteReplies.remove(0).onFailure(new TransportException(TransportException.Kind.RATE_LIMITED, 429, 27, "wait"));
+		flushEdt();
+		askForAdvice();
+		pollReplies.remove(0).onSuccess(exhaustedList());
+		flushEdt();
+		h.clock.now += 27_000;
+		timer.fireLast();
+		flushEdt();
+		assertTrue(quoteReplies.isEmpty());
+	}
+
+	@Test
+	public void aSaleRetryCannotFollowTheItemIntoABuyOffer() throws Exception
+	{
+		AuthorizationHarness.ManualScheduler timer = connectSellOnly();
+		OfferSetup.sell(plugin, 555, GeContext.Prompt.PRICE);
+		quoteReplies.remove(0).onFailure(new IOException("offline"));
+		flushEdt();
+		OfferSetup.buy(plugin, 555);
+		h.clock.now += 15_000;
+		timer.fireLast();
+		flushEdt();
+		assertTrue(quoteReplies.isEmpty());
 	}
 
 	@Test
