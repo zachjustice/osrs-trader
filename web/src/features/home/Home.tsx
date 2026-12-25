@@ -72,13 +72,18 @@ const questions: { id?: string; question: string; answer: ReactNode }[] = [
           Deletion removes your data from our server, not from your computer. A
           copy of your data you already received stays wherever you saved it, so
           delete it yourself. The RuneLite Plugin keeps its files in the{' '}
-          <code>.runelite/plugin-data/flip-copilot</code> folder in your home
-          folder: <code>connections</code> holds its saved sign-in and{' '}
-          <code>offers</code> holds locally recorded Offer data, including saved
-          snapshots and observations awaiting upload. To remove them, close
-          RuneLite and delete only the <code>flip-copilot</code> folder. That
-          also removes the Plugin files of any other QFA Account on that
-          computer.
+          <code className="break-all">
+            .runelite/plugin-data/quality-flipping-algorithm
+          </code>{' '}
+          folder in your home folder: <code>connections</code> holds its saved
+          sign-in and <code>offers</code> holds locally recorded Offer data,
+          including saved snapshots and observations awaiting upload. To remove
+          them, close RuneLite and delete only the{' '}
+          <code className="break-all">quality-flipping-algorithm</code> folder.
+          Earlier development builds kept a separate <code>flip-copilot</code>{' '}
+          folder under the same parent. Remove it only if you also want to erase
+          those files. Deleting a folder also removes the Plugin files of any
+          other QFA Account on that computer.
         </p>
         <p>
           Copies of our database made before your deletion, such as the backup
@@ -181,8 +186,8 @@ export function Home() {
             build from someone you trust.
           </li>
           <li>
-            In the Plugin’s settings, set <b>Server address</b> to the address
-            of this site.
+            In the Plugin’s settings, set <b>Server address</b> to{' '}
+            <code className="break-all">{window.location.origin}</code>.
           </li>
           <li>
             In the Sidebar, choose <b>Connect</b>, sign in here and approve the

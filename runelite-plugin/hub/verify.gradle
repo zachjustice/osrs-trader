@@ -22,7 +22,7 @@ tasks.register('verifyHub') {
             assert plugin.protectionDomain.codeSource.location == artifact.toURI().toURL()
             assert loader.loadClass('net.runelite.client.plugins.Plugin').isAssignableFrom(plugin)
             def descriptor = plugin.getAnnotation(loader.loadClass('net.runelite.client.plugins.PluginDescriptor'))
-            assert descriptor.internalName() == 'flip-copilot'
+            assert descriptor.internalName() == 'quality-flipping-algorithm'
             assert descriptor.name() == listing.displayName
             assert descriptor.description() == listing.description
             assert descriptor.tags().toList() == listing.tags.split(',').toList()

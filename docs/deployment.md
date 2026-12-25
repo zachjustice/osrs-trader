@@ -887,3 +887,38 @@ identity (`DEPLOY_SSH_KEY`) and operator keys remain Ed25519 signatures.
 Replacing them with post-quantum signatures is a separate migration, rotating
 the host key, both secrets and `authorized_keys` once OpenSSH on the runner,
 host and operator clients supports such a signature algorithm.
+
+## Production domain
+
+The canonical origin is https://qfaplugin.online. Keep the old A record,
+certificate, operator SSH alias and Actions host key pin. Check the production
+SSH preflight before retiring any DNS record. Move external health checks
+to the new /health after switching. Backup heartbeats use their own URL.
+
+1. Save Caddyfile, caddy.env and web.env privately as root. Record DNS and
+   live Stripe destination settings. Check recovery email and password,
+   finish outstanding email links and open Checkout sessions (their return
+   origins persist), confirm queued offers in History, then log out of QFA.
+2. Deploy with the existing environment. Point the new apex directly to
+   the host. Wait for public DNS. With the old FLIP_HOST, set
+   FLIP_DOMAIN_MODE=qfa_stage in /etc/caddy/caddy.env. Validate as in
+   planned maintenance and reload Caddy. Require the new host to pass
+   `bin/flip verify-https --host qfaplugin.online` and serve the temporary
+   503 while the old site stays healthy.
+3. Set FLIP_HOST=qfaplugin.online and FLIP_DOMAIN_MODE=qfa_moved.
+   Set FLIP_WEB_ORIGIN and FLIP_MAIL_ORIGIN in /etc/flip/web.env to
+   https://qfaplugin.online. Validate Caddy with the new environment,
+   restart flip-web and reload Caddy. Edit the existing live Stripe
+   destination to https://qfaplugin.online/api/billing/stripe-webhook.
+   Preserve events and IDs. If its signing secret changes, set
+   FLIP_STRIPE_WEBHOOK_SECRET privately and restart flip-web.
+4. Require HTTPS redirect and healthy /health on the new site. Old public
+   bookmarks get 302 to a fixed URL. Old email links, authorization, API
+   and webhook requests get 410. Use Forgot password or resend verification
+   from Account on the new site. Sign in afresh, verify History and billing
+   returns, check signed deliveries in Stripe and resend failures. Follow
+   [Connect](../runelite-plugin/README.md#connect) and check restart and sync.
+5. On failure restore the saved environments and Caddy routing, restart
+   flip-web, reload Caddy and restore the old Stripe URL and matching secret.
+   Verify old health, sign-in, deliveries and pending uploads. Keep the
+   same journal and keep queues with their original servers.

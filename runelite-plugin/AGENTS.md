@@ -110,7 +110,7 @@ state to the Swing EDT. Hop with `ClientThread.invokeLater` or
 `SwingUtilities.invokeLater`.
 
 RuneLite windows share the saved connection under
-`getPluginDirectory()/connections` (internal name `flip-copilot`). Leave
+`getPluginDirectory()/connections` (internal name `quality-flipping-algorithm`). Leave
 `legacyDataDirectory` unset. The first Connect starts a new session and
 leaves old files untouched. Treat the refresh credential and pending request
 ID in this directory as secrets, including in backups.

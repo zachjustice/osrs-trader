@@ -39,10 +39,9 @@ Server and web code remain outside its scope.
   and implementation with upstream. The bundled notices pin the upstream
   license texts reviewed, not the binaries. Preserve them in source and
   packaged distributions, adding any other applicable notices before release.
-- Confirm QFA branding and the proposed marker filename `flip-copilot`
-  with reviewers. The old name resembles Flipping Copilot. The marker
-  matches the plugin descriptor and storage directory. A rename needs
-  a storage plan for saved connections and queued offers.
+- Keep the marker, descriptor and data directory named
+  `quality-flipping-algorithm`. Before replacing a development build, follow
+  [Connect](../README.md#connect) to drain uploads and reconnect.
 - Run the [reviewer steps](../README.md#for-reviewers) in RuneLite. Disclose
   the limits and paid capacity under the [paid service rule](https://github.com/runelite/runelite/wiki/Rejected-or-Rolled-Back-Features#plugins-which-interface-with-paid-external-services).
   Approval is uncertain. Request review of the loopback callback, networking,
@@ -80,7 +79,7 @@ the fork's local path.
 ```sh
 commit=$(git ls-remote --exit-code https://github.com/zachjustice/quality-flipping-algorithm-plugin.git refs/heads/main | cut -f1)
 [[ "$commit" =~ ^[0-9a-f]{40}$ ]] &&
-  sed "s/REPLACE_WITH_FULL_MIRROR_COMMIT/$commit/" runelite-plugin/hub/flip-copilot.template > "${HUB:?}/plugins/flip-copilot"
+  sed "s/REPLACE_WITH_FULL_MIRROR_COMMIT/$commit/" runelite-plugin/hub/quality-flipping-algorithm.template > "${HUB:?}/plugins/quality-flipping-algorithm"
 ```
 
 Review the proposed warning, open the marker-only PR yourself and record

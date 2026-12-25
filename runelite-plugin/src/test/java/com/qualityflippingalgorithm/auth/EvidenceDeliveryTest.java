@@ -105,7 +105,7 @@ public class EvidenceDeliveryTest
 		h.server.respond(PATH, seen -> answer(seen, eventIds(seen), Map.of(), Map.of()));
 		h.server.respond(PATH_B, seen -> answer(seen, eventIds(seen), Map.of(), Map.of()));
 		h.server.respond(PATH_C, seen -> answer(seen, eventIds(seen), Map.of(), Map.of()));
-		root = temp.getRoot().toPath().resolve("flip-copilot/offers");
+		root = temp.getRoot().toPath().resolve("quality-flipping-algorithm/offers");
 		api = new FlipApiClient(h.http, GSON);
 		api.setDetectedCharacter(SessionHarness.CHARACTER);
 		delivery = delivery(LIMITS);

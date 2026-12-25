@@ -25,13 +25,17 @@ GitHub changes. The e2e module does not download the application.
 - Keep `flip` as the executable and command, `FLIP_*` configuration, system
   users and units, `/opt/flip`, data paths, backup formats, object keys and
   export locks. No journal migration or data move is required.
-- Keep https://flip.zachjustice.dev, registered callbacks, mail addresses,
+- The [domain migration](deployment.md#production-domain) supersedes the
+  earlier decision to keep the origin. Use https://qfaplugin.online. Keep
+  the loopback callback, mail addresses,
   browser cookies and storage keys, authentication realm, token domains,
   recovery labels and the journal's `flip-runelite` client ID. Changing origins
   requires a separate sign-in and plugin reconnection plan.
 - Retain Stripe customer, product, price and subscription IDs, metadata,
-  webhook endpoint and idempotency prefixes. Update display names in Stripe
+  and idempotency prefixes. Move the webhook URL with the site.
+  Update display names in Stripe
   and the configured mail sender separately, then verify receipts and links.
-- Preserve RuneLite's `flipcopilot` config group and `flip-copilot` internal
-  name for existing settings, connections and queued offers. Keep the legacy
+- Preserve RuneLite's `flipcopilot` config group for settings. The Hub marker and
+  descriptor use `quality-flipping-algorithm`. Drain queued offers before
+  upgrading and reconnect from the new empty directory. Keep the legacy
   offer-history reader for old exports. See the [plugin release notes](../runelite-plugin/hub/README.md).

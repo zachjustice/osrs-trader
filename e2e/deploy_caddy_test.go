@@ -63,7 +63,39 @@ func TestCaddyFrontsFlipWebAsShipped(t *testing.T) {
 		env[key] = value
 	}
 	web := w.StartWeb(t, env)
-	px := startCaddy(t, caddyBin, strings.TrimPrefix(web.BaseURL, "https://"), caFile)
+	px, output := launchCaddy(t, caddyBin, strings.TrimPrefix(web.BaseURL, "https://"), caFile,
+		map[string]string{"{$FLIP_DOMAIN_MODE:single_site}": "qfa_moved"})
+	px.waitReady(t, output)
+
+	t.Run("old authority never forwards credentials or link parameters", func(t *testing.T) {
+		for _, scheme := range []string{"http", "https"} {
+			for _, tc := range []struct {
+				method, path string
+				status       int
+				location     string
+			}{
+				{"GET", "/login?return_to=private", 302, "https://qfaplugin.online/#moved"},
+				{"GET", "/reset-password?token=private", 410, ""},
+				{"GET", "/authorize?state=private", 410, ""},
+				{"GET", "/api/me", 410, ""},
+				{"POST", "/", 410, ""},
+				{"POST", "/api/billing/stripe-webhook", 410, ""},
+			} {
+				req, err := http.NewRequest(tc.method, scheme+"://flip.zachjustice.dev"+tc.path, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				resp, err := px.client.Do(req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				readAndClose(t, resp)
+				if loc := resp.Header.Get("Location"); resp.StatusCode != tc.status || loc != tc.location {
+					t.Errorf("%s %s got %d Location %q", tc.method, req.URL, resp.StatusCode, loc)
+				}
+			}
+		}
+	})
 
 	t.Run("resets a password through the proxy", func(t *testing.T) {
 		jar, err := cookiejar.New(nil)
@@ -90,7 +122,7 @@ func TestCaddyFrontsFlipWebAsShipped(t *testing.T) {
 			}
 			return resp
 		}
-		for _, origin := range []string{"https://attacker.example.com", baseURL} {
+		for _, origin := range []string{"https://attacker.example.com", "https://flip.zachjustice.dev", baseURL} {
 			resp := post("/api/auth/password/reset-request", resetRequestBody(resetMailA), origin)
 			body := readAndClose(t, resp)
 			want := http.StatusAccepted

@@ -40,6 +40,6 @@ if grep -rnE '\.menuAction[[:space:]]*\(|new (Gson(Builder)?|OkHttpClient(\.Buil
     status=2
 fi
 echo "Review required: paid limits, external data and loopback listener, Filepath.Unchecked,"
-echo "manual GE interactions, flip-copilot identity, redistribution rights and notices."
+echo "manual GE interactions, quality-flipping-algorithm identity, redistribution rights and notices."
 echo "See runelite-plugin/hub/README.md. Local checks do not confer Hub approval."
 exit "$status"
